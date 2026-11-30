@@ -213,6 +213,14 @@ All are answered. The owner answered the first two, and the two below them, on 2
 - The other two proposals REQ-662 deferred: what Codex allows inside its sandbox together with the fence runner's git environment, and a token for `answer`.
 - What the operator's own MCP servers and rule files allow. REQ-662 BR-19 declares that residual and this requirement does not change it.
 
+## Deferred
+
+Recorded at close-out, 2026-11-30. The change merged as `cd81fbb` (pull request #348).
+
+- **AC-23 is owed, not met.** No live Codex run has been made against a config holding these constructs. The owner decided on 2026-11-27 to ship without it. ASSUME-037 records what rests on it and how to resolve it. AC-1 to AC-22 and AC-24 to AC-26 are met by the tests the tasks name.
+- **One review finding was deferred:** the table of actions per refusal (ADR-5) is written out in three test modules. One independent copy is enough.
+- **Left as they are, from review:** `revoke` can report `gone` when the block's bytes sit inside a value of a file no parser can read; `union_list` into a missing dotted table can name a value as a table (no caller reaches it); `sprint_exec.trust_snapshot`'s hash half still strips block-shaped text that sits inside a string.
+
 ## Retrieved Context
 
 - REQ-662 (spec, score 18): Exec adapters for Copilot CLI, Codex, Gemini CLI and Cursor, accepted only on passing REQ-664 probes

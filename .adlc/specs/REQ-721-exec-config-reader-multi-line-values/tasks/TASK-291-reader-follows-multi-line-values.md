@@ -4,7 +4,7 @@ title: "The reader follows multi-line arrays and strings, names tables by their 
 status: complete
 parent: REQ-721
 created: 2026-11-27
-updated: 2026-11-27
+updated: 2026-11-30
 dependencies: []
 ---
 

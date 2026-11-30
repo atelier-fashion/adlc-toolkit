@@ -4,7 +4,7 @@ title: "Documents: the reader's new limit, the release gate, and the amendments 
 status: complete
 parent: REQ-721
 created: 2026-11-27
-updated: 2026-11-27
+updated: 2026-11-30
 dependencies: [TASK-292, TASK-293, TASK-294]
 ---
 

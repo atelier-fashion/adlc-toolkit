@@ -4,7 +4,7 @@ title: "The trust grant, revoke and the check after it tell the block from a cop
 status: complete
 parent: REQ-721
 created: 2026-11-27
-updated: 2026-11-27
+updated: 2026-11-30
 dependencies: [TASK-291]
 ---
 

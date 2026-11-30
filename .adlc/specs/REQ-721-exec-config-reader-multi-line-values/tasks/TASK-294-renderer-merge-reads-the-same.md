@@ -4,7 +4,7 @@ title: "The renderer's merge, list union and drift check read the same construct
 status: complete
 parent: REQ-721
 created: 2026-11-27
-updated: 2026-11-27
+updated: 2026-11-30
 dependencies: [TASK-291]
 ---
 
