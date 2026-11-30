@@ -22,6 +22,11 @@ the run ends, on success, on failure and on the crash path::
   left as the operator has it, with a warning. The block is the same for a given path, so
   a block a killed run left behind is found by the next grant (``adopted``) and by a
   revoke built from the path alone.
+* **The block, not a copy of it** (REQ-721 BR-12, BR-13, ADR-4). The block is where its
+  bytes stand with their comment line outside every multi-line string and array
+  (``toml_merge.outline``). The same bytes inside such a value are the operator's text:
+  never counted, adopted or removed. Revoke does not need the whole file to read; when it
+  cannot tell where a value opened above the block ends, it writes nothing and warns.
 * **The lock.** One ``mkdir`` directory beside the trust file, refused when it is a
   symlink, as the id allocator's is (LESSON-014). Every write to the trust file takes it.
   It is ``exec_ledger.mkdir_lock``, the implementation the user policy file's lock (BR-4)
@@ -156,9 +161,14 @@ def check_path(path, root):
     return resolved
 
 
+def _header_text(path):
+    """The block's header line, as the block spells it and as a message names the entry."""
+    return '[projects."%s"]' % path
+
+
 def trust_table(path):
     """The table, spelled as the probe's trust edit spells it."""
-    return '[projects."%s"]\ntrust_level = "trusted"\n' % path
+    return '%s\ntrust_level = "trusted"\n' % _header_text(path)
 
 
 def trust_block(path):
@@ -238,31 +248,103 @@ def _read(path):
 
 
 def _scan(path, text):
-    """``toml_merge.scan`` of ``text``; a file with no final newline reads as if it had one."""
+    """``toml_merge.scan`` of ``text``; a file with no final newline reads as if it had one.
+
+    A refusal names the file, the reader's construct, its line (``in the whole file`` for
+    one that has none) and the reader's action, the words the bypass scan gives for the
+    same construct (REQ-721 BR-16). It quotes nothing from inside a value.
+    """
     if text and not text.endswith("\n"):
         text += "\n"
     try:
         return tm.scan(text)
     except tm.TomlConstructError as exc:
-        raise TrustRefused("%s holds a construct the trust grant will not edit around: %s"
-                           % (path, exc))
+        raise TrustRefused("%s holds a construct the trust grant will not edit around: %s %s; "
+                           "%s" % (path, exc.construct, exc.where(), exc.advice()))
+
+
+def _trust_level(value, entry):
+    """``"trusted"`` when ``value`` spells it in one-line form (REQ-721 BR-9), else a phrase
+    naming ``entry`` and the value's lines. A value with no one-line text is not quoted."""
+    if tm.plain_string(value.raw) == "trusted":
+        return "trusted"
+    if value.raw is None:
+        return "trust_level written as a multi-line value on %s, in %s" % (value.where(), entry)
+    return "trust_level = %s on %s, in %s" % (value.raw, value.where(), entry)
 
 
 def _entry(found, path):
     """What the file already says about ``path``: ``None`` (nothing), ``"trusted"``, or
-    another word naming why the grant must not add a table for it."""
-    name = "projects." + path
-    if name in found.table_keys:
-        raw = found.table_keys[name].get("trust_level")
-        if raw is None:
-            return "a table with no trust_level"
-        return "trusted" if tm.plain_string(raw[0]) == "trusted" else "trust_level = %s" % raw[0]
-    for key, (raw, _begin, _end) in (found.table_keys.get("projects") or {}).items():
-        if key == path + ".trust_level":
-            return "trusted" if tm.plain_string(raw) == "trusted" else "trust_level = %s" % raw
-        if key.startswith(path + "."):
-            return "dotted keys under [projects]"
+    a phrase naming the entry and why the grant must not add a table for it.
+
+    Looked up by parts (REQ-721 BR-25): the table ``("projects", path)``, else the keys
+    under ``("projects",)`` whose first part is ``path``. There ``(path, "trust_level")``
+    is read; any other such key (a dotted key, an inline table) is the operator's own
+    entry. ``[projects."/a".b]`` says nothing about the path ``/a.b``.
+    """
+    table = ("projects", path)
+    if table in found.table_keys:
+        value = found.table_keys[table].get(("trust_level",))
+        if value is None:
+            return "%s with no trust_level" % _header_text(path)
+        return _trust_level(value, _header_text(path))
+    under = found.table_keys.get(("projects",)) or {}
+    mine = [(key, value) for key, value in under.items() if key[0] == path]
+    for key, value in mine:
+        if key == (path, "trust_level"):
+            return _trust_level(value, "[projects] as %s" % tm.name(key))
+    if mine:
+        key, value = mine[0]
+        return "the key %s on %s, in [projects]" % (tm.name(key), value.where())
+    # ``trust_level`` written as a table (``[projects."/a".trust_level]``, or a table under
+    # it) with no table for the path itself: a parser yields a trust_level for the path, so
+    # this is the operator's own entry too (BR-21 (b)). Any other table under the path
+    # (``[projects."/a".b]``) leaves room for the block and says nothing about its trust.
+    line = found.line_of(table + ("trust_level",))
+    if line is not None:
+        return "trust_level written as a table on line %d" % line
     return None
+
+
+def _block_offsets(text, block):
+    """``(offsets, outline)``: every offset where ``text`` holds ``block`` with the block's
+    comment line (at ``offset + 1``) beginning outside every multi-line value, and the
+    ``toml_merge.outline`` of ``text``. A copy inside a string is not one of them (BR-12)."""
+    lines = tm.outline(text)
+    starts = set(lines.starts)
+    offsets = []
+    at = text.find(block)
+    while at >= 0:
+        if at + 1 in starts:
+            offsets.append(at)
+        at = text.find(block, at + 1)
+    return offsets, lines
+
+
+def _top_lines(text, lines):
+    """The text of each line ``lines`` (an outline) says begins outside every value."""
+    for start in lines.starts:
+        eol = text.find("\n", start)
+        yield text[start:] if eol < 0 else text[start:eol]
+
+
+def project_tables(text):
+    """The sorted paths of the ``[projects."<path>"]`` table headers in ``text`` (REQ-721
+    BR-15).
+
+    Only a line that begins outside every multi-line value is a header; a line inside a
+    string or an array that spells one is content, and no line from where the walk stops
+    knowing is read. A header is read as ``toml_merge.scan`` reads one
+    (``toml_merge.header_parts``), so every spelling the grant's own lookup takes as the
+    table for a path is named here too, and no other. It reads a file ``scan`` refuses and
+    raises nothing.
+    """
+    found = set()
+    for line in _top_lines(text, tm.outline(text)):
+        parts = tm.header_parts(line)
+        if parts is not None and len(parts) == 2 and parts[0] == "projects":
+            found.add(parts[1])
+    return sorted(found)
 
 
 def _replace(path, text, st):
@@ -386,8 +468,9 @@ def grant(mechanism, config, path, root, marker, timeout=LOCK_TIMEOUT_S):
         block = trust_block(resolved)
         state = _entry(_scan(config, text), resolved)
         if state == "trusted":
-            # The same bytes a grant writes: a killed run's block, which this run removes.
-            adopted = text.count(block) == 1
+            # The same bytes a grant writes, outside every value: a killed run's block, which
+            # this run removes. A copy inside a string is not one (REQ-721 BR-12).
+            adopted = len(_block_offsets(text, block)[0]) == 1
             return Grant(mechanism, config, resolved, pre_existing=not adopted,
                          adopted=adopted, marker=marker)
         if state is not None:
@@ -406,12 +489,20 @@ def grant(mechanism, config, path, root, marker, timeout=LOCK_TIMEOUT_S):
 def _ends_table(rest):
     """True when the block's table ends where its bytes end: what follows opens another
     table, or is only blank and comment lines. A key there would belong to the block's
-    table, and removing the header would move it into the table above."""
-    for line in rest.splitlines():
-        stripped = line.strip()
+    table, and removing the header would move it into the table above. Lines are split
+    on a newline and stripped of blanks only, as the reader splits and strips them."""
+    for line in rest.split("\n"):
+        stripped = line.strip(" \t")
         if stripped and not stripped.startswith("#"):
             return stripped.startswith("[")
     return True
+
+
+def _edited(grant, config, note):
+    """The :data:`EDITED` answer for a block found and left as the operator has it."""
+    return Revoked(EDITED, "the trust block for %s in %s was edited since the grant and is "
+                   "left as it is, so the path may still be trusted; remove %s by hand if it "
+                   "should not be.%s" % (grant.path, config, _header_text(grant.path), note))
 
 
 def revoke(grant, timeout=LOCK_TIMEOUT_S):
@@ -420,6 +511,13 @@ def revoke(grant, timeout=LOCK_TIMEOUT_S):
     Returns :class:`Revoked`. A block already gone, or edited since the grant, leaves
     the file as it is and says so in ``warning``. Raises :class:`TrustRefused` only when
     the file cannot be edited safely (the lock, a symlink, not UTF-8).
+
+    It does not need the whole file to read (REQ-721 BR-13): only that the block's lines
+    begin outside every multi-line value, which ``toml_merge.outline`` answers for a file
+    ``scan`` refuses. A copy of the block's bytes inside a value is never removed and
+    never makes the block look edited (BR-12). When a value opened above the block cannot
+    be followed to its end, revoke cannot know, and returns :data:`EDITED` with a warning
+    naming the header, having written nothing.
     """
     if grant.config is None:
         return Revoked(NO_FILE_STATUS)
@@ -440,22 +538,39 @@ def revoke(grant, timeout=LOCK_TIMEOUT_S):
             return Revoked(GONE, "%s is gone, and the trust block for %s with it.%s"
                            % (config, grant.path, note))
         text = _read(config)
-        count = text.count(block)
-        at = text.find(block)
-        end = at + len(block)
-        if count == 1 and _ends_table(text[end:]):
-            if grant.newline_added and end == len(text) and text[at - 1:at] == "\n":
-                at -= 1
-            new = text[:at] + text[end:]
-            if new == "" and grant.created:
-                os.remove(config)
-            else:
-                _replace(config, new, st)
-            return Revoked(REVOKED, note.strip())
-    header = '[projects."%s"]' % grant.path
-    if count or (BLOCK_COMMENT in text and header in text):
-        return Revoked(EDITED, "the trust block for %s in %s was edited since the grant and "
-                       "is left as it is, so the path may still be trusted; remove %s by "
-                       "hand if it should not be.%s" % (grant.path, config, header, note))
+        offsets, lines = _block_offsets(text, block)
+        if len(offsets) == 1:
+            at = offsets[0]
+            end = at + len(block)
+            if _ends_table(text[end:]):
+                last = grant.newline_added and end == len(text)
+                if at and text[at - 1] != "\n" and not last:
+                    # The blank line above the block was deleted by hand, so the block's
+                    # first byte now ends the line before it: that newline stays. (When
+                    # the grant added the file's final newline and nothing follows the
+                    # block, that byte is the one the grant added, and it goes.)
+                    at += 1
+                elif last and text[at - 1:at] == "\n":
+                    at -= 1
+                new = text[:at] + text[end:]
+                if new == "" and grant.created:
+                    os.remove(config)
+                else:
+                    _replace(config, new, st)
+                return Revoked(REVOKED, note.strip())
+    header = _header_text(grant.path)
+    if offsets:
+        return _edited(grant, config, note)
+    top = list(_top_lines(text, lines))
+    if (BLOCK_COMMENT[:-1] in top
+            and any(line.strip(" \t").startswith(header) for line in top)):
+        return _edited(grant, config, note)
+    unknown = lines.unknown_from
+    if unknown is not None and (block in text[unknown:] or header in text[unknown:]):
+        return Revoked(EDITED, "%s cannot be read past line %d, where a value opens that the "
+                       "reader cannot follow to its end, so whether the trust block for %s "
+                       "stands outside every value is unknown; the file is left as it is, so "
+                       "the path may still be trusted: remove %s by hand if it should not be.%s"
+                       % (config, text.count("\n", 0, unknown) + 1, grant.path, header, note))
     return Revoked(GONE, "the trust block for %s was already gone from %s.%s"
                    % (grant.path, config, note))

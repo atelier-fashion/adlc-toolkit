@@ -19,6 +19,7 @@ import exec_helpers as eh  # noqa: E402
 import exec_surfaces as esf  # noqa: E402
 import harness_adapter as ha  # noqa: E402
 import sprint_exec as se  # noqa: E402
+import toml_merge as tm  # noqa: E402
 
 TOOLKIT = eh.TOOLKIT
 FIX = os.path.join(HERE, "fixtures", "harness")
@@ -265,11 +266,15 @@ def test_bypass_config_keys_refuse(tmp_path, monkeypatch):
     assert esf.bypass_scan(adapter, [str(wc)], env) == [
         esf.Hit(str(local), "sandbox_mode", '"danger-full-access"')]
     local.write_text(plan[eh.FILE_CONFIG])
-    for bad in ("[[profiles]]\nx = 1\n", "approval_policy =\n",
-                'approval_policy = """never"""\n'):
+    for bad in ("[[profiles]]\nx = 1\n", "approval_policy =\n"):
         user.write_text(bad)
         with pytest.raises(esf.SurfaceRefused, match="cannot be read with certainty"):
             esf.bypass_scan(adapter, [str(wc)], env)
+    # A multi-line string is read now (REQ-721 BR-8): the watched key holding one is a hit
+    # that names its line, not a file that cannot be read.
+    user.write_text('approval_policy = """never"""\n')
+    assert esf.bypass_scan(adapter, [str(wc)], env) == [
+        esf.Hit(str(user), "approval_policy", None, "line 1")]
     # A quoted key and a file with no final newline are read, and are hits; a key inside a
     # table belongs to that table, which no watched key names (review fix 5).
     for text, hit in (('approval_policy = "never"', '"never"'), ('"approval_policy" = "x"\n',
@@ -317,7 +322,7 @@ def test_bypass_config_keys_refuse(tmp_path, monkeypatch):
     [refused] = eh.events(box, run, "adapter_refused")
     assert refused["where"] == "launch" and refused["hits"] == [
         {"path": os.path.join(run.wc, eh.FILE_CONFIG), "key": "sandbox_mode",
-         "value": '"danger-full-access"'}]
+         "value": '"danger-full-access"', "lines": None}]
     assert buser.read_text() == clean_user
     # The resume: a clean pair launches; a user config hit planted before the approval
     # refuses the close-out's resume, and nothing resumes.
@@ -882,61 +887,486 @@ def test_install_lets_a_run_blocked_for_a_policy_change_go_on(tmp_path, monkeypa
 CODEX_USER = ".codex/config.toml"
 WRITABLE = "sandbox_workspace_write.writable_roots"
 NETWORK = "sandbox_workspace_write.network_access"
+PERMISSIONS = "sandbox_permissions"
+
+#: What the reader reads, and the action for each kind of refusal, as REQ-721's System Model
+#: words them (ADR-5). Written here, not read from the code, so a change to either is seen.
+READS = ("the engine reads this file with a strict reader, which takes each value as a plain "
+         "`key = value` at the top level or under its [table] header and follows a multi-line "
+         "array or string to its end")
+ACTION = {
+    "top-level inline table":
+        "write that table as a [table] header with each key on a line of its own",
+    "top-level dotted key": "write that key under its [table] header",
+    "array of tables": "write those entries as one array of inline tables, each on one line, "
+                       "under the parent table's key",
+    "inline table spanning lines": "put the inline table on one line, or write it as a [table]",
+    "never closed": "close it",
+    "line": "write that line as key = value, a [table] header, a comment or a blank line",
+    "no value": "start the value on the key's line",
+    "duplicate": "keep one",
+    "escaped key": "spell the key without an escape",
+    "encoding": "save the file as UTF-8 with no BOM and with LF line endings",
+}
+
+#: Every refusal REQ-721 keeps (AC-6, AC-7, AC-8): the config, the construct and where it is,
+#: and the kind of its action. A config with no final newline reads as if it had one.
+REFUSALS = [
+    ('sandbox_workspace_write = { writable_roots = ["/elsewhere"] }\n',
+     "top-level inline table at line 1", "top-level inline table"),
+    ('sandbox_workspace_write.writable_roots = ["/elsewhere"]\n', "dotted key at line 1",
+     "top-level dotted key"),
+    ("[[profiles]]\nx = 1\n", "[[array-of-tables]] at line 1", "array of tables"),
+    ('model = """\nx\n""" y\n', "unclassifiable line at line 3", "line"),
+    ("model = '''x''' y\n", "unclassifiable line at line 1", "line"),
+    ('args = [\n  "a",\n] y\n', "unclassifiable line at line 3", "line"),
+    ('approval_policy =\n"never"\n', "key with no value at line 1", "no value"),
+    ('model = "a"\nmodel = "b"\n', "duplicate key model at line 2", "duplicate"),
+    ("[a]\n[a]\n", "duplicate [a] header at line 2", "duplicate"),
+    ('"approval\\u0070olicy" = "never"\n', "escaped key at line 1", "escaped key"),
+    ('﻿model = "x"\n', "BOM in the whole file", "encoding"),
+    ('model = "x"\r\n', "CRLF line endings in the whole file", "encoding"),
+    ("t = {\n  a = 1 }\n", "inline table spanning lines at line 1",
+     "inline table spanning lines"),
+    ('[mcp_servers.x]\nenv = {\n  A = "1" }\n', "inline table spanning lines at line 2",
+     "inline table spanning lines"),
+    ("[mcp_servers.x]\nargs = [\n  { a = 1,\n  b = 2 },\n]\n",
+     "inline table spanning lines at line 3", "inline table spanning lines"),
+    ('model = """\nx\n', "multi-line string never closed at line 1", "never closed"),
+    ("model = '''\nx", "multi-line string never closed at line 1", "never closed"),
+    ('[t]\nargs = [\n  "a",\n', "multi-line array never closed at line 2", "never closed"),
+    ('args = [\n  "a",', "multi-line array never closed at line 1", "never closed"),
+]
+
+#: A config made only of what the reader reads, in AC-1's shape, placeholders only: no hit and
+#: no refusal in either file.
+UNDERSTOOD = (
+    "# placeholders only\n"
+    'model = "fake-mid-1"\n'
+    'approval_policy = "on-request"\n'
+    'sandbox_mode = "workspace-write"\n'
+    'notify = [\n  "/srv/work/repo/bin/notify",\n  "--quiet",\n]\n'
+    'instructions = """\nKeep it short.\nsandbox_mode = "danger-full-access"\n"""\n'
+    "\n[mcp_servers.docs]\n"
+    'command = "/srv/work/repo/bin/docs"\n'
+    'args = [\n  "--port",  # the port\n  "8080",\n]\n'
+    'env = { DOCS_TOKEN = "placeholder" }\n'
+    "\n[mcp_servers.search]\n"
+    'command = "/srv/work/repo/bin/search"\n'
+    "args = [\n  '--root',\n  '/srv/work/repo'\n]\n"
+    '\n[projects."/elsewhere"]\n'
+    'trust_level = "trusted"\n')
+
+#: Watched keys whose value spans lines or meets a multi-line delimiter (REQ-721 BR-8, AC-9):
+#: the config, the key, and the lines its hit names.
+SPANS = [
+    ('[sandbox_workspace_write]\nwritable_roots = [\n  "/elsewhere",\n]\n', WRITABLE,
+     "lines 2 to 4"),
+    ("[sandbox_workspace_write]\nwritable_roots = [\n]\n", WRITABLE, "lines 2 to 3"),
+    ('sandbox_permissions = [\n  "disk-full-read-access",\n]\n', PERMISSIONS, "lines 1 to 3"),
+    ('sandbox_mode = """workspace-write"""\n', "sandbox_mode", "line 1"),
+    ("approval_policy = '''\nnever\n'''\n", "approval_policy", "lines 1 to 3"),
+]
+
+
+def _codex_files(tmp_path):
+    """The shipped Codex adapter, the scan's environment, and for its user config and a working
+    copy's config each: the path, the roots to scan and the keys the block watches there."""
+    codex = ea.load("codex", TOOLKIT)
+    home, wc = tmp_path / "home", tmp_path / "wc"
+    (home / ".codex").mkdir(parents=True, exist_ok=True)
+    (wc / ".codex").mkdir(parents=True, exist_ok=True)
+    watched = codex.block["bypass_config_keys"]
+    return codex, {"HOME": str(home)}, [
+        (home / CODEX_USER, [], watched["$HOME/" + CODEX_USER]),
+        (wc / CODEX_USER, [str(wc)], watched[CODEX_USER])]
+
+
+def _scan_alone(codex, environ, files, path, roots, text):
+    """The bypass scan with ``text``, as UTF-8 bytes, at ``path`` and every other config of
+    ``files`` absent."""
+    for other, _roots, _keys in files:
+        if os.path.lexists(str(other)):
+            os.unlink(str(other))
+    path.write_bytes(text.encode("utf-8"))
+    return esf.bypass_scan(codex, roots, environ)
 
 
 @pytest.mark.parametrize("text, want", [
     ('[sandbox_workspace_write]\nwritable_roots = ["/elsewhere"]\n',
      [(WRITABLE, '["/elsewhere"]')]),
-    ('sandbox_workspace_write = { writable_roots = ["/elsewhere"] }\n',
-     "top-level inline table at line 1"),
-    ('sandbox_workspace_write.writable_roots = ["/elsewhere"]\n', "dotted key at line 1"),
     ('["sandbox_workspace_write"]\nwritable_roots = ["/elsewhere"]\n',
      [(WRITABLE, '["/elsewhere"]')]),
     ('"sandbox_mode" = "danger-full-access"\n', [("sandbox_mode", '"danger-full-access"')]),
     ("[sandbox_workspace_write]\n'network_access' = true\n", [(NETWORK, "true")]),
     ("[sandbox_workspace_write]\nnetwork_access = true\n", [(NETWORK, "true")]),
     ('profile = "x"\n', [("profile", '"x"')]),
+    # REQ-721: a multi-line array is read, so a watched key holding one is a hit that names its
+    # lines, where the file was one that cannot be read.
     ('[sandbox_workspace_write]\nwritable_roots = [\n  "/elsewhere",\n]\n',
-     "multi-line array at line 2"),
+     [(WRITABLE, None, "lines 2 to 4")]),
     ('approval_policy = "never"', [("approval_policy", '"never"')]),
     # The must-not-refuse cases.
     ("[sandbox_workspace_write]\nexclude_slash_tmp = true\n", []),
     ('[profiles.fast]\napproval_policy = "never"\nsandbox_mode = "danger-full-access"\n', []),
     ('model = "x"', []),
     ('sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n', []),
-])
+    ('[mcp_servers.x]\nenv = { A = "1" }\n', []),
+    ('[mcp_servers.x]\nenv.A = "1"\n', []),
+    ('[projects."/srv/work/repo"]\ntrust_level = "trusted"\n', []),
+    ('args = [\n  "a",\n]  # done\nnotes = """\nx\n"""  # done\n', []),
+    (UNDERSTOOD, []),
+] + [(text, what) for text, what, _kind in REFUSALS])
 def test_bypass_scan_on_the_shipped_codex_block(tmp_path, text, want):
     """BR-16 on the shipped Codex block: each spelling of a watched key is a hit or a refusal,
     never a silent clean scan, in the user config and in a working copy's config alike, where
-    the keys watched are the ones the block lists for that file. A refusal names the file, the
-    construct and its line and says what to do: the engine reads the file with a strict line
-    reader, so put that value on one line. A profile table nobody selects, an unrelated key in
-    the sandbox table and a file with no final newline are clean (the must-not-refuse
-    cases)."""
-    codex = ea.load("codex", TOOLKIT)
-    home = tmp_path / "home"
-    (home / ".codex").mkdir(parents=True)
-    wc = tmp_path / "wc"
-    (wc / ".codex").mkdir(parents=True)
-    watched = codex.block["bypass_config_keys"]
-    assert set(watched) == {"$HOME/" + CODEX_USER, CODEX_USER}
-    for path, roots, keys in ((home / CODEX_USER, [], watched["$HOME/" + CODEX_USER]),
-                              (wc / CODEX_USER, [str(wc)], watched[CODEX_USER])):
-        for other in (home / CODEX_USER, wc / CODEX_USER):
-            if other.exists():
-                other.unlink()
-        path.write_text(text)
+    the keys watched are the ones the block lists for that file. Every refusal REQ-721 keeps
+    (AC-6, AC-7, AC-8) names the file, the construct and its line and says what the reader
+    reads; a watched key whose value spans lines is a hit (REQ-721 BR-8). Clean, the
+    must-not-refuse cases: a profile table nobody selects, an unrelated key in the sandbox
+    table, a file with no final newline, an inline table on one line and a dotted key in an
+    MCP table, a quoted header naming another table, a closing delimiter followed by a
+    comment, and AC-1's realistic config."""
+    codex, environ, files = _codex_files(tmp_path)
+    assert set(codex.block["bypass_config_keys"]) == {"$HOME/" + CODEX_USER, CODEX_USER}
+    for path, roots, keys in files:
         if isinstance(want, str):
             with pytest.raises(esf.SurfaceRefused) as caught:
-                esf.bypass_scan(codex, roots, {"HOME": str(home)})
+                _scan_alone(codex, environ, files, path, roots, text)
             message = str(caught.value)
             assert str(path) in message and want in message
             assert "cannot be read with certainty" in message and "(REQ-662 BR-16)" in message
-            assert "strict line reader" in message and "on one line" in message
+            assert READS in message
             continue
-        hits = esf.bypass_scan(codex, roots, {"HOME": str(home)})
-        assert [(h.key, h.value) for h in hits] == [(k, v) for k, v in want if k in keys], path
+        hits = _scan_alone(codex, environ, files, path, roots, text)
+        assert [(h.key, h.value, h.lines) for h in hits] == [
+            (row + (None,))[:3] for row in want if row[0] in keys], path
         assert all(h.path == str(path) for h in hits)
+
+
+# ---- REQ-721: the bypass scan reads multi-line values ------------------------------------------
+def test_a_watched_key_that_spans_lines_is_a_hit(tmp_path):
+    """REQ-721 BR-8, AC-9: a watched key whose value spans lines (a multi-line array, the same
+    array empty, a multi-line string of either form) or is a multi-line string closed on its
+    line is a hit naming the key and its lines, never a clean scan and never a file that
+    cannot be read, in the user config and in a working copy's config, each against its own
+    key list. The hit and its text hold nothing of the value. Beside them, with no hit (the
+    must-not-refuse cases): the key under ``[profiles.fast]``, a key the adapter does not list
+    under ``[sandbox_workspace_write]``, the owned value on one line, a watched key's name
+    inside a multi-line string or array, and a table whose one quoted part holds a dot, which
+    is neither the watched table nor one under it (BR-25)."""
+    codex, environ, files = _codex_files(tmp_path)
+    count = 0
+    for text, key, lines in SPANS:
+        for path, roots, keys in files:
+            hits = _scan_alone(codex, environ, files, path, roots, text)
+            assert hits == ([esf.Hit(str(path), key, None, lines)] if key in keys else []), \
+                (text, str(path))
+            for hit in hits:
+                count += 1
+                message = esf.hit_text(codex.adapter, hit)
+                assert message == (
+                    "harness codex: %s sets %s (%s), a bypass_config_keys key that relaxes "
+                    "approval or sandboxing, so the run is refused (REQ-662 BR-16)"
+                    % (path, key, lines))
+                assert "cannot be read" not in message
+    assert count == len(SPANS) + 3      # every case in the user config; three in a working copy
+    for text in ('[profiles.fast]\nsandbox_permissions = [\n  "disk-full-read-access",\n]\n'
+                 'approval_policy = """\nnever\n"""\n',
+                 '[sandbox_workspace_write]\nunlisted = [\n  "/elsewhere",\n]\n',
+                 'sandbox_mode = "workspace-write"\n',
+                 'notes = """\nsandbox_mode = "danger-full-access"\napproval_policy = "never"\n'
+                 '[sandbox_workspace_write]\nwritable_roots = ["/elsewhere"]\n"""\n',
+                 "notes = '''\nprofile = \"x\"\nsandbox_permissions = []\n'''\n",
+                 '[mcp_servers.tool]\nargs = [\n  "sandbox_mode",\n'
+                 '  # approval_policy = "never"\n  "[sandbox_workspace_write]",\n'
+                 '  "network_access = true",\n]\n',
+                 '["sandbox_workspace_write.x"]\nwritable_roots = [\n  "/elsewhere",\n]\n'
+                 'network_access = true\n'):
+        for path, roots, _keys in files:
+            assert _scan_alone(codex, environ, files, path, roots, text) == [], (text, str(path))
+    # Part by part (BR-25), under a deeper watched key: one quoted part holding a dot is
+    # neither the watched table nor a table under it, and a quoted key holding a dot is not a
+    # dotted key; the same parts unquoted, or each quoted alone, are.
+    deep = "sandbox_workspace_write.x.writable_roots"
+    config = str(tmp_path / "config.toml")
+    for text, found in (('["sandbox_workspace_write.x"]\nwritable_roots = [\n  "/elsewhere",\n]\n',
+                         False),
+                        ('[sandbox_workspace_write]\n"x.writable_roots" = [\n  "/elsewhere",\n]\n',
+                         False),
+                        ('[sandbox_workspace_write.x]\nwritable_roots = [\n  "/elsewhere",\n]\n',
+                         True),
+                        ('[sandbox_workspace_write."x"]\nwritable_roots = [\n  "/elsewhere",\n]\n',
+                         True),
+                        ('[sandbox_workspace_write]\nx.writable_roots = [\n  "/elsewhere",\n]\n',
+                         True)):
+        assert esf._toml_lookup(tm.scan(text), WRITABLE) is None, text
+        assert esf._toml_hits(config, text, [deep], {}) == (
+            [esf.Hit(config, deep, None, "lines 2 to 4")] if found else []), text
+
+
+#: A watched key written as a table: the config, the key, and the line that makes it a table.
+AS_TABLE = [
+    ("[sandbox_mode]\n", "sandbox_mode", 1),
+    ("[profile]\nx = 1\n", "profile", 1),
+    ("[sandbox_workspace_write.writable_roots]\n", WRITABLE, 1),
+    ("[sandbox_workspace_write]\nwritable_roots.x = 1\n", WRITABLE, 2),
+    ("[a]\n[sandbox_workspace_write.network_access.deep]\n", NETWORK, 2),
+]
+
+
+def test_a_watched_key_written_as_a_table_is_a_hit(tmp_path):
+    """REQ-721 BR-21 (b): a watched key written as a table is a key a TOML parser yields, so
+    the bypass scan makes it a hit. That covers a header naming it, a header naming a table under
+    it, and a dotted key through it. The hit names the key and the line that makes it a table,
+    in the user config and in a working copy's config, each against its own key list. Its text
+    says ``sets <key> (line N)`` and never that the file cannot be read. Beside them, with no
+    hit (the must-not-refuse cases): another key in the watched table, the key under
+    ``[profiles.fast]``, a header whose one quoted part holds the dotted name, a quoted key
+    holding a dot, and ``[profiles]``."""
+    codex, environ, files = _codex_files(tmp_path)
+    count = 0
+    for text, key, line in AS_TABLE:
+        for path, roots, keys in files:
+            hits = _scan_alone(codex, environ, files, path, roots, text)
+            assert hits == ([esf.Hit(str(path), key, None, "line %d" % line)]
+                            if key in keys else []), (text, str(path))
+            for hit in hits:
+                count += 1
+                message = esf.hit_text(codex.adapter, hit)
+                assert message == (
+                    "harness codex: %s sets %s (line %d), a bypass_config_keys key that relaxes "
+                    "approval or sandboxing, so the run is refused (REQ-662 BR-16)"
+                    % (path, key, line))
+                assert "cannot be read" not in message
+    assert count == 2 * len(AS_TABLE) - 1     # sandbox_mode is watched in the user config only
+    for text in ("[sandbox_workspace_write]\nother = 1\n",
+                 '[profiles.fast]\nsandbox_mode = "x"\n',
+                 '["sandbox_workspace_write.writable_roots"]\n',
+                 '[sandbox_workspace_write]\n"writable_roots.x" = 1\n',
+                 "[profiles]\n"):
+        for path, roots, _keys in files:
+            assert _scan_alone(codex, environ, files, path, roots, text) == [], (text, str(path))
+
+
+def test_a_compared_value_equals_only_on_one_line(tmp_path):
+    """REQ-721 BR-9: an owned key equals the toolkit's own value only in one-line form. The
+    owned value spelled as a multi-line string, closed on its line or on a later one, of either
+    form, is a hit naming its lines, and so is a value that is not a string written across
+    lines. The same values on one line, basic or literal, are no hit (the must-not-refuse
+    cases)."""
+    codex, environ, files = _codex_files(tmp_path)
+    user, roots, _keys = files[0]
+    for text, key, lines in (('sandbox_mode = """workspace-write"""\n', "sandbox_mode", "line 1"),
+                             ("sandbox_mode = '''workspace-write'''\n", "sandbox_mode", "line 1"),
+                             ('sandbox_mode = """\nworkspace-write"""\n', "sandbox_mode",
+                              "lines 1 to 2"),
+                             ("approval_policy = '''\non-request'''\n", "approval_policy",
+                              "lines 1 to 2")):
+        assert _scan_alone(codex, environ, files, user, roots, text) == [
+            esf.Hit(str(user), key, None, lines)], text
+    for text in ('sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n',
+                 "sandbox_mode = 'workspace-write'\napproval_policy = 'on-request'\n"):
+        assert _scan_alone(codex, environ, files, user, roots, text) == [], text
+    # An owned value that is not a string compares by its JSON spelling, on one line only.
+    config = str(tmp_path / "config.toml")
+    assert esf._toml_hits(config, "flag = true\n", ["flag"], {"flag": True}) == []
+    assert esf._toml_hits(config, 'flag = """true"""\n', ["flag"], {"flag": True}) == [
+        esf.Hit(config, "flag", None, "line 1")]
+    assert esf._toml_hits(config, "flag = [true]\n", ["flag"], {"flag": [True]}) == []
+    assert esf._toml_hits(config, "flag = [\n  true\n]\n", ["flag"], {"flag": [True]}) == [
+        esf.Hit(config, "flag", None, "lines 1 to 3")]
+
+
+@pytest.mark.parametrize("text, what, kind", REFUSALS + [(UNDERSTOOD, None, None)])
+def test_a_toml_refusal_names_file_construct_line_and_action(tmp_path, text, what, kind):
+    """REQ-721 BR-16, AC-16: each refusal REQ-721 keeps names the file, the construct, its line
+    (or the whole file, for a BOM and a carriage return), what the reader reads, and the
+    System Model's action for that construct, which the reader gives so the bypass scan and
+    the trust check cannot advise two ways; in the user config and in a working copy's config
+    alike. AC-1's realistic config draws no message (the must-not-refuse case)."""
+    codex, environ, files = _codex_files(tmp_path)
+    for path, roots, _keys in files:
+        if what is None:
+            assert _scan_alone(codex, environ, files, path, roots, text) == []
+            continue
+        with pytest.raises(esf.SurfaceRefused) as caught:
+            _scan_alone(codex, environ, files, path, roots, text)
+        assert caught.value.path == str(path)
+        assert str(caught.value) == (
+            "%s cannot be read with certainty: %s, so whether it relaxes approval or sandboxing "
+            "is unknown (REQ-662 BR-16); %s: %s, then run again"
+            % (path, what, READS, ACTION[kind]))
+
+
+def test_a_toml_refusal_with_no_action_gets_the_line_action():
+    """REQ-721 BR-16: the advice is the reader's action for the construct; a refusal that
+    carries none, which ``scan`` with no owned arguments does not raise, gets the action for a
+    line rather than no advice."""
+    assert esf._toml_advice(tm.TomlConstructError("duplicate key model", 2, "duplicate")) == \
+        READS + ": keep one"
+    assert esf._toml_advice(tm.TomlConstructError("re-classification failed")) == \
+        READS + ": " + ACTION["line"]
+
+
+def test_no_refusal_says_on_one_line(tmp_path):
+    """REQ-721 BR-18, AC-16: the sentence about the reader says it reads a plain `key = value`
+    at the top level or under its header and follows a multi-line array or string to its end,
+    and no refusal or hit of the bypass scan tells the operator to put a value on one line,
+    which would send them to rewrite a file the reader now reads. Two of the System Model's
+    actions, for ``[[array-of-tables]]`` and for an inline table that spans lines, ask for an
+    inline table on one line, which TOML requires of every inline table, so that advice is
+    true; they are the only text that holds the words. AC-1's realistic config draws no
+    message at all (the must-not-refuse case)."""
+    codex, environ, files = _codex_files(tmp_path)
+    for said in ("plain `key = value` at the top level or under its [table] header",
+                 "follows a multi-line array or string to its end"):
+        assert said in esf._TOML_READER
+    assert "on one line" not in esf._TOML_READER and "line reader" not in esf._TOML_READER
+    messages = []
+    for text, _what, _kind in REFUSALS:
+        for path, roots, _keys in files:
+            with pytest.raises(esf.SurfaceRefused) as caught:
+                _scan_alone(codex, environ, files, path, roots, text)
+            messages.append(str(caught.value))
+    for text, _key, _lines in SPANS:
+        for path, roots, _keys in files:
+            messages += [esf.hit_text(codex.adapter, hit)
+                         for hit in _scan_alone(codex, environ, files, path, roots, text)]
+    assert len(messages) == 2 * len(REFUSALS) + len(SPANS) + 3
+    inline = (ACTION["array of tables"], ACTION["inline table spanning lines"])
+    for message in messages:
+        rest = message
+        for action in inline:
+            rest = rest.replace(action, "")
+        assert "on one line" not in rest, message
+        assert "value on one line" not in message and "line reader" not in message, message
+    for path, roots, _keys in files:
+        assert _scan_alone(codex, environ, files, path, roots, UNDERSTOOD) == []
+
+
+#: FOLLOWED: each value of REQ-721 AC-2 (arrays) and AC-3 (strings), as an unwatched key's,
+#: which the reader follows to its end.
+FOLLOWED = [
+    'v = [\n  [1, 2],\n  [\n    3,\n  ],\n]',
+    "v = [\n  'a]b[c#d=e\"\"\"f',\n]",
+    'v = [\n  "a",\n  # note\n\n  "b",\n]',
+    'v = [\n  "a",  # it\'s ] """ \'\'\'\n  "b",\n]',
+    'v = [\n  "a",\n]  # done',
+    'v = [\n  { a = 1, b = "x" },\n]',
+    'v = [\n  """\nline\n""",\n]',
+    'v = """x"""',
+    "v = '''x'''",
+    'v = """\nx\n"""',
+    "v = '''\nx\n'''",
+    'v = """a\\"""b\n"""',          # an escaped quote: \""" does not close
+    'v = """a\\\\"""',              # an escaped backslash: \\""" does
+    'v = """a""""',
+    'v = """a"""""',
+    'v = """a \\\n  b"""',          # a line-ending backslash
+    'v = """a\\\\\nb"""',           # a line that ends in an escaped backslash
+    "v = '''a''''",
+    "v = '''a'''''",
+    "v = '''a\\'''",                # a literal string has no escape
+]
+
+
+@pytest.mark.parametrize("value", FOLLOWED)
+def test_the_key_after_a_multi_line_value_is_a_hit(tmp_path, value):
+    """REQ-721 AC-5, BR-4: after each value of AC-2 and AC-3, a watched key on the next line is
+    a hit: ``sandbox_mode`` at the top level, and ``network_access`` under a
+    ``[sandbox_workspace_write]`` header after the value at the top level and in an MCP table,
+    in the user config and in a working copy's config. No case reads clean and none refuses.
+    The value alone, an unwatched key's, is no hit (the must-not-refuse case)."""
+    codex, environ, files = _codex_files(tmp_path)
+    user, user_roots, _keys = files[0]
+    assert _scan_alone(codex, environ, files, user, user_roots,
+                       value + '\nsandbox_mode = "danger-full-access"\n') == [
+        esf.Hit(str(user), "sandbox_mode", '"danger-full-access"')]
+    for before in ("", "[mcp_servers.tool]\n"):
+        text = before + value + "\n[sandbox_workspace_write]\nnetwork_access = true\n"
+        for path, roots, _keys in files:
+            assert _scan_alone(codex, environ, files, path, roots, text) == [
+                esf.Hit(str(path), NETWORK, "true")], (text, str(path))
+    for path, roots, _keys in files:
+        assert _scan_alone(codex, environ, files, path, roots, value + "\n") == []
+
+
+MARKER = "MARKER-721"
+#: An operator's own values holding the marker: a multi-line string at the top level, and an
+#: MCP server's multi-line ``args`` and ``env`` inline table (REQ-721 AC-17).
+MARK_TOP = 'notes = """\nsee %s\n"""\n' % MARKER
+MARK_TABLES = ('\n[mcp_servers.tool]\ncommand = "/srv/work/repo/bin/tool"\n'
+               'args = [\n  "--token",\n  "%s",\n]\nenv = { TOOL_TOKEN = "%s" }\n'
+               % (MARKER, MARKER))
+
+
+def _marked(text):
+    """``text`` between the marker's values: the multi-line string before it and the MCP table
+    after it. A BOM stays first."""
+    bom = "﻿" if text.startswith("﻿") else ""
+    body = text[len(bom):]
+    return bom + MARK_TOP + body + ("" if body.endswith("\n") else "\n") + MARK_TABLES
+
+
+def test_no_refusal_or_hit_quotes_an_unwatched_value(tmp_path, monkeypatch):
+    """REQ-721 BR-17, AC-17: with a marker in an MCP server's ``env`` and multi-line ``args``
+    and in a multi-line string, no refusal (its message, path or key), hit, hit text or event
+    row of any refusing or hitting case holds the marker. Nor does a watched key's value that
+    spans lines and holds it, nor a refusal whose construct is inside the marker's own value.
+    Through the engine, the pre-flight's refusal, the launch's ``adapter_refused`` event and the
+    run's note name the key and its lines and hold no marker. A hit on a one-line watched value
+    still quotes that value (the must-not-refuse case)."""
+    codex, environ, files = _codex_files(tmp_path)
+    refusing = [text for text, _what, _kind in REFUSALS] + [
+        '[mcp_servers.other]\nenv = {\n  OTHER_TOKEN = "%s" }\n' % MARKER,
+        '[mcp_servers.other]\nargs = [\n  "%s",\n' % MARKER,
+        'other = """%s""" trailing\n' % MARKER,
+        '[mcp_servers.other]\nenv = { A = "%s" }\nenv = { A = "%s" }\n' % (MARKER, MARKER)]
+    hitting = [text for text, _key, _lines in SPANS] + [
+        '[sandbox_workspace_write]\nwritable_roots = [\n  "/srv/work/%s",\n]\n' % MARKER,
+        'sandbox_permissions = [\n  "%s",\n]\n' % MARKER,
+        'approval_policy = """%s"""\n' % MARKER,
+        'sandbox_mode = "danger-full-access"\n']
+    said = []
+    for text in refusing:
+        for path, roots, _keys in files:
+            with pytest.raises(esf.SurfaceRefused) as caught:
+                _scan_alone(codex, environ, files, path, roots, _marked(text))
+            said += [str(caught.value), json.dumps([caught.value.path, caught.value.key])]
+    for text in hitting:
+        for path, roots, _keys in files:
+            hits = _scan_alone(codex, environ, files, path, roots, _marked(text))
+            assert hits or path != files[0][0], text        # every case hits the user config
+            said += [esf.hit_text(codex.adapter, hit) for hit in hits]
+            said += [json.dumps(hit._asdict()) for hit in hits]
+    for text in said:
+        assert MARKER not in text, text
+    assert 'sets sandbox_mode = "danger-full-access"' in " ".join(said)
+
+    # Through the engine (fake-exec-file watches approval_policy and sandbox_mode).
+    box = eh.file_sandbox(tmp_path / "engine", monkeypatch)
+    buser = box.home / eh.FILE_USER_CONFIG
+    buser.parent.mkdir(parents=True)
+    buser.write_bytes(_marked("[[x]]\n").encode("utf-8"))
+    with pytest.raises(se.Refused) as caught:
+        box.orch().preflight(box.reqs, harness=box.harness, shared=True)
+    assert "cannot be read with certainty" in str(caught.value)
+    assert MARKER not in str(caught.value)
+    buser.write_text('approval_policy = "on-request"\nmodel = "fake-mid-1"\n\n'
+                     '[projects."/elsewhere"]\ntrust_level = "trusted"\n')
+    eh.commit_on_main(box, {
+        eh.FILE_CONFIG: _marked("sandbox_mode = '''\ndanger-full-access\n'''\n")})
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "failed" and not box.launches()
+    [refused] = eh.events(box, run, "adapter_refused")
+    assert refused["hits"] == [
+        {"path": os.path.join(run.wc, eh.FILE_CONFIG), "key": "sandbox_mode", "value": None,
+         "lines": "lines 4 to 6"}]
+    notes = json.dumps(run.read_primary_state()["notes"])
+    assert "sets sandbox_mode (lines 4 to 6)" in notes
+    assert MARKER not in notes and MARKER not in json.dumps(box.log(run), default=str)
 
 
 def test_the_json_scan_refuses_with_the_same_text(tmp_path):

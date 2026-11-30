@@ -91,9 +91,9 @@ def test_grant_is_additive_and_revoke_is_surgical(env):
     assert after == FIXTURE + et.trust_block(env.real_wc)
     assert after.count("[projects.") == FIXTURE.count("[projects.") + 1
     found = tm.scan(after)
-    assert found.headers == tm.scan(FIXTURE).headers + ["projects." + env.real_wc]
-    keys = found.table_keys["projects." + env.real_wc]
-    assert list(keys) == ["trust_level"] and keys["trust_level"][0] == '"trusted"'
+    assert found.headers == tm.scan(FIXTURE).headers + [("projects", env.real_wc)]
+    keys = found.table_keys[("projects", env.real_wc)]
+    assert list(keys) == [("trust_level",)] and keys[("trust_level",)].raw == '"trusted"'
     assert (g.path, g.pre_existing, g.adopted, g.created, g.newline_added) == (
         env.real_wc, False, False, False, False)
     assert g.written and g.granted_at
@@ -458,7 +458,7 @@ def test_no_write_touches_hook_review_state(env):
     """The hook-review table is the file's last, so the block lands right after it."""
     put(env.config, FIXTURE)
     assert FIXTURE.endswith(HOOK_TABLE)
-    name = "hooks.state./srv/other/hooks.json:session_start:0"
+    name = ("hooks", "state", "/srv/other/hooks.json:session_start:0")
     before = tm.scan(FIXTURE).table_keys[name]
     g = grant(env)
     after = read(env.config)
@@ -513,11 +513,19 @@ def test_a_mechanism_with_no_arm_is_refused(env, mechanism):
 
 
 def test_preflight_refuses_a_file_the_grant_could_not_edit(env, tmp_path):
-    put(env.config, 'x = """\nmulti\n"""\n')
-    with pytest.raises(et.TrustRefused, match="multi-line string"):
+    # REQ-721: a closed multi-line string now reads; one never closed still refuses.
+    put(env.config, 'x = """\nmulti\n')
+    with pytest.raises(et.TrustRefused, match="multi-line string never closed"):
         et.preflight(M, env.config, env.marker)
-    with pytest.raises(et.TrustRefused, match="multi-line string"):
+    with pytest.raises(et.TrustRefused, match="multi-line string never closed"):
         grant(env)
+    assert read(env.config) == 'x = """\nmulti\n'
+    # The reading beside it: the same string closed passes pre-flight, and the grant writes.
+    put(env.config, 'x = """\nmulti\n"""\n')
+    assert et.preflight(M, env.config, env.marker) is None
+    g = grant(env)
+    assert read(env.config) == 'x = """\nmulti\n"""\n' + et.trust_block(env.real_wc)
+    assert et.revoke(g).status == et.REVOKED
     assert read(env.config) == 'x = """\nmulti\n"""\n'
     os.remove(env.config)
     target = tmp_path / "dotfiles-config.toml"
@@ -550,3 +558,422 @@ def test_the_module_names_no_harness():
     assert not re.search(r"(?i)claude|codex|gemini|copilot|cursor|antigravity|\bagy\b",
                          source)
     assert not re.search(r"~/\.codex|\.codex/|~/\.agents", source)
+
+
+# =========================================================================== REQ-721
+# The reader follows multi-line arrays and strings; the grant, the revoke and the check
+# after it tell the block from a copy of it inside a value. Every refusing case has its
+# must-not-refuse case beside it (LESSON-440).
+
+#: Each of the three constructs the reader follows, with no final newline. Their content
+#: spells structure (a projects table, a trust line, a header) that is not structure.
+CONSTRUCTS = {
+    "array": ('args = [\n'
+              '  "--one",   # a comment, with a trailing comma below\n'
+              '  "--two",\n'
+              ']'),
+    "basic string": ('notes = """\n'
+                     '[projects."/elsewhere"]\n'
+                     'trust_level = "trusted"\n'
+                     'a \\""" escaped delimiter\n'
+                     '"""'),
+    "literal string": ("notes = '''\n"
+                       "[tui]\n"
+                       "C:\\no\\escapes\\here\n"
+                       "'''"),
+}
+
+
+def _placed(construct, placement):
+    """A config holding ``construct`` where ``placement`` says."""
+    if placement == "top-level":
+        return construct + "\n" + FIXTURE
+    if placement == "in a table":
+        return FIXTURE + "\n[mcp_servers.one]\n" + construct + '\nafter = "it"\n\n[later]\nk = 1\n'
+    if placement == "last, final newline":
+        return FIXTURE + "\n[mcp_servers.one]\n" + construct + "\n"
+    if placement == "last, no final newline":
+        return FIXTURE + "\n[mcp_servers.one]\n" + construct
+    assert placement == "between projects entries"
+    return ('[projects."/srv/before"]\ntrust_level = "trusted"\n\n[mcp_servers.one]\n'
+            + construct + '\n\n[projects."/srv/after"]\ntrust_level = "untrusted"\n')
+
+
+# --------------------------------------------------------------------------- BR-10, AC-12
+@pytest.mark.parametrize("placement", ["top-level", "in a table", "last, final newline",
+                                       "last, no final newline", "between projects entries"])
+@pytest.mark.parametrize("kind", sorted(CONSTRUCTS))
+def test_grant_and_revoke_are_byte_exact_around_multi_line_values(env, kind, placement):
+    text = _placed(CONSTRUCTS[kind], placement)
+    put(env.config, text)
+    os.chmod(env.config, 0o640)
+    assert et.preflight(M, env.config, env.marker) is None
+    g = grant(env)
+    missing = not text.endswith("\n")
+    assert (g.written, g.pre_existing, g.adopted, g.newline_added) == (True, False, False, missing)
+    assert read(env.config) == text + ("\n" if missing else "") + et.trust_block(env.real_wc)
+    r = et.revoke(g)
+    assert (r.status, r.warning) == (et.REVOKED, "")
+    assert read(env.config) == text
+    assert stat.S_IMODE(os.stat(env.config).st_mode) == 0o640
+
+
+# --------------------------------------------------------------------------- BR-11, AC-8
+@pytest.mark.parametrize("opener,construct", [
+    ('x = """\nopen MARKER-721\n', "multi-line string never closed"),
+    ("x = '''\nopen MARKER-721\n", "multi-line string never closed"),
+    ('x = [\n  "MARKER-721",\n', "multi-line array never closed"),
+])
+@pytest.mark.parametrize("final_newline", [True, False])
+def test_a_file_that_ends_inside_a_value_is_refused_unwritten(env, opener, construct,
+                                                              final_newline):
+    text = FIXTURE + "\n[later]\n" + (opener if final_newline else opener.rstrip("\n"))
+    line = (FIXTURE + "\n[later]\n").count("\n") + 1
+    put(env.config, text)
+    for call in (lambda: et.preflight(M, env.config, env.marker), lambda: grant(env)):
+        with pytest.raises(et.TrustRefused) as info:
+            call()
+        msg = str(info.value)
+        assert "%s at line %d" % (construct, line) in msg
+        assert tm.ACTIONS["never closed"] in msg and "MARKER-721" not in msg
+    assert read(env.config) == text, "not a byte written"
+    assert not os.path.lexists(env.lock)
+    # Must not refuse: the same value closed on the file's last line, with no final newline.
+    closer = {"x = [": "]", 'x = """': '"""', "x = '''": "'''"}[opener.split("\n")[0]]
+    closed = FIXTURE + "\n[later]\n" + opener + closer
+    put(env.config, closed)
+    g = grant(env)
+    assert g.newline_added
+    assert read(env.config) == closed + "\n" + et.trust_block(env.real_wc)
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == closed
+
+
+# --------------------------------------------------------------------------- BR-9, AC-10
+@pytest.mark.parametrize("value", [
+    '"""trusted"""',
+    "'''trusted'''",
+    '"""\ntrusted"""',
+    "'''\nMARKER-721 trusted\n'''",
+    '[\n  "trusted",\n]',
+])
+@pytest.mark.parametrize("form", ["table", "dotted key under [projects]"])
+def test_a_trust_level_that_spans_lines_is_not_trusted(env, value, form):
+    if form == "table":
+        entry = '[projects."%s"]\ntrust_level = %s\n' % (env.real_wc, value)
+    else:
+        entry = '[projects]\n"%s".trust_level = %s\n' % (env.real_wc, value)
+    text = FIXTURE + "\n" + entry
+    line = (FIXTURE + "\n").count("\n") + 2
+    end = line + value.count("\n")
+    put(env.config, text)
+    with pytest.raises(et.TrustRefused) as info:
+        grant(env)
+    msg = str(info.value)
+    assert "does not edit an operator's entry" in msg
+    assert ("line %d" % line if end == line else "lines %d to %d" % (line, end)) in msg
+    if form == "table":
+        assert '[projects."%s"]' % env.real_wc in msg
+    else:
+        assert '[projects] as "%s".trust_level' % env.real_wc in msg
+    # Nothing from inside the value is quoted.
+    bare = msg.replace(env.real_wc, "<path>").replace(env.config, "<config>")
+    for fragment in ("trusted", '"""', "'''", "MARKER-721"):
+        assert fragment not in bare
+    assert read(env.config) == text and not os.path.lexists(env.lock)
+    # Must not refuse: the same entry on one line is the operator's, recorded and left.
+    one_line = FIXTURE + "\n" + entry.replace(value, '"trusted"')
+    put(env.config, one_line)
+    g = grant(env)
+    assert g.pre_existing and not g.adopted and not g.written
+    assert et.revoke(g).status == et.PRE_EXISTING
+    assert read(env.config) == one_line
+
+
+# --------------------------------------------------------------------------- BR-12, AC-13
+@pytest.mark.parametrize("quote", ['"""', "'''"])
+def test_a_copy_of_the_block_inside_a_string_is_content(env, quote):
+    block = et.trust_block(env.real_wc)
+    copy = "doc = %s%s%s\n" % (quote, block, quote)
+    text = copy + FIXTURE
+    assert text.count(block) == 1
+    put(env.config, text)
+    # The grant appends the real block; the copy is neither the operator's entry nor a
+    # block a killed run left.
+    g = grant(env)
+    assert g.written and not g.pre_existing and not g.adopted
+    assert read(env.config) == text + block
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == text
+    # A revoke built from the path alone after a kill removes the real block only.
+    grant(env)
+    rebuilt = et.Grant(M, env.config, env.real_wc, marker=env.marker)
+    assert (rebuilt.created, rebuilt.newline_added) == (False, False)
+    assert et.revoke(rebuilt).status == et.REVOKED
+    assert read(env.config) == text
+    # A copy written after the block during the run is left, byte for byte.
+    g = grant(env)
+    later = "\n[later]\n" + copy
+    put(env.config, read(env.config) + later)
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == text + later
+    # A killed run's real block beside the copy is the one block: adopted, then removed.
+    put(env.config, text + block)
+    g = grant(env)
+    assert g.adopted and not g.pre_existing
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == text
+
+
+@pytest.mark.parametrize("quote", ['"""', "'''"])
+def test_a_comment_and_header_inside_a_string_are_not_an_edited_block(env, quote):
+    header = '[projects."%s"]' % env.real_wc
+    text = "doc = %s\n%s%s\n%s\n" % (quote, et.BLOCK_COMMENT, header, quote) + FIXTURE
+    put(env.config, text)
+    r = et.revoke(et.Grant(M, env.config, env.real_wc, marker=env.marker))
+    assert r.status == et.GONE and "already gone" in r.warning
+    assert read(env.config) == text
+    # Beside it: the same two lines as real lines, the block's trust_level changed, are an
+    # edited block, left with a warning naming the header.
+    edited = FIXTURE + "\n" + et.BLOCK_COMMENT + header + '\ntrust_level = "untrusted"\n'
+    put(env.config, edited)
+    r = et.revoke(et.Grant(M, env.config, env.real_wc, marker=env.marker))
+    assert r.status == et.EDITED and header in r.warning
+    assert read(env.config) == edited
+
+
+# --------------------------------------------------------------------------- BR-13, AC-14
+def test_revoke_does_not_wait_for_the_whole_file_to_read(env):
+    # An [[array-of-tables]] header appended after the block: the strict reader refuses
+    # the file, and the block is removed.
+    put(env.config, FIXTURE)
+    g = grant(env)
+    appended = '[[servers]]\nname = "x"\n'
+    put(env.config, read(env.config) + appended)
+    with pytest.raises(tm.TomlConstructError):
+        tm.scan(read(env.config))
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == FIXTURE + appended
+    # A top-level inline table inserted before the first header.
+    put(env.config, FIXTURE)
+    g = grant(env)
+    at = FIXTURE.index("[tui]")
+    inline = 'inline = { a = 1 }\n'
+    granted = read(env.config)
+    put(env.config, granted[:at] + inline + granted[at:])
+    with pytest.raises(tm.TomlConstructError, match="top-level inline table"):
+        tm.scan(read(env.config))
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == FIXTURE[:at] + inline + FIXTURE[at:]
+    # A value opened after the block and never closed does not stop the removal.
+    put(env.config, FIXTURE)
+    g = grant(env)
+    tail = '[later]\nnote = """\nnever closed\n'
+    put(env.config, read(env.config) + tail)
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == FIXTURE + tail
+    # REQ-662's rule, kept: a key appended directly after the block is in its table.
+    put(env.config, FIXTURE)
+    g = grant(env)
+    keyed = read(env.config) + 'k = "v"\n'
+    put(env.config, keyed)
+    assert et.revoke(g).status == et.EDITED
+    assert read(env.config) == keyed
+
+
+@pytest.mark.parametrize("blank", ["\x0c", "\xa0", "\u2028"])
+def test_what_follows_the_block_is_split_and_stripped_as_the_reader_does(env, blank):
+    """A form feed, a no-break space or a line separator is not a blank to the reader, and
+    none of them ends a line. A line after the block that opens with one is therefore no
+    header: it is text in the block's table, and the block is left as edited."""
+    put(env.config, FIXTURE)
+    g = grant(env)
+    after = read(env.config) + blank + "[later]\n"
+    put(env.config, after)
+    assert et.revoke(g).status == et.EDITED
+    assert read(env.config) == after
+    # Must remove: the same header after a space and a tab, which are blanks.
+    put(env.config, FIXTURE)
+    g = grant(env)
+    put(env.config, read(env.config) + " \t[later]\n")
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == FIXTURE + " \t[later]\n"
+
+
+def test_revoke_leaves_the_newline_that_ends_the_line_above_the_block(env):
+    """A block whose blank line above was deleted by hand is still this run's block (the
+    bytes match, outside every value), and adopted. Its first byte now ends the line
+    before it, so the revoke leaves that byte: no two lines are joined."""
+    block = et.trust_block(env.real_wc)
+    text = FIXTURE.rstrip("\n") + block + "[later]\nx = 1\n"
+    assert "\n\n" + et.BLOCK_COMMENT not in text
+    put(env.config, text)
+    g = grant(env)
+    assert g.adopted and not g.pre_existing
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == FIXTURE.rstrip("\n") + "\n[later]\nx = 1\n"
+    tm.scan(read(env.config))
+    # A file that had no final newline, the block last in it: the newline the grant added
+    # goes with the block, as it does when the blank line is still there.
+    bare = FIXTURE.rstrip("\n")
+    put(env.config, bare)
+    g = grant(env)
+    assert g.newline_added and read(env.config) == bare + "\n" + block
+    put(env.config, bare + block)
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == bare
+
+
+@pytest.mark.parametrize("opener", ['note = """MARKER-721\n', "note = '''MARKER-721\n",
+                                    'note = [\n  "MARKER-721",\n'])
+def test_revoke_that_cannot_know_writes_nothing_and_names_the_header(env, opener):
+    header = '[projects."%s"]' % env.real_wc
+    put(env.config, FIXTURE)
+    g = grant(env)
+    at = FIXTURE.index("[tui]")
+    granted = read(env.config)
+    text = granted[:at] + opener + granted[at:]
+    put(env.config, text)
+    r = et.revoke(g)
+    assert r.status == et.EDITED
+    assert header in r.warning and "by hand" in r.warning
+    assert "line %d" % (FIXTURE[:at].count("\n") + 1) in r.warning
+    assert "MARKER-721" not in r.warning
+    assert read(env.config) == text, "nothing written"
+    assert not os.path.lexists(env.lock)
+    # Beside it: with the block already gone, there is nothing to warn about by hand.
+    gone = FIXTURE[:at] + opener + FIXTURE[at:]
+    put(env.config, gone)
+    assert et.revoke(g).status == et.GONE
+    assert read(env.config) == gone
+
+
+# --------------------------------------------------------------------------- BR-16
+#: The line just past FIXTURE.
+NEXT = FIXTURE.count("\n") + 1
+
+
+@pytest.mark.parametrize("text,construct,line,kind", [
+    ("inline = { a = 1 }\n" + FIXTURE, "top-level inline table", 1, "top-level inline table"),
+    ("a.b = 1\n" + FIXTURE, "dotted key", 1, "top-level dotted key"),
+    (FIXTURE + '[[servers]]\nname = "x"\n', "[[array-of-tables]]", NEXT, "array of tables"),
+    (FIXTURE + "[t]\nenv = { a = 1,\n  b = 2 }\n", "inline table spanning lines", NEXT + 1,
+     "inline table spanning lines"),
+    (FIXTURE + 'x = """\nMARKER-721\n', "multi-line string never closed", NEXT, "never closed"),
+    (FIXTURE + "x = [\n  1,\n", "multi-line array never closed", NEXT, "never closed"),
+    (FIXTURE + "not toml at all\n", "unclassifiable line", NEXT, "line"),
+    (FIXTURE + "k =\n", "key with no value", NEXT, "no value"),
+    ('[tui]\ntheme = "a"\ntheme = "b"\n', "duplicate key theme", 3, "duplicate"),
+    ("\ufeff" + FIXTURE, "BOM", None, "encoding"),
+    (FIXTURE.replace("\n", "\r\n"), "CRLF line endings", None, "encoding"),
+], ids=["inline-table", "dotted-key", "array-of-tables", "inline-table-spanning",
+        "string-never-closed", "array-never-closed", "unclassifiable", "no-value",
+        "duplicate", "bom", "crlf"])
+def test_a_trust_refusal_names_file_construct_line_and_action(env, text, construct, line, kind):
+    # The reader's own construct and action, which the bypass scan gives too.
+    with pytest.raises(tm.TomlConstructError) as reader:
+        tm.scan(text)
+    exc = reader.value
+    assert (exc.construct, exc.line, exc.kind) == (construct, line, kind)
+    put(env.config, text)
+    for call in (lambda: et.preflight(M, env.config, env.marker), lambda: grant(env)):
+        with pytest.raises(et.TrustRefused) as info:
+            call()
+        msg = str(info.value)
+        where = "at line %d" % line if line else "in the whole file"
+        assert msg == ("%s holds a construct the trust grant will not edit around: %s %s; %s"
+                       % (env.config, construct, where, tm.ACTIONS[kind]))
+        # BR-18: the old false advice is gone; the reader's own actions say what is true.
+        assert "MARKER-721" not in msg and "put that value on one line" not in msg
+    assert read(env.config) == text
+    # Must not refuse: the config with only understood constructs.
+    put(env.config, _placed(CONSTRUCTS["basic string"], "in a table"))
+    assert et.preflight(M, env.config, env.marker) is None
+
+
+# --------------------------------------------------------------------------- BR-25, AC-26
+def test_a_header_part_is_not_joined_into_the_path(env):
+    dotted = os.path.join(env.root, "wc.b")
+    os.mkdir(dotted)
+    path = os.path.realpath(dotted)
+    stem = path[:-len(".b")]
+
+    def run(text):
+        put(env.config, text)
+        return et.grant(M, env.config, dotted, env.root, env.marker)
+
+    # [projects."<stem>".b] and the dotted key "<stem>".b.trust_level say nothing about
+    # the path <stem>.b: the grant appends, and the revoke restores the file byte for byte.
+    for text in (FIXTURE + '\n[projects."%s".b]\ntrust_level = "trusted"\n' % stem,
+                 FIXTURE + '\n[projects]\n"%s".b.trust_level = "trusted"\n' % stem):
+        g = run(text)
+        assert g.written and not g.pre_existing and not g.adopted
+        assert read(env.config) == text + et.trust_block(path)
+        assert et.revoke(g).status == et.REVOKED
+        assert read(env.config) == text
+    # Must not change: a quoted part that holds a dot is still the entry for the path, and
+    # beside the other header it is a second table, not a duplicate.
+    same = '\n[projects."%s"]\ntrust_level = "trusted"\n' % path
+    other = '\n[projects."%s".b]\ntrust_level = "trusted"\n' % stem
+    for text in (FIXTURE + same, FIXTURE + other + same):
+        g = run(text)
+        assert g.pre_existing and not g.written
+        assert read(env.config) == text
+    # Under [projects], any key for the path but its trust_level is the operator's own
+    # entry: an inline table, or another dotted key. Refused, naming it; nothing written.
+    for text in (FIXTURE + '\n[projects]\n"%s" = { trust_level = "trusted" }\n' % path,
+                 FIXTURE + '\n[projects]\n"%s".note = "the operator\'s"\n' % path):
+        with pytest.raises(et.TrustRefused, match="does not edit an operator's entry") as info:
+            run(text)
+        assert '"%s"' % path in str(info.value) and "in [projects]" in str(info.value)
+        assert read(env.config) == text
+    # trust_level written as a table, or a table under it, with no table for the path: a
+    # parser yields a trust_level for the path, so it is the operator's own entry. Refused
+    # naming the operator's line, not a line of the grant's own block; nothing written.
+    for header in ('[projects."%s".trust_level]' % path,
+                   '[projects."%s".trust_level.deep]' % path):
+        text = FIXTURE + "\n%s\n" % header
+        line = text[:text.index(header)].count("\n") + 1
+        with pytest.raises(et.TrustRefused) as info:
+            run(text)
+        assert str(info.value) == (
+            "%s already holds trust_level written as a table on line %d for %s: the grant "
+            "does not edit an operator's entry" % (env.config, line, path))
+        assert read(env.config) == text
+    # Must not change: any other table under the path leaves room for the block.
+    text = FIXTURE + '\n[projects."%s".notes]\nwhy = "the operator\'s"\n' % path
+    g = run(text)
+    assert g.written and not g.pre_existing and not g.adopted
+    assert read(env.config) == text + et.trust_block(path)
+    assert et.revoke(g).status == et.REVOKED
+    assert read(env.config) == text
+
+
+# --------------------------------------------------------------------------- BR-21 (c)
+def test_a_path_defined_as_a_key_and_a_table_is_refused_not_pre_existing(env):
+    """REQ-721 BR-21 (c): under ``[projects]``, the run's path as a key, then a
+    ``[projects."<path>"]`` table that trusts it, defines one name two ways. A TOML parser
+    rejects the file, so the harness would not read that trust. The pre-flight and the grant
+    refuse it as a duplicate header naming the line and the action, rather than recording the
+    path ``pre_existing``. Nothing is written. Beside it (the must-not-refuse case): the table
+    first and ``[projects]`` after it with a key for another path, which is the operator's own
+    trust, recorded ``pre_existing`` and left by the revoke."""
+    header = '[projects."%s"]' % env.real_wc
+    text = (FIXTURE + '\n[projects]\n"%s" = 1\n%s\ntrust_level = "trusted"\n'
+            % (env.real_wc, header))
+    line = text[:text.index(header)].count("\n") + 1
+    put(env.config, text)
+    for call in (lambda: et.preflight(M, env.config, env.marker), lambda: grant(env)):
+        with pytest.raises(et.TrustRefused) as info:
+            call()
+        assert str(info.value) == (
+            "%s holds a construct the trust grant will not edit around: duplicate %s header at "
+            "line %d; keep one" % (env.config, header, line))
+    assert read(env.config) == text and not os.path.lexists(env.lock)
+    once = (FIXTURE + '\n%s\ntrust_level = "trusted"\n\n[projects]\n'
+            '"/elsewhere".trust_level = "trusted"\n' % header)
+    put(env.config, once)
+    g = grant(env)
+    assert g.pre_existing and not g.written and not g.adopted
+    assert et.revoke(g).status == et.PRE_EXISTING
+    assert read(env.config) == once

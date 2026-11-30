@@ -415,9 +415,6 @@ def supervisor_live(run):
 #: other's grants as a change (REQ-662 BR-5).
 _ENGINE_BLOCK_RE = re.compile(r"\n" + re.escape(et.BLOCK_COMMENT)
                               + r'\[projects\."[^"\n]*"\]\ntrust_level = "trusted"\n\n')
-#: A ``[projects."<path>"]`` table header, the path as it is spelled there.
-_PROJECT_TABLE_RE = re.compile(r'^[ \t]*\[projects\."((?:[^"\\\n]|\\.)*)"\][ \t]*(?:#.*)?$',
-                               re.M)
 
 
 def trust_snapshot(path):
@@ -432,7 +429,7 @@ def trust_snapshot(path):
         return None
     text = _ENGINE_BLOCK_RE.sub("", text)
     return (hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            sorted(set(_PROJECT_TABLE_RE.findall(text))))
+            et.project_tables(text))
 
 
 def stragglers(req, tag=None):

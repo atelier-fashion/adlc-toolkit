@@ -781,6 +781,20 @@ is cut per `RELEASING.md`.
   arm is what changes.
 - **`ASSUME-005` revisited.** It still holds, through ToolkitRoot. On a plugin-only
   machine the substituted text and the pointer arm are what make it hold.
+- **The exec engine reads a Codex config that holds multi-line arrays and strings (REQ-721).**
+  The bypass scan, the trust grant and the renderer's config merge read a Codex
+  `config.toml` with one reader, `toml_merge.scan`. It now follows a multi-line array, a
+  multi-line basic string (`"""`) and a multi-line literal string (`'''`) to its end, so an
+  MCP server's `args` written one element per line no longer stops
+  `/sprint --exec --harness codex`. A `bypass_config_keys` key written as one refuses the
+  run as that key, naming its lines and never its text. A top-level inline table, a
+  top-level dotted key, `[[array-of-tables]]`, an inline table that spans lines and a
+  string or array never closed still refuse, and both checks name the construct, its line
+  and what to write instead in the same words. A copy of the trust block inside a string is
+  the operator's text, and a table is named by its header's parts, so `[projects."/a".b]`
+  is not the entry for `/a.b`. The differential test against `tomllib` runs before a
+  release with `ADLC_REQUIRE_TOMLLIB=1` (`RELEASING.md`, step 1). REQ-655 BR-5 and
+  REQ-662 BR-16 carry dated amendments.
 
 ### Fixed
 
