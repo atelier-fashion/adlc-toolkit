@@ -220,3 +220,9 @@ Also read, outside the top 15: REQ-648 (the RunOutcome vocabulary), REQ-520 (the
 - **Test helpers are still imported across test modules** (`test_fence_run` is imported by four other test files). Left as it was: moving them while three fix groups edited those files would have risked more than it fixed.
 - **A fence's `git fetch` honours repository config** (REQ-662 BR-19 (f)), now at one more site, the Phase 7 diff fence. BR-12 leaves it to the sandbox proposal.
 - **`pass`, `fail` and `pending` were not read against GitHub.** This repository has no CI workflow, so BR-26's real read covers `none` and the missing-PR error only.
+
+## Amendment (2026-11-27, REQ-720)
+
+**BR-3: `abort` on a blocked run also discards its answer token.** BR-3 stands as written: the `blocked` arm works with a live supervisor and without one, and an `abort` and an `answer` on the same run are serialized by the supervisor's lock. REQ-720 BR-15 adds one thing: `abort` discards the run's answer token, so the token printed for that run is refused afterwards, naming the run's status. Where the kernel reports no pid for the caller, a dispatched `abort` is refused naming `dispatch_unverified_peer` and the way round: stop the supervisor, then run `abort` again, which with no supervisor acts in the caller's own process (REQ-720 BR-17).
+
+**BR-4: `answer` takes a token, and `reject` and `abort` take none.** BR-4 left to the `answer`-token proposal whether operator verbs other than `approve` need a token. REQ-720 BR-14 decides it: `answer` takes one, and `reject` and `abort` take none, on any status. They start nothing, call no forge and leave the branch, the PR and the working copy for a person, and `abort` must work when no supervisor is alive to hold a digest. `abort` still mints and prints nothing, and its other refusals are unchanged.

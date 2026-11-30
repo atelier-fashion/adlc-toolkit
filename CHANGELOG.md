@@ -40,6 +40,27 @@ is cut per `RELEASING.md`.
 
 ### Added
 
+- **A blocked exec run is answered with a one-time token (REQ-720).** When a run enters
+  `blocked`, the supervisor mints an answer token and prints it once, in the run's row on
+  its dashboard, as `echo '<token>' | adlc sprint-exec answer …`: the client reads it from
+  standard input, so the line typed into a shell puts it in no argument list. `answer` is
+  refused without the run's current token, `--token` on `answer` is refused unsent, and
+  `reissue` and `resume` print fresh tokens for blocked runs as for runs at the gate.
+  `reject` and `abort` take no token. The run record gains `answers`, one entry per
+  accepted `answer` naming who answered, the channel and the caller's pid, and
+  `answerRefusals`. The supervisor now uses only the pid the kernel reports for a client: a
+  dispatch whose peer pid cannot be read is refused, naming `dispatch_unverified_peer`, and
+  a supervisor whose read of its own pid fails does not start. The change takes effect for
+  a run when its supervisor is restarted, and the new client sends no `answer` to an older
+  supervisor, naming `resume`. The token closes one route, a detached process relaunching a
+  blocked run with one command, and the README declares what it does not close, for the
+  approve token as for this one. The stdin form was measured on macOS by feeding the line to
+  seven shells (`sh`, `bash`, `zsh`, `dash`, `ksh`, `csh`, `tcsh`), and neither harness's
+  skill channel ran it; the peer-pid read was measured on macOS from a plain shell and
+  between two separate commands of a Claude Code session. Nothing was run on Linux or in a
+  Codex launch. New: `tools/adlc/tests/test_req720_answer_token.py`,
+  `tools/adlc/tests/test_req720_verb_census.py`; changed: `tools/adlc/sprint_exec.py`,
+  `sprint/references/exec-engine.md`, the README's exec residuals.
 - **A cross-family reviewer on the `/proceed` Phase-5 panel (REQ-722).** One reviewer per
   touched repo, served by the delegate endpoint, whose model family must differ from the
   implementer's. Families are declared (`delegate.family`, harness `model_family`) and
@@ -124,16 +145,16 @@ is cut per `RELEASING.md`.
   selected only by `--exec`, whose orchestrator is a program. `adlc sprint-exec` launches one
   `claude -p` per REQ with the prompt on stdin, stops each at the merge gate, and performs
   every one-way move itself after an operator's `approve`, which takes a one-time token whose
-  digest only the supervisor's memory holds. `partials/forge.sh` gains
-  `adlc_forge_branch_protection`, `adlc_forge_commit_prs`, `--match-head-commit`, `pr_list
-  --head`, richer `pr_view` fields, an Azure DevOps flag allowlist, and a stateful mock
-  (`tools/adlc/forge_mock.py`). `harness/claude.yml` gains the `exec` block, and
-  `tools/adlc/README.md` the adapter contract REQ-662 fills in. `tools/delegate/run_outcome.py`
-  gains engine `exec`. Tested with a fake harness and the mock forge under four shells. A
-  logged-in `claude -p` run is owed: this machine's CLI was logged out, so what a model's tool
-  calls meet (`--allowedTools` in an untrusted workspace, deny over allow, a fence against the
-  allow set, a resume that continues a conversation) is unverified. The workflow and legacy
-  engines are unchanged.
+  digest only the supervisor's memory holds, as `answer` does for a blocked run since REQ-720.
+  `partials/forge.sh` gains `adlc_forge_branch_protection`, `adlc_forge_commit_prs`,
+  `--match-head-commit`, `pr_list --head`, richer `pr_view` fields, an Azure DevOps flag
+  allowlist, and a stateful mock (`tools/adlc/forge_mock.py`). `harness/claude.yml` gains the
+  `exec` block, and `tools/adlc/README.md` the adapter contract REQ-662 fills in.
+  `tools/delegate/run_outcome.py` gains engine `exec`. Tested with a fake harness and the mock
+  forge under four shells. A logged-in `claude -p` run is owed: this machine's CLI was logged
+  out, so what a model's tool calls meet (`--allowedTools` in an untrusted workspace, deny over
+  allow, a fence against the allow set, a resume that continues a conversation) is unverified.
+  The workflow and legacy engines are unchanged.
 - **The `/sprint` exec engine on Codex CLI (REQ-662, stage 1).** `adlc sprint-exec run
   --harness codex` launches one headless `codex exec --json --sandbox workspace-write -C
   <worktree> -o <file>` per REQ, prompt on stdin, under REQ-659's approval protocol. The
@@ -173,8 +194,9 @@ is cut per `RELEASING.md`.
   format the trust entry is not spelled for, `sandbox_permissions` is a bypass key in both
   Codex configs, and the refusal of a harness with no exec block says which harnesses are
   staged. The README's Codex section now also declares that your own Codex rules and config
-  reach every exec run, that a process which detaches escapes the nested-run checks while
-  `answer` takes no token, and how the close-out carries `pipeline-state.json` on Codex.
+  reach every exec run, that a process which detaches escapes the nested-run checks (REQ-720
+  gives `answer` a token and declares what it leaves open), and how the close-out carries
+  `pipeline-state.json` on Codex.
 - **`install.sh --migrate-home` and `--back` (REQ-663).** P7b of the multi-harness plan: the
   opt-in move of the toolkit's machine state out of `~/.claude`, and its exact reverse. A
   plain install never migrates. Stage then flip, inside both homes' allocation locks, with

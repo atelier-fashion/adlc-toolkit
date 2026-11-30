@@ -310,6 +310,19 @@ class Sandbox(object):
                            r"([0-9a-f]{32}))?" % req, self.out.getvalue())
         return found[-1] if found else (None, None)
 
+    def answer_token(self, req="REQ-901"):
+        """The answer token the dashboard (``self.out``) last printed for ``req``, from its
+        ``answer it: echo '<hex>'`` line, or None (REQ-720 BR-4)."""
+        found = re.findall(r"answer it: echo '([0-9a-f]{32})' \| adlc sprint-exec answer "
+                           r"--channel skill '%s' " % re.escape(req), self.out.getvalue())
+        return found[-1] if found else None
+
+    def answer(self, orch, req="REQ-901", text="go on", **kw):
+        """``orch.answer`` with the token the dashboard printed for ``req``, as the operator
+        answers; a test passes ``token=`` to present another (REQ-720 BR-5)."""
+        kw.setdefault("token", self.answer_token(req))
+        return orch.answer(req, text, **kw)
+
     def approve(self, orch, req="REQ-901", drain=True, **kw):
         token, gate = self.tokens(req)
         shown = orch.approve(req, kw.pop("token", token), kw.pop("gate_token", gate),

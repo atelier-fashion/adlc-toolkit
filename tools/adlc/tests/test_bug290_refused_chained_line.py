@@ -176,8 +176,8 @@ def test_bug290_a_blocked_run_shows_the_refusal_beside_the_sessions_account(tmp_
     assert failed.status == "failed" and len(_refusal_notes(failed)) == 1
     assert SAID in _refusal_notes(failed)[0]
     # The way out the row names: an answer relaunches, and the run reaches the gate.
-    orch.answer("REQ-901", "the line was refused for `rm -f`: run the add and the commit on "
-                           "a line of their own")
+    box.answer(orch, "REQ-901", "the line was refused for `rm -f`: run the add and the commit "
+                                "on a line of their own")
     box.wait(orch)
     assert run.status == "awaiting_approval" and run.exec["sessionId"] == "session-two"
     assert len(_refusal_notes(run)) == 1
