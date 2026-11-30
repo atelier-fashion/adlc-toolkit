@@ -333,7 +333,7 @@ def test_answer(box):
     first_pid = run.exec["pid"]
     assert run.status == "blocked"
     assert run.read_primary_state()["blockers"][0]["question"] == "which?"
-    orch.answer(REQ, "the second option")
+    box.answer(orch, REQ, "the second option")
     box.wait(orch)
     assert run.exec["pid"] != first_pid and run.exec["sessionId"] == "session-two"
     assert run.status == "awaiting_approval"
@@ -362,7 +362,7 @@ def test_an_argv_refused_at_relaunch_ends_the_run(tmp_path, monkeypatch):
         assert run.status == "blocked", name
         run.doc["flags"] = ["--not-an-operator-flag"]
         with pytest.raises(se.Refused, match="--not-an-operator-flag is not in harness"):
-            orch.answer(REQ, "the second option")
+            box.answer(orch, REQ, "the second option")
         assert run.status == "failed" and not orch.children, name
         assert len((box.home / "argv-REQ-901.json").read_text().splitlines()) == 1
         assert "operator_flags" in json.dumps(run.read_primary_state()["notes"])
@@ -1434,23 +1434,39 @@ def test_allow_unverified_on_answer_is_the_answering_invocations(tmp_path, monke
     assert run.status == "blocked" and live.allow_unverified is True
 
     def served(_run, request):
-        # What the live supervisor's socket answers: its own dispatch (`serve_once`).
+        # What the live supervisor's socket answers: its own dispatch (`serve_once`), with the
+        # pid the kernel reports for this process's connection (REQ-720 BR-16). Its `ping`
+        # says it holds answer tokens, so the client goes on to send `answer` (REQ-720 BR-20).
         try:
-            return live.dispatch(request, None)
+            return live.dispatch(request, os.getpid())
         except se.Refused as exc:
             return {"ok": False, "error": str(exc)}
+
+    def token_on_stdin():
+        # The token the dashboard printed, on the client's standard input as its `answer it:`
+        # line hands it over, so the refusal pinned here is the adapter gate's and not the
+        # token's (REQ-720 BR-4, BR-9). A pipe, which the client's read waits on.
+        read, write = os.pipe()
+        os.write(write, (box.answer_token(REQ) + "\n").encode("utf-8"))
+        os.close(write)
+        stream = os.fdopen(read, "r")
+        monkeypatch.setattr(sys, "stdin", stream)
+        return stream
 
     monkeypatch.setattr(se, "client_call", served)
     answering = box.orch()
     plain = se._parser().parse_args(["answer", REQ, "the second option"])
-    with pytest.raises(se.Refused, match="harness fake-exec-file is unverified, so the "
-                                         "relaunch is refused.*installed-version"):
+    with token_on_stdin(), pytest.raises(se.Refused, match="harness fake-exec-file is "
+                                                           "unverified, so the relaunch is "
+                                                           "refused.*installed-version"):
         se._client(answering, plain)
     assert run.status == "blocked" and not live.children and len(box.launches()) == 1
     assert [e["launch"] for e in run.doc["allowUnverified"]] == ["launch"]
+    assert not run.doc.get("answerRefusals"), "the token was not what refused it"
     flagged = se._parser().parse_args(["answer", REQ, "the second option",
                                        "--allow-unverified"])
-    assert se._client(answering, flagged) == 0
+    with token_on_stdin():
+        assert se._client(answering, flagged) == 0
     box.wait(live)
     assert run.status == "awaiting_approval" and len(box.launches()) == 2
     entries = run.ledger().read()["plan"]["allowUnverified"]
@@ -1482,7 +1498,7 @@ def test_version_mismatch_refused_at_launch_relaunch_and_close_out(tmp_path, mon
     assert run.status == "blocked"
     box.write_scenario(version=UPGRADED)
     with pytest.raises(se.Refused, match="relaunch is refused.*installed-version"):
-        orch.answer(REQ, "the second option")
+        box.answer(orch, REQ, "the second option")
     assert run.status == "blocked" and not orch.children and len(box.launches()) == 1
 
     box = eh.probes_sandbox(tmp_path / "close-out", monkeypatch)
@@ -1549,7 +1565,7 @@ def test_a_harness_that_cannot_start_at_relaunch_or_close_out_revokes(tmp_path, 
     with monkeypatch.context() as patch:
         eh.popen_fails(patch, run.doc["binary"], lambda argv, env: True)
         with pytest.raises(se.Refused, match="could not be started.*No such file or directory"):
-            orch.answer(REQ, "the second option")
+            box.answer(orch, REQ, "the second option")
     assert run.status == "failed" and not orch.children and len(box.launches()) == 1
     assert "could not be started" in json.dumps(run.read_primary_state()["notes"])
     assert run.doc["trustGrants"] == {}
@@ -1860,7 +1876,7 @@ def test_bug287_the_launch_and_the_relaunch_name_the_forge_repo_and_the_state_fi
                           "sid": "session-two", "blockers": None, "files": {"z.txt": "z\n"}})
     orch = box.go(shared=True)
     run = orch.runs[REQ]
-    orch.answer(REQ, "the second option")
+    box.answer(orch, REQ, "the second option")
     box.wait(orch)
     assert run.status == "awaiting_approval"
     state = os.path.join(os.path.realpath(str(box.repo)), ".adlc", "specs", "REQ-901-thing",
@@ -2056,7 +2072,7 @@ def test_req719_an_approved_then_conflicted_run_is_never_merged_after_the_drop(t
     assert se.Run.load(third.path).doc["holdBehind"] is None
     # `answer` refuses a status that is not `blocked`.
     with pytest.raises(se.Refused, match="REQ-902 is failed, not blocked"):
-        orch.answer("REQ-902", "go on")
+        box.answer(orch, "REQ-902", "go on")
     assert len(box.argvs("REQ-902")) == 1
     # A later supervisor skips a terminal run, and drains the one queued behind it.
     later = box.orch()
@@ -2084,10 +2100,10 @@ def test_req719_answer_after_the_drop_is_refused(tmp_path, reaped):
     assert first.status == second.status == "blocked"
     orch.abort("REQ-901", by="operator")
     with pytest.raises(se.Refused, match="REQ-901 is failed, not blocked"):
-        orch.answer("REQ-901", "too late")
+        box.answer(orch, "REQ-901", "too late")
     assert first.status == "failed" and "REQ-901" not in orch.children
     assert len(box.argvs("REQ-901")) == 1
-    orch.answer("REQ-902", "the second option")
+    box.answer(orch, "REQ-902", "the second option")
     pid = second.exec["pid"]
     assert second.status == "running" and se.same_process(pid, second.exec["pidStart"])
     eh.until(lambda: len(box.argvs("REQ-902")) == 2, what="the relaunch to start")
@@ -2410,7 +2426,7 @@ def test_req719_answer_during_the_unblock_pass_is_refused(tmp_path, monkeypatch)
     refused reply reaches no prompt."""
     box, orch, held = _held_behind_the_first(tmp_path)
     seen = _during_the_unblock_pass(monkeypatch, orch,
-                                    lambda: orch.answer("REQ-902", "the second option"))
+                                    lambda: box.answer(orch, "REQ-902", "the second option"))
     box.approve(orch, REQ)
     assert seen == [("refused", BEING_REBASED)]
     box.wait(orch)
@@ -2651,7 +2667,7 @@ def test_req719_the_kill_discards_the_token_leaves_the_queue_and_releases_the_ho
         tmp_path, after_answer={"status": "awaiting_approval", "claim": "awaiting_approval",
                                 "blockers": None, "sleep_first": 30})
     reaped(orch)
-    orch.answer("REQ-902", "the second option")
+    box.answer(orch, "REQ-902", "the second option")
     eh.until(lambda: len(box.argvs("REQ-902")) == 2, what="the relaunch to start")
     pid = second.exec["pid"]
     assert second.status == "running" and se.same_process(pid, second.exec["pidStart"])

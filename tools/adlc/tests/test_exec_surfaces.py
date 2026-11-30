@@ -468,10 +468,10 @@ def test_user_policy_file_is_whole_file_and_atomic(tmp_path, monkeypatch):
             files={"src/two.txt": "two\n"}, surface_writes={})
     with pytest.raises(se.Refused, match=r"the launch is refused.*%s: expected absent"
                        % re.escape(planted)):
-        orch.answer("REQ-901", "go on")
+        box.answer(orch, "REQ-901", "go on")
     assert len(box.launches()) == 1
     os.unlink(planted)
-    orch.answer("REQ-901", "go on")
+    box.answer(orch, "REQ-901", "go on")
     box.wait(orch)
     assert run.status == "awaiting_approval" and len(box.launches()) == 2
     assert len(eh.events(box, run, "config_surface_violation")) == 1
@@ -861,7 +861,7 @@ def test_install_lets_a_run_blocked_for_a_policy_change_go_on(tmp_path, monkeypa
     # Changed again after the re-record: refused, naming the ways out, and nothing marked.
     operator.write_text("# changed once more\n")
     with pytest.raises(se.Refused) as caught:
-        orch.answer("REQ-901", "go on")
+        box.answer(orch, "REQ-901", "go on")
     message = str(caught.value)
     assert "the launch is refused" in message and str(operator) in message
     assert "`adlc harness install --exec --harness fake-exec-file`" in message
@@ -869,7 +869,7 @@ def test_install_lets_a_run_blocked_for_a_policy_change_go_on(tmp_path, monkeypa
     assert "violated" not in esf.read_record(adapter, box.environ)
     assert run.status == "blocked" and len(box.launches()) == 1
     record = esf.install_policy_file(adapter, box.environ, text)
-    orch.answer("REQ-901", "go on")
+    box.answer(orch, "REQ-901", "go on")
     box.wait(orch)
     assert run.status == "awaiting_approval" and len(box.launches()) == 2
     assert run.doc["policyManifest"] == record

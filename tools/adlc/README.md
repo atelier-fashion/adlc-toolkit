@@ -38,7 +38,7 @@ adlc --version
 | `renumber` | Rename an artifact id repo-wide, collision-safe, dry-run by default (REQ-518). |
 | `harness detect` | Read-only: which agent harnesses are installed, and whether each one's skills directory reaches this toolkit (REQ-654, below). |
 | `harness probe` | The plan's §6 experiments against one installed harness, with one committed JSON result per harness (REQ-664, below). |
-| `sprint-exec run \| resume \| status \| approve \| reject \| answer \| abort \| reissue` | The `/sprint` exec engine, a program that runs one headless harness per REQ and performs every one-way move itself (REQ-659, below). |
+| `sprint-exec run \| resume \| status \| approve \| reject \| answer \| abort \| reissue` | The `/sprint` exec engine, a program that runs one headless harness per REQ and performs every one-way move itself (REQ-659, below). `approve` takes a one-time token as `--token`, and `answer` takes one on standard input (REQ-720); the supervisor prints both only on its dashboard. |
 | `harness render \| install \| doctor \| drift` | The adapter framework: render any surface through `harness/<name>.yml`, write a harness's user-level surfaces, `render-currency:<name>`, and the project layer's template-posture drift (REQ-657, below). |
 | `regression-check mode \| check` | Read-only: the project's `bugfix.regression_test` setting, and whether every resolved bug still has its regression test or a waiver (REQ-691, `regression_check.py` below). |
 
@@ -903,14 +903,14 @@ with no terminal claim is `failed` for every harness.
 **What REQ-719 adds to the engine.** `abort` has a second arm: a `blocked` run whose recorded
 `exec.pid` and `exec.closeOutPid` are not live is dropped. It ends `failed`, nothing is
 signalled, no forge call is made, and the branch, the PR and the working copy are left for a
-person. What the engine rendered is restored, trust is revoked, any approval token is
-discarded, the run leaves the merge queue, and approvals held behind it are released. On
+person. What the engine rendered is restored, trust is revoked, any approval or answer token
+is discarded, the run leaves the merge queue, and approvals held behind it are released. On
 `awaiting_approval` with no live process `abort` is refused, naming `reject`. Both arms record
 `exec.abortedFrom`, the status `abort` found (`running`, `stalled` or `blocked`), beside
 `exec.abortedBy` and `exec.abortedAt`, and print one line naming the REQ, who aborted it, the
 working copy, the branch and the PR, and, when the run was blocked after some repositories
 of a cross-repo plan had merged, `; already merged: <repo ids>`, read from `mergedRepos` in
-the run record, which only the engine writes. The kill arm also discards the token, takes the run out
+the run record, which only the engine writes. The kill arm also discards the run's tokens, takes the run out
 of the merge queue and releases approvals held behind it. `abort` and `answer` are refused,
 with nothing changed, while the merge worker is rebasing that run after another REQ merged:
 run the command again once the worker has relaunched it or halted it again. A hold is released
@@ -964,6 +964,70 @@ scenarios `checks-pass`, `checks-fail`, `checks-pending`, `checks-none` and
   `network` until then, and still is from a vendored `forge.sh` older than the class).
   Its `pr_list` filters on `--base`, and under the `github` provider models one `--jq` program
   shape, `.[] | "<text with \(.field) and \n>"`; any other program prints the JSON document.
+
+**What REQ-720 adds to the engine.** A blocked run is answered with a one-time token, and a
+dispatch whose caller the kernel cannot name is refused
+(`.adlc/specs/REQ-720-exec-answer-token/architecture.md`).
+
+- *The answer token.* `Run.status` has an observer, installed on every run the orchestrator
+  holds. A run that enters `blocked` from any other status gets a token from
+  `exec_ledger.mint_token()`, and its digest, `token_digest(token, "answer:" + req)`, is held
+  in the supervisor's memory beside the approve digests, so an approve token never answers and
+  one run's token never answers another. A run that leaves `blocked` loses both. The token is
+  printed once, in the run's row on the supervisor's stdout, as
+  `answer it: echo '<token>' | adlc sprint-exec answer --channel skill 'REQ-xxx' '<reply>'`;
+  `status` prints the same line with `<token>`. `resume` mints one for every blocked run it
+  takes over, and `reissue` accepts a blocked run as it accepts one at the gate, mints a fresh
+  one that replaces the last, and tells its caller only that fresh tokens are on the
+  dashboard. `reissue` now also carries `answer`'s guards: it is refused from a descendant of
+  any live exec process (the nested-launch guard) and while the merge worker is rebasing the
+  run. A token is never written to the run record, the ledger, state, a log, an event or a
+  prompt.
+- *`answer`.* The supervisor checks the token under its lock, after the caller guard, the
+  rebasing guard and the status check. A missing, wrong, spent or replaced token is refused
+  with `approve`'s wording, plus the `reissue` command; nothing is relaunched, the token held
+  is kept, and no Rule B violation is recorded. The token is spent at one commit point in
+  `_relaunch`, immediately before the harness starts, so a refusal before it (the adapter gate,
+  the prompt build, a surface or trust refusal) leaves the run `blocked` with its token, and a
+  start failure ends the run `failed` with the token gone. The engine's own relaunch of a run
+  held behind a merged REQ (REQ-485) takes no token and discards it at the same point. The
+  client reads one line from standard input; on a terminal it reads without echo, and from a
+  pipe that delivers nothing in ten seconds it sends the empty token. `answer --token` is
+  refused: nothing is sent, and it exits 2 naming `reissue`.
+- *What the run record and the log keep.* Two optional keys, neither carried into
+  `pipeline-state.json`: `answers`, a list of
+  `{launch, answeredAt, answeredBy, channel, callerPid}` appended at the commit point for each
+  accepted `answer`, and `answerRefusals`, the refusals since the run blocked, removed when it
+  leaves `blocked`. A run record without them reads as none and 0, so a run blocked under the
+  older engine needs no migration. The row shows `refused answers since it blocked: <n>` and
+  the last answer. `abort` records `exec.abortedPid`, the kernel's pid for a dispatched `abort`
+  and the client's own pid when it acts with no supervisor, and `exec.abortedChannel`, beside
+  `exec.abortedBy`; `reject`'s evidence stays `decidedBy`, `channel` and `callerPid` in the
+  ledger. The command log gains these events, none carrying a token or digest:
+  `answer_token_minted` (cause `blocked`, `resume` or `reissue`), `answer_accepted`,
+  `answer_refused` and `dispatch_unverified_peer`.
+- *The caller's pid is the kernel's.* `dispatch` uses the peer pid the kernel reports for the
+  connection for the caller guard, the nested-launch guard and the `callerPid` it records, and
+  never the request's own `callerPid`. When that pid cannot be read, or is zero or negative,
+  every operation but `ping` is refused with `dispatch_unverified_peer: <op> refused: the
+  kernel reported no process id for the caller, so it cannot be shown to be outside a run`, and
+  `abort`'s refusal adds the way round: stop the supervisor, then run `abort` again. The event
+  is logged in the named run, with the request's claim under `claimedPid`. Nothing else
+  changes, and no Rule B violation is recorded. The supervisor refuses a request that is not a
+  JSON object as a bad request. `ping` answers `{"ok": true, "pid": …, "answerTokens": true}`;
+  the client reads `answerTokens` before `answer`, and before `reissue` of a blocked run, and
+  refuses a supervisor without it, naming `resume`.
+- *The self-check.* `run` and `resume` call `Orchestrator.self_check` directly after `bind()`:
+  the supervisor connects to its own socket and requires the kernel to report its own pid.
+  When it does not, the command is refused naming the reason, before `preflight` and before
+  `resume()`, so no run directory is prepared, no run is taken over, no token is minted, and
+  the supervisor's directory is removed. The check proves the read for a peer in the
+  supervisor's own pid namespace only. It was measured on macOS, from a plain shell and
+  between two separate commands of a Claude Code session; nothing has been run on Linux or in
+  a Codex launch.
+- *The verb census.* `_parser()` is built from one constant, `VERBS`. A test classifies each
+  verb as minting, spending or neither, and fails when a minting or spending verb is missing
+  from a shipped adapter's `engine_deny`, or when a verb is added that it does not classify.
 
 ## `adlc agents render` (REQ-516)
 

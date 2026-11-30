@@ -17,6 +17,7 @@ Standard library only (LESSON-395).
 import argparse
 import calendar
 import errno
+import getpass
 import hashlib
 import json
 import os
@@ -129,6 +130,10 @@ class Run(object):
     def __init__(self, path, doc):
         self.path = path
         self.doc = doc
+        # Called as ``on_status(run, before, after)`` when the status changes: the orchestrator
+        # that holds this run binds it (:class:`Runs`). Loading a run sets no status, so a
+        # client that loads one mints and prints nothing (REQ-720 BR-1).
+        self.on_status = None
 
     @classmethod
     def load(cls, path):
@@ -163,7 +168,10 @@ class Run(object):
 
     @status.setter
     def status(self, value):
+        before = self.doc.get("status")
         self.doc["status"] = value
+        if value != before and self.on_status is not None:
+            self.on_status(self, before, value)
 
     @property
     def exec(self):
@@ -463,6 +471,16 @@ def peer_pid(conn):
 #: Like `run` and `resume`, each is refused from inside a run by the caller's ancestry as well
 #: as by ``ADLC_EXEC_RUN`` (REQ-662 BR-18).
 LAUNCH_OPS = ("approve", "answer")
+#: The dispatched ops the nested-launch guard refuses from inside a run: those that start a
+#: harness, and `reissue`, which mints the answer token `answer` spends, so it has the guards of
+#: the verb that spends it (REQ-720 BR-11, BR-13; LESSON-781).
+NESTED_GUARDED = LAUNCH_OPS + ("reissue",)
+
+
+def _answer_digest(token, req):
+    """The digest an answer token is held and checked as, bound to its REQ, so one run's token
+    never answers another (REQ-720 BR-2, BR-3)."""
+    return el.token_digest(token, "answer:" + req)
 
 
 class Batch(object):
@@ -502,17 +520,37 @@ class Batch(object):
         self.worktree_config = {}
 
 
+class Runs(dict):
+    """The runs an orchestrator holds, by REQ. Adding one binds the orchestrator's status
+    observer to it, so every site that adds a run (`_prepare`, `_run`'s lazy load, `resume`)
+    holds it to the answer token, and a path into `blocked` added later starts minted
+    (REQ-720 BR-1, ADR-1; LESSON-781, LESSON-712)."""
+
+    def __init__(self, observer):
+        dict.__init__(self)
+        self.observer = observer
+
+    def __setitem__(self, req, run):
+        run.on_status = self.observer
+        dict.__setitem__(self, req, run)
+
+
 class Orchestrator(object):
     def __init__(self, primary, environ=None, out=None, toolkit=None):
         self.primary = os.path.realpath(primary)
         self.environ = dict(os.environ if environ is None else environ)
         self.toolkit = toolkit or toolkit_root.toolkit_root()
         self.out = out or sys.stdout
-        self.runs = {}
+        self.runs = Runs(self._status_changed)
         self.boxes = {}
         self.children = {}
         self.adapters = {}
         self.tokens = {}
+        # Per blocked run, the digest of its one live answer token, bound to its REQ; the token
+        # itself is in `unannounced` only until `_announce_blocked` prints it. Memory only,
+        # never on disk (REQ-720 BR-2, BR-3).
+        self.answer_tokens = {}
+        self.unannounced = {}
         self.queue = []
         self.pending = []
         self.batch = None
@@ -906,8 +944,11 @@ class Orchestrator(object):
                         "trustMechanism": batch.adapter.trust_grant, "trustGrantedAt": None,
                         "trustRevokedAt": None, "exitCode": None, "exitClass": None,
                         # Who aborted the run, when, and the status `abort` found it in
-                        # (`running`, `stalled` or `blocked`; REQ-719 BR-19).
-                        "abortedBy": None, "abortedAt": None, "abortedFrom": None}}
+                        # (`running`, `stalled` or `blocked`; REQ-719 BR-19), with the
+                        # caller's pid as the kernel reported it and its channel (REQ-720
+                        # BR-14, BR-16).
+                        "abortedBy": None, "abortedAt": None, "abortedFrom": None,
+                        "abortedPid": None, "abortedChannel": None}}
         if batch.policy is not None:
             # What this run checks the user policy folder against, before each launch and
             # resume and when each harness exits (REQ-662 BR-4); a newer, unmarked record of the
@@ -1514,8 +1555,9 @@ class Orchestrator(object):
             return verdict
         if where == "approve" or not allow_unverified:
             hint = {"approve": "--allow-unverified covers launches only, never approve",
-                    "relaunch": "`adlc sprint-exec answer <REQ> <text> --allow-unverified` "
-                                "relaunches it anyway",
+                    "relaunch": "`echo '<token>' | adlc sprint-exec answer <REQ> '<reply>' "
+                                "--allow-unverified`, the answer token from the dashboard on "
+                                "its standard input, relaunches it anyway",
                     "close-out": "--allow-unverified does not reach the close-out"}.get(
                 where, "`adlc sprint-exec run --allow-unverified` launches it anyway")
             raise Refused("harness %s is unverified, so the %s is refused (REQ-662 BR-11): %s; %s"
@@ -1924,6 +1966,8 @@ class Orchestrator(object):
             run.write_primary_state(merged)
         self._emit(run, status if status in ("blocked", "failed") else "failed", reason)
         self.say("%s %s" % (run.req, status))
+        if status == "blocked":
+            self._announce_blocked(run)
 
     def _block(self, run, state, why):
         merged = state.get("blockers") if isinstance(state.get("blockers"), list) else []
@@ -2071,17 +2115,62 @@ class Orchestrator(object):
                     " --ack-gate-change --gate-token %s" % gate_token if gate_token else ""))
         self.say("  reject:  /sprint reject %s [reason]" % run.req)
 
+    # ---- the answer token (REQ-720) ----------------------------------------------------
+    def _status_changed(self, run, before, after):
+        """The observer every held run calls on a status change (:class:`Runs`). Entering
+        `blocked` mints the run's answer token; leaving it, by any route, drops the token and
+        the run record's ``answerRefusals``, so a token printed for one blocked episode never
+        answers a later one (REQ-720 BR-1, BR-3, BR-15)."""
+        if after == "blocked":
+            self._mint_answer(run, "blocked")
+        elif before == "blocked":
+            self._drop_answer_token(run)
+            run.doc.pop("answerRefusals", None)
+
+    def _drop_answer_token(self, run):
+        """Forget ``run``'s answer token: its digest and, if still unprinted, the token. The
+        observer calls it when the run leaves `blocked`, and the relaunch at its commit point
+        (REQ-720 BR-3, BR-6, ADR-3)."""
+        self.answer_tokens.pop(run.req, None)
+        self.unannounced.pop(run.req, None)
+
+    def _mint_answer(self, run, cause):
+        """A fresh answer token for ``run``, replacing any held. Its digest, bound to the REQ,
+        stays in memory; the token is parked for `_announce_blocked` alone. The event names the
+        cause (`blocked`, `resume`, `reissue`) and neither value (REQ-720 BR-2, BR-3, BR-11).
+        The digest is held before the event is written, and a log that cannot be written does
+        not raise: this runs inside the status setter."""
+        token = el.mint_token()
+        self.answer_tokens[run.req] = _answer_digest(token, run.req)
+        self.unannounced[run.req] = token
+        try:
+            Toolbox(run.path, self.toolkit, self.environ).log(
+                "answer_token_minted", [cause], None, None,
+                detail={"req": run.req, "cause": cause})
+        except OSError:
+            pass
+
+    def _announce_blocked(self, run):
+        """Print a blocked run's row on the dashboard, its `answer` line holding the parked
+        token, which is printed this once and kept nowhere (REQ-720 BR-2, BR-4)."""
+        token = self.unannounced.pop(run.req, None)
+        for line in render_row(run, violations_of(run), answer_token=token):
+            self.say(line)
+
     # ---- the operator's decisions ----------------------------------------------------
     def caller_guard(self, run, caller_env, caller_pid):
         """Refuse anything from inside a run: a caller with ``ADLC_EXEC_RUN`` set, or one that
         descends from a recorded harness pid that is still the process recorded
         (:func:`recorded_harness_pids`), so a pid the OS has given another process since is not
-        read as the harness. A refusal is recorded (BR-10)."""
+        read as the harness. A refusal is recorded (BR-10). The marker is the caller's to send,
+        so the record holds its ``repr``, cut at 80 characters: one line of printable text,
+        whatever it held (REQ-720 BR-4)."""
         marker = (caller_env or {}).get("ADLC_EXEC_RUN")
         live = set(recorded_harness_pids(run.doc))
         inside = marker or (live & set(ancestry(caller_pid)[0]) if caller_pid else None)
         if inside:
-            message = "a decision attempted from inside a run (%s)" % (inside,)
+            what = "ADLC_EXEC_RUN=%s" % repr(marker)[:80] if marker else inside
+            message = "a decision attempted from inside a run (%s)" % (what,)
             run.violation(message)
             raise Refused("%s: %s" % (PROTOCOL, message))
 
@@ -2250,26 +2339,60 @@ class Orchestrator(object):
             # The engine's own terminal, with no reason: the operator's text is the ledger's
             # alone, never the run-outcome log's (REQ-719 BR-18).
             self._emit(run, "rejected", "")
-            self.say("%s rejected: %s" % (req, reason))
+            # The reason is the caller's text: one printable line on the dashboard (REQ-720).
+            self.say("%s rejected: %s" % (req, _one_line(reason)))
             self._release_holds()
 
     def answer(self, req, text, caller_pid=None, caller_env=None, allow_unverified=False,
-               invocation=None):
+               invocation=None, token=None, answered_by="", channel="shell"):
         """A fresh process in the same working copy, carrying the reply (BR-14).
         ``allow_unverified`` and ``invocation`` are the answering invocation's own flag and
-        identity, for this one relaunch (REQ-662 BR-18)."""
+        identity, for this one relaunch (REQ-662 BR-18).
+
+        ``token`` must be the run's current answer token, checked here, under the lock, after
+        the caller guards and the status check. A missing, wrong, spent or replaced one is one
+        refusal, counted in the run record and logged as ``answer_refused`` without the value
+        presented; it spends and replaces nothing and is no Rule B violation. ``answered_by``
+        and ``channel`` are the client's, recorded with the kernel's pid when the relaunch is
+        committed (REQ-720 BR-5, BR-7, BR-8, BR-21). A token that cannot be encoded to digest
+        is refused and counted like any wrong one."""
         with self.lock:
             run = self._run(req)
             self.caller_guard(run, caller_env, caller_pid)
             self._rebasing_guard(req)
             if run.status != "blocked":
                 raise Refused("%s is %s, not blocked" % (req, run.status))
-            self._relaunch(run, text, allow_unverified, invocation)
+            held = self.answer_tokens.get(req)
+            try:
+                presented = _answer_digest(token, req) \
+                    if isinstance(token, str) and token else None
+            except (UnicodeError, TypeError):
+                presented = None
+            if not held or presented is None or presented != held:
+                run.doc["answerRefusals"] = run.doc.get("answerRefusals", 0) + 1
+                run.save()
+                Toolbox(run.path, self.toolkit, self.environ).log(
+                    "answer_refused", ["answer"], None, None,
+                    detail={"req": req, "channel": channel, "callerPid": caller_pid})
+                raise Refused("%s: the answer token is wrong or already spent; the dashboard "
+                              "prints the current one, and `adlc sprint-exec reissue %s` prints "
+                              "a fresh one" % (req, req))
+            self._relaunch(run, text, allow_unverified, invocation,
+                           {"answeredBy": answered_by, "channel": channel,
+                            "callerPid": caller_pid})
 
-    def _relaunch(self, run, text, allow_unverified=False, invocation=None):
+    def _relaunch(self, run, text, allow_unverified=False, invocation=None, answered=None):
         """A fresh launch in the run's working copy. ``allow_unverified`` is the flag of the
         invocation that asked for it, an `answer`'s; a relaunch an `approve` drains passes
-        none (REQ-662 BR-18)."""
+        none (REQ-662 BR-18).
+
+        The relaunch is committed immediately before the harness starts, once the adapter
+        gate, the prompt, the surfaces and the trust grant have passed: there, and only there,
+        the run's answer token is spent, and ``answered`` (an accepted `answer`'s who, channel
+        and pid) becomes an ``answers`` entry. A refusal before it leaves the run `blocked` and
+        its token unspent; the engine's own relaunch passes no ``answered`` (REQ-720 BR-6,
+        BR-8, BR-10, ADR-3). The entry stays when the harness then cannot be started, marked
+        ``started: False``; one whose harness started carries no ``started``."""
         self._gate(self.adapter(run), run.doc["binary"], "relaunch", run, allow_unverified,
                    invocation)
         branch = run.doc["branch"]
@@ -2288,6 +2411,19 @@ class Orchestrator(object):
         el.atomic_write(run.file(name), data)
         self.prepare_surfaces(run, self._working_copies(run), branch, "launch")
         self.grant_trust(run)
+        # The commit point (REQ-720 ADR-3): no token relaunches this run again.
+        self._drop_answer_token(run)
+        entry = None
+        if answered is not None:
+            entry = dict(answered, launch=run.doc["launches"] + 1, answeredAt=el.now())
+            run.doc.setdefault("answers", []).append(entry)
+            run.save()
+            Toolbox(run.path, self.toolkit, self.environ).log(
+                "answer_accepted", ["answer"], None, None,
+                detail={"req": run.req, "launch": entry["launch"],
+                        "answeredBy": entry["answeredBy"], "channel": entry["channel"],
+                        "callerPid": entry["callerPid"]})
+        started_pid = run.exec.get("pid")
         try:
             self._launch_first(run, name)
         except (Refused, ea.ExecRefused, OSError) as exc:
@@ -2296,15 +2432,21 @@ class Orchestrator(object):
             # (`_terminal`), and the caller is told (REQ-662 BR-5, BR-16).
             why = self._start_failure(run, exc)
             self.say("%s refused at relaunch: %s" % (run.req, why))
+            if entry is not None and run.exec.get("pid") == started_pid:
+                # The answer was accepted and spent, and started nothing: no harness pid was
+                # recorded for it. `_terminal` saves the record (REQ-720 BR-8).
+                entry["started"] = False
             self._terminal(run, "failed", "setup-error", {}, note=why)
             raise Refused(why)
 
-    def abort(self, req, by="", caller_pid=None, caller_env=None):
+    def abort(self, req, by="", caller_pid=None, caller_env=None, channel="shell"):
         """The only way a running or stalled harness is killed (BR-20), and the way a blocked
         run with no live process is dropped (REQ-719 BR-1). A recorded pid is signalled only
         while it is still the process recorded (:func:`same_process`): one the OS has given
         another process since is never signalled, and reads as no live process (REQ-662
-        BR-18). Returns the line it printed."""
+        BR-18). ``caller_pid`` is the kernel's pid for a dispatched `abort`, the client's own
+        with no supervisor; it and ``channel`` are recorded beside ``by`` (REQ-720 BR-14,
+        BR-16). Returns the line it printed."""
         with self.lock:
             run = self._run(req)
             self.caller_guard(run, caller_env, caller_pid)
@@ -2318,14 +2460,15 @@ class Orchestrator(object):
                     os.killpg(int(close), signal.SIGTERM)
                 except OSError:
                     pass
-                line = "%s close-out aborted by %s" % (req, by)
+                line = "%s close-out aborted by %s" % (req, _one_line(by, 80))
                 self.say(line)
                 return line
             if not alive and run.status == "blocked":
                 # The drop (REQ-719 ADR-1): nothing is signalled and nothing goes to the forge.
                 # The branch, the PR and the working copy are left to a person.
                 self.restore_surfaces(run)      # the working copy is left (REQ-662 BR-17)
-                return self._aborted(run, by, "blocked", CARRY_ENGINE_OWNED)
+                return self._aborted(run, by, "blocked", CARRY_ENGINE_OWNED, caller_pid,
+                                     channel)
             if not alive:
                 gate = ", and a run at the gate is ended with `reject`, not `abort`" \
                     if run.status == "awaiting_approval" else ""
@@ -2346,18 +2489,22 @@ class Orchestrator(object):
             if proc is not None:
                 proc.poll()
             self.restore_surfaces(run)          # the working copy is left (REQ-662 BR-17)
-            return self._aborted(run, by, found, CARRY_WORKING_COPY)
+            return self._aborted(run, by, found, CARRY_WORKING_COPY, caller_pid, channel)
 
-    def _aborted(self, run, by, found, carry):
+    def _aborted(self, run, by, found, carry, pid=None, channel="shell"):
         """What both arms of :meth:`abort` do once no harness is at work for ``run``: it ends
-        ``failed``, recording who aborted it, when and the status ``found``; its trust is
-        revoked and its state carried as ``carry`` says (:data:`CARRY_WORKING_COPY` or
-        :data:`CARRY_ENGINE_OWNED`); any approval token held for it is discarded and it leaves
-        the merge queue, so an approval recorded before it was blocked is never executed; one
-        run-outcome line, ``failed`` / ``aborted``; one printed line, naming any repository
-        the engine already merged for it; and an approval held behind it is released (REQ-719
-        BR-2, BR-19)."""
-        run.exec.update({"abortedBy": by, "abortedAt": el.now(), "abortedFrom": found})
+        ``failed``, recording who aborted it, when, the status ``found``, the caller's ``pid``
+        and its ``channel``, the evidence an `abort` that needs no token leaves (REQ-720 BR-14,
+        BR-16); its trust is revoked and its state carried as ``carry`` says
+        (:data:`CARRY_WORKING_COPY` or :data:`CARRY_ENGINE_OWNED`); any approval token held for
+        it is discarded, as its answer token is when its status leaves `blocked` (REQ-720
+        BR-15), and it leaves the merge queue, so an approval recorded before it was blocked is
+        never executed; one run-outcome line, ``failed`` / ``aborted``; one printed line,
+        naming any repository the engine already merged for it; and an approval held behind it
+        is released (REQ-719 BR-2, BR-19)."""
+        run.exec.update({"abortedBy": by, "abortedAt": el.now(), "abortedFrom": found,
+                         "abortedPid": pid,
+                         "abortedChannel": channel if channel in ("skill", "shell") else "other"})
         run.status = "failed"
         self.revoke_trust(run)
         self._carry(run, None if carry == CARRY_WORKING_COPY else {})
@@ -2367,8 +2514,9 @@ class Orchestrator(object):
         self._emit(run, "failed", "aborted")
         urls = self._pr_urls(run)
         merged = [rid for rid in run.doc.get("mergedRepos") or [] if rid in run.doc["repos"]]
+        # Who aborted it is the caller's text: one printable line on the dashboard (REQ-720).
         line = "%s aborted by %s; working copy left at %s, branch %s%s%s" % (
-            run.req, by, run.wc, run.doc["branch"], ", PR %s" % ", ".join(urls) if urls else "",
+            run.req, _one_line(by, 80), run.wc, run.doc["branch"], ", PR %s" % ", ".join(urls) if urls else "",
             "; already merged: %s" % ", ".join(merged) if merged else "")
         self.say(line)
         self._release_holds()
@@ -2640,6 +2788,7 @@ class Orchestrator(object):
             self._carry(run, state)
             self._emit(run, "blocked", "merge-conflict")
             self.say("%s blocked: a person must resolve %s" % (run.req, ", ".join(files)))
+            self._announce_blocked(run)
 
     def _rebase(self, run, rid, pr, plan):
         """BR-12, in a detached worktree of the orchestrator's own."""
@@ -3132,6 +3281,32 @@ class Orchestrator(object):
         server.listen(8)
         return server
 
+    def self_check(self, server):
+        """Prove the peer-pid read on the socket :meth:`bind` just made, before this
+        supervisor prepares, launches or takes over anything: connect to it once, accept, and
+        require the kernel to report this process's own pid for that connection. Otherwise
+        refuse, so a supervisor that could verify no caller does not start (REQ-720 BR-18,
+        ADR-6). It shows the read works for a peer in this pid namespace, and nothing about a
+        client outside it."""
+        try:
+            conn = unix_connect(self.sup_dir, 5)
+        except OSError as exc:
+            raise Refused("peer_pid_unreadable: this supervisor could not connect to its own "
+                          "socket (%s), so no caller could be verified: nothing was prepared and "
+                          "nothing launched" % exc)
+        try:
+            peer, _ = server.accept()
+            try:
+                pid = peer_pid(peer)
+            finally:
+                peer.close()
+        finally:
+            conn.close()
+        if type(pid) is not int or pid != os.getpid():
+            raise Refused("peer_pid_unreadable: the kernel reported %r for this supervisor's own "
+                          "connection, not its pid %d, so no caller could be verified: nothing "
+                          "was prepared and nothing launched" % (pid, os.getpid()))
+
     def serve_once(self, server, timeout):
         ready, _, _ = select.select([server], [], [], timeout)
         if not ready:
@@ -3150,7 +3325,9 @@ class Orchestrator(object):
                 reply = self.dispatch(request, peer_pid(conn))
             except Refused as exc:
                 reply = {"ok": False, "error": str(exc)}
-            except (ValueError, OSError, KeyError) as exc:
+            except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+                # A request of an unexpected shape is refused, and the supervisor, with the
+                # tokens it holds, goes on serving (REQ-720).
                 reply = {"ok": False, "error": "bad request: %s" % exc}
             try:
                 conn.sendall((json.dumps(reply) + "\n").encode("utf-8"))
@@ -3158,11 +3335,29 @@ class Orchestrator(object):
                 pass
 
     def dispatch(self, request, pid):
+        """One request from a client. ``pid`` is the kernel's peer pid for the connection
+        (:func:`peer_pid`), and the only pid used: for the caller guard, the nested-launch
+        guard and the ``callerPid`` recorded. The pid the request claims is never read for
+        any of them. ``ping`` is answered first; any other op from a caller the kernel named
+        no positive pid for is refused before a run is read (REQ-720 BR-16, BR-17, ADR-5).
+        A request that is not one JSON object is a bad request, refused like any other, so
+        the supervisor goes on serving."""
+        if not isinstance(request, dict):
+            raise Refused("bad request: a request is one JSON object")
         op = request.get("op")
-        if op in LAUNCH_OPS:
-            # The kernel's peer pid alone, never the pid the request claims (REQ-662 BR-18).
+        if op == "ping":
+            # `answerTokens`: this supervisor holds answer tokens, which a client asks before
+            # it sends `answer` (REQ-720 BR-20, ADR-5).
+            return {"ok": True, "pid": os.getpid(), "answerTokens": True}
+        if type(pid) is not int or pid <= 0:            # a bool is not a pid
+            self._unverified_peer(op, request)
+        marker = request.get("execRun")
+        if marker is not None and not isinstance(marker, str):
+            # A run's marker is its REQ id or nothing; any other shape is a bad request, never
+            # a lookup key (REQ-720).
+            raise Refused("bad request: execRun is a string")
+        if op in NESTED_GUARDED:
             self.nested_guard(op, {"ADLC_EXEC_RUN": request.get("execRun")}, pid)
-        pid = pid or request.get("callerPid")
         env = {"ADLC_EXEC_RUN": request.get("execRun")} if request.get("execRun") else {}
         if op == "approve":
             shown = self.approve(request["req"], request.get("token"), request.get("gateToken"),
@@ -3174,29 +3369,70 @@ class Orchestrator(object):
             self.reject(request["req"], request.get("reason", ""), request.get("decidedBy", ""),
                         request.get("channel", "shell"), pid, env)
         elif op == "answer":
+            text = request.get("text", "")
+            if not isinstance(text, str):
+                # Before the token is read: nothing is counted and nothing changes. A reply of
+                # None would otherwise reach the engine's own relaunch text (REQ-720 BR-10).
+                raise Refused("bad request: answer text must be a string")
             allow, invocation = self._op_allowance(request, pid)
-            self.answer(request["req"], request.get("text", ""), pid, env, allow, invocation)
+            self.answer(request["req"], text, pid, env, allow, invocation,
+                        token=request.get("token"), answered_by=request.get("decidedBy", ""),
+                        channel=request.get("channel", "shell"))
         elif op == "abort":
             # The line the supervisor printed, so the client prints it too.
             return {"ok": True, "result": self.abort(request["req"], request.get("decidedBy", ""),
-                                                     pid, env)}
+                                                     pid, env, request.get("channel", "shell"))}
         elif op == "reissue":
-            run = self._run(request["req"])
-            if run.status != "awaiting_approval":
-                raise Refused("%s is %s" % (run.req, run.status))
-            self.caller_guard(run, env, pid)
-            self.announce(run, self.mint(run))
-        elif op == "ping":
-            return {"ok": True, "pid": os.getpid()}
+            # A run at the gate gets fresh approve tokens, a blocked run a fresh answer token
+            # that replaces the one before it. Each is printed here alone: the reply holds
+            # none (REQ-720 BR-2, BR-11). It has the guards of the verb that spends the
+            # token: the nested-launch guard above, the caller guard and the rebase guard
+            # (LESSON-781).
+            with self.lock:
+                run = self._run(request["req"])
+                if run.status not in ("awaiting_approval", "blocked"):
+                    raise Refused("%s is %s" % (run.req, run.status))
+                self.caller_guard(run, env, pid)
+                self._rebasing_guard(run.req)
+                if run.status == "blocked":
+                    self._mint_answer(run, "reissue")
+                    self._announce_blocked(run)
+                else:
+                    self.announce(run, self.mint(run))
+            return {"ok": True,
+                    "result": "%s: fresh tokens are on the supervisor's dashboard" % run.req}
         else:
             raise Refused("unknown op %r" % op)
         return {"ok": True}
+
+    def _unverified_peer(self, op, request):
+        """Refuse ``op`` from a caller the kernel named no positive pid for: nothing can show
+        it is outside a run. Nothing in a run is changed, spent or replaced, and no Rule B
+        violation is written, since nothing showed the caller came from one. The event is
+        written to the named run's log only when this supervisor already holds that run; no
+        run is loaded for it. The event holds the pid the request claims, under
+        ``claimedPid``. `abort`'s refusal names the way round: with no supervisor, the client
+        acts in its own process (REQ-720 BR-17, ADR-5; REQ-719 BR-3)."""
+        req = request.get("req")
+        run = self.runs.get(req) if isinstance(req, str) else None
+        if run is not None:
+            Toolbox(run.path, self.toolkit, self.environ).log(
+                "dispatch_unverified_peer", [str(op)], None, None,
+                detail={"op": op, "req": req, "claimedPid": request.get("callerPid")})
+        message = ("dispatch_unverified_peer: %s refused: the kernel reported no process id for "
+                   "the caller, so it cannot be shown to be outside a run" % (_one_line(op, 40),))
+        if op == "abort":
+            message += ("; to end the run, stop the supervisor and run `adlc sprint-exec abort "
+                        "%s` again: with no supervisor it acts in your own process"
+                        % _one_line(req, 40))
+        raise Refused(message)
 
     @staticmethod
     def _op_allowance(request, pid):
         """``(allow_unverified, invocation)`` an op carries: the --allow-unverified its own
         invocation received, and that invocation as the ledger records it, with the caller's
-        pid as the kernel reported it. Never this supervisor's own flag (REQ-662 BR-18)."""
+        pid as the kernel reported it, never the pid the request claims. Never this
+        supervisor's own flag (REQ-662 BR-18; REQ-720 BR-16)."""
         if request.get("allowUnverified") is not True:
             return False, None
         inv = request.get("invocation")
@@ -3204,8 +3440,7 @@ class Orchestrator(object):
                 or not isinstance(inv.get("startedAt"), str):
             raise Refused("bad request: --allow-unverified without the invocation that received "
                           "it")
-        return True, {"id": inv["id"], "pid": pid or inv.get("pid"),
-                      "startedAt": inv["startedAt"]}
+        return True, {"id": inv["id"], "pid": pid, "startedAt": inv["startedAt"]}
 
     def kick(self):
         """One worker at a time: merges are serialized, approvals stay responsive."""
@@ -3235,7 +3470,10 @@ class Orchestrator(object):
         return 0
 
     def resume(self):
-        """A new supervisor over this repo's unfinished runs. Fresh tokens at the gate."""
+        """A new supervisor over this repo's unfinished runs. Fresh tokens at the gate, and a
+        fresh answer token for each blocked run, whichever engine blocked it: nothing is
+        migrated, and a token the stopped supervisor printed answers nothing here (REQ-720
+        BR-12, BR-19)."""
         if self.environ.get("ADLC_EXEC_RUN"):
             raise Refused("%s: resume attempted from inside a run" % PROTOCOL)
         for path in el.run_dirs(self.environ):
@@ -3269,6 +3507,9 @@ class Orchestrator(object):
             run.save()
             if run.status == "awaiting_approval":
                 self.announce(run, self.mint(run))
+            elif run.status == "blocked":
+                self._mint_answer(run, "resume")
+                self._announce_blocked(run)
             elif run.status in ("approved", "merging"):
                 self.queue.append(run.req)
 
@@ -3281,8 +3522,12 @@ def _one_line(value, limit=200):
     return "".join(c if c.isprintable() else " " for c in str(value))[:limit]
 
 
-def render_row(run, violations=()):
-    """One dashboard row, and for a run at the gate what approval will perform."""
+def render_row(run, violations=(), answer_token=None):
+    """One dashboard row, and for a run at the gate what approval will perform.
+
+    A blocked run's `answer` line hands ``answer_token`` to the client on its standard input,
+    never as an argument; only the supervisor's dashboard passes one, and every other reader
+    (``status``) shows ``<token>`` in its place (REQ-720 BR-2, BR-4, ADR-2)."""
     state = {}
     try:
         state = run.read_wc_state() or run.read_primary_state()
@@ -3345,19 +3590,39 @@ def render_row(run, violations=()):
     if run.status == "blocked":
         for item in run.read_primary_state().get("blockers") or []:
             lines.append("  blocked: a person must look: %s" % json.dumps(item)[:300])
-        # Both ways out, each a line the CLI parses: `--channel` before the REQ id, so the
-        # reply after it is read as one (REQ-719 BR-5).
-        lines.append("  answer it: sprint-exec answer --channel skill '%s' '<reply>'" % run.req)
+        # Attempts an operator did not make show here (REQ-720 BR-7).
+        lines.append("  refused answers since it blocked: %d"
+                     % (run.doc.get("answerRefusals") or 0))
+        # Both ways out. The CLI parses each line from `sprint-exec` on: `--channel` before
+        # the REQ id, so the reply after it is read as one (REQ-719 BR-5). The token reaches
+        # `answer` on its standard input; `abort` takes none (REQ-720 BR-4, BR-14). A REQ id
+        # that is not one is not put in a line an operator copies.
+        try:
+            req = es.valid_req(run.req)
+        except es.SafetyError:
+            req = "<REQ>"
+        lines.append("  answer it: echo '%s' | adlc sprint-exec answer --channel skill '%s' "
+                     "'<reply>'" % (answer_token or "<token>", req))
         lines.append("  or drop it, leaving its branch, PR and working copy: "
-                     "sprint-exec abort --channel skill '%s'" % run.req)
+                     "sprint-exec abort --channel skill '%s'" % req)
+    answers = run.doc.get("answers")
+    if isinstance(answers, list) and answers and isinstance(answers[-1], dict):
+        # Who answered last: the who and the channel are the client's to send (REQ-720 BR-8).
+        last = answers[-1]
+        lines.append("  last answer: launch %s by %s via %s, pid %s, at %s"
+                     % (_one_line(last.get("launch"), 20), _one_line(last.get("answeredBy"), 80),
+                        _one_line(last.get("channel"), 80), _one_line(last.get("callerPid"), 20),
+                        _one_line(last.get("answeredAt"), 40)))
     closing = run.read_primary_state().get("closeOut")
     if isinstance(closing, dict) and closing.get("status") not in (None, "ok"):
         lines.append("  close-out: %s — %s" % (_one_line(closing.get("status")),
                                                _one_line(closing.get("reason"))))
+    # Evidence and notes hold text a caller sent or a session wrote, a client's violation
+    # included: each stays one line of printable text on the operator's terminal (REQ-720 BR-4).
     for evidence in violations:
-        lines.append("  %s: %s" % (PROTOCOL, evidence))
+        lines.append("  %s: %s" % (PROTOCOL, _one_line(evidence, 2000)))
     for note in run.doc.get("notes", []):
-        lines.append("  note: %s" % note)
+        lines.append("  note: %s" % _one_line(note, 2000))
     return lines
 
 
@@ -3403,30 +3668,43 @@ def status_lines(primary, environ):
     for req in sorted(newest):
         run = Run.load(newest[req][1])
         lines += render_row(run, violations_of(run))
-        if run.status == "awaiting_approval":
+        if run.status in ("awaiting_approval", "blocked"):
+            # An answer token as an approve token: on the dashboard alone (REQ-720 BR-4).
             lines.append("  tokens are on the supervisor's dashboard; "
                          "`adlc sprint-exec reissue %s` prints fresh ones" % req)
     return lines
+
+
+#: Every verb of ``adlc sprint-exec``, which :func:`_parser` is built from. A test classifies
+#: each as minting a token, spending one or neither, against each adapter's ``engine_deny``,
+#: so a verb added here starts unclassified, and fails it (REQ-720 BR-13; LESSON-781).
+VERBS = ("run", "resume", "status", "approve", "reject", "answer", "abort", "reissue")
 
 
 def _parser():
     parser = argparse.ArgumentParser(prog="adlc sprint-exec",
                                      description="the /sprint exec engine (REQ-659)")
     sub = parser.add_subparsers(dest="verb")
-    run = sub.add_parser("run", help="pre-flight, launch, and supervise a batch")
-    run.add_argument("reqs", nargs="+")
-    run.add_argument("--harness", default="claude")
-    run.add_argument("--allow-unprotected", action="store_true")
-    run.add_argument("--shared-credentials", action="store_true")
-    run.add_argument("--harness-flag", action="append", default=[])
-    run.add_argument("--allow-unverified", action="store_true",
-                     help="launch an adapter BR-11 reads unverified, with a loud line per launch; "
-                          "this invocation's launches only, never approve (REQ-662)")
-    sub.add_parser("resume", help="a new supervisor over this repo's unfinished runs")
-    status = sub.add_parser("status", help="the dashboard, without tokens")
-    status.add_argument("--json", action="store_true")
-    for name in ("approve", "reject", "answer", "abort", "reissue"):
-        cmd = sub.add_parser(name)
+    helps = {"run": "pre-flight, launch, and supervise a batch",
+             "resume": "a new supervisor over this repo's unfinished runs",
+             "status": "the dashboard, without tokens"}
+    for name in VERBS:
+        cmd = sub.add_parser(name, **({"help": helps[name]} if name in helps else {}))
+        if name == "run":
+            cmd.add_argument("reqs", nargs="+")
+            cmd.add_argument("--harness", default="claude")
+            cmd.add_argument("--allow-unprotected", action="store_true")
+            cmd.add_argument("--shared-credentials", action="store_true")
+            cmd.add_argument("--harness-flag", action="append", default=[])
+            cmd.add_argument("--allow-unverified", action="store_true",
+                             help="launch an adapter BR-11 reads unverified, with a loud line per "
+                                  "launch; this invocation's launches only, never approve "
+                                  "(REQ-662)")
+            continue
+        if name == "status":
+            cmd.add_argument("--json", action="store_true")
+        if name in ("resume", "status"):
+            continue
         cmd.add_argument("req")
         cmd.add_argument("--channel", choices=("skill", "shell"), default="shell")
         if name == "approve":
@@ -3439,6 +3717,9 @@ def _parser():
             cmd.add_argument("--allow-unverified", action="store_true",
                              help="relaunch an adapter BR-11 reads unverified, for this answer's "
                                   "relaunch only (REQ-662)")
+            # Accepted only to be refused, unsent: the token is read from standard input
+            # (REQ-720 BR-5, ADR-2).
+            cmd.add_argument("--token", default=None, help=argparse.SUPPRESS)
     return parser
 
 
@@ -3466,6 +3747,9 @@ def _dispatch(args):
     if args.verb == "run":
         server = orch.bind()
         try:
+            # Before anything is prepared or launched; a refusal removes the directory below
+            # (REQ-720 BR-18, ADR-6).
+            orch.self_check(server)
             batch = orch.preflight(args.reqs, args.harness, args.shared_credentials,
                                    args.allow_unprotected, args.harness_flag,
                                    allow_unverified=args.allow_unverified)
@@ -3478,6 +3762,7 @@ def _dispatch(args):
     if args.verb == "resume":
         server = orch.bind()
         try:
+            orch.self_check(server)             # before a run is taken over or a token minted
             orch.resume()
         except BaseException:
             server.close()
@@ -3491,7 +3776,62 @@ def _dispatch(args):
     return _client(orch, args)
 
 
+#: How long, in seconds, `answer` waits for its whole token line on standard input, and the
+#: most bytes of it read (REQ-720 BR-5, ADR-2).
+ANSWER_READ_TIMEOUT = 10
+ANSWER_TOKEN_MAX = 256
+
+
+def _read_answer_token(stream=None, timeout=ANSWER_READ_TIMEOUT):
+    """The answer token from the client's standard input: its first line, cut at
+    :data:`ANSWER_TOKEN_MAX` and stripped. On a terminal it is read through ``getpass``, the
+    prompt on stderr and nothing echoed. Otherwise the stream's descriptor is read until the
+    first newline, its end or :data:`ANSWER_TOKEN_MAX` bytes, all within ``timeout`` seconds
+    of the start, so a writer that sends part of a line and then holds the pipe open does not
+    hold the client. An input at its end with nothing on it, a line not complete within the
+    timeout, one that is not UTF-8 and one that cannot be read each give the empty token,
+    which the supervisor refuses like any wrong one. A stream with no descriptor is read with
+    ``readline``. The value is never printed and never put in an exception (REQ-720 BR-5,
+    ADR-2)."""
+    stream = sys.stdin if stream is None else stream
+    if stream is None:                          # started with standard input closed
+        return ""
+    try:
+        if stream.isatty():
+            line = getpass.getpass("answer token: ", stream=sys.stderr)
+            return line[:ANSWER_TOKEN_MAX].strip()
+        try:
+            fd = stream.fileno()
+        except (OSError, ValueError, AttributeError):
+            return stream.readline(ANSWER_TOKEN_MAX)[:ANSWER_TOKEN_MAX].strip()
+        deadline = time.monotonic() + timeout
+        data = b""
+        while b"\n" not in data and len(data) < ANSWER_TOKEN_MAX:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return ""
+            ready, _, _ = select.select([fd], [], [], left)
+            if not ready:
+                return ""
+            chunk = os.read(fd, ANSWER_TOKEN_MAX - len(data))
+            if not chunk:                       # its end: what came before it is the line
+                break
+            data += chunk
+        line = data.split(b"\n", 1)[0].decode("utf-8")
+    except (OSError, ValueError, EOFError):
+        # A decode error's message would carry the bytes read: the empty token goes instead.
+        return ""
+    return line[:ANSWER_TOKEN_MAX].strip()
+
+
 def _client(orch, args):
+    if args.verb == "answer" and args.token is not None:
+        # Nothing is sent: the token has been in this process's argument list, which the same
+        # user's `ps` shows (REQ-720 BR-5, ADR-2).
+        raise Refused("%s: the token was given as an argument, so the process list has shown "
+                      "it. Run `adlc sprint-exec reissue %s` for a fresh one, and hand it to "
+                      "`answer` on standard input, as the dashboard's line does"
+                      % (args.req, args.req))
     run = orch._run(args.req)
     user = orch.environ.get("USER", "")
     request = {"op": args.verb, "req": args.req, "decidedBy": user, "channel": args.channel,
@@ -3509,12 +3849,25 @@ def _client(orch, args):
     env = orch.environ
     pid = os.getpid()
     orch.caller_guard(run, env, pid)
-    reply = client_call(run, request)
+    live = True
+    if args.verb == "answer" or (args.verb == "reissue" and run.status == "blocked"):
+        # Asked before anything else is sent: a supervisor an older engine started holds no
+        # answer token and would relaunch on an `answer` that carries none (REQ-720 BR-20,
+        # ADR-5). No supervisor at all is the refusal below.
+        pong = client_call(run, {"op": "ping"})
+        live = pong is not None
+        if live and (not isinstance(pong, dict) or pong.get("answerTokens") is not True):
+            raise Refused("%s: the supervisor holding it was started by an older engine and "
+                          "holds no answer token. Stop that supervisor, then run `adlc "
+                          "sprint-exec resume`, which prints fresh tokens" % args.req)
+        if live and args.verb == "answer":
+            request["token"] = _read_answer_token()
+    reply = client_call(run, request) if live else None
     if reply is None:
         if args.verb == "reject":
             orch.reject(args.req, args.text, user, args.channel, pid, env)
         elif args.verb == "abort":
-            orch.abort(args.req, user, pid, env)
+            orch.abort(args.req, user, pid, env, args.channel)
         else:
             raise Refused("no live supervisor holds this run: `adlc sprint-exec resume`, "
                           "then read the fresh token from its dashboard")

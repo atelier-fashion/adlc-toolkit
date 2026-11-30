@@ -2050,7 +2050,7 @@ def test_mutated_rule_file_is_rerendered(tmp_path, monkeypatch):
     with open(rule, "w", encoding="utf-8") as fh:
         fh.write(edited)
     box.req(files={"src/two.txt": "two\n"})
-    orch.answer("REQ-901", "go on")
+    box.answer(orch, "REQ-901", "go on")
     box.wait(orch)
     assert run.status == "blocked"
     rows = _rows(box, run, "rule_file_rerendered", eh.FILE_RULE)
@@ -2059,7 +2059,7 @@ def test_mutated_rule_file_is_rerendered(tmp_path, monkeypatch):
     # Untouched since: the checksum matches.
     box.req(status="awaiting_approval", claim="awaiting_approval", blockers=None,
             files={"src/three.txt": "three\n"})
-    orch.answer("REQ-901", "go on")
+    box.answer(orch, "REQ-901", "go on")
     box.wait(orch)
     assert run.status == "awaiting_approval"
     rows = _rows(box, run, "rule_file_rerendered", eh.FILE_RULE)
@@ -2108,7 +2108,7 @@ def test_surface_edited_mid_run_blocks_the_run(tmp_path, monkeypatch):
     assert blocker["reason"] == "%s: %s" % (se.PROTOCOL, "; ".join(violations))
     # The relaunch repairs both before the harness starts, and that run halts.
     box.req(surface_writes={}, files={"src/two.txt": "two\n"}, saw=[eh.FILE_RULE, stray])
-    orch.answer("REQ-901", "go on")
+    box.answer(orch, "REQ-901", "go on")
     box.wait(orch)
     assert run.status == "awaiting_approval"
     repaired = [(r["path"], r["checksum_matched"], r["found"])
@@ -2319,7 +2319,7 @@ def test_a_policy_folder_change_marks_the_engines_record(tmp_path, monkeypatch):
     with open(planted, "w", encoding="utf-8") as fh:
         fh.write(rule)
     with pytest.raises(se.Refused, match="the launch is refused"):
-        orch.answer("REQ-902", "go on")
+        box.answer(orch, "REQ-902", "go on")
     assert "violated" not in esf.read_record(adapter, box.environ)
     assert len(box.launches("REQ-902")) == 1
 
@@ -2510,11 +2510,13 @@ def test_an_allow_unverified_request_without_its_invocation_is_refused(box):
     run = orch.runs["REQ-901"]
     for invocation in (None, {"id": "", "startedAt": "now"}, {"id": "x"},
                        {"id": "x", "startedAt": 7}):
+        # With the run's answer token and the caller's pid, so the refusal is this one
+        # (REQ-720 BR-5).
         request = {"op": "answer", "req": "REQ-901", "text": "go", "allowUnverified": True,
-                   "invocation": invocation}
+                   "invocation": invocation, "token": box.answer_token()}
         with pytest.raises(se.Refused, match="bad request: --allow-unverified without the "
                                              "invocation that received it"):
-            orch.dispatch(request, None)
+            orch.dispatch(request, os.getpid())
     assert run.status == "blocked" and len(box.argvs()) == 1
 
 

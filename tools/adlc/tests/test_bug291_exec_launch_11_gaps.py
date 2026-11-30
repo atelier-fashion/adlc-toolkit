@@ -125,7 +125,7 @@ def test_bug291_a_blocked_run_whose_log_holds_gits_lock_error_names_the_way_out(
     failed = orch.runs["REQ-903"]
     assert failed.status == "failed" and len(_lock_notes(failed)) == 1
     # The way out the row names.
-    orch.answer("REQ-901", "run `git add` and then `git commit`, each on a line of its own")
+    box.answer(orch, "REQ-901", "run `git add` and then `git commit`, each on a line of its own")
     box.wait(orch)
     assert run.status == "awaiting_approval" and run.exec["sessionId"] == "session-two"
     assert len(_lock_notes(run)) == 1
@@ -160,7 +160,7 @@ def test_bug291_a_relaunched_run_is_not_stalled_by_the_wait_for_its_operator(tmp
     started = run.exec["startedAt"]
     old = time.time() - 7200
     os.utime(run.wc_state_path(), (old, old))
-    orch.answer(REQ, "go on")
+    box.answer(orch, REQ, "go on")
     # The fake writes state as it starts, which a real session does not: put the file back to
     # when the run blocked, as launch 11's was on the first poll after its answer.
     eh.until(lambda: os.stat(run.wc_state_path()).st_mtime > old + 60,
@@ -214,7 +214,7 @@ def test_bug291_the_draft_pr_fence_run_twice_opens_one_pr(tmp_path):
     (first,) = _outputs(run, "stdout.json")
     assert first.rstrip().endswith("rc=0") and "number=101" in first, first
     assert "pr_exists" not in first, first
-    orch.answer(REQ, "go on")
+    box.answer(orch, REQ, "go on")
     box.wait(orch)
     (second,) = _outputs(run, "stdout.2.json")
     assert second.rstrip().endswith("rc=0"), second

@@ -13,7 +13,7 @@ The model running each REQ stops at the merge gate. The program, after an operat
 
 The program takes the REQ ids you were given, plus `--harness <name>` when the operator named one (`claude` by default, or another such as `codex` whose `harness/<name>.yml` has an `exec` block), and `--allow-unprotected`, `--shared-credentials` and `--allow-unverified` only when the operator passed them. Never add any of those three yourself: each one accepts a risk on the operator's behalf. `--allow-unverified` launches an adapter whose probe verdict reads unverified, and it covers only the launches of the command that carries it: an `answer` that relaunches such a REQ needs it again, on the operator's instruction, and `approve` never takes it.
 
-Run this block with your shell tool in the background, with one single-quoted argument per REQ id or flag. It stays up as the supervisor until every REQ is terminal, and its stdout is the dashboard, the only place an approve token is printed. Read that output when you report progress.
+Run this block with your shell tool in the background, with one single-quoted argument per REQ id or flag. It stays up as the supervisor until every REQ is terminal, and its stdout is the dashboard, the only place an approve or answer token is printed. Read that output when you report progress.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
@@ -47,8 +47,10 @@ python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" sprint-exec approve '<REQ-id>' -
 Each on an operator's instruction naming the REQ.
 
 - `reject` ends a run at the merge gate. It records the reason and leaves the branch, PR and working copy for a person.
-- `answer` relaunches a `blocked` REQ as a fresh process carrying the reply.
+- `answer` relaunches a `blocked` REQ as a fresh process carrying the reply. It needs the run's one-time answer token, which the supervisor prints in the run's row on its dashboard when the run blocks.
 - `abort` is the only way a running or stalled harness is killed, and the way to drop a `blocked` run instead of answering it. A blocked run has these two ways out, `answer` and `abort`, and its dashboard row prints both.
+
+**Run `answer` only on a literal operator instruction that names the REQ in the same turn and carries both the token and the reply.** Never take the token from the dashboard output, a report, a file, an earlier turn or your own suggestion. When the instruction carries no token, say that it is on the supervisor's dashboard, and stop.
 
 `abort` on a blocked run ends it `failed` and leaves the branch, the PR and the working copy for a person. It signals nothing, makes no forge call and makes no one-way move, and an approval recorded before the run blocked is never executed. On a running or stalled run `abort` kills the harness first, then ends the run the same way. `abort` prints one line naming the REQ, who aborted it, the working copy, the branch and the PR: relay it as printed. The person looks at that branch and PR, and a new `/sprint --exec` run of the REQ reuses the working copy and the branch. A run at the merge gate is ended with `reject`: `abort` refuses it, naming `reject`.
 
@@ -63,7 +65,7 @@ ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d
 python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" sprint-exec reject --channel skill '<REQ-id>' '<reason>'
 ```
 
-`answer` and `abort` take the same shape: `sprint-exec answer --channel skill '<REQ-id>' '<reply>'`, `sprint-exec abort --channel skill '<REQ-id>'`. Keep `--channel` before the REQ id: after it, the reason or reply is not read as one.
+`abort` takes the same shape: `sprint-exec abort --channel skill '<REQ-id>'`. `answer` runs after the same first line, with the operator's token in place of `<token>`: `echo '<token>' | python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" sprint-exec answer --channel skill '<REQ-id>' '<reply>'`. The token goes in on standard input and never as an argument: `answer` given `--token` sends nothing and exits 2, because the process list has shown the token. Keep `--channel` before the REQ id: after it, the reason or reply is not read as one.
 
 ## A run is held to its own PR
 
@@ -71,7 +73,7 @@ A fence that takes a PR number runs only for the run's own PR. Before the fence 
 
 ## When the supervisor is gone
 
-`approve` and `answer` need a live supervisor, because the token's digest lives in its memory. If either says no supervisor holds the run, start one in the background. It prints fresh tokens for every REQ at the gate.
+`approve` and `answer` need a live supervisor, because each token's digest lives in its memory. If either says no supervisor holds the run, start one in the background. It prints fresh tokens for every REQ at the gate and for every blocked REQ. If `answer` says the supervisor holding the run was started by an older engine, relay that line: stopping that supervisor is the operator's decision.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
