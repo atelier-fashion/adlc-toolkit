@@ -616,7 +616,7 @@ naming the line (LESSON-716).
 | Verb | What `--harness codex` does |
 |---|---|
 | `adlc agents render` | writes `$HOME/.codex/agents/<name>.toml`; `developer_instructions` opens with the ETHOS read line, then the restraint sentence when `tools:` omits Edit and Write; `model` omitted while `tier_map` reads `unverified` |
-| `adlc harness render` | writes `.codex/rules/adlc.rules`, `.codex/hooks.json`, `AGENTS.md`, and merges `.codex/config.toml` (TOML `write_mode: merge`, `tools/adlc/toml_merge.py`). A construct it cannot classify, or `danger-full-access` / `approval_policy = "never"` already there, leaves the file and exits non-zero |
+| `adlc harness render` | writes `.codex/rules/adlc.rules`, `.codex/hooks.json`, `AGENTS.md`, and merges `.codex/config.toml` (TOML `write_mode: merge`, `tools/adlc/toml_merge.py`). It reads the file with the reader the exec engine's checks use (`exec_surfaces.py`, below), and no write of the merge lands inside a multi-line array or string. A construct it cannot classify, or `danger-full-access` / `approval_policy = "never"` already there, leaves the file and exits non-zero |
 | `adlc harness render --check` | the parity check, plus the rendered agent copies once any exist, so a hand edit fails it naming the file |
 | `adlc harness install` | the agent copies; with the delegation CLIs present, also the routing block in `$HOME/.codex/AGENTS.md` and the three delegation rules in `$HOME/.codex/rules/adlc.rules`. `--only-if-detected` writes nothing without the binary, which is how `tools/delegate/install.sh` calls it. `--writable-root <path>` unions one absolute path into `writable_roots` in the user config, prints the diff, and is the only thing that writes that file |
 | `adlc harness install --exec` | writes `$HOME/.codex/rules/adlc-exec.rules`, the exec engine's deny-tier file beside the operator's own rules (REQ-662; "The exec adapter contract", below) |
@@ -740,15 +740,26 @@ never reads: `allow_flag`, `shell_rule` and `settings_keys` (and optionally
   must be absolute and under the run's working-copy root, or nothing is written. An entry
   already there is `pre_existing` and survives; a block already gone is a warning. Writes are
   serialized by a `mkdir` lock beside the file, a grant refuses while REQ-664's probe
-  recovery marker exists, and no write touches `hooks.state`.
+  recovery marker exists, and no write touches `hooks.state`. A grant reads the file with the
+  bypass scan's reader (next item), and a file that reader refuses is refused before a byte is
+  written, with the construct name and action the scan gives. A copy of the block inside a
+  multi-line string or array is the operator's text: the grant does not count it and the
+  revoke never removes it.
 - **`exec_surfaces.py` (BR-4, BR-15, BR-16, ADR-4).** Everything the engine writes for a run
   outside its run directory. Each `config_surfaces` entry is rendered whole or absent, and a
   stray file in a directory surface is deleted. Every path component is `lstat`ed: a
   symlink, a hardlink or a non-regular file refuses. One sha256 manifest is checked before
   launch and before resume, where a mismatch is repaired and logged
   `rule_file_rerendered`, and when the harness exits, where it is a
-  `config_surface_violation` that blocks the run. It runs the `bypass_config_keys` scan (TOML through
-  `toml_merge.scan`; a file it cannot read refuses), and writes the user policy file whole
+  `config_surface_violation` that blocks the run. It runs the `bypass_config_keys` scan. A TOML
+  config is read by `toml_merge.scan`, the reader the trust grant and the renderer's merge, list
+  union and drift check use too. It follows a multi-line array or string to its end, and a
+  `bypass_config_keys` key written as one refuses the run as that key, naming its lines and
+  never its text. A top-level inline table, a top-level dotted key, `[[array-of-tables]]`, an
+  inline table that spans lines, a string or array never closed, a duplicate key or header, an
+  escaped key, a BOM, a carriage return and any other line that is not `key = value`, a
+  `[table]` header, a comment or blank refuse the run, with a message naming the construct, its
+  line (or the whole file) and what to write instead. It writes the user policy file whole
   and atomically under a lock, checking its folder against the engine's record at launch and
   resume. The halt-time exec-path gate is `exec_gates.check_exec_path`: a PR touching a
   rendered path or a surface refuses `approve`, and `--ack-gate-change` does not reach it.
@@ -1447,6 +1458,16 @@ python3 -m pytest tools/adlc/tests
 Fully offline (no network, no real `~/.claude` mutation) — checks are driven with
 `tmp_path` fixtures and injected `Profile`s, so the same suite runs identically on
 macOS and Linux.
+
+The TOML reader's corpus (`test_toml_corpus.py`) runs on every interpreter. Its
+differential test (`test_toml_differential.py`) holds the reader to `tomllib`, which
+Python 3.11 and later have, and skips with a reason naming the module on an interpreter
+without it. `ADLC_REQUIRE_TOMLLIB=1` turns that skip into a failure, and a release runs
+both files that way (`RELEASING.md`, step 1):
+
+```bash
+ADLC_REQUIRE_TOMLLIB=1 python3.11 -m pytest tools/adlc/tests/test_toml_corpus.py tools/adlc/tests/test_toml_differential.py -q
+```
 
 ## install.sh test notes (the ACs, dogfooded)
 

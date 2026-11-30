@@ -20,12 +20,18 @@ Do these in order. `X.Y.Z` is the new version throughout.
    ```bash
    tools/lint-skills/check.sh
    python3 -m pytest tools -q
+   ADLC_REQUIRE_TOMLLIB=1 python3.11 -m pytest tools/adlc/tests/test_toml_corpus.py tools/adlc/tests/test_toml_differential.py -q   # any Python 3.11+ that has pytest
    sh partials/tests/run.sh
    node --test 'workflows/tests/*.test.js'
    node --test 'space/tests/*.test.js'
    node space/build.mjs --check                # the Space's toolkit data matches this tree (REQ-670 BR-3)
    ./install.sh --dry-run                      # on a symlink-route machine: zero actions
    ```
+
+   The TOML line runs the config reader's corpus and its differential test under an
+   interpreter that has `tomllib` (Python 3.11 or later), with `ADLC_REQUIRE_TOMLLIB=1`
+   turning the differential test's skip into a failure, because a differential test that
+   only skips proves nothing (REQ-721 BR-22).
 
    The end-to-end plugin check, `tools/adlc/tests/e2e/plugin-sandbox.sh` (REQ-669
    TASK-131), also **exits 0**. Exit 0 means every check ran and passed. Exit 2 means

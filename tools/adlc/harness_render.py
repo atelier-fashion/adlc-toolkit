@@ -1120,6 +1120,12 @@ POSTURE_LINE = ("the sandbox posture is not set, so the deny-tier `prompt` rules
                 "Rule B")
 
 
+def _with_action(exc):
+    """A reader refusal's text, then what the operator can write instead when the reader
+    has that (REQ-721 ADR-5): one construct, one piece of advice, in every caller."""
+    return "%s: %s" % (exc, exc.action) if exc.action else str(exc)
+
+
 def merge_toml(existing, spec, rel):
     """The TOML merge of BR-5; a refusal is a :class:`RenderError` and writes nothing."""
     table = (spec.get("user_owned") or {}).get("table")
@@ -1130,7 +1136,7 @@ def merge_toml(existing, spec, rel):
         raise RenderError("%s holds %s: left as it is; %s" % (rel, exc, POSTURE_LINE))
     except toml_merge.TomlConstructError as exc:
         raise RenderError("%s cannot be merged: %s; nothing written; %s"
-                          % (rel, exc, POSTURE_LINE))
+                          % (rel, _with_action(exc), POSTURE_LINE))
 
 
 def append_block(existing, block):
@@ -1171,7 +1177,8 @@ def add_writable_root(adapter, root, dry_run=False, out=None):
     try:
         target = toml_merge.union_list(existing, owned["table"], owned["key"], root)
     except toml_merge.TomlConstructError as exc:
-        raise RenderError("%s cannot be merged: %s; nothing written" % (spec["user"], exc))
+        raise RenderError("%s cannot be merged: %s; nothing written"
+                          % (spec["user"], _with_action(exc)))
     if target == existing:
         out.write("%s already holds %s\n" % (spec["user"], root))
         return 0
@@ -1687,9 +1694,14 @@ def _config_drift(plan, existing):
         return "stale", ["cannot classify it: %s" % exc]
     details = []
     for key, want in spec["values"].items():
-        have = toml_merge.plain_string(found.top.get(key, ""))
+        value = found.top.get(key)
+        have = toml_merge.plain_string(value.raw) if value is not None else None
         if have != want:
-            details.append("%s is %s, the render says %r" % (key, found.top.get(key), want))
+            # A value with no one-line form equals nothing and is named by its lines, so
+            # no text from inside it reaches the report (REQ-721 ADR-2, BR-9).
+            details.append("%s is %s, the render says %r"
+                           % (key, toml_merge.describe(value) if value is not None else None,
+                              want))
     if details:
         return "stale", details
     return ("synced", []) if existing == plan.content else ("customized", [])

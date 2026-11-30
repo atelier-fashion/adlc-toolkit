@@ -23,6 +23,7 @@ import harness_adapter as ha
 import harness_doctor
 import harness_render as hr
 import lane_check
+import toml_merge
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADLC = os.path.join(os.path.dirname(HERE), "adlc.py")
@@ -431,8 +432,6 @@ def test_a_weakened_posture_exits_non_zero(sandbox, line):
     ('sandbox_mode = "a"\nsandbox_mode = "b"\n', "duplicate key"),
     ('[t]\nsandbox_mode = "x"\n', "inside a table"),
     ('a.b = 1\n', "dotted key"),
-    ('note = """\nx\n"""\n', "multi-line string"),
-    ('roots = [\n  "a",\n]\n', "multi-line array"),
     ('"sandbox_mode" = "x"\n', "quoted key spelling"),
     ('x = { a = 1 }\n', "top-level inline table"),
     ('[[a]]\nb = 1\n', "[[array-of-tables]]"),
@@ -452,6 +451,173 @@ def test_a_fail_closed_construct_leaves_the_file_and_exits_non_zero(sandbox, tex
     out = _render(project)
     assert out.returncode != 0 and construct in out.stderr
     assert config.read_bytes() == text.encode("utf-8")
+
+
+# --------------------------------------------------------------------------- REQ-721
+#: What the render adds to a project config that holds neither owned key.
+OWNED_BLOCK = 'sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n'
+#: A top-level multi-line array, then a multi-line string with a line spelling a header.
+MULTI_TOP = ('model = "m"\n'
+             'extra_roots = [\n  "/srv/work/repo",\n  "/elsewhere",\n]\n'
+             'note = """\nfirst\n[a]\nlast\n"""\n'
+             '\n')
+#: A table whose `args` spans lines.
+MULTI_TABLE = ('[mcp_servers.docs]\n'
+               'command = "docs-server"\n'
+               'args = [\n  "--root",\n  "/srv/work/repo",\n]\n')
+OWNED_TABLE = "[sandbox_workspace_write]\n"
+ROOT = "/srv/work/repo/.git"
+
+
+def _user_config(text):
+    """The sandbox HOME's Codex user config, now holding ``text``; its path."""
+    path = os.path.join(os.environ["HOME"], ".codex", "config.toml")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(text.encode("utf-8"))
+    return path
+
+
+def _bytes(path):
+    with open(path, "rb") as fh:
+        return fh.read()
+
+
+def _add_root(project):
+    return run_cli(["harness", "install", "--harness", "codex", "--writable-root", ROOT], project)
+
+
+@pytest.mark.parametrize("text", ['note = """\nx\n"""\n', 'roots = [\n  "a",\n]\n'])
+def test_a_multi_line_value_the_render_refused_now_reads(sandbox, text):
+    """The two rows the fail-closed table held until REQ-721 (BR-5): each now reads, and
+    with no header in the file the owned keys go after the value."""
+    project = git_repo(sandbox / "project")
+    (project / ".codex").mkdir()
+    config = project / ".codex" / "config.toml"
+    config.write_bytes(text.encode("utf-8"))
+    out = _render(project)
+    assert out.returncode == 0, out.stderr
+    assert config.read_bytes() == (text + OWNED_BLOCK).encode("utf-8")
+
+
+def test_the_merge_reads_a_config_holding_multi_line_values(sandbox):
+    """REQ-721 BR-5, BR-14, AC-11, through the CLI (LESSON-756): the merge, a second merge,
+    the drift check and the `--writable-root` union each read a config holding multi-line
+    values, and each write lands outside all of them. Bytes, not parsed values."""
+    project = git_repo(sandbox / "project")
+    (project / ".codex").mkdir()
+    config = project / ".codex" / "config.toml"
+    config.write_bytes((MULTI_TOP + MULTI_TABLE).encode("utf-8"))
+    out = _render(project)
+    assert out.returncode == 0, out.stderr
+    # Before the first real header, not before the `[a]` inside the string.
+    merged = (MULTI_TOP + OWNED_BLOCK + "\n" + MULTI_TABLE).encode("utf-8")
+    assert config.read_bytes() == merged
+    again = _render(project)
+    assert again.returncode == 0, again.stderr
+    assert "unchanged  codex config project .codex/config.toml" in again.stdout
+    assert config.read_bytes() == merged
+    drift = run_cli(["harness", "drift", "--harness", "codex"], project)
+    assert drift.returncode == 0, drift.stdout
+    assert "harness-config codex .codex/config.toml: customized\n" in drift.stdout
+    assert "stale" not in drift.stdout
+
+    # Each arm of the union beside a multi-line `args`: the key present; the key absent
+    # under its header; the table absent, its header and key spelled inside a string.
+    spelled = 'note = """\n' + OWNED_TABLE + 'writable_roots = ["/elsewhere"]\n"""\n\n'
+    cases = [
+        (MULTI_TABLE + "\n" + OWNED_TABLE + 'writable_roots = ["/elsewhere"]\n',
+         MULTI_TABLE + "\n" + OWNED_TABLE + 'writable_roots = ["/elsewhere", "%s"]\n' % ROOT),
+        (OWNED_TABLE + "network_access = false\n\n" + MULTI_TABLE,
+         OWNED_TABLE + 'writable_roots = ["%s"]\n' % ROOT + "network_access = false\n\n"
+         + MULTI_TABLE),
+        (spelled + MULTI_TABLE,
+         spelled + MULTI_TABLE + "\n" + OWNED_TABLE + 'writable_roots = ["%s"]\n' % ROOT),
+    ]
+    for before, after in cases:
+        path = _user_config(before)
+        out = _add_root(project)
+        assert out.returncode == 0, out.stderr
+        assert _bytes(path) == after.encode("utf-8")
+        assert _add_root(project).returncode == 0
+        assert _bytes(path) == after.encode("utf-8")
+
+
+def test_an_owned_value_that_spans_lines_refuses_and_writes_nothing(sandbox):
+    """REQ-721 BR-9, AC-11: an owned key with no one-line form is not a plain string, and
+    the owned list written across lines is not a one-line array of strings. Each refuses
+    through the CLI, names the key and writes nothing; only the owned list's refusal says
+    to write it on one line. Beside each, its one-line form still reads (LESSON-440)."""
+    project = git_repo(sandbox / "project")
+    (project / ".codex").mkdir()
+    config = project / ".codex" / "config.toml"
+    for key, text in [("sandbox_mode", 'sandbox_mode = """\nworkspace-write\n"""\n' + MULTI_TABLE),
+                      ("sandbox_mode", 'sandbox_mode = """workspace-write"""\n'),
+                      ("approval_policy", "approval_policy = '''\non-request\n'''\n")]:
+        config.write_bytes(text.encode("utf-8"))
+        out = _render(project)
+        assert out.returncode != 0
+        assert ("adlc harness render: .codex/config.toml cannot be merged: %s is not a plain "
+                "string; nothing written; " % key) in out.stderr
+        assert "on one line" not in out.stderr
+        assert config.read_bytes() == text.encode("utf-8")
+    config.write_bytes(b'sandbox_mode = "workspace-write"\n')
+    out = _render(project)
+    assert out.returncode == 0, out.stderr
+    assert config.read_bytes() == OWNED_BLOCK.encode("utf-8")
+
+    for text in [OWNED_TABLE + 'writable_roots = [\n  "/elsewhere",\n]\n',
+                 OWNED_TABLE + 'writable_roots = [\n  "/elsewhere",\n  "%s",\n]\n' % ROOT,
+                 OWNED_TABLE + "writable_roots = [\n]\n" + MULTI_TABLE]:
+        path = _user_config(text)
+        out = _add_root(project)
+        assert out.returncode != 0
+        assert ("adlc harness install: $HOME/.codex/config.toml cannot be merged: "
+                "writable_roots is not a one-line array of strings: write that array on one "
+                "line, each entry a plain quoted string; nothing written") in out.stderr
+        assert _bytes(path) == text.encode("utf-8")
+    path = _user_config(OWNED_TABLE + 'writable_roots = ["/elsewhere"]\n')
+    out = _add_root(project)
+    assert out.returncode == 0, out.stderr
+    assert _bytes(path) == (OWNED_TABLE + 'writable_roots = ["/elsewhere", "%s"]\n'
+                            % ROOT).encode("utf-8")
+
+
+def test_the_drift_check_reads_an_owned_value_with_no_one_line_text_as_stale(sandbox):
+    """REQ-721 ADR-2: the drift check reads a `Value`. An owned key with no one-line form
+    is stale and named by its lines; no text from inside it reaches the report."""
+    project = git_repo(sandbox / "project")
+    assert _render(project).returncode == 0
+    (project / ".codex" / "config.toml").write_text(
+        'sandbox_mode = """workspace-write"""\n'
+        "approval_policy = '''\nfrom-inside\n'''\n")
+    out = run_cli(["harness", "drift", "--harness", "codex"], project)
+    assert out.returncode == 1, out.stderr
+    assert "harness-config codex .codex/config.toml: stale\n" in out.stdout
+    assert "  - sandbox_mode is a value on line 1, the render says 'workspace-write'\n" \
+        in out.stdout
+    assert "  - approval_policy is a value on lines 2 to 4, the render says 'on-request'\n" \
+        in out.stdout
+    assert "from-inside" not in out.stdout + out.stderr
+    assert "Traceback" not in out.stderr
+
+
+def test_a_merge_refusal_carries_the_readers_action(sandbox):
+    """REQ-721 ADR-5: a refusal the reader gives an action carries it into the render's
+    message; a refusal only the merge raises keeps its text and has none."""
+    project = git_repo(sandbox / "project")
+    (project / ".codex").mkdir()
+    config = project / ".codex" / "config.toml"
+    config.write_bytes(b"a.b = 1\n")
+    out = _render(project)
+    assert out.returncode != 0
+    assert ("cannot be merged: dotted key at line 1: %s; nothing written; "
+            % toml_merge.ACTIONS["top-level dotted key"]) in out.stderr
+    config.write_bytes(b'"sandbox_mode" = "x"\n')
+    out = _render(project)
+    assert out.returncode != 0
+    assert "cannot be merged: quoted key spelling of sandbox_mode at line 1; nothing written; " \
+        in out.stderr
 
 
 def test_stanza_is_printed_only_when_the_gate_needs_it(sandbox):

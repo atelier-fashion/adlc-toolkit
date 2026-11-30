@@ -31,7 +31,8 @@ Nothing here follows a link or opens anything but a regular file. Paths are comp
 
 ``bypass_config_keys`` are read from the user config and the working-copy config before a
 launch and before a resume. TOML is read with ``toml_merge.scan``, the reader the renderer
-uses (LESSON-716), and a file that cannot be read with certainty refuses the run.
+uses (LESSON-716), and a file that cannot be read with certainty refuses the run. A watched key
+whose value spans lines is a hit that names its lines, never its text (REQ-721 BR-8, BR-17).
 
 What the render writes or removes in a working copy is hidden from git for the run, best
 effort (BR-17): a tracked path is marked ``skip-worktree`` and restored from the blob oid
@@ -76,7 +77,10 @@ _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 #: ``found`` a sha256, None or one of the markers above.
 Change = namedtuple("Change", "path expected found")
 #: One ``bypass_config_keys`` key a config file sets to a value the toolkit's render does not.
-Hit = namedtuple("Hit", "path key value")
+#: ``value`` is its one-line text and ``lines`` None; for a value that spans lines or meets a
+#: ``"""`` or ``'''`` delimiter, ``value`` is None and ``lines`` the lines it is on, so no
+#: text from inside it is kept (REQ-721 ADR-6, BR-17).
+Hit = namedtuple("Hit", "path key value lines", defaults=(None,))
 #: One config surface: its path, and whether it is a directory.
 Surface = namedtuple("Surface", "rel directory")
 
@@ -1000,23 +1004,40 @@ def _json_pairs(pairs):
 
 
 def _toml_lookup(scan, key):
-    """The raw value of the dotted ``key`` in a ``toml_merge.Scan``, or None."""
-    parts = key.split(".")
+    """The ``toml_merge.Value`` of the watched ``key`` in a ``toml_merge.Scan``, or None.
+
+    The adapter writes ``key`` as bare names joined with dots, so its parts are the pieces
+    between its dots. An undotted key is read at the top level; a dotted one is a table and a
+    key in it, compared part by part (REQ-721 BR-25), so ``["sandbox_workspace_write.x"]``
+    (one quoted part that holds a dot) is neither the watched table nor a table under it."""
+    parts = tuple(key.split("."))
     if len(parts) == 1:
         return scan.top.get(key)
     for i in range(1, len(parts)):
-        table, sub = ".".join(parts[:i]), ".".join(parts[i:])
-        row = scan.table_keys.get(table, {}).get(sub)
-        if row is not None:
-            return row[0]
+        value = scan.table_keys.get(parts[:i], {}).get(parts[i:])
+        if value is not None:
+            return value
     return None
+
+
+def _toml_table_line(scan, key):
+    """The line where the watched ``key`` is written as a table and not as a value, or None:
+    a header that names it or a table under it (``[sandbox_mode]``,
+    ``[sandbox_workspace_write.writable_roots]``), or a dotted key that goes through it
+    (``writable_roots.x = 1`` under ``[sandbox_workspace_write]``). A parser yields the key
+    for each of these, so the scan must see it too (REQ-721 BR-21 (b)); it is set to
+    something the toolkit's render does not set, whatever is under it. The reader answers
+    which names a file defines (``Scan.line_of``); this only spells the watched key for it."""
+    return scan.line_of(tuple(key.split(".")))
 
 
 #: What an operator can do about a JSON config the scan refuses.
 JSON_ADVICE = "the engine reads this file as strict JSON, each key once"
-_TOML_READER = ("the engine reads this file with a strict line reader, which takes each value "
-                "on one line, as a plain `key = value` at the top level or under its [table] "
-                "header")
+#: What the TOML reader reads (REQ-721 ADR-5); a refusal adds the reader's action for the
+#: construct it met.
+_TOML_READER = ("the engine reads this file with a strict reader, which takes each value as a "
+                "plain `key = value` at the top level or under its [table] header and follows "
+                "a multi-line array or string to its end")
 
 
 def unreadable_text(path, what, advice):
@@ -1026,15 +1047,11 @@ def unreadable_text(path, what, advice):
             "sandboxing is unknown (REQ-662 BR-16); %s, then run again" % (path, what, advice))
 
 
-def _toml_advice(construct):
-    if construct == "top-level inline table":
-        return _TOML_READER + ": write that table as a [table] header with each key on a line " \
-                              "of its own"
-    if construct == "dotted key":
-        return _TOML_READER + ": write that key under its [table] header"
-    if construct in ("multi-line array", "multi-line string", "unterminated string"):
-        return _TOML_READER + ": put that value on one line"
-    return _TOML_READER + ": write that line in that form"
+def _toml_advice(exc):
+    """The advice for the ``toml_merge.TomlConstructError`` ``exc``: what the reader reads, and
+    the action the reader gives for the construct (REQ-721 BR-16), so the trust check and this
+    scan cannot advise two ways (``TomlConstructError.advice``)."""
+    return "%s: %s" % (_TOML_READER, exc.advice())
 
 
 def _toml_hits(path, text, keys, owned):
@@ -1042,28 +1059,41 @@ def _toml_hits(path, text, keys, owned):
     keys: an undotted key is read at the top level, and a dotted one in the table its name
     names, so a key inside any other table (a ``[profiles.<name>]`` table nobody selects,
     ``--profile`` being forbidden) is that table's, and no hit. A file with no final newline
-    reads as if it had one, as ``exec_trust`` reads it. What ``toml_merge.scan`` cannot
-    classify (a top-level inline table or dotted key, a multi-line array or string) refuses,
-    naming the construct and its line and saying how to write it instead."""
+    reads as if it had one, as ``exec_trust`` reads it.
+
+    ``toml_merge.scan`` follows a multi-line array or string to its end, so no line inside one
+    is a key. A watched key whose value has no one-line text (it spans lines or meets a
+    ``\"\"\"`` or ``'''`` delimiter) is a hit that names its lines and never its text, and it
+    never equals the toolkit's own value (REQ-721 BR-8, BR-9, BR-17). A watched key written
+    as a table is a hit on the line that makes it one (:func:`_toml_table_line`). What the
+    reader cannot classify (a top-level inline table or dotted key, ``[[array-of-tables]]``,
+    an inline table that spans lines, a value never closed) refuses, naming the construct,
+    its line or the whole file, and the reader's action for it (BR-16)."""
     if text and not text.endswith("\n"):
         text += "\n"
     try:
         scan = toml_merge.scan(text)
     except toml_merge.TomlConstructError as exc:
-        what = exc.construct + (" at line %d" % exc.line if exc.line else "")
-        raise SurfaceRefused(unreadable_text(path, what, _toml_advice(exc.construct)), path)
+        what = "%s %s" % (exc.construct, exc.where())
+        raise SurfaceRefused(unreadable_text(path, what, _toml_advice(exc)), path)
     hits = []
     for key in keys:
-        raw = _toml_lookup(scan, key)
-        if raw is None:
+        value = _toml_lookup(scan, key)
+        if value is None:
+            line = _toml_table_line(scan, key)
+            if line is not None:
+                hits.append(Hit(path, key, None, "line %d" % line))
+            continue
+        if value.raw is None:
+            hits.append(Hit(path, key, None, value.where()))
             continue
         if key in owned:
             want = owned[key]
-            same = (toml_merge.plain_string(raw) == want) if isinstance(want, str) else \
-                raw == json.dumps(want)
+            same = (toml_merge.plain_string(value.raw) == want) if isinstance(want, str) else \
+                value.raw == json.dumps(want)
             if same:
                 continue
-        hits.append(Hit(path, key, raw))
+        hits.append(Hit(path, key, value.raw))
     return hits
 
 
@@ -1125,9 +1155,16 @@ def bypass_scan(adapter, roots, environ):
 
 
 def hit_text(data, hit):
-    return ("harness %s: %s sets %s = %s, a bypass_config_keys key that relaxes approval or "
+    """The refusal for one :class:`Hit`: ``sets <key> = <value>`` for a one-line value, and
+    ``sets <key> (<lines>)`` for one that spans lines, which quotes nothing from it (REQ-721
+    ADR-6, BR-17)."""
+    if hit.lines is not None:
+        sets = "%s (%s)" % (hit.key, hit.lines)
+    else:
+        sets = "%s = %s" % (hit.key, hit.value)
+    return ("harness %s: %s sets %s, a bypass_config_keys key that relaxes approval or "
             "sandboxing, so the run is refused (REQ-662 BR-16)"
-            % (data.get("name"), hit.path, hit.key, hit.value))
+            % (data.get("name"), hit.path, sets))
 
 
 # ---- the user policy folder (BR-4) -----------------------------------------------------------

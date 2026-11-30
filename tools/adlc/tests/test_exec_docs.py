@@ -253,8 +253,9 @@ def test_codex_exec_section_states_what_the_yml_declares():
                 else "In the working copy's `%s`:" % path)
         assert _listed(section, lead) == keys, path
     assert "`sandbox_permissions` is listed because it widens what the sandbox admits" in flat
-    assert "a multi-line array or string, a top-level inline table or a top-level dotted key " \
-           "refuses the run, with a message naming the line" in flat
+    # REQ-721 BR-18 replaced the strict line reader's sentence; the full check of the row is
+    # test_req721_the_documents_state_the_readers_limit.
+    assert README_READER_LIMIT[0] in flat
 
     # The close-out, on an adapter whose resume takes no extra directory (ADR-7), and the
     # refusals a Codex run makes that a Claude run does not.
@@ -897,3 +898,165 @@ def test_req720_documents_and_amendments():
         assert not missing, (spec, missing)
     for spec, words in REQ720_LEFT_AS_WRITTEN:
         assert words in _flat(read(".adlc", "specs", spec, "requirement.md")), spec
+
+
+# --------------------------------------------------------------------------- REQ-721
+#: The README's Codex "Bypass keys" row on the config reader (BR-18), sentence by sentence.
+README_READER_LIMIT = (
+    "The engine follows a multi-line array or string to its end, so one no longer refuses the "
+    "run",
+    "A listed key written as a multi-line array or string refuses the run as that key, naming "
+    "its lines",
+    "A top-level inline table, a top-level dotted key, `[[array-of-tables]]`, an inline table "
+    "that spans lines, and a string or array never closed refuse the run, with a message naming "
+    "the line and what to write instead.",
+)
+#: The reader's kind for each construct the README names as still refused (REQ-721 ADR-5).
+README_REFUSED_KINDS = ("top-level inline table", "top-level dotted key", "array of tables",
+                        "inline table spanning lines", "never closed")
+#: The two TOML test files the release gate runs under `tomllib` (BR-22).
+TOML_GATE_FILES = ["tools/adlc/tests/test_toml_corpus.py",
+                   "tools/adlc/tests/test_toml_differential.py"]
+#: The line `tools/adlc/README.md` "Running the tests" gives for that gate.
+TOML_GATE_LINE = ("ADLC_REQUIRE_TOMLLIB=1 python3.11 -m pytest " + " ".join(TOML_GATE_FILES)
+                  + " -q")
+#: What each amendment line says (BR-24): requirement directory, the rule's own line, a phrase
+#: of the rule as it was written, and the amendment's words.
+REQ721_AMENDMENTS = (
+    ("REQ-655-codex-harness-adapter", "- [ ] BR-5:", "multi-line strings and arrays",
+     ("a multi-line array, a multi-line basic string (`\"\"\"`) and a multi-line literal string "
+      "(`'''`)", "The merge's writes never land inside one",
+      "Every other refusal this rule lists stands", "(REQ-721 BR-5, BR-14)")),
+    ("REQ-662-exec-adapters-copilot-codex-gemini-cursor", "- [ ] BR-16:",
+     "a file that cannot be parsed refuses the run.",
+     ("a multi-line array, a multi-line basic string (`\"\"\"`) or a multi-line literal string "
+      "(`'''`) is read", "is a hit, not a file that cannot be parsed",
+      "naming its lines and never its text", "still refuse the run")),
+)
+#: The old reader's words, which no document may state any more (BR-18).
+OLD_READER_WORDS = ("strict line reader", "put such a value on one line",
+                    "takes each value on one line")
+
+
+def _spec_lines(spec):
+    return read(".adlc", "specs", spec, "requirement.md").split("\n")
+
+
+def test_req721_the_documents_state_the_readers_limit():
+    """REQ-721 BR-18, BR-22, BR-24, AC-20, AC-24: the README's Codex "Bypass keys" row and
+    `tools/adlc/README.md` state the reader's limit as the code has it, `RELEASING.md`'s gate
+    list runs the TOML tests under an interpreter with `tomllib` and the switch set, the
+    CHANGELOG carries one entry, and REQ-655 BR-5 and REQ-662 BR-16 carry dated amendments
+    under the rule's own text, with REQ-662's deferral note pointing here. No sentence added
+    says to put a value on one line."""
+    import exec_surfaces as es
+    import toml_merge as tm
+    added = []
+
+    # The README's Bypass keys row: the new limit, none of the old words, and every construct
+    # it names as refused is a kind the reader refuses by, with an action.
+    rows = [line for line in _codex_section().split("\n") if line.startswith("| Bypass keys |")]
+    assert len(rows) == 1
+    row = _flat(rows[0])
+    for words in README_READER_LIMIT:
+        assert row.count(words) == 1, words
+    added.append(row[row.index(README_READER_LIMIT[0]):])
+    for kind in README_REFUSED_KINDS:
+        assert tm.ACTIONS.get(kind), kind
+    # The words the bypass scan gives about the reader are the words the documents use.
+    assert "follows a multi-line array or string to its end" in es._TOML_READER
+
+    # tools/adlc/README.md: the limit stated once, in the exec_surfaces.py paragraph, which
+    # says the renderer's merge reads through the same reader, and the render row points there.
+    tools = read("tools", "adlc", "README.md")
+    lo = tools.index("- **`exec_surfaces.py` (BR-4, BR-15, BR-16, ADR-4).**")
+    para = _flat(tools[lo:tools.index("\n\n", lo)])
+    added.append(para)
+    for words in ("the reader the trust grant and the renderer's merge, list union and drift "
+                  "check use too",
+                  "It follows a multi-line array or string to its end, and a "
+                  "`bypass_config_keys` key written as one refuses the run as that key, naming "
+                  "its lines and never its text.",
+                  "A top-level inline table, a top-level dotted key, `[[array-of-tables]]`, an "
+                  "inline table that spans lines, a string or array never closed,",
+                  "with a message naming the construct, its line (or the whole file) and what "
+                  "to write instead"):
+        assert words in para, words
+    flat_tools = _flat(tools)
+    assert flat_tools.count("follows a multi-line array or string to its end") == 1
+    render = [line for line in tools.split("\n")
+              if line.startswith("| `adlc harness render` | writes `.codex/rules/adlc.rules`")]
+    assert len(render) == 1
+    assert ("It reads the file with the reader the exec engine's checks use "
+            "(`exec_surfaces.py`, below)") in render[0]
+    trust_lo = tools.index("- **`exec_trust.py` (BR-5, ADR-5).**")
+    trust = _flat(tools[trust_lo:lo])
+    added.append(trust)
+    assert "with the construct name and action the scan gives" in trust
+    lo = tools.index("## Running the tests")
+    running = tools[lo:tools.index("\n## ", lo + 1)]
+    assert "`ADLC_REQUIRE_TOMLLIB=1` turns that skip into a failure" in _flat(running)
+    assert running.count(TOML_GATE_LINE) == 1
+    added.append(_flat(running))
+
+    # RELEASING.md step 1: one line in its gate list runs both TOML files under a Python 3.11
+    # or later with the switch, and one sentence says why.
+    releasing = read("RELEASING.md")
+    step = releasing[releasing.index("1. **Start from a green `main`.**"):
+                     releasing.index("\n2. **Bump `VERSION`**")]
+    fence = re.search(r"```bash\n(.*?)```", step, re.S).group(1)
+    gates = [line.split("#")[0].split() for line in fence.split("\n")
+             if "ADLC_REQUIRE_TOMLLIB" in line]
+    assert len(gates) == 1
+    gate = gates[0]
+    assert gate[0] == "ADLC_REQUIRE_TOMLLIB=1"
+    assert re.match(r"^python3\.(1[1-9]|[2-9][0-9])$", gate[1]), gate[1]
+    assert gate[2:4] == ["-m", "pytest"] and gate[-1] == "-q"
+    assert gate[4:-1] == TOML_GATE_FILES
+    why = _flat(step[step.index("```", step.index("```bash") + 3):])
+    assert "because a differential test that only skips proves nothing (REQ-721 BR-22)" in why
+    added.append(why[:why.index("(REQ-721 BR-22)")])
+
+    # CHANGELOG.md: one entry, the last bullet of the unreleased `### Changed` list.
+    log = read("CHANGELOG.md")
+    lo = log.index("## [Unreleased]")
+    unreleased = log[lo:log.index("\n## [", lo + 1)]
+    assert unreleased.count("(REQ-721).**") == 1
+    changed = unreleased[unreleased.index("\n### Changed\n"):unreleased.index("\n### Fixed\n")]
+    entry = _flat(changed.split("\n- **")[-1])
+    assert "(REQ-721).**" in entry
+    for word in ("`toml_merge.scan`", "`[[array-of-tables]]`", "`ADLC_REQUIRE_TOMLLIB=1`",
+                 "REQ-655 BR-5", "REQ-662 BR-16"):
+        assert word in entry, word
+    added.append(entry)
+
+    # The amendments: a dated line directly under each rule, whose own text is as written.
+    for spec, rule, original, words in REQ721_AMENDMENTS:
+        lines = _spec_lines(spec)
+        at = [i for i, line in enumerate(lines) if line.startswith(rule)]
+        assert len(at) == 1, (spec, rule)
+        assert original in lines[at[0]], (spec, original)
+        note = lines[at[0] + 1]
+        assert note.startswith("  - **Amended 2026-11-30 (REQ-721):** "), (spec, note)
+        for word in words:
+            assert word in note, (spec, word)
+        assert sum("(REQ-721):**" in line for line in lines) == 1, spec
+        added.append(note)
+    deferral = [line for line in _spec_lines(REQ721_AMENDMENTS[1][0])
+                if "a tolerant reader for the user config" in line]
+    assert len(deferral) == 1
+    # The note's own sentence stays as it was written (REQ-720's test holds it too); what
+    # became of the reader is a sentence after it.
+    assert ("a tolerant reader for the user config. (The reader was taken up by REQ-721, "
+            "2026-11-30; it is not tolerant: it reads three constructs,") in deferral[0]
+    assert "and refuses the rest.)" in deferral[0]
+
+    # BR-18: no document states the old reader, and nothing added says to put a value on one
+    # line; the owned list's advice is the reader's own action, not a document's.
+    for parts in (("README.md",), ("tools", "adlc", "README.md")):
+        text = _flat(read(*parts))
+        for old in OLD_READER_WORDS:
+            assert old not in text, (parts, old)
+    for text in added:
+        assert "on one line" not in text, text
+    assert "on one line" in tm.ACTIONS["owned list"]
