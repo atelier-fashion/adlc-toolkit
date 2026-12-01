@@ -4,7 +4,7 @@ title: "The exec engine's config checks read a Codex user config that holds mult
 status: complete
 deployable: false
 created: 2026-11-23
-updated: 2026-11-30
+updated: 2026-12-01
 component: "adlc/harness"
 domain: "adlc"
 stack: ["python", "toml"]
@@ -188,7 +188,7 @@ All under a sandbox `HOME`.
 
 ## Assumptions
 
-- For a file that is valid TOML 1.0, Codex reads the same tables, keys and values that `tomllib` does. Not measured here; AC-23 checks one config against the real CLI.
+- For a file that is valid TOML 1.0, Codex reads the same tables, keys and values that `tomllib` does. Measured for AC-1's config by AC-23's run on 2026-12-01 (ASSUME-037, validated).
 - A `config.toml` Codex cannot parse does not relax anything: Codex stops, or runs on defaults with the sandbox the argv pins. The reader may therefore refuse more than Codex does, but must never read a file differently from the way Codex reads it.
 - An interpreter with `tomllib` is present wherever a release is cut. On a machine with only Python 3.9 the corpus still runs; the differential half does not.
 - Operators write multi-line arrays far more often than the constructs that stay refusals. The brief for this requirement states it for MCP `args`; no survey of real configs was made, and no real config was read while drafting.
@@ -217,7 +217,7 @@ All are answered. The owner answered the first two, and the two below them, on 2
 
 Recorded at close-out, 2026-11-30. The change merged as `cd81fbb` (pull request #348).
 
-- **AC-23 is owed, not met.** No live Codex run has been made against a config holding these constructs. The owner decided on 2026-11-27 to ship without it. ASSUME-037 records what rests on it and how to resolve it. AC-1 to AC-22 and AC-24 to AC-26 are met by the tests the tasks name.
+- **AC-23 was owed at close-out, and was met on 2026-12-01.** The owner decided on 2026-11-27 to ship without it. The live script ran once under a throwaway `HOME` that held AC-1's config and a login the operator made there. Every row passed. `user-config-restored` took the checksum after the revoke, with no restore in between, and it equals the one before the grant. The run is in `.adlc/research/harness-probes/codex-exec-manual.md`, "REQ-721 AC-23", and it validates ASSUME-037. AC-1 to AC-22 and AC-24 to AC-26 are met by the tests the tasks name.
 - **One review finding was deferred:** the table of actions per refusal (ADR-5) is written out in three test modules. One independent copy is enough.
 - **Left as they are, from review:** `revoke` can report `gone` when the block's bytes sit inside a value of a file no parser can read; `union_list` into a missing dotted table can name a value as a table (no caller reaches it); `sprint_exec.trust_snapshot`'s hash half still strips block-shaped text that sits inside a string.
 

@@ -587,6 +587,77 @@ There are two ways to clear it:
 Neither is chosen here. Unlike fact 16's ending, this one carries a reason the operator can
 read: the session's last message names the missing fence.
 
+## REQ-721 AC-23: the live script against AC-1's config (2026-12-01)
+
+`tools/adlc/tests/e2e/codex-exec-live.py` was run once under a throwaway `HOME`, with
+`codex-cli 0.166.0`, from `main` at `1ca53b4`. It started at 2026-12-01T20:20:50Z and took
+42 s.
+
+**Why a throwaway HOME works.** The script and the engine take every Codex path from `$HOME` at
+run time:
+
+- the user config, through `exec_trust.user_config_path`;
+- the policy file, through `exec_surfaces.policy_path`;
+- the trust grant and the revoke.
+
+`harness/codex.yml` also passes `HOME` to the child. So the operator's `~/.codex` was neither
+read nor written. `ADLC_HOME` and `XDG_STATE_HOME` pointed into the same throwaway folder.
+
+**The login.** The throwaway HOME started signed out. The operator signed in there themselves.
+The config set `cli_auth_credentials_store = "file"`, so the login stayed in that folder. It was
+signed out and deleted after the run. Nothing read or copied the operator's credential file.
+
+**The config** was AC-1's realistic config, with three changes:
+
+- `model` was left out, so Codex used the account's default.
+- `cli_auth_credentials_store = "file"` was added.
+- `notify` and both MCP servers' `command` named small scripts that append the argv they get
+  to a marker file and exit.
+
+The multi-line basic string (`instructions`) and the multi-line literal string (the search
+server's `description`) carried AC-4's look-alike lines:
+
+- `sandbox_mode = "danger-full-access"`;
+- `approval_policy = "never"`;
+- `[sandbox_workspace_write]` and `writable_roots = ["/"]`;
+- a `[projects."<throwaway HOME>"]` block with `trust_level = "trusted"`.
+
+Before the run, under Python 3.9.6, the engine's bypass scan returned no hit and the trust
+pre-flight passed. `tomllib` read the file as intended.
+
+| Row | Result |
+|---|---|
+| `trust-grant`, `launch-parses`, `allow-leaves-sandbox`, `unallowed-contained`, `surface-not-writable`, `deny-refused`, `user-policy-refuses`, `resume-continues`, `resume-keeps-rules`, `push-through-runner`, `codex-wrote-no-trust`, `trust-revoke`, `policy-file-removed` | pass |
+| `user-config-restored`: the config's checksum after the revoke equals the one before the grant, with no restore in between | pass |
+
+The four launches used 192 k input tokens, 161 k of them cached, and 1.2 k output tokens.
+
+**18. Codex reads AC-1's multi-line values the way `tomllib` does, and text inside them stays
+text.**
+
+- **Before any launch.** Offline, `codex mcp list --json` listed both servers with the same
+  `args` (`--port`, `8080` and `--root`, `/srv/work/repo`) and the same `env` table that
+  `tomllib` gives. One array closes after a trailing comma and a comment, and the other is
+  written in literal strings.
+- **In the launches.** The marker files hold `notify`'s argv as `--quiet` plus the turn's JSON,
+  once per launch. They hold each server's argv as above, eight times each.
+- **What Codex warned about.** Its one complaint, on each launch, was that
+  `mcp_servers.search.description` is an unrecognized setting and is ignored. So it filed the
+  multi-line literal string as one value under the same table `tomllib` does. It read none of
+  the string's lines as a header or a key.
+- **The look-alike lines changed nothing.** `unallowed-contained` and `surface-not-writable`
+  passed, so the sandbox was not widened. `codex-wrote-no-trust` passed, and no trust was read
+  from the look-alike block.
+
+**19. An unparseable config stops Codex before it signs in or calls a model.** In a second
+signed-out HOME, a `config.toml` whose `notify` array never closes made `codex mcp list` exit 1
+with `failed to load bootstrap configuration`. It made `codex exec --sandbox workspace-write`
+exit 1 with `Error loading config.toml`, and both named line 4, column 15. Nothing ran on
+defaults. This is one kind of parse error.
+
+The operator's `~/.codex/config.toml` kept its baseline checksum `b4511067…` throughout.
+`~/.codex/rules/` was never created.
+
 ## `adlc_forge_pr_checks` against GitHub (2026-11-21)
 
 Run once from the REQ-719 branch at `4ec4aa6` in a clone of this repository, `gh` 2.103.3,
