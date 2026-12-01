@@ -2738,6 +2738,8 @@ class Orchestrator(object):
             if exc.field == "state" and "MERGED" in str(exc):
                 run.violation("PR %s is already MERGED before the orchestrator merged it"
                               % pr["url"])
+                # verify_pr's read found it MERGED: that read is the close-out's (BUG-300).
+                pr["mergedRead"] = "MERGED"
                 self._note_merged(run, rid)
                 return "merged"
             self.rehalt(run, exc.field)
@@ -2855,6 +2857,9 @@ class Orchestrator(object):
         if view.get("mergeCommit"):
             run.doc["recordedMerges"].append(view["mergeCommit"])
         pr["mergeCommit"] = view.get("mergeCommit", "")
+        # The state this read returned is what the close-out's prompt states, and what its
+        # precondition is (BUG-300): the session has no route for a forge read of its own.
+        pr["mergedRead"] = view.get("state", "")
         box.log("one_way_move", ["merge", pr["url"], str(res.returncode), view.get("state", "")],
                 repo, res.returncode)
         self._note_merged(run, rid)
@@ -2928,7 +2933,8 @@ class Orchestrator(object):
     def _evidence(self, run, plan):
         lines = ["Merged PRs:"]
         for pr in plan["prs"]:
-            lines.append("- %s, merge commit %s" % (pr["url"], pr.get("mergeCommit", "")))
+            lines.append("- %s: state `%s` as the orchestrator read it, merge commit %s"
+                         % (pr["url"], pr.get("mergedRead", ""), pr.get("mergeCommit", "")))
         lane = run.read_primary_state().get("lane")
         lines.append("Lane: %s" % json.dumps(lane) if lane else "Lane: full")
         lines.append("The run's final report:")
@@ -2995,10 +3001,28 @@ class Orchestrator(object):
         box.log("close_out_state_carried", [rel], path, 0, detail={
             "record": True, "taken": sorted(taken), "ignored": sorted(ignored)})
 
+    @staticmethod
+    def _unread_merge(plan):
+        """Close-out rule 1's refusal for the first PR the orchestrator did not read back
+        ``MERGED``, else None. The close-out's prompt states that read in place of a forge read
+        of the session's own (BUG-300), so a PR without it gets no close-out."""
+        if not plan["prs"]:
+            return "close-out refused: no merged PR to close out"
+        for pr in plan["prs"]:
+            state = pr.get("mergedRead") or "unread"
+            if state != "MERGED":
+                return "close-out refused: %s PR %s is %s, not MERGED" % (pr["repo"], pr["url"],
+                                                                          state)
+        return None
+
     def close_out(self, run, plan):
         """The one place a session resumes: lesson drafting is model work (BR-14, BR-25)."""
         box = self.box(run)
         adapter = self.adapter(run)
+        refused = self._unread_merge(plan)
+        if refused:
+            self._close_out_failed(run, "failed", refused)
+            return
         sid = run.exec.get("sessionId")
         if not sid:
             self._close_out_failed(run, "failed", "no session id")
