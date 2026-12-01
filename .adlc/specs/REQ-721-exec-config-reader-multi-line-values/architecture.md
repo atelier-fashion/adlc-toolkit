@@ -297,6 +297,11 @@ config. Running AC-1's config through it needs either a sandbox `HOME` that hold
 this run may not make (credentials are not read or copied), or the operator's own config changed
 for the run. That choice is the owner's, with the run, after 2026-11-30. No task maps AC-23.
 
+Run on 2026-12-01. The script does take a config: it reads every Codex path from `$HOME` at run
+time, so a throwaway `HOME` holding AC-1's config is enough. The operator signed in to that
+`HOME` themselves, and nothing read or copied a credential. The record is in
+`.adlc/research/harness-probes/codex-exec-manual.md`, "REQ-721 AC-23".
+
 ## Spec refinements made here, for the owner to see
 
 - **BR-25 extended to keys** (ADR-3): the same join at key level.
