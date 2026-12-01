@@ -1056,7 +1056,28 @@ is missing or not `MERGED`: it records `closeOut` `failed` with rule 1's own lin
 `close-out refused: <repo> PR <url> is <state>, not MERGED`, `<state>` being `unread` when
 the read returned none. The close-out prompt changes on every exec adapter, Claude's
 included, since no adapter's session can make the read. The skill and the census goldens are
-unchanged. Rule 5's `adlc_forge_pr_create` for the chore PR is still prose with no fence.
+unchanged. Rule 5's chore PR was left as prose; BUG-301 below closes it.
+
+**What BUG-301 changes.** The engine, not the session, pushes the close-out's commit and opens
+its chore PR. Rule 5 told the session to push and to open the chore PR through
+`adlc_forge_pr_create`, in prose: the close-out view holds no push fence and no fence that
+opens a PR, and the exec notes forbid sourcing a partial. On Codex a plain `git push` has no
+exec allow and a forge call runs in the sandbox, which has no network; on Claude `git push` is
+admitted but no `.` or `source` is. `exec_prompt.CLOSEOUT_COMMIT_PAIR` now has the session
+commit, push nothing, open no PR, and report line 2 as `Chore commit: <sha>`.
+`sprint_exec._open_chore_pr` checks that the reported commit is
+`refs/heads/chore/REQ-xxx-close-out`'s tip and descends from the integration tip the branch
+was cut from (else `closeOut` `failed`, nothing pushed), pushes that oid from the primary repo
+(`git push origin <oid>:refs/heads/<branch>`, logged `chore_pushed`), and opens the PR with
+`adlc_forge_pr_create --base <ib> --head <branch>`, titled with the commit's subject when it
+starts `chore(REQ-xxx): close-out`, else with that prefix (logged `chore_pr_opened`).
+`_chore_gate` then gates and merges it as before. A runner fence was the other way: it would
+have added a fence to `wrapup/SKILL.md` that the interactive and `/sprint` close-outs also run,
+renumbered the wrapup ids in both census goldens, and kept a forge call on the session's side
+of REQ-726 BR-10's list. With the engine doing it, the exec file set asks the session for no
+forge call and no push at all. The close-out prompt changes on both adapters; the skill and
+the census goldens are unchanged. The fake harness's close-out now only commits, as a real
+session can (LESSON-891).
 
 ## `adlc agents render` (REQ-516)
 

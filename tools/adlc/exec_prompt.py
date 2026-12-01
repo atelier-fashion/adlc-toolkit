@@ -613,17 +613,28 @@ CLOSEOUT_READ_PAIRS = (
      "not an assumption"),
 )
 
+#: BUG-301: rule 5's push and chore PR are the orchestrator's. The rule told the session to push
+#: and to open the chore PR through ``adlc_forge_pr_create``, in prose: the close-out view holds
+#: no push fence and no fence that opens a PR, and the exec notes forbid sourcing a partial. On
+#: Codex a plain ``git push`` has no exec allow and a forge call runs in the sandbox, which has no
+#: network; on Claude ``git push`` is admitted but ``.`` and ``source`` are not. So the session
+#: commits and reports the commit, and ``sprint_exec._open_chore_pr`` checks it, pushes it and
+#: opens the PR before ``_chore_gate`` gates and merges it, as before.
+CLOSEOUT_COMMIT_PAIR = (
+    "push; open a PR through `adlc_forge_pr_create` titled the same; merge it with "
+    "`adlc_forge_pr_merge <url> --squash --delete-branch` and check `branch_deleted` (BUG-195). "
+    "Lesson ids were allocated and rechecked in Step 4, so this push is collision-safe. The "
+    "caller removes the close-out worktree afterwards. If the chore PR cannot be merged (policy, "
+    "conflict), leave it open, report its URL, and exit non-zero so the caller records "
+    "`closeOut.status: failed`.",
+    "then stop, reporting line 1 `Terminal state: closed-out` and line 2 `Chore commit: <sha>`, "
+    "the full sha of that commit. Push nothing and open no PR: no fence here makes either, and "
+    "the orchestrator does both. It checks that the commit is the branch's tip, pushes it, opens "
+    "the chore PR titled as the commit, gates and merges it, and removes the close-out worktree. "
+    "Lesson ids were allocated and rechecked in Step 4, so that push is collision-safe.")
+
 _CLOSEOUT_PAIRS = CLOSEOUT_READ_PAIRS + (
-    ("push; open a PR through `adlc_forge_pr_create` titled the same; merge it with "
-     "`adlc_forge_pr_merge <url> --squash --delete-branch` and check `branch_deleted` (BUG-195). "
-     "Lesson ids were allocated and rechecked in Step 4, so this push is collision-safe. The "
-     "caller removes the close-out worktree afterwards. If the chore PR cannot be merged (policy, "
-     "conflict), leave it open, report its URL, and exit non-zero so the caller records "
-     "`closeOut.status: failed`.",
-     "push; open the chore PR via `adlc_forge_pr_create`, titled the same, then stop, reporting "
-     "line 1 `Terminal state: closed-out` and line 2 `Chore PR: <url>`. Lesson ids were allocated "
-     "and rechecked in Step 4, so this push is collision-safe. The orchestrator gates and merges "
-     "the chore PR and removes the close-out worktree."),
+    CLOSEOUT_COMMIT_PAIR,
     ("In close-out mode the summary is the mode's return value and the skill ends after the "
      "close-out commit (Close-out mode rules 5–6); Steps 6–8 below do not run.",
      "In close-out mode the summary is the mode's return value and the skill ends after the "

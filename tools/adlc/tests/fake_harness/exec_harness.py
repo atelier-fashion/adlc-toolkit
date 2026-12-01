@@ -446,13 +446,13 @@ def close_out(top, spec, argv, prompt):
         os.makedirs(os.path.dirname(os.path.join(wt, path)), exist_ok=True)
         with open(os.path.join(wt, path), "w", encoding="utf-8") as fh:
             fh.write(body)
-    branch = sh("git", "branch", "--show-current")
-    sh("git", "add", *(close.get("add") or ["-A"]))
-    sh("git", "commit", "-qm", "chore(%s): close-out" % REQ)
-    sh("git", "push", "-q", "-u", "origin", branch)
-    created = forge(top, "pr_create", "--base", top["ib"], "--head", branch, "--title", "close-out",
-                    "--body", "b")
-    url = [ln for ln in created.splitlines() if ln.startswith("url=")][0][4:]
+    # Commit only, as a real exec session can (BUG-301): no fence pushes or opens a PR here,
+    # so the engine does both. ``no_commit`` leaves the branch where the engine cut it, and
+    # ``report_commit`` reports a commit that is not the branch's tip.
+    if not close.get("no_commit"):
+        sh("git", "add", *(close.get("add") or ["-A"]))
+        sh("git", "commit", "-qm", "chore(%s): close-out" % REQ)
+    commit = close.get("report_commit") or sh("git", "rev-parse", "HEAD")
     named = STATE_FILE_RE.search(prompt)
     target = named.group(1) if named else os.path.join(top["primary"], spec_dir,
                                                        "pipeline-state.json")
@@ -473,7 +473,7 @@ def close_out(top, spec, argv, prompt):
             json.dump(doc, fh, indent=1)
     write_surfaces(close, wt)
     shaped = dict(spec, **{k: close[k] for k in ("stream", "no_last_message") if k in close})
-    result("Terminal state: closed-out\nChore PR: %s" % url, shaped)
+    result("Terminal state: closed-out\nChore commit: %s" % commit, shaped)
     raise SystemExit(0)
 
 

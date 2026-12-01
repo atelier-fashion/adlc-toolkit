@@ -180,7 +180,7 @@ def test_closeout_prompt():
         assert heading not in text
     for token in ep.EMPTY_ALLOWLIST + ep.CLOSEOUT_EMPTY:
         assert token not in text, token
-    assert "`Terminal state: closed-out`" in text and "`Chore PR: <url>`" in text
+    assert "`Terminal state: closed-out`" in text and "`Chore commit: <sha>`" in text
     assert "Steps 6–8 below do not run" not in text
     assert "(Close-out mode rules 5–6)." in text
 
