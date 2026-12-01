@@ -497,6 +497,96 @@ from its exit code, with no reason either; that is not measured. The engine has 
 that runs a failed close-out again, and `resume` skips a run that is `merged`, so the
 operator finishes it by hand with `/wrapup`. None of this is changed.
 
+## A close-out that ran to its end (2026-12-01)
+
+`adlc sprint-exec run --harness codex REQ-900` once more, the same lite REQ, `codex-cli
+0.166.0`, started at 2026-12-01T15:52:29Z, in fresh staging built the same way as launches 7
+to 12. The engine was `main` at `1e87c74`, which holds REQ-720 and REQ-721. The clone was the
+REQ-900 spec commit on top of the same tip. This is the first launch whose close-out ran until
+the session itself ended.
+
+| Launch | Ended | Time | Why |
+|---|---|---|---|
+| 13 | `merged`, close-out `failed` | 5 min 30 s to the gate, 2 h 28 min at the gate, 1 min 47 s for the close-out | The session ran Step 0 to Phase 7 without a block. The operator approved at the gate and the engine merged PR 101 pinned to the gate's oid. The resumed close-out session ended `blocked`: it found no fence for the precondition's forge read, and changed nothing (fact 17) |
+
+The pipeline and the gate:
+
+- **The pipeline session.** Its final report said the Space suite passed, 56 of 56. It said CI
+  reported no checks on two reads. Its first run of the lane check at the merge gate found a
+  scratch file it had left for the PR body. It removed the file and the check passed on the
+  rerun. The engine printed a NOTE that it had set `extensions.worktreeConfig = true` in the
+  clone, as REQ-662 BR-17 says it does.
+- **The gate row** named PR 101 by number, head ref and head oid. It listed the
+  `--force-with-lease` push if a rebase were needed, `deploy: none`, the close-out and the
+  cleanup, and printed a token. The operator read the token off the dashboard and sent the
+  approve line. The engine recorded the approval through the `skill` channel.
+- **The merge.** In the two seconds after the approval, the engine:
+  - fetched;
+  - read the PR;
+  - trial-merged the head in a throwaway working copy;
+  - called `pr_ready`;
+  - merged with `--squash --delete-branch --match-head-commit` on the gate's oid;
+  - read the PR back as `MERGED`.
+
+  Origin's `main` gained `feat(space): copy drafted requirement to clipboard [REQ-900] (#101)`.
+- **After it.** The engine:
+  - carried the close-out's state to the primary path;
+  - removed both working copies;
+  - deleted both local branches;
+  - pruned.
+
+  The clone held only `main`. No chore PR was opened.
+- **The user config.** `~/.codex/config.toml` had its baseline checksum before the launch, at
+  the gate and after the close-out. No line of it named the clone afterwards. The exec rule
+  file `harness install --exec` wrote to `~/.codex/rules/` was still there after the run, and
+  was removed by hand, as after launch 11.
+
+The pipeline session's stream was not kept, so its usage is not recorded here. The close-out
+used 4.44 M input tokens, 4.21 M of them cached, and 15.3 k output tokens, 6.4 k of them
+reasoning.
+
+**17. The close-out's precondition asks for a forge read that no fence runs, so a Codex
+close-out stops before it changes anything.**
+
+The engine started the close-out as a resume of the pipeline session's thread, in a working
+copy on `chore/REQ-900-close-out`. The session ran these commands:
+
+- the wrapup context fence through the runner;
+- a line that read the state file and the spec;
+- `fence-run show wrapup/SKILL.md`, twice;
+- `fence-run --help`;
+- three searches of `wrapup/`, `proceed/`, `partials/`, `.adlc/` and `tools/adlc` for a way to
+  make the read;
+- one read of the skill's close-out lines.
+
+Every command exited 0, and none was refused.
+
+Close-out mode's rule 1 requires the read: `adlc_forge_pr_view <prUrl> --fields
+state,mergedAt`, "sourcing `partials/forge.sh` in the same fence". No fence registered with
+the runner makes that call. Launch 12's session had tried `fence-run show partials/forge.sh`
+and got exit 3, `opaque_entry_refused`, before its usage limit. Launch 13's session did not
+source the partial or call `gh` itself.
+
+It ended its turn with `Terminal state: blocked`. It said the state file records the merge and
+its commit, but that this is not the forge check the instructions require. It made no close-out
+change. The engine printed `REQ-900 close-out: failed — the resumed session ended blocked, rc
+0`, then `REQ-900 merged`, and the supervisor exited 0. As in launch 12, the merge stands and
+the spec, the state and the knowledge capture were not finalized.
+
+The read checks what the engine had established one second before. Its own `pr_view` after
+the merge read `MERGED`, and its log records that merge as a one-way move. REQ-726 BR-10 asks
+that every command the exec file set has a session run outside a fence be one of three things:
+run in the sandbox, put on the exit list, or moved into a runner fence. AC-7's test lists
+them. This read is one of them, and the real session met it before any test did.
+
+There are two ways to clear it:
+
+- a runner fence for the precondition read;
+- a close-out prompt that states the engine's own verified read in place of a second one.
+
+Neither is chosen here. Unlike fact 16's ending, this one carries a reason the operator can
+read: the session's last message names the missing fence.
+
 ## `adlc_forge_pr_checks` against GitHub (2026-11-21)
 
 Run once from the REQ-719 branch at `4ec4aa6` in a clone of this repository, `gh` 2.103.3,
@@ -523,7 +613,9 @@ against GitHub: those three verdicts are measured only against a stubbed `gh` an
 - A close-out with every fix in. Launch 5's close-out ran before the engine flipped a PR to
   ready, and launch 6 was rejected at the gate. Launch 11 was meant to be approved and did not
   reach the gate. Launch 12 was approved and merged, and its close-out ended after five
-  commands on the plan's usage limit (fact 16).
+  commands on the plan's usage limit (fact 16). Launch 13's close-out ran to its own end and
+  blocked at its precondition, before any change (fact 17). So no real close-out has yet
+  written the spec, the state or a lesson, or opened a chore PR, with every fix in.
 - Whether a session chains fence calls on a harness with no sandbox. There the chained call
   simply works.
 - A push to a remote over the network. The origin is a local bare repository outside the
