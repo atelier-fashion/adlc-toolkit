@@ -1040,6 +1040,24 @@ dispatch whose caller the kernel cannot name is refused
   verb as minting, spending or neither, and fails when a minting or spending verb is missing
   from a shipped adapter's `engine_deny`, or when a verb is added that it does not classify.
 
+**What BUG-300 changes.** A close-out is asked for no forge read
+(`codex-exec-manual.md`, fact 17). `/wrapup --close-out` rule 1 confirms the feature PR is
+`MERGED` with `adlc_forge_pr_view`, sourcing `partials/forge.sh`, and Step 3 sets
+`repos[<id>].merged` from the same read. No runner fence makes it, the exec notes forbid
+sourcing a partial, and a runner fence could not: REQ-719's PR tie admits only the open PR of
+the branch checked out, and the feature PR is merged and on another branch. Launch 13's
+close-out ended `blocked` there with nothing changed. The engine's own read after the merge
+(`adlc_forge_pr_view <url> --fields state,mergeCommit`, or `verify_pr`'s for a PR merged
+behind it) is now the precondition: `_merge_pinned` keeps its state as the PR's `mergedRead`,
+the RUN EVIDENCE gives it per PR as ``- <url>: state `MERGED` as the orchestrator read it,
+merge commit <sha>``, and `exec_prompt.CLOSEOUT_READ_PAIRS` rewrites rule 1 and the Step 3
+item to point there. `close_out` launches nothing, and makes no working copy, when a PR's read
+is missing or not `MERGED`: it records `closeOut` `failed` with rule 1's own line,
+`close-out refused: <repo> PR <url> is <state>, not MERGED`, `<state>` being `unread` when
+the read returned none. The close-out prompt changes on every exec adapter, Claude's
+included, since no adapter's session can make the read. The skill and the census goldens are
+unchanged. Rule 5's `adlc_forge_pr_create` for the chore PR is still prose with no fence.
+
 ## `adlc agents render` (REQ-516)
 
 Every agent in [`agents/`](../../agents) declares a stable **tier class** in its

@@ -54,7 +54,6 @@ CLOSEOUT_ALLOW = {
     "/wrapup": (
         r"The target is the argument: whatever follows `/wrapup` in the invocation .*",
         r"Close-out mode exists for the actor that \*\*performed a merge it did not implement\*\*.*",
-        r"   - `repos\[<id>\]\.merged = true` for every touched repo whose PR is merged .*",
         r"- Name files: `ASSUME-xxx-slug\.md`\. Determine the next ID .*",
         r"  The reservation is PER-REPO scoped \(BR-12\): .*",
         r"   \*\*A miss refuses; it never falls back\.\*\* .*",
@@ -592,7 +591,29 @@ def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=N
     return _finish(text, "pipeline")
 
 
-_CLOSEOUT_PAIRS = (
+#: BUG-300: the close-out's two forge reads, rule 1's precondition and Step 3's ``merged`` item,
+#: are the orchestrator's. Launch 13 of ``codex-exec-manual.md`` (fact 17) met rule 1 as
+#: written: no runner fence makes the read, the exec notes forbid sourcing a partial, and the
+#: session ended ``blocked`` with nothing changed, one second after the engine had read the PR
+#: back ``MERGED``. A runner fence cannot take that read: REQ-719's PR tie admits only the open
+#: PR of the branch checked out, and the feature PR is merged and on another branch. So the
+#: engine states its own read, per PR, in the RUN EVIDENCE (``sprint_exec._evidence``), and
+#: launches no close-out for a PR that read did not find ``MERGED`` (``sprint_exec.close_out``).
+CLOSEOUT_READ_PAIRS = (
+    ("Before anything else, confirm every touched repo's PR reports `MERGED` "
+     "(`adlc_forge_pr_view <prUrl> --fields state,mergedAt`, sourcing `partials/forge.sh` in the "
+     "same fence). If any is not, **stop**",
+     "The orchestrator merged every touched repo's PR and read each back from the forge before "
+     "it started this session: the RUN EVIDENCE below lists each PR with the state that read "
+     "returned. That read is this precondition, so run no forge read of your own for it. If the "
+     "RUN EVIDENCE lists no PR, or a PR whose state is not `MERGED`, **stop**"),
+    ("verify against the forge (`adlc_forge_pr_view <prUrl> --fields state,mergedAt`) rather "
+     "than assuming, since `/wrapup` may be running standalone after an out-of-band merge",
+     "as the orchestrator's read in the RUN EVIDENCE states it, which is the forge's answer, "
+     "not an assumption"),
+)
+
+_CLOSEOUT_PAIRS = CLOSEOUT_READ_PAIRS + (
     ("push; open a PR through `adlc_forge_pr_create` titled the same; merge it with "
      "`adlc_forge_pr_merge <url> --squash --delete-branch` and check `branch_deleted` (BUG-195). "
      "Lesson ids were allocated and rechecked in Step 4, so this push is collision-safe. The "
