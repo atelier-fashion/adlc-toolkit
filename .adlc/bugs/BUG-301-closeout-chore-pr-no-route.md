@@ -1,7 +1,7 @@
 ---
 id: BUG-301
 title: "An exec close-out is told to push and open its chore PR with no route for either, so no close-out can finish"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-01
 updated: 2026-12-01
@@ -106,3 +106,15 @@ Regression tests are off for this project (no `.adlc/config.yml`). A test was st
 - `tools/adlc/tests/test_bug300_closeout_precondition_read.py`: `KNOWN_PROSE_FORGE_CALLS` emptied
 - `tools/adlc/tests/test_exec_prompt.py`, `tools/adlc/tests/test_exec_approve.py`: the `Chore commit:` line
 - `tools/adlc/README.md`: "What BUG-301 changes"; `README.md`: the engine's sequence
+
+## Deployment
+
+Merged as `dcb9e6d` (PR #357, squash, pinned to the tested head `00d37fd`) on 2026-12-01. The
+toolkit has no deploy target. The regression gate read `off` (no `.adlc/config.yml` on
+`origin/main`). No real exec launch has run against the fix: the next real close-out is the
+first whose chore PR the engine pushes and opens.
+
+## Lessons
+
+- LESSON-921: a guard that lists a prompt's unroutable commands by name sees only that family;
+  list them by the route the session lacks.
