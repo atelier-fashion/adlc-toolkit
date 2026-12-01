@@ -1,7 +1,7 @@
 ---
 id: BUG-300
 title: "An exec close-out is asked to read the forge with no way to do it, so a Codex close-out stops at its precondition before it changes anything"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-01
 updated: 2026-12-01
@@ -10,6 +10,7 @@ domain: "adlc"
 stack: ["python", "markdown", "codex"]
 concerns: ["reliability", "unattended"]
 tags: ["sprint-exec", "exec-prompt", "close-out", "wrapup", "forge", "fence-run", "pr-tie", "codex", "precondition"]
+introduced_by: []
 ---
 
 ## Description
@@ -64,7 +65,7 @@ The read is also redundant under exec. The close-out runs only after the engine 
 
 **How REQ-726 bears on it.** REQ-726 BR-10 (AC-7) requires every command the exec file set asks a session to run outside a fence to run in the sandbox, be on the exit list, or move into a runner fence. Its OQ-2 drops every `gh` entry from the exit list, because forge calls go through fences. This read cannot run in the sandbox, which has no network, and cannot be a tied runner fence, as above. Putting it on the exit list would reverse OQ-2. The fix takes the fourth way: the exec file set stops asking for it. That shrinks what AC-7's list must cover. It does not implement REQ-726.
 
-Attribution: `git blame` of the root-cause ranges returns two candidates, REQ-659 (the close-out prompt, `_CLOSEOUT_PAIRS`, `closeout_view`, `_evidence`) and REQ-682 (the fence routing of `closeout_prompt`). Rule 1's sentence carries no REQ trailer (BUG-249). The owner chooses, so `introduced_by` is not written yet.
+Attribution: `git blame` of the root-cause ranges returns two candidates, REQ-659 (the close-out prompt, `_CLOSEOUT_PAIRS`, `closeout_view`, `_evidence`) and REQ-682 (the fence routing of `closeout_prompt`). Rule 1's sentence carries no REQ trailer (BUG-249). The owner has not chosen yet, so `introduced_by` stays empty and no `attribution` is written.
 
 ## Resolution
 
@@ -97,3 +98,8 @@ Regression tests are off for this project (no `.adlc/config.yml`). A test was st
 - `tools/adlc/sprint_exec.py`: `mergedRead` recorded on both merged paths, `_unread_merge` and its refusal at the top of `close_out`, the evidence line
 - `tools/adlc/tests/test_bug300_closeout_precondition_read.py`: new; the fake harness and the mock forge, per exec adapter
 - `tools/adlc/README.md`: "What BUG-300 changes"
+
+## Deployment
+
+Merged as `4737eb2` (PR #354, squash, pinned to the tested head `43214a0`) on 2026-12-01. The
+toolkit has no deploy target. No real exec launch has run against the fix yet.
