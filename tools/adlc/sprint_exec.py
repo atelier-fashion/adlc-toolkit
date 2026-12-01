@@ -2869,11 +2869,11 @@ class Orchestrator(object):
     def _ready(box, url, repo):
         """Flip a PR to ready just before the engine merges it (BUG-287).
 
-        A forge refuses to merge a draft. Phase 6's fence flips the REQ's PR, but the
-        close-out's chore PR is opened by a session with no fence of its own for it, and a
-        session can leave either one a draft. The flip is not a one-way move and is a no-op on
-        a ready PR; its result is logged and never read, because the merge that follows is
-        what says whether the PR could be merged."""
+        A forge refuses to merge a draft. Phase 6's fence flips the REQ's PR, and a session can
+        leave it a draft. Since BUG-301 the engine opens the close-out's chore PR, not as a
+        draft, so its flip is a no-op kept for a PR someone made a draft by hand. The flip is
+        not a one-way move and is a no-op on a ready PR; its result is logged and never read,
+        because the merge that follows is what says whether the PR could be merged."""
         res = box.forge("adlc_forge_pr_ready", [url], repo)
         box.log("pr_ready", [url, str(res.returncode)], repo, res.returncode)
 
@@ -3047,6 +3047,8 @@ class Orchestrator(object):
         branch = "chore/%s-close-out" % run.req
         path = os.path.join(repo, ".worktrees", "%s-close-out" % run.req)
         eg.fetch_integration(box, repo, ib)
+        # The tip the close-out branch is cut from: its commit must descend from it (BUG-301).
+        base = eg.rev_parse(box, repo, "refs/remotes/origin/%s" % ib)
         res = box.git(repo, ["worktree", "add", "--no-track", "-b", branch, path,
                              "refs/remotes/origin/%s" % ib])
         if res.returncode != 0:
@@ -3129,7 +3131,8 @@ class Orchestrator(object):
         result = self._read_result(run, "close-out.json")
         lines = (result["text"] or "").strip().split("\n")
         claim = ea.terminal_claim(result["text"])
-        match = re.match(r"^Chore PR: (\S+)\s*$", lines[1]) if len(lines) > 1 else None
+        match = re.match(r"^Chore commit: ([0-9a-f]{40})\s*$", lines[1]) if len(lines) > 1 \
+            else None
         if rc != 0 or claim != "closed-out" or match is None:
             self._close_out_failed(run, "failed", "the resumed session ended %s, rc %s"
                                    % (claim, rc))
@@ -3140,7 +3143,54 @@ class Orchestrator(object):
             self._close_out_failed(run, "failed", "the close-out's output did not parse: %s"
                                    % result["error"])
             return
-        self._chore_gate(run, match.group(1), branch)
+        url = self._open_chore_pr(run, branch, match.group(1), base)
+        if url:
+            self._chore_gate(run, url, branch)
+
+    def _open_chore_pr(self, run, branch, reported, base):
+        """Push the close-out's commit and open its chore PR: the URL, or None with the
+        close-out failed (BUG-301).
+
+        No exec session can do either: the close-out view holds no push fence and no fence that
+        opens a PR, and a session may not source a partial. So the session commits and reports
+        the commit, and the engine pushes only that oid, once it is the branch's tip and descends
+        from ``base``, the integration tip the branch was cut from. The push names the oid, not
+        the branch, and runs from the primary repo, so nothing the session moved after it
+        reported decides what leaves. The PR is the one ``_chore_gate`` then checks field by
+        field, path by path, and merges."""
+        box = self.box(run)
+        repo = run.primary_path
+        ib = run.doc["integrationBranch"]
+        tip = eg.rev_parse(box, repo, "refs/heads/%s" % branch)
+        if tip != reported:
+            self._close_out_failed(run, "failed", "the close-out reported commit %s, but %s is "
+                                   "at %s" % (reported, branch, tip or "no commit"))
+            return None
+        if not base or tip == base or box.git(repo, ["merge-base", "--is-ancestor", base,
+                                                     tip]).returncode != 0:
+            self._close_out_failed(run, "failed", "the close-out committed nothing on %s "
+                                   "since %s" % (branch, base or "an unread integration tip"))
+            return None
+        subject = box.git(repo, ["log", "-1", "--format=%s", tip]).stdout.strip()
+        prefix = "chore(%s): close-out" % run.req
+        title = subject if subject.startswith(prefix) and len(subject) <= 200 else prefix
+        push = box.git(repo, ["push", "origin", "%s:refs/heads/%s" % (tip, branch)])
+        box.log("chore_pushed", [branch, tip, str(push.returncode)], repo, push.returncode)
+        if push.returncode != 0:
+            self._close_out_failed(run, "failed", "chore branch push: %s"
+                                   % push.stderr.strip()[:200])
+            return None
+        body = ("Close-out of %s: the session's commit %s, pushed and opened by "
+                "`adlc sprint-exec` (BUG-301)." % (run.req, tip))
+        res = box.forge("adlc_forge_pr_create", ["--base", ib, "--head", branch, "--title", title,
+                                                 "--body", body], repo)
+        url = es.kv(res.stdout).get("url", "")
+        box.log("chore_pr_opened", [url, branch, str(res.returncode)], repo, res.returncode)
+        if res.returncode != 0 or not url:
+            self._close_out_failed(run, "failed", "chore PR create: %s"
+                                   % res.stdout.strip()[:200])
+            return None
+        return url
 
     def _chore_gate(self, run, url, branch):
         box = self.box(run)

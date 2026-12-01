@@ -1678,7 +1678,7 @@ def test_a_close_out_whose_output_did_not_parse_fails(tmp_path, stream, words):
     closing = run.read_primary_state()["closeOut"]
     assert closing["status"] == "failed", closing
     assert "did not parse" in closing["reason"] and words in closing["reason"], closing
-    assert "Chore PR:" in eh.read_text(run.last_message("close-out.json"))
+    assert "Chore commit:" in eh.read_text(run.last_message("close-out.json"))
 
 
 def test_abort_of_a_close_out_revokes_its_trust_grant(tmp_path, monkeypatch):

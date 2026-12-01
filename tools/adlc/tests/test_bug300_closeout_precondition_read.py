@@ -29,10 +29,10 @@ import toolkit_root  # noqa: E402
 REQ = "REQ-901"
 TOOLKIT = toolkit_root.toolkit_root()
 
-#: The forge operations the close-out's text still has the session call outside a fence. Rule
-#: 5's chore PR is the one left: REQ-726 BR-10 decides where it goes. Any other is a new
+#: The forge operations the close-out's text still has the session call outside a fence: none.
+#: Rule 5's chore PR was the last, and the engine opens it since BUG-301. Any other is a new
 #: instruction a sandboxed session cannot follow, which is what launch 13 met.
-KNOWN_PROSE_FORGE_CALLS = {"adlc_forge_pr_create"}
+KNOWN_PROSE_FORGE_CALLS = set()
 
 
 def _approved(tmp_path, harness):

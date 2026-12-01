@@ -430,7 +430,8 @@ The model runs Phases 0 to 7 and stops at the merge gate. On approval the orches
 the PR is the one the dashboard showed, trial-merges in a detached worktree of its own, flips
 the PR to ready if a session left it a draft (a forge refuses to merge one), merges pinned to
 the recorded head, runs the declared deploy, resumes the harness session once for
-lesson drafting, gates and merges the chore PR, and cleans up. Two adapters ship: `claude`, the
+lesson drafting, pushes the session's close-out commit and opens, gates and merges the chore
+PR, and cleans up. Two adapters ship: `claude`, the
 default, and `codex` (`--harness codex`), the first stage of REQ-662, described in "Codex CLI
 under `/sprint --exec`" below. Copilot CLI, Cursor and Antigravity CLI are later stages of
 REQ-662: their adapters have no exec block yet, and the engine refuses each by name. A GitHub
