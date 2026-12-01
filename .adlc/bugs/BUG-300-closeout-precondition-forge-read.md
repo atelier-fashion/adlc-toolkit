@@ -10,7 +10,8 @@ domain: "adlc"
 stack: ["python", "markdown", "codex"]
 concerns: ["reliability", "unattended"]
 tags: ["sprint-exec", "exec-prompt", "close-out", "wrapup", "forge", "fence-run", "pr-tie", "codex", "precondition"]
-introduced_by: []
+introduced_by: [REQ-659]
+attribution: derived
 ---
 
 ## Description
@@ -65,7 +66,7 @@ The read is also redundant under exec. The close-out runs only after the engine 
 
 **How REQ-726 bears on it.** REQ-726 BR-10 (AC-7) requires every command the exec file set asks a session to run outside a fence to run in the sandbox, be on the exit list, or move into a runner fence. Its OQ-2 drops every `gh` entry from the exit list, because forge calls go through fences. This read cannot run in the sandbox, which has no network, and cannot be a tied runner fence, as above. Putting it on the exit list would reverse OQ-2. The fix takes the fourth way: the exec file set stops asking for it. That shrinks what AC-7's list must cover. It does not implement REQ-726.
 
-Attribution: `git blame` of the root-cause ranges returns two candidates, REQ-659 (the close-out prompt, `_CLOSEOUT_PAIRS`, `closeout_view`, `_evidence`) and REQ-682 (the fence routing of `closeout_prompt`). Rule 1's sentence carries no REQ trailer (BUG-249). The owner has not chosen yet, so `introduced_by` stays empty and no `attribution` is written.
+Attribution: `git blame` of the root-cause ranges returns two candidates, REQ-659 (the close-out prompt, `_CLOSEOUT_PAIRS`, `closeout_view`, `_evidence`) and REQ-682 (the fence routing of `closeout_prompt`). Rule 1's sentence carries no REQ trailer (BUG-249). The owner chose REQ-659 on 2026-12-01: its close-out prompt delivered rule 1's forge read to an exec session with no route for it.
 
 ## Resolution
 
