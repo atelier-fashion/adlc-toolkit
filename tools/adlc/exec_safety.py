@@ -46,10 +46,14 @@ INSTALL_FILES = ("sprint/SKILL.md", "tools/delegate/emit-run-outcome.sh",
 #: Operator settings a snapshot may carry; a filter driver or pager never is one.
 GITCONFIG_KEEP = re.compile(r"^(user\.|credential\.|url\.|http\.|init\.defaultbranch$|"
                             r"safe\.directory$)")
-#: Environment the orchestrator's own tools inherit; everything else is dropped.
+#: Environment the orchestrator's own tools inherit; everything else is dropped. Both log
+#: paths are kept, so a run the operator pointed elsewhere writes nothing to the defaults:
+#: none of the orchestrator's own tools emits step telemetry today, and one that comes to
+#: would otherwise write the operator's real `adlc-skill-telemetry.log`.
 BASE_ENV = ("HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TERM",
             "SSH_AUTH_SOCK", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "ADLC_HOME", "ADLC_CONFIG",
-            "ADLC_DISABLE_DELEGATE", "ADLC_RUN_OUTCOMES_LOG", "XDG_STATE_HOME", "XDG_CONFIG_HOME")
+            "ADLC_DISABLE_DELEGATE", "ADLC_RUN_OUTCOMES_LOG", "ADLC_TELEMETRY_LOG",
+            "XDG_STATE_HOME", "XDG_CONFIG_HOME")
 BASE_ENV_PREFIXES = ("ADLC_FORGE_MOCK",)
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 

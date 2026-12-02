@@ -1613,12 +1613,16 @@ def test_bug287_child_env_carries_the_outcomes_log_and_the_mock_store(harness):
     fixtures while the engine read the stateful store."""
     block = ea.load(harness, TOOLKIT)
     environ = {"HOME": "/h", "PATH": "/b", "ADLC_RUN_OUTCOMES_LOG": "/logs/out.log",
+               "ADLC_TELEMETRY_LOG": "/logs/telemetry.log",
                "ADLC_FORGE_MOCK": "1", "ADLC_FORGE_MOCK_STORE": "/store",
                "ADLC_FORGE_MOCK_SCENARIO": "protection-ok", "ADLC_FORGE_MOCK_PROVIDER": "github",
                "ADLC_FORGE_MOCK_UNLISTED": "x", "XDG_STATE_HOME": "/state"}
     env = block.child_env(environ, "REQ-901", "scoped", "/run/gh", False)
-    for name in ("ADLC_RUN_OUTCOMES_LOG", "ADLC_FORGE_MOCK", "ADLC_FORGE_MOCK_STORE",
-                 "ADLC_FORGE_MOCK_SCENARIO", "ADLC_FORGE_MOCK_PROVIDER"):
+    # The step-telemetry fences read ADLC_TELEMETRY_LOG, not the outcomes log: without it
+    # the first real Claude run, and a Codex dogfood before it, wrote the operator's real
+    # adlc-skill-telemetry.log from a run pointed at a staging folder.
+    for name in ("ADLC_RUN_OUTCOMES_LOG", "ADLC_TELEMETRY_LOG", "ADLC_FORGE_MOCK",
+                 "ADLC_FORGE_MOCK_STORE", "ADLC_FORGE_MOCK_SCENARIO", "ADLC_FORGE_MOCK_PROVIDER"):
         assert env[name] == environ[name], name
     # The list stays closed: a name it does not hold is still dropped (REQ-659 BR-22).
     assert "ADLC_FORGE_MOCK_UNLISTED" not in env and "XDG_STATE_HOME" not in env

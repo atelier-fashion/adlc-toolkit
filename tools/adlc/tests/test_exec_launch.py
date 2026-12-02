@@ -261,6 +261,7 @@ def test_child_env_and_denied(box):
     # store; without the log its telemetry went to the operator's default file.
     assert env["ADLC_FORGE_MOCK_STORE"] == str(box.store)
     assert env["ADLC_RUN_OUTCOMES_LOG"] == box.environ["ADLC_RUN_OUTCOMES_LOG"]
+    assert env["ADLC_TELEMETRY_LOG"] == box.environ["ADLC_TELEMETRY_LOG"]
     adapter = orch.adapter(run)
     allowed = set(adapter.block["env_passthrough"]) | set(adapter.block["auth_env"]) | {
         "ADLC_EXEC_RUN", "ADLC_EXEC_RUN_TAG", "GH_TOKEN", "GH_CONFIG_DIR"}
@@ -1159,8 +1160,8 @@ def test_delegate_unsupported_sets_the_env(tmp_path, monkeypatch):
         monkeypatch, b,
         ("shell_timeout_s: {value: 125, verified: true, delegate: supported}",
          "shell_timeout_s: {value: 60, verified: true, delegate: unsupported}"),
-        ("ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK",
-         "ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_FORGE_MOCK"))
+        ("ADLC_TELEMETRY_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK",
+         "ADLC_TELEMETRY_LOG, ADLC_FORGE_MOCK"))
     environ = {k: v for k, v in box.environ.items() if k != "ADLC_DISABLE_DELEGATE"}
     environ["OPERATOR_ONLY"] = "x"
     orch = box.go(orch=se.Orchestrator(str(box.repo), environ, box.out, eh.TOOLKIT), shared=True)

@@ -107,6 +107,20 @@ def test_env_is_neutral(repo):
     assert env["GH_CONFIG_DIR"] == os.path.join(box.run_dir, "gh")
 
 
+def test_env_keeps_the_log_paths(repo, tmp_path):
+    """A run the operator pointed elsewhere writes neither log's default from the
+    orchestrator's own tools: both paths survive the closed environment, and a name
+    outside it is still dropped."""
+    box, _, _ = repo
+    box.environ.update({"ADLC_RUN_OUTCOMES_LOG": str(tmp_path / "outcomes.log"),
+                        "ADLC_TELEMETRY_LOG": str(tmp_path / "telemetry.log"),
+                        "ADLC_NOT_LISTED": "x"})
+    env = box.env()
+    for name in ("ADLC_RUN_OUTCOMES_LOG", "ADLC_TELEMETRY_LOG"):
+        assert env[name] == box.environ[name], name
+    assert "ADLC_NOT_LISTED" not in env
+
+
 def test_gitconfig_snapshot_drops_drivers(repo):
     box, _, _ = repo
     text = open(os.path.join(box.run_dir, "gitconfig")).read()

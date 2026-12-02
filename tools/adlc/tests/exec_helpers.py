@@ -220,6 +220,7 @@ class Sandbox(object):
             "XDG_STATE_HOME": str(tmp_path / "state"),
             "ADLC_FORGE_MOCK": "1", "ADLC_FORGE_MOCK_STORE": str(self.store),
             "ADLC_RUN_OUTCOMES_LOG": str(tmp_path / "outcomes.log"),
+            "ADLC_TELEMETRY_LOG": str(tmp_path / "telemetry.log"),
             "ADLC_DISABLE_DELEGATE": "1", "CHILD_GH": "scoped-token", "LANG": "C",
         }
         if mock_scenario:
