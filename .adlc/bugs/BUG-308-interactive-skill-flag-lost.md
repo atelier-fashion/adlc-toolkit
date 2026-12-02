@@ -10,8 +10,8 @@ domain: "adlc"
 stack: ["sh", "markdown", "python"]
 concerns: ["reliability", "observability"]
 tags: ["skill-flag", "telemetry", "analyze", "spec", "fence", "trap", "cross-fence-state"]
-introduced_by: []
-attribution: none
+introduced_by: [REQ-522]
+attribution: derived
 ---
 
 ## Description
@@ -63,7 +63,7 @@ LESSON-924 describes this failure exactly, and this fix applies its remedy. REQ-
 
 Unlike BUG-307's call sites, none of these is routed through the exec runner: `analyze/SKILL.md` is not in the exec file set, and every fence of the two `/spec` references is `excised` in both census goldens (`/spec`'s reads run when a spec is written, never inside an exec pipeline). So the fix is interactive only, and the census changes only in fence ids. LESSON-925's advice is applied by pinning that premise in a test, so routing these fences into an exec run later fails loudly.
 
-Attribution: `git blame` names two REQs. `analyze/SKILL.md`'s lines blame to REQ-522. The two `/spec` references blame to REQ-661, which moved the text out of `spec/SKILL.md`; `git blame -C -C` follows the move back to REQ-522 (`55c9ba7`). Per `/bugfix` Phase 2 item 7 the candidates go to the operator, so `introduced_by` is left empty until one or both is chosen.
+Attribution: `git blame` names two REQs. `analyze/SKILL.md`'s lines blame to REQ-522. The two `/spec` references blame to REQ-661, which moved the text out of `spec/SKILL.md`; `git blame -C -C` follows the move back to REQ-522 (`55c9ba7`). The owner chose REQ-522 alone on 2026-12-02: it split the telemetry into fences and left these create fences printing nothing under their `EXIT` trap; REQ-661 only moved the `/spec` text.
 
 ## Resolution
 
