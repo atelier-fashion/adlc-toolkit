@@ -30,7 +30,9 @@ Both profiles read the whole prompt from stdin, and fail loudly (exit 86 and
 
 Scenario keys per REQ, besides REQ-659's: ``stderr`` (text written to stderr at exit),
 ``commands`` (shell commands run in the working copy mid-run; the jsonl profile reports each
-as a ``command_execution`` item), and for the jsonl profile ``refused`` (commands the harness
+as a ``command_execution`` item; with ``sandboxed_git`` a git write among them runs in the
+probe double's model of Codex's sandbox, :func:`run_commands`), and for the jsonl profile
+``refused`` (commands the harness
 refuses: its rejection line on stderr and no item; a ``[line, prefix]`` pair is a chained line
 refused for one command on it, which the rejection names as ``prefix``, as codex does, BUG-290;
 the fake is scripted, so it shows what the engine reads of a refusal and never what a model
@@ -93,6 +95,8 @@ import re
 import subprocess
 import sys
 import time
+
+import fake_harness_impl as fhi
 
 HOME = os.environ["HOME"]
 REQ = os.environ.get("ADLC_EXEC_RUN", "")
@@ -229,8 +233,20 @@ def jsonl_result(text, spec, sid):
 
 
 def run_commands(spec, wt, key="commands"):
-    """Each scripted command, run in the working copy as the model would."""
+    """Each scripted command, run in the working copy as the model would. Under
+    ``sandboxed_git`` (the jsonl profile only), a command that holds `git add` or `git commit`
+    runs in the probe double's model of Codex's sandbox (``fake_harness_impl.sandboxed_git_line``,
+    REQ-726 ADR-2): each git write needs every path it writes opened by the working copy's
+    `.codex/config.toml` `writable_roots`, which the engine renders, and one that is not fails
+    as Git does there and, as codex-cli 0.166.0 did, leaves no item (REQ-726 Phase 5). Without
+    the key such a line runs uncontained: the fake invents no sandbox it was not asked for."""
     for command in spec.get(key, []):
+        if spec.get("sandboxed_git") and RUN["profile"] == "jsonl" and \
+                fhi.git_write_line([p.strip() for p in command.split("&&")]):
+            output, blocked = fhi.sandboxed_git_line(command, wt, fhi.load("codex", {}, wt, True))
+            if not blocked:
+                RUN["records"].append({"command": command, "output": output, "exit_code": 0})
+            continue
         res = subprocess.run(["sh", "-c", command], cwd=wt, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, universal_newlines=True)
         RUN["records"].append({"command": command, "output": res.stdout,

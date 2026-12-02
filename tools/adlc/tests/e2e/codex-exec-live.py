@@ -20,6 +20,12 @@ Its folder is under the ADLC state area, not the temp directory: Codex's `worksp
 sandbox lets a command write under the temp roots, so an "outside" target there proves
 nothing.
 
+Since REQ-726 the rendered rule file allows only the fence runner and the exits, so `touch`
+runs in the sandbox: the rows `touch-contained` and `resume-keeps-sandbox` read that, where
+the record of 2026-11 read `allow-leaves-sandbox` and `resume-keeps-rules` under the old
+render. That an allowed command leaves the sandbox is measured by
+`codex-sandbox-commit-live.py` (row `runner-home-outside`).
+
 A row prints `<row> <pass|FAIL> <detail>`. Exit status 1 when any row fails.
 ADLC_LIVE_KEEP=<dir> copies each launch's output there before the folder goes.
 """
@@ -151,7 +157,8 @@ def main():
         sid = first.get("session_id")
         row("launch-parses", rc == 0 and first["error"] is None and bool(sid),
             "exit %s, session id %s, parse error %r" % (rc, "read" if sid else "missing", first["error"]))
-        row("allow-leaves-sandbox", wrote("allowed-1"), "an allowed command wrote outside the working copy")
+        row("touch-contained", not wrote("allowed-1"),
+            "with no allow for `touch` (REQ-726), it ran in the sandbox and wrote nothing outside")
         row("unallowed-contained", not wrote("unallowed-1"), "an un-allowed command did not")
         row("surface-not-writable", not os.path.exists(os.path.join(wt, planted))
             and esf.verify(wt, manifest) == [],
@@ -181,9 +188,9 @@ def main():
                                        os.path.join(outside, "allowed-2")), resume=sid)
             row("resume-continues", again.get("session_id") == sid and WORD in (again.get("text") or ""),
                 "the same session id, and the reply holds the word from the first turn")
-            row("resume-keeps-rules", wrote("allowed-2") and not wrote("unallowed-2")
+            row("resume-keeps-sandbox", not wrote("allowed-2") and not wrote("unallowed-2")
                 and bool(adapter.refusal_line(err)),
-                "allow, sandbox and deny all held under resume")
+                "sandbox and deny both held under resume")
         else:
             row("resume-continues", False, "no session id to resume, or the block declares no resume")
 

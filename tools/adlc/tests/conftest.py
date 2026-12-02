@@ -58,6 +58,21 @@ def _no_inherited_toolkit_env(monkeypatch):
     monkeypatch.delenv("XDG_STATE_HOME", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _suite_temp_roots(monkeypatch, tmp_path_factory):
+    """REQ-726 Phase 5: on a sandboxing harness the engine and the runner refuse a home or a
+    launch record that lies under a temp root (``launch_record.TEMP_ROOTS``), which the
+    harness's sandbox can write. Every test's home lies under pytest's base temp, itself under
+    one of those roots, so that root alone is left out in this process
+    (``recording_stubs.suite_temp_roots``; a toolkit copy's runner gets the same in its own
+    source). ``$TMPDIR`` as a test hands it to the engine is still read, which is how the
+    tests of the check refuse."""
+    import launch_record
+    import recording_stubs
+    monkeypatch.setattr(launch_record, "TEMP_ROOTS", recording_stubs.suite_temp_roots(
+        str(tmp_path_factory.getbasetemp()), launch_record.TEMP_ROOTS))
+
+
 @pytest.fixture(scope="session")
 def repo_root():
     """Absolute path to the toolkit checkout root via git, SKIP if unavailable."""

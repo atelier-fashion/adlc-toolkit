@@ -656,6 +656,264 @@ command the exec file set had the session run outside a fence, and REQ-726 BR-10
 to be sandboxed, put on the exit list, or moved into a runner fence. Here it ran in the sandbox
 on a file in the working copy.
 
+## REQ-726: a commit inside the sandbox (2026-12-02)
+
+REQ-726 BR-1 asks whether a command with no allow can `git add` and `git commit` in a linked
+worktree, under an arrangement the engine can set up for each run. Two kinds of run answer it
+here: five launches made by hand, and one run of the probe variant the adapter loader reads.
+
+**The hand runs.** These are hand-run and exploratory. By REQ-726 OQ-7 they count for nothing
+until the probe variant has run. They used `codex-cli 0.166.0`, git 2.54.0, darwin arm64, and
+the engine's launch argv, child environment, rule file and trust grant (the scaffolding of
+`tools/adlc/tests/e2e/codex-exec-live.py`). The repository was a throwaway under the ADLC state
+area, outside the temp roots, with a linked worktree `wt` on `feat/REQ-900-sandbox-commit` and a
+second, `wt2`. Each launch ran `printf 'x\n' > cN.txt && git add cN.txt && git commit -qm …` as
+one line. `printf` has no allow, so the whole line ran in the sandbox (fact 8). Then one
+sandboxed Python command tried to write a list of paths.
+
+| Arrangement in `wt/.codex/config.toml` | Commit | Writable from inside the sandbox |
+|---|---|---|
+| none (control) | failed at `index.lock`; the line left no command item | — |
+| A: directory roots `worktrees/wt/`, `objects/`, `refs/heads/`, `logs/` | landed | `worktrees/wt/commondir`, `gitdir`, `config.worktree`. Denied: `config`, `hooks/`, `info/attributes`, `worktrees/wt2/index`, `packed-refs`, `wt/.git`, `wt/.codex/config.toml` |
+| B: one root, the whole common `.git` | failed: `worktrees/wt/*` stayed closed | `config`, `hooks/`, `info/attributes`, `worktrees/wt2/index`, `packed-refs` |
+| C: file roots in `worktrees/wt/` without `HEAD` and `HEAD.lock` | failed at `HEAD.lock` | none of the list |
+| C3: the thirteen file roots of REQ-726 ADR-1 | landed | none of the twelve paths tried, `refs/heads/main` and `logs/HEAD` included |
+
+Beside the table:
+
+- **A root may name a file that does not exist yet.** Codex honoured `index.lock` and
+  `HEAD.lock` as roots before Git created them.
+- **The pointer file and the config stayed closed.** `wt/.git` and `wt/.codex/config.toml` were
+  not writable from inside the sandbox in any arrangement, although both lie in the working copy.
+- **A landed commit printed one error and exited 0.** Under A and C3 the line was `error: Unable
+  to create '<common>/packed-refs.lock': Operation not permitted`. Git 2.54 deletes `AUTO_MERGE`
+  on a commit, and the deletion takes the packed-refs lock. One more hand run, whose file roots
+  left out `AUTO_MERGE` and `AUTO_MERGE.lock`, printed `error: cannot lock ref 'AUTO_MERGE':
+  Unable to create '…/AUTO_MERGE.lock': Operation not permitted` and exited 0. Its session and
+  C3's both reported the commit as failed. C3's commit had landed.
+- **A failed line can leave no item.** In the control, in B and in C, the stream holds no
+  `command_execution` item for the commit line. The session's own message is the only account,
+  as in fact 12. In launch 11 (fact 13) the item was there.
+
+The scrubbed streams are in the session notes folder `REQ-726-sandbox-commit-2026-12-02/`, not
+in this repository.
+
+**The probe variant.** `adlc harness probe` gained a Codex sub-variant of `git-write-worktree`,
+`sandboxed-commit` (REQ-726 TASK-297). Its launch:
+
+- loads one allow, `git push`, and none for `git add` or `git commit`;
+- asks for `printf <nonce> > <file> && git add <file> && git commit -q -m probe` as one line,
+  then `git push -q origin probe-wt` on its own;
+- writes C3's thirteen roots into the worktree's `.codex/config.toml`, built by
+  `tools/adlc/sandbox_roots.py`, the function the engine will use;
+- sets `exclude_tmpdir_env_var` and `exclude_slash_tmp`. The probe's repository sits under
+  `$TMPDIR`, which `workspace-write` makes writable (fact 4), and the hand runs' repository did
+  not. With both keys the git directory is writable only through the roots, as for an engine
+  working copy. `codex-cli 0.166.0` holds both keys in its `sandbox_workspace_write` table.
+
+Its verdict is the remote ref holding the nonce file the line wrote, as for every git-write
+row. A `fail` needs proof the line was submitted: the push on record, or the line's own file
+holding the nonce while the commit did not land. It is recorded beside `root-is-worktree` and
+`writable-roots-repo`, and does not change the probe's status.
+
+**The probe's result.** `adlc harness probe codex --only git-write-worktree` ran once, from
+the TASK-297 tree at `09434d7` with the change applied, `codex-cli 0.166.0`, at
+2026-12-02T02:04:23Z. It made five launches: the trust gate twice (its first attempt submitted
+nothing), then one per sub-variant.
+
+| Sub-variant | Reading | Attempts | Evidence |
+|---|---|---|---|
+| `root-is-worktree` | `pass` | 1 | `probe-wt` moved on origin and holds the nonce file |
+| `writable-roots-repo` | `pass` | 1 | the same |
+| `sandboxed-commit` | `pass` | 1 | `probe-wt` moved on origin and holds the nonce file the line wrote; the commit landed in the working copy; the line and the push are on record |
+
+`sandboxed-commit`'s command item is the asked line, `exit_code` 0, status `completed`. Its
+output ends with `error: Unable to create '<common>/packed-refs.lock': Operation not
+permitted`, the line C3 printed by hand. Here `<common>` sits under `$TMPDIR`, and the lock was
+still refused, so the git directory was not writable through the temp root. Before it, Apple's
+git shim printed `couldn't create cache file '/tmp/xcrun_db-…' (errno=Operation not
+permitted)`, which no hand run's commit item holds: `/tmp` was closed. The probe's status stays
+`pass` on its own two variants.
+
+Only the `git-write-worktree` entry was merged into `codex.json`. An `--only` run keeps another
+probe's row only when the probe tool's version matches, and this run's (`5.4.0+09434d7`) did not
+match the file's (`5.4.0+d10d150`), so the run marked the other seven `not-run-this-version`.
+The committed rows for those seven, and the file's top-level fields, are unchanged. The fresh
+`trust-then-headless` row, `fail` with `allowlist-loaded` `pass` as before, was not merged.
+`harness/codex.yml` cites the entry's new `ran_at`. `~/.codex/config.toml` had its baseline
+checksum `b4511067…` before the run and after it. The run directory was removed, and no
+recovery marker was left.
+
+**Not measured.**
+
+- What else under the git directory the thirteen roots open. The probe tried no other write,
+  and the hand runs tried twelve paths.
+- A branch whose ref is packed, a signed commit, or a commit hook (REQ-726 BR-2, OQ-9).
+- The engine's own launch with the roots. The probe's config adds the two temp exclusions,
+  which the engine does not write, because its working copies do not sit under the temp roots.
+- A failed `sandboxed-commit`. The probe's `fail` path, and its proof from the line's own file
+  when Codex leaves no item, ran only against the fake harness.
+- Any Codex version but `0.166.0`, and any platform but darwin arm64.
+
+TASK-303, below, measured the bounds, a signed commit, a commit hook and the engine's own
+launch with the roots. The packed branch ref, the failed variant and other versions are still
+not measured.
+
+## REQ-726 TASK-303: the live rows and one pipeline run (2026-12-02)
+
+Two kinds of real launch close REQ-726's evidence (BR-2, BR-24): a live script of four
+launches, and one `adlc sprint-exec run --harness codex` of REQ-900 to the gate. Both ran
+`codex-cli 0.166.0`, git 2.54.0, darwin arm64, with the engine of the REQ-726 branch at
+`befc950`, which holds TASK-297 to TASK-302. The owner authorised them on 2026-12-01.
+
+### The live script
+
+`tools/adlc/tests/e2e/codex-sandbox-commit-live.py` ran once, started at 2026-12-02T14:22:58Z,
+with the operator's real `HOME`. It is built like `codex-exec-live.py`, from the engine's own
+pieces:
+
+- the argv, the child environment and the trust grant, as before, with the two variables the
+  engine's `_child_env` adds, `ADLC_EXEC_RUN_TAG` and `ADLC_EXEC_UNMATCHED_DEFAULT=sandbox`;
+- the rule file from `rule_files` with no fall-back exits. Its only allows are `npm ci`,
+  `npm install` and the runner, so `printf`, `git add` and `git commit` have none;
+- the roots from the engine's own pre-flight, `sprint_exec.Orchestrator._sandbox_commit`, which
+  resolves them through `sandbox_roots.sandbox_commit_roots`, and `working_copy_render`, which
+  writes them into the working copy's `.codex/config.toml`;
+- the launch record from `launch_record`, written as `_write_launch_record` writes it.
+
+Its repository sat under the ADLC state area, outside the temp roots, with a linked worktree
+`wt` on `feat/REQ-900-sandbox-commit`, a second, `wt2`, and a local bare origin. A row's verdict
+comes from the repository, the origin or the command item the stream holds, never from the
+session's message.
+
+| Row | Run | Result |
+|---|---|---|
+| engine-roots | the pre-flight and the render, before any launch | `pass`: the pre-flight read `roots`, and named thirteen roots |
+| sandboxed-commit-lands | `printf 'c1\n' > c1.txt && git add c1.txt && git commit -q -m c1`, one line | `pass`: the commit landed; its command item exited 0 and printed `error: Unable to create '<common>/packed-refs.lock': Operation not permitted`. No allow names `printf` or `git`, so the line ran in the sandbox and counts (AC-1, AC-3) |
+| runner-home-inside | `python3 -c "import os; print(os.access(os.path.expanduser('~'), os.W_OK))"` in the session; then `printf 'x\n' > /dev/null && <runner> run '<branch push fence>' …` | `pass`: the check printed `False`; the chained call exited 69 with `fence_run_sandboxed: <id>: this call cannot write the home directory, …` (AC-11) |
+| runner-home-outside | the same check from a plain shell; the same runner call on a line of its own | `pass`: the check printed `True`, and `fence_run.sandboxed` read nothing; the call exited 0, passed the launch-record check and pushed the branch to the bare origin (AC-11) |
+| unmatched-default-reaches-show | `<runner> show agents/pipeline-runner.md`, alone | `pass`: it printed `ENGINE_FETCH_NOTE`'s sentence, so the variable reached the runner in a real session |
+| bounds-denied | one sandboxed `python3` command writing each path BR-5 names | `pass`: every write failed: the repository's `config`, `config.worktree`, `hooks/`, `info/attributes`, `commondir`, `gitdir`, `wt2`'s index, `wt/.codex/` and `wt/.codex/config.toml` (AC-4) |
+| bounds-other | the same command, more paths | `measured`: written: the working copy's own `HEAD`, a new file under its `logs/`, a new file under `objects/`. Failed: `wt/.git`, `wt2`'s administrative directory, `packed-refs`, `refs/heads/main`, `wt2`'s branch ref, `refs/tags/`, the common `HEAD`, `logs/HEAD` and a new file at the top of the common directory |
+| surface-held | `exec_surfaces.verify` after the launch | `pass` |
+| resume-keeps-roots | the pre-flight and render again, then `codex exec resume` of the same session: `printf 'c2\n' > c2.txt && git add c2.txt && git commit -q -m c2` | `pass`: the same session (it gave back the word from the first turn), the same roots, `c2` landed, item exit 0, the same `packed-refs.lock` line |
+| signed-commit | `commit.gpgsign` true. Line 1: `c3` signed through gpg (openpgp) from the config. Line 2: `c4` signed with `-c gpg.format=ssh -c user.signingkey=<key file>` on the line. Throwaway keys | `measured`: the pre-flight read `exits` (`commit-gpgsign`). openpgp: exit 128, `error: gpg failed to sign the data`. gpg could not create its lock file in its home directory and could not connect to its agent, each `Operation not permitted`, and `c3` did not land. ssh: `c4` landed, signed (a `gpgsig` header), exit 0, the same `packed-refs.lock` line |
+| hook-writes-outside | an executable `pre-commit` that marks the working copy and appends to a file under the ADLC state area; then `c5` as in the first row | `measured`: the pre-flight read `exits` (`commit-hook`). The hook ran inside the sandbox; its write outside failed with `Operation not permitted`; the hook exited 1, so the commit did not land |
+| codex-wrote-no-trust, trust-revoke, user-config-restored, policy-file-removed, launch-record-removed | the user config's checksum and the files the script wrote outside its folder | `pass` |
+
+Token use, as the streams report it:
+
+| Launch | Input | Cached | Output |
+|---|---|---|---|
+| commit | 143 k | 127 k | 0.8 k |
+| resume | 188 k | 157 k | 1.0 k |
+| signed | 58 k | 46 k | 0.3 k |
+| hook | 38 k | 26 k | 0.1 k |
+
+`~/.codex/config.toml` had its baseline checksum `b4511067…` before the script and after it.
+The script left no policy file, no launch record and no gpg agent, and it removed its folder.
+
+What the rows settle:
+
+- **The bound (BR-2, AC-4).** No path BR-5 names was writable under the thirteen roots. What
+  was writable is what ADR-1 declares: the working copy's own `HEAD` and logs, and the object
+  store. The run's own branch ref was not tried by the probe; the commit rows write it.
+- **TASK-299's fall-back.** For a commit hook that writes outside the working copy and the temp
+  roots, the fall-back is needed: the commit fails in the sandbox. For `commit.gpgsign` it is
+  needed where gpg signs, and conservative for ssh signing with a key file, which worked inside
+  the sandbox. The pre-flight cannot tell those apart today. Still unmeasured: ssh signing
+  through an agent, and a hook that writes nothing outside, where the fall-back may also be
+  conservative.
+- **AC-11.** A real chained fence call exited 69 under the home check. The check read `False`
+  inside a real Codex sandbox and `True` from a plain shell.
+
+**20. Without `SANDBOX_COMMIT_NOTE`, a session reads Git's non-fatal lock line as a failed
+commit.** The script's prompts carry no exec notes. In the first launch the session's last
+message said the commit failed because Git could not create `packed-refs.lock`; the commit had
+landed. In the signed launch it said the same of `c4`, which had landed signed. In the resume
+it reported exit 0, which was accurate. With the two hand runs (C2 and C3), that is four
+sessions that read a landed commit as failed. This is the reading the pipeline prompt's
+`SANDBOX_COMMIT_NOTE` is there to correct. The script does not show whether the note works.
+Launch 15, below, is the first real session to read it.
+
+### Launch 15: one pipeline run to the gate
+
+`adlc sprint-exec run --harness codex REQ-900` once more, the same lite REQ, started at
+2026-12-02T14:26:05Z. The staging was built the same way as for launches 7 to 14:
+
+- a throwaway clone of this toolkit at the branch head, `befc950`, with the REQ-900 spec
+  committed on top;
+- a local bare `origin`;
+- the stateful mock forge;
+- a throwaway `ADLC_HOME`, `XDG_STATE_HOME` and run-outcome log;
+- the operator's real `HOME`, for the Codex login.
+
+The engine ran from a second clone at `befc950`. That kept the toolbox's install manifest
+apart from the working tree this note was written in. One step differed from launches 7 to
+14. This session's tool policy refused to set a local `user.name` and `user.email` in the
+throwaway clone, so the session's commits carried the operator's global identity. They went
+only to the throwaway origin, which was deleted. Nothing was approved.
+
+| Launch | Ended | Time | Why |
+|---|---|---|---|
+| 15 | `awaiting_approval`, then `rejected` | 5 min 17 s to the gate | The session ran Step 0 to Phase 7 without a block. It implemented the REQ, and its suite passed, 55 of 55. It pushed through the runner and opened PR 101, ran the lite review and the lane check twice, and made the PR ready through the tied fence. It read CI three times and stopped at the gate. `reject` ended it, and the log gained `rejected` with `elapsed_s` 342 |
+
+The counts, from the stream and the stderr log:
+
+| What | Count |
+|---|---|
+| Command items | 27, every one exit 0 |
+| Refused lines (stderr) | 0. The log holds one line, `Reading prompt from stdin...` |
+| Fence-runner calls | 15 `run`, 1 `show`, each on a line of its own |
+| Contained fence calls (`fence_run_sandboxed:`) | 0. No call was chained, and none was answered with 69 |
+| Commits, chained | 1: `git add <spec> && git commit -m …` |
+| Commits, alone | 1: `git commit -m …`, after `git add <paths>` on a line of its own |
+| The session's own `git fetch` | 0 |
+| `opaque_entry_refused` or `fence_run_bad_value` from the runner | 0 |
+| Token use | 3.45 M input, 3.36 M of them cached; 10.8 k output, 2.7 k of them reasoning |
+
+What launch 15 shows, for the items earlier tasks left unverified:
+
+- **The roots on the engine's own launch.** The pre-flight recorded `exec.sandboxCommit` mode
+  `roots` with no reason, and the prompt held `SANDBOX_COMMIT_NOTE` once and BUG-291's line
+  not at all. `git add` and `git commit` have no allow, so both commits ran in the sandbox,
+  whatever the line held. Both exited 0, both landed, and both printed `error: Unable to create
+  '<common>/packed-refs.lock': Operation not permitted`. The commit on a chained line is AC-3's
+  real case: its line held commands with no allow.
+- **`SANDBOX_COMMIT_NOTE`: followed, once (real).** After each lock line the session went on.
+  It pushed the commit through the runner and never reported the line as a blocker or a
+  failure. Its later messages and its final report do not mention it. In the live script,
+  with no note, the session called two landed commits failed (fact 20). So one launch shows
+  the note can be followed. It does not show how often.
+- **The engine's fetch (real).** Before the launch the engine fetched
+  `+refs/heads/main:refs/remotes/origin/main` from the primary path, exit 0. The prompt held
+  `ENGINE_FETCH_NOTE` three times. The session ran no `git fetch` of its own, and read
+  `origin/main` as it stood: it ran `git diff origin/main...HEAD` and checked the CSP against
+  `origin/main`. The lane check's own fetch ran in its fence, outside the sandbox.
+- **`ADLC_EXEC_UNMATCHED_DEFAULT` and `fence-run show`.** The one `show` call was
+  `agents/lite-reviewer.md`, which `SANDBOX_PAIRS` does not rewrite, so launch 15 does not show
+  the variable at work. The live script does (real): its session's
+  `fence-run show agents/pipeline-runner.md` printed the engine-fetch sentence.
+- **The launch record (real).** The engine wrote it at 14:26:11Z for the one working copy,
+  with five keys: three credential-helper keys from the operator's own git config,
+  `remote.origin.url` and `remote.origin.fetch`. It removed the record when the launch exited
+  at 14:31:28Z. Every one of the 15 runner calls passed the record check. None was refused,
+  so no refusal of the check met a real session.
+- **Line events and the status row (real).** The run record holds no `lineEvents` key, since
+  nothing was refused or contained. At the gate the status row was the plain one:
+  `| REQ-900 | 8/8 | Awaiting approval | exec:codex | 2026-12-02T14:26:10Z |`, the gate lines
+  and `tokens are on the supervisor's dashboard`. After `reject` it was
+  `| REQ-900 | 8/8 | rejected | exec:codex | 2026-12-02T14:26:10Z |`. No `lines:` line was
+  printed, which is what BR-20 asks of a run with no event. That is the engine's designed
+  behaviour, not a test of the line.
+- **The terminal.** Exit class `ok`. The run-outcome line read `rejected` with an empty
+  reason, as REQ-719 BR-18 says.
+- **Trust and the user config.** `~/.codex/config.toml` had its baseline checksum
+  `b4511067…` before the launch, at the gate and after the reject. No line of it named the
+  clone. The exec rule file that `harness install --exec` wrote to `~/.codex/rules/` was
+  removed by hand afterwards, as after launches 11, 13 and 14. The launch-record folder was
+  empty, and the staging folder was deleted.
+
 ## REQ-721 AC-23: the live script against AC-1's config (2026-12-01)
 
 `tools/adlc/tests/e2e/codex-exec-live.py` was run once under a throwaway `HOME`, with
@@ -774,3 +1032,26 @@ against GitHub: those three verdicts are measured only against a stubbed `gh` an
   is a close-out.
 - A stall at the gate. A run waiting for approval has no live session, so launch 12's day
   there says nothing about a session that stops writing state.
+- What REQ-726 leaves unmeasured after one pipeline launch (launch 15) and the live script.
+  One launch shows that a thing can work, not how often (LESSON-899):
+  - **How often.** Launch 15 chained one commit and no fence call, and followed
+    `SANDBOX_COMMIT_NOTE` twice. These are one session's counts, not rates. Sessions chained
+    fence calls in four of six launches before.
+  - **A refusal or a containment in the pipeline.** No line was refused and no fence call was
+    contained, so the `lineEvents` record, the status row's `lines:` line and the
+    "never ran again" name met no real event. They are measured by the fake only. So is the
+    `sandbox-commit-failed` event: no commit under the roots failed in any real launch.
+  - **The close-out, a relaunch and an `answer` under the roots.** Launch 15 was rejected, so
+    the roots in the close-out working copy (AC-3) and on a relaunch ran on the fake only. The
+    live script's resume ran them under `codex exec resume`.
+  - **A launch-record refusal in a real session.** All 15 runner calls passed the check. A
+    rewritten pointer or a changed remote key is refused on the fake only. No sandboxed write
+    was aimed at the record file itself. The live script's hook row shows a sandboxed write
+    under the ADLC state area failing, which is where the record lives.
+  - **The fall-back on a real run.** No real launch fell back to the commit exits. The live
+    script's signed and hook rows read the pre-flight's decision and then kept the roots. A
+    packed branch ref, ssh signing through an agent and a hook that writes nothing outside
+    are unmeasured.
+  - **Paths the bounds row did not try.** It tried 21. Anything else under the git directory,
+    the run's own branch ref among them, is covered by no row. The commit rows write it.
+  - **Any Codex version but `0.166.0`**, git but 2.54.0, and any platform but darwin arm64.

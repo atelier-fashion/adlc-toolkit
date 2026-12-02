@@ -48,7 +48,7 @@ def test_applicability():
     for pid in ("git-write-main", "ask-tier-deny", "fence-vs-allowlist", "transcript-locate"):
         assert hp.BY_ID[pid].harnesses == hp.NAMES
     assert hp.BY_ID["git-write-worktree"].variants("codex") == (
-        "root-is-worktree", "writable-roots-repo")
+        "root-is-worktree", "writable-roots-repo", "sandboxed-commit")
     assert hp.BY_ID["git-write-worktree"].variants("claude") == ("-",)
     assert hp.BY_ID["transcript-locate"].variants("claude") == ()
 
@@ -83,7 +83,7 @@ def test_plan_counts():
     assert full.launches_of("transcript-locate") == []
     assert full.launches_of("skill-activation") == []          # n/a on claude
     assert full.count == 31                                      # arg-substitution, +13 REQ-707
-    assert hp.plan("codex").count == 31                          # two worktree variants
+    assert hp.plan("codex").count == 32                          # three worktree variants
     assert hp.plan("gemini").count == 31                         # skill-activation
     assert hp.plan("copilot").count == 30 and hp.plan("cursor").count == 30
     # --only on a trust-file harness launches trust-then-headless implicitly, first.

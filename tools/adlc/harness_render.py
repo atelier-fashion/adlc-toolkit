@@ -64,6 +64,11 @@ RUNNER_PATH_RE = re.compile(r"^/[A-Za-z0-9_./-]+$")
 RUNNER_ENTRY = "exec.fence_runner"
 EXTRA_ENTRY = "exec.allow_extra"
 ENGINE_DENY_ENTRY = "exec.engine_deny"
+#: The exec-scope verdict of a routine command that has no allow on a harness whose sandbox
+#: contains whatever no rule matches, because it is neither the fence runner nor an exit: it
+#: runs inside the sandbox (REQ-726 ADR-4, BR-8). Declared by one rule for such a harness
+#: (:func:`exec_undeclared`, BR-11), never by an ``accepted_fidelity`` entry.
+SANDBOXED = "sandboxed"
 
 
 class RenderError(ValueError):
@@ -347,11 +352,37 @@ def deny_commands(adapter, perms, scope):
     return out
 
 
-def render_permissions(adapter, perms, scope, result=None):
+#: Whether ``adapter``'s harness runs a command no rule matches inside a sandbox, so an allow
+#: there is an exit from it: ``harness_adapter.sandboxes_unmatched``.
+sandboxes_unmatched = ha.sandboxes_unmatched
+
+
+def exit_commands(adapter, extra_exits=()):
+    """The argv of every routine command that keeps its allow at exec scope on a sandboxing
+    harness (REQ-726 BR-8): each ``exec.exits`` entry, then each of ``extra_exits``, the run's
+    own (BR-3's fallback, as ``{command, reason}`` entries or bare argv). The fence runner is
+    not here: it is its own allow."""
+    out = []
+    entries = list(((adapter.get("exec") or {}).get("exits") or [])) + list(extra_exits or ())
+    for entry in entries:
+        command = entry.get("command") if isinstance(entry, dict) else entry
+        if command:
+            out.append(tuple(str(t) for t in command))
+    return list(dict.fromkeys(out))
+
+
+def render_permissions(adapter, perms, scope, result=None, exits=()):
     """Render ``perms`` through ``adapter`` at ``scope``.
 
     Returns ``(rules, findings, extras)`` where ``extras`` holds ``default_mode``
     (``(key, value)`` or ``None``), the ``comment`` and the printed ``remedies``.
+
+    At ``exec`` scope on a sandboxing harness (:func:`sandboxes_unmatched`) an allow is an exit
+    from the sandbox, so a routine command keeps one only when it is on ``exec.exits`` or on
+    ``exits``, the run's own (REQ-726 ADR-4). Every other routine command the render would have
+    allowed is a :data:`SANDBOXED` finding and no rule. A command the render cannot allow
+    (``inexpressible``) is judged as before, and still needs its ``accepted_fidelity`` entry.
+    The deny tier is rendered from every routine candidate, allowed or not, as before.
     """
     if scope not in ha.RENDER_SCOPES:
         raise RenderError("unknown scope %r" % scope)
@@ -368,6 +399,9 @@ def render_permissions(adapter, perms, scope, result=None):
     deny_cmds = deny_commands(adapter, perms, scope)
     literal = ha.FORMATS.get(fmt, {}).get("literal_tokens", False)
     exec_cfg = adapter.get("exec") or {}
+    # REQ-726 ADR-4: what keeps an allow at exec on a harness that sandboxes the rest, or None.
+    leaving = set(exit_commands(adapter, exits)) \
+        if scope == "exec" and sandboxes_unmatched(adapter) else None
     if scope == "exec":
         if exec_cfg.get("deny_render") == "none":
             status = None
@@ -439,6 +473,10 @@ def render_permissions(adapter, perms, scope, result=None):
         if accepted(adapter, e["id"], command, scope) == "inexpressible":
             findings.append(Finding(name, e["id"], command, "inexpressible", scope,
                                     "withheld by accepted_fidelity"))
+            continue
+        if leaving is not None and argv not in leaving:
+            findings.append(Finding(name, e["id"], command, SANDBOXED, scope,
+                                    "no allow: it runs inside the sandbox (REQ-726 BR-8)"))
             continue
         verdict = ("widened:%s" % _cmd(spelling)) if widened else "exact"
         findings.append(Finding(name, e["id"], command, verdict, scope))
@@ -562,7 +600,7 @@ def _render_fence(adapter, e, argv, scope, gran):
     finding = Finding(name, e["id"], command, "inexpressible", scope, why)
     # An unmatched fence runs in the sandbox, so there is nothing for a remedy to fix, and
     # where no rule matches a fence, a remedy would promise what was measured not to work.
-    if adapter["capabilities"].get("unmatched_default") == "sandbox" or unmatchable:
+    if sandboxes_unmatched(adapter) or unmatchable:
         return [], [finding], []
     remedy = printed_fence_remedy(adapter) if scope == "printed" else fence_remedy(adapter)
     return [], [finding], [remedy]
@@ -1383,10 +1421,11 @@ def printed_text(adapter, toolkit=None, result=None):
     return body, findings, extras["remedies"]
 
 
-def exec_entries(adapter, toolkit=None, result=None):
-    """The exec-scope permissions render: structured entries (REQ-659 BR-8)."""
+def exec_entries(adapter, toolkit=None, result=None, exits=()):
+    """The exec-scope permissions render: structured entries (REQ-659 BR-8). ``exits`` are the
+    run's own exits beside ``exec.exits`` (REQ-726 BR-3)."""
     perms = ha.load_permissions(ha.permissions_path(toolkit))
-    rules, findings, _extras = render_permissions(adapter, perms, "exec", result)
+    rules, findings, _extras = render_permissions(adapter, perms, "exec", result, exits)
     return [r.as_dict() for r in rules], findings
 
 
@@ -1436,12 +1475,15 @@ def render_exec_files(adapter, toolkit, result, values):
     (the REQ-664 result file, or None) deciding which wrapper allow a valid
     ``deny_under_allow`` pass restores, goes through the adapter's own permissions format.
     ``values`` is what the engine resolved for this run: ``fence_runner``, the absolute path
-    ``ExecAdapter.fence_runner`` vetted (or None), and ``allow_extra``, the ``(argv, exact)``
-    extra allows the engine vetted against the deny tier.
+    ``ExecAdapter.fence_runner`` vetted (or None), ``allow_extra``, the ``(argv, exact)``
+    extra allows the engine vetted against the deny tier, and ``exits``, the run's own exits
+    beside ``exec.exits`` (REQ-726 BR-3: ``git add`` and ``git commit`` for a run that cannot
+    commit inside the sandbox).
 
     The rule file holds every routine allow the render keeps, the one fence-runner allow, the
     extras, and with ``deny_render: file`` the hard deny of every deny-tier and
-    ``engine_deny`` command the harness can spell. The user policy file holds that deny tier
+    ``engine_deny`` command the harness can spell. On a sandboxing harness the routine allows
+    it keeps are the exits alone (REQ-726 ADR-4). The user policy file holds that deny tier
     and never an allow. No allow is a fence rule or opens with a token
     :func:`forbidden_first_token` refuses, whatever the render returned: one would be refused
     here rather than written (BR-3)."""
@@ -1450,7 +1492,8 @@ def render_exec_files(adapter, toolkit, result, values):
     policy = block.get("user_policy_file")
     policy = policy if policy and policy != "none" else None
     perms = ha.load_permissions(ha.permissions_path(toolkit))
-    rules, findings, extras = render_permissions(adapter, perms, "exec", result)
+    rules, findings, extras = render_permissions(adapter, perms, "exec", result,
+                                                 (values or {}).get("exits", ()))
     fmt = adapter["formats"].get("permissions", "rules-json")
     renderer = FORMATS.get(fmt)
     if not callable(renderer):
@@ -1510,8 +1553,13 @@ def _distinct(rules):
 def exec_undeclared(adapter, findings):
     """The exec-scope findings ``accepted_fidelity`` does not declare at ``exec`` (REQ-662
     BR-3, REQ-657 BR-8): each one a loss the run's pre-flight refuses. ``exact`` is no loss,
-    and ``deny-unsupported`` is BR-4's to decide, not this comparison's."""
+    and ``deny-unsupported`` is BR-4's to decide, not this comparison's. On a sandboxing
+    harness a :data:`SANDBOXED` finding is declared by that one rule (REQ-726 BR-11): the
+    command runs inside the sandbox, which is what the harness does with what no rule matches.
+    Anywhere else it is undeclared, as is every other loss no entry names."""
+    sandboxing = sandboxes_unmatched(adapter)
     return [f for f in findings if f.verdict not in ("exact", "deny-unsupported")
+            and not (f.verdict == SANDBOXED and sandboxing)
             and accepted(adapter, f.entry, f.command, "exec") != f.verdict]
 
 

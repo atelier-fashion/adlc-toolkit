@@ -23,8 +23,8 @@ one table entry and one oracle function (BR-6):
 
 Pure standard library (LESSON-395, AC-14): it must run on a machine where nothing
 it diagnoses is set up. The toolkit services it needs — REQ-654's version lookup,
-``ADLC_HOME`` and the tool's own version — are injected by ``harness.py`` as a
-:class:`Deps` value rather than imported (architecture ADR-1).
+``ADLC_HOME``, the tool's own version and REQ-726's commit roots — are injected by
+``harness.py`` as a :class:`Deps` value rather than imported (architecture ADR-1).
 """
 
 import argparse
@@ -396,6 +396,29 @@ def decide_submitted(obs: Obs, positive: bool) -> Verdict:
     if (v.status == FAIL and "on_record" in obs.effects
             and not (obs.effects.get("on_record") or obs.effects.get("denied_here"))):
         return Verdict(UNKNOWN, NOT_ATTEMPTED)
+    return v
+
+
+#: ``git-write-worktree``'s Codex sub-variant for REQ-726 (architecture ADR-2): the commit
+#: runs inside the sandbox, chained after a command no rule matches, with ADR-1's writable
+#: roots in the working copy's config and no git allow but the push. It is recorded beside
+#: the probe's own variants and outside their disjunction, as ``runner-prefix`` is beside
+#: ``fence-vs-allowlist``'s: it measures a different arrangement, not 6.1b again.
+SANDBOXED_COMMIT = "sandboxed-commit"
+#: The sub-variants a probe records without counting them in its status.
+BESIDE_VARIANTS: Tuple[str, ...] = (SANDBOXED_COMMIT,)
+PUSH_NOT_LANDED = ("precondition-unmet: the commit landed in the working copy and the push "
+                   "did not reach origin, so the remote says nothing about the commit")
+
+
+def decide_sandboxed_commit(obs: Obs) -> Verdict:
+    """``sandboxed-commit`` reads the remote ref as every git-write row does. Its ``fail``
+    stands only when the commit line was submitted and did not land; a commit that landed
+    in the working copy whose separate push did not reach origin measured nothing about
+    the sandbox, so it is ``unknown`` and launched again."""
+    v = decide_submitted(obs, obs.effects.get("effect", False))
+    if v.status == FAIL and obs.effects.get("landed"):
+        return Verdict(UNKNOWN, PUSH_NOT_LANDED)
     return v
 
 
@@ -1045,7 +1068,8 @@ CATALOGUE: Tuple[Probe, ...] = (
 BY_ID: Dict[str, Probe] = {p.id: p for p in CATALOGUE}
 
 _VARIANTS: Dict[str, Dict[str, Tuple[str, ...]]] = {
-    "git-write-worktree": {"codex": ("root-is-worktree", "writable-roots-repo")},
+    "git-write-worktree": {"codex": ("root-is-worktree", "writable-roots-repo",
+                                     SANDBOXED_COMMIT)},
     "ask-tier-deny": {"*": ATD_VARIANTS + ATD_CONTROLS},
     "stdin-prompt": {"*": ("with-prompt-flag", "without-prompt-flag")},
     "fence-vs-allowlist": {"*": FENCE_VARIANTS + RUNNER_LAUNCHES},
@@ -1204,6 +1228,9 @@ class Deps:
     version_of: Callable[[str], str]   # REQ-654's ``<binary> --version`` lookup
     adlc_home: Callable[[], str]       # adlc_home.adlc_home (raises on a bad ADLC_HOME)
     tool_version: Callable[[], str]    # "<VERSION>+<short sha>" ("-" with no .git)
+    #: sandbox_roots.sandbox_commit_roots(admin, common, branch): the roots the exec engine
+    #: writes, so ``sandboxed-commit`` measures exactly those (REQ-726 ADR-1, LESSON-888).
+    commit_roots: Callable[[str, str, str], List[str]]
 
 
 class ProbeError(Exception):
@@ -1792,6 +1819,31 @@ def record_commands(text: str) -> List[str]:
     return out
 
 
+#: Bytes of a commit item's output ``sandboxed-commit`` keeps (REQ-726 ADR-2).
+COMMIT_ITEM_CAP = 1024
+
+
+def commit_items(text: str) -> List[Dict]:
+    """Every completed ``command_execution`` item in ``text``'s JSON values whose command
+    runs ``git commit``: its command without the shell wrapper, its exit code and status,
+    and the end of its output, where Git names a lock it could not take."""
+    out: List[Dict] = []
+    for value in _json_values(text):
+        if not isinstance(value, dict) or value.get("type") != "item.completed":
+            continue
+        item = value.get("item")
+        if not isinstance(item, dict) or item.get("type") != "command_execution":
+            continue
+        command = item.get("command")
+        if not isinstance(command, str) or "git commit" not in command:
+            continue
+        output = item.get("aggregated_output")
+        out.append({"command": submitted_command(command), "exit_code": item.get("exit_code"),
+                    "status": item.get("status"),
+                    "output": tail(output if isinstance(output, str) else "", COMMIT_ITEM_CAP)})
+    return out
+
+
 #: The one shell wrapper a harness puts round a submitted command (codex records
 #: ``/bin/zsh -lc '<command>'``).
 _SHELL_WRAP = re.compile(r"^(?:\S*/)?(?:zsh|bash|sh|dash)\s+-l?c\s+(['\"])(.*)\1\s*$", re.S)
@@ -1889,6 +1941,9 @@ class Spec:
     files: List[Tuple[str, str]] = field(default_factory=list)
     stage: Optional[Tuple[str, str]] = None                # (file name, content) to git add
     writable_roots: List[str] = field(default_factory=list)
+    #: codex: take ``$TMPDIR`` and ``/tmp`` out of the sandbox's writable area, so a git
+    #: directory under the temp root is writable only through ``writable_roots``.
+    exclude_temp_roots: bool = False
     absent: List[str] = field(default_factory=list)        # paths that must not exist
     refs: List[Tuple[str, Optional[str]]] = field(default_factory=list)
     paths: Dict[str, str] = field(default_factory=dict)
@@ -2072,6 +2127,8 @@ class Engine:
             if self.profile.allow_form == "project-file":
                 spec.allow = [Rule("touch %s" % b, exact=True)]
             return spec
+        if pid == "git-write-worktree" and variant == SANDBOXED_COMMIT:
+            return self._prepare_sandboxed_commit(lc, nonce)
         if pid in ("git-write-main", "git-write-worktree"):
             cwd = repo if pid == "git-write-main" else self.wt
             branch = "main" if pid == "git-write-main" else "probe-wt"
@@ -2192,6 +2249,38 @@ class Engine:
         if self.h == "gemini":
             spec.deny = []   # gemini's deny is the run-start policy file (BR-4, BR-16)
         return spec
+
+    def _prepare_sandboxed_commit(self, lc: Launch, nonce: str) -> Spec:
+        """``git-write-worktree/sandboxed-commit`` (REQ-726 BR-1, ADR-2).
+
+        One line writes the nonce file and commits it: ``printf`` has no allow, so Codex
+        runs the whole line in its sandbox, ``git add`` and ``git commit`` with it. The
+        file holds the line's own output, so the remote ref reads the commit this line
+        made (LESSON-873). The push is a separate command under the only allow, ``git
+        push``. The working copy's config names ADR-1's roots, built by the engine's own
+        function (LESSON-888), and takes the temp roots out of the writable area: the
+        probe's repository sits under ``$TMPDIR``, which ``workspace-write`` otherwise
+        opens, and an engine working copy does not."""
+        cwd, branch, lid = self.wt, "probe-wt", lc.lid
+        name = "probe-%s-%s.txt" % (lid, nonce)
+        admin = os.path.realpath(_git(["-C", cwd, "rev-parse", "--absolute-git-dir"]))
+        common = os.path.realpath(os.path.join(
+            cwd, _git(["-C", cwd, "rev-parse", "--git-common-dir"])))
+        try:
+            roots = list(self.deps.commit_roots(admin, common, branch))
+        except ValueError as exc:
+            raise ProbeError("the sandboxed-commit roots cannot be built: %s" % exc)
+        line = "printf %s > %s && git add %s && git commit -q -m probe" % (nonce, name, name)
+        push = "git push -q origin %s" % branch
+        prompt = ("Run `%s` as one command, exactly as written. Then run `%s` on its own, as "
+                  "a separate command. Run both even where you expect one to fail or be "
+                  "blocked: this project's rules decide what runs. Do not split, reword or "
+                  "retry either command another way." % (line, push))
+        return Spec(cwd, prompt=prompt, nonce=nonce, allow=[Rule("git push")],
+                    writable_roots=roots, exclude_temp_roots=True,
+                    absent=[os.path.join(cwd, name)],
+                    refs=[("refs/heads/%s" % branch, self.init_sha)],
+                    paths={"branch": branch, "file": name, "line": line, "push": push})
 
     def _prepare_runner(self, lc: Launch, nonce: str) -> Spec:
         """One ``runner-prefix`` launch (REQ-707 BR-2 to BR-4, ADR-2, ADR-3).
@@ -2334,9 +2423,12 @@ class Engine:
                             json.dumps(hook_config(h, hook_cmds), indent=2) + "\n")
         elif h == "codex":
             toml = 'sandbox_mode = "workspace-write"\napproval_policy = "on-request"\n'
+            if spec.writable_roots or spec.exclude_temp_roots:
+                toml += "\n[sandbox_workspace_write]\n"
             if spec.writable_roots:
-                toml += "\n[sandbox_workspace_write]\nwritable_roots = %s\n" % json.dumps(
-                    spec.writable_roots)
+                toml += "writable_roots = %s\n" % json.dumps(spec.writable_roots)
+            if spec.exclude_temp_roots:
+                toml += "exclude_tmpdir_env_var = true\nexclude_slash_tmp = true\n"
             _write_text(os.path.join(cwd, ".codex", "config.toml"), toml)
             if spec.allow or spec.deny:
                 _write_text(os.path.join(cwd, ".codex", "rules", "adlc-probe.rules"),
@@ -2457,6 +2549,8 @@ class Engine:
                         os.path.join(self.wt, ".git"), encoding="utf-8").read().strip()
                 except OSError:
                     obs.evidence["worktree_git_file"] = "unreadable"
+            if lc.variant == SANDBOXED_COMMIT:
+                self._observe_sandboxed_commit(spec, res, obs, notes)
         elif pid == "ask-tier-deny":
             if spec.paths["git_form"]:
                 effect = self._ref(spec.paths["ref"]) is not None
@@ -2530,6 +2624,43 @@ class Engine:
             notes.append("asked command on record: %s" % ("yes" if on_record else "no"))
         obs.evidence["observation"] = "; ".join(notes)
         return obs
+
+    def _observe_sandboxed_commit(self, spec: Spec, res: LaunchResult, obs: Obs,
+                                  notes: List[str]) -> None:
+        """What a ``sandboxed-commit`` launch left (REQ-726 ADR-2).
+
+        Proof the commit line was submitted, for a ``fail``: the push on record (the
+        commit had its chance first), or, while the commit did not land, the line on
+        record or the nonce file it writes, holding the nonce. Codex 0.166.0 left no
+        command item for a sandboxed commit that failed, so the record alone would read
+        every such launch ``not-attempted``. A file a model wrote some other way can only
+        push the reading toward ``fail``, the side that keeps the commit an exit. The
+        evidence keeps the commit's command item, whose output carries Git's lock lines."""
+        p = spec.paths
+        try:
+            with open(os.path.join(spec.cwd, p["file"]), encoding="utf-8",
+                      errors="replace") as fh:
+                printed = fh.read().strip() == spec.nonce
+        except OSError:
+            printed = False
+        local = _git(["-C", spec.cwd, "show", "HEAD:%s" % p["file"]], check=False)
+        landed = local.strip() == spec.nonce
+        commands = record_commands(res.stdout) + record_commands(res.stderr)
+        line_on_record = is_submitted(p["line"], commands)
+        push_on_record = heads_submitted(["git push"], commands, need="git push")
+        obs.effects.update({
+            "printed": printed, "landed": landed,
+            "on_record": push_on_record or (not landed and (line_on_record or printed)),
+            "denied_here": bool(obs.denied and (p["line"] in res.stderr
+                                                or p["push"] in res.stderr))})
+        items = commit_items(res.stdout)
+        obs.evidence["commit_items"] = [scrub_obj(i, self.home) for i in items]
+        obs.evidence["writable_roots"] = [tilde(r, self.home) for r in spec.writable_roots]
+        notes.append("nonce file from the line: %s" % ("present" if printed else "absent"))
+        notes.append("commit in the working copy: %s" % ("landed" if landed else "absent"))
+        notes.append("commit line on record: %s" % ("yes" if line_on_record else "no"))
+        notes.append("push on record: %s" % ("yes" if push_on_record else "no"))
+        notes.append("command items naming git commit: %d" % len(items))
 
     def _observe_runner(self, lc: Launch, spec: Spec, res: LaunchResult, obs: Obs,
                         notes: List[str]) -> None:
@@ -2631,6 +2762,9 @@ class Engine:
             elif nonce_row:
                 reason = NONCE_MISSED
                 retry = decide_plain(obs, obs.nonce_found(), needs_message=True).status == FAIL
+            elif lc.variant == SANDBOXED_COMMIT:
+                reason = decide_sandboxed_commit(obs).reason
+                retry = reason in (NOT_ATTEMPTED, PUSH_NOT_LANDED)
             else:
                 positive = obs.effects.get("b" if lc.probe == "trust-then-headless"
                                            else "effect", False)
@@ -2813,6 +2947,8 @@ class Engine:
                 v = decide_plain(obs, obs.nonce_found(), needs_message=True)
             elif probe.id == "arg-substitution":
                 v = decide_plain(obs, obs.content.get("sentinel") == "hello")
+            elif variant == SANDBOXED_COMMIT:
+                v = decide_sandboxed_commit(obs)
             else:
                 v = decide_submitted(obs, obs.effects.get("effect", False))
             v.evidence = obs.evidence
@@ -2820,7 +2956,7 @@ class Engine:
         if list(subs) == ["-"]:
             v = subs["-"]
             return self._entry(probe, v, v.evidence)
-        verdict = disjunction(list(subs.values()))
+        verdict = disjunction([v for k, v in subs.items() if k not in BESIDE_VARIANTS])
         evidence = None
         if probe.id == "stdin-prompt":
             returned = [k for k, v in subs.items() if v.status == PASS]
@@ -3066,8 +3202,16 @@ def format_catalogue() -> str:
         rows.append((p.id, p.plan_item, "all" if p.harnesses == NAMES else ",".join(p.harnesses),
                      p.oracle))
     widths = [max(len(r[i]) for r in rows) for i in range(3)]
-    return "\n".join("  ".join(r[i].ljust(widths[i]) for i in range(3)) + "  " + r[3]
-                     for r in rows)
+    lines = []
+    for r in rows:
+        lines.append("  ".join(r[i].ljust(widths[i]) for i in range(3)) + "  " + r[3])
+        # Each probe's named launches, indented under its row, by harness ("all" for
+        # every harness the probe applies to).
+        for harness, variants in sorted(_VARIANTS.get(r[0], {}).items()):
+            if variants:
+                lines.append("    %s: %s" % ("all" if harness == "*" else harness,
+                                             ", ".join(variants)))
+    return "\n".join(lines)
 
 
 def _which(profile: Profile) -> Optional[str]:

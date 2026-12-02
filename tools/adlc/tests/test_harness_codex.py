@@ -1021,12 +1021,15 @@ def test_codex_declares_prompt_delivery_and_is_verified():
                         CODEX_VERSION)
     assert broken.subjects == ["trust-then-headless"] and "allowlist-loaded" in broken.summary()
     # exec.probes cites every required probe as the result file records it.
+    # So does the row exec.sandbox_write stands on, a variant read with its probe's run.
     cited = {row["id"]: row for row in block["probes"]}
-    assert set(ev.required(block)) <= set(cited)
+    assert set(ev.required(block)) | {ev.sandbox_row(block)} <= set(cited)
     for probe, row in cited.items():
-        record = result()["probes"][probe]
+        name, _, sub = probe.partition("/")
+        record = result()["probes"][name]
+        status = record["sub_results"][sub]["status"] if sub else record["status"]
         assert (row["status"], row["ran_at"], row["harness_version"]) == (
-            record["status"], record["ran_at"], result()["harness_version"]), probe
+            status, record["ran_at"], result()["harness_version"]), probe
     # A stale cache, another installed version, no binary and a result recorded under another
     # version each read unverified.
     stale = ev.verdict(with_exec(adapter, status="unverified"), result(), CODEX_VERSION)
@@ -1034,7 +1037,8 @@ def test_codex_declares_prompt_delivery_and_is_verified():
     for installed in ("codex-cli 0.167.0", None):
         assert ev.verdict(adapter, result(), installed).subjects == ["installed-version"]
     other = dict(result(), harness_version="codex-cli 0.165.0")
-    assert set(ev.verdict(adapter, other, CODEX_VERSION).subjects) == set(ev.required(block))
+    assert set(ev.verdict(adapter, other, CODEX_VERSION).subjects) == set(
+        ev.required(block)) | {ev.sandbox_row(block)}
     assert not ev.verdict(adapter, None, CODEX_VERSION).verified
 
 
@@ -1125,7 +1129,8 @@ def test_codex_exec_rule_files():
     `forbidden` rule for every deny-tier and engine_deny entry, and no `git push`, `git branch`
     or `git -C` allow; the user policy file holds the same denies and no allow. Every loss the
     exec render reports is declared at `exec`, so the pre-flight's fidelity check passes, and
-    no deny is deny_unsupported."""
+    no deny is deny_unsupported. REQ-726 BR-8: the only other allows are the exits, and every
+    other routine command is `sandboxed`, declared by rule and by no accepted_fidelity entry."""
     adapter = exec_codex()
     files = adapter.rule_files(EXEC_BRANCH, result=result())
     rules = prefix_rules(files.rule_file)
@@ -1134,6 +1139,8 @@ def test_codex_exec_rule_files():
     forbidden = [p for d, p in rules if d == "forbidden"]
     runner = adapter.fence_runner()
     assert allow.count((runner,)) == 1 and runner.endswith("/tools/adlc/fence-run")
+    assert sorted(allow) == sorted([(runner,)] + [tuple(e["command"])
+                                                  for e in adapter.block["exits"]])
     for base in OMITTED:
         assert not [p for p in allow if p[:2] == tuple(base.split())], base
     deny = [tuple(c) for e in perms()["entries"] if e["tier"] == "deny" for c in e["commands"]]
@@ -1148,10 +1155,14 @@ def test_codex_exec_rule_files():
     report = adapter.exec_report(result(), verdict)
     assert report.undeclared == [] and report.deny_unsupported == []
     assert report.whole_tier is None
-    losses = {(f.entry, f.command): f.verdict for f in report.findings if f.verdict != "exact"}
+    losses = {(f.entry, f.command): f.verdict for f in report.findings
+              if f.verdict not in ("exact", hr.SANDBOXED)}
     for (entry, command), verdict_text in losses.items():
         assert hr.accepted(adapter.adapter, entry, command, "exec") == verdict_text
     assert losses[(hr.FENCE_ID, "if [ -f .adlc/partials/")] == "inexpressible"
+    sandboxed = [f for f in report.findings if f.verdict == hr.SANDBOXED]
+    assert sandboxed and ("git.write", "git commit") in {(f.entry, f.command) for f in sandboxed}
+    assert "sandboxed=%d" % len(sandboxed) in report.report[-1]
     # Remove one exec verdict and the pre-flight's comparison names it.
     loaded = copy.deepcopy(adapter.adapter)
     del loaded["accepted_fidelity"]["git.write:git push"]["exec"]
@@ -1160,17 +1171,22 @@ def test_codex_exec_rule_files():
 
 
 def test_strategy_agrees_with_the_gitdir_record_and_the_probe(tmp_path):
-    """AC-9, BR-9: `worktree` agrees with the top-level sandbox_can_reach_common_gitdir record
-    and with git-write-worktree in codex.json on every variant. A record that disagrees
-    refuses the adapter at load naming both keys; a result where the probe disagrees reads
-    unverified naming the probe and the record, with the declared value and the verdict."""
+    """AC-9, BR-9, REQ-726 BR-7: `worktree` agrees with the top-level
+    sandbox_can_reach_common_gitdir record, and, with git add and git commit off `exits`, it
+    stands on git-write-worktree's sandboxed-commit variant in codex.json. A record that
+    disagrees refuses the adapter at load naming both keys; a result where the probe disagrees
+    with the record reads unverified naming the record; a failing sandboxed-commit reads
+    unverified naming the probe and the row, with the declared value and the verdict; a failing
+    variant whose commit ran under an allow decides nothing, because this adapter's commit
+    does not run as it."""
     adapter = exec_codex()
     assert adapter.strategy == "worktree"
     assert adapter.adapter["sandbox_can_reach_common_gitdir"] == "true"
     probe = result()["probes"]["git-write-worktree"]
     assert probe["status"] == "pass"
     assert {k: v["status"] for k, v in probe["sub_results"].items()} == {
-        "root-is-worktree": "pass", "writable-roots-repo": "pass"}
+        "root-is-worktree": "pass", "writable-roots-repo": "pass", "sandboxed-commit": "pass"}
+    assert ev.worktree_variant(adapter.adapter) == "sandboxed-commit"
     for record in ("false", "unverified"):
         path = variant(tmp_path, [("sandbox_can_reach_common_gitdir: true\n",
                                    "sandbox_can_reach_common_gitdir: %s\n" % record)])
@@ -1179,13 +1195,20 @@ def test_strategy_agrees_with_the_gitdir_record_and_the_probe(tmp_path):
         assert exc.value.field == "exec.working_copy.strategy"
         assert "sandbox_can_reach_common_gitdir" in str(exc.value) and record in str(exc.value)
     failed = ev.verdict(adapter, reading({"git-write-worktree": "fail"}), CODEX_VERSION)
-    assert {"git-write-worktree", "sandbox_can_reach_common_gitdir"} <= set(failed.subjects)
     details = {p.subject: p.detail for p in failed.problems}
-    assert "worktree" in failed.summary() and "fail" in details["git-write-worktree"]
     assert "declares true" in details["sandbox_can_reach_common_gitdir"]
-    one = ev.verdict(adapter, reading({"git-write-worktree/writable-roots-repo": "fail"}),
-                     CODEX_VERSION)
-    assert one.subjects == ["git-write-worktree"] and "writable-roots-repo" in one.summary()
+    assert not [p for p in failed.problems if "strategy worktree" in p.detail], failed
+    sandboxed = ev.verdict(adapter, reading({"git-write-worktree/sandboxed-commit": "fail"}),
+                           CODEX_VERSION)
+    assert {"git-write-worktree", "git-write-worktree/sandboxed-commit"} <= set(
+        sandboxed.subjects)
+    gate = [p.detail for p in sandboxed.problems if p.subject == "git-write-worktree"]
+    assert "strategy worktree" in gate[0] and "sandboxed-commit variant" in gate[0]
+    assert "reads fail" in gate[0]
+    for other in ("root-is-worktree", "writable-roots-repo"):
+        one = ev.verdict(adapter, reading({"git-write-worktree/" + other: "fail"}),
+                         CODEX_VERSION)
+        assert one.verified, (other, one)
 
 
 def test_codex_census_golden_is_fresh_and_has_no_direct_route():
@@ -1217,32 +1240,59 @@ LIVE_CALLS = {
     "fr": ("runner_call",),
     "fc": ("census", "fences", "view"),
 }
+#: REQ-726 TASK-303: the live script for the sandboxed commit, its bounds and the runner's home
+#: check. Its roots come from the engine's own pre-flight (``orch``, an ``Orchestrator``, whose
+#: ``_sandbox_commit`` resolves them through ``sandbox_roots``), its launch record from
+#: ``launch_record`` as the engine writes it, and its child environment from the adapter plus
+#: the two variables ``sprint_exec._child_env`` adds.
+SANDBOX_LIVE_SCRIPT = os.path.join(TOOLKIT, "tools", "adlc", "tests", "e2e",
+                                   "codex-sandbox-commit-live.py")
+SANDBOX_LIVE_CALLS = {
+    "adapter": ("launch_argv", "child_env", "rule_files", "parse_result", "refusal_lines",
+                "can_resume"),
+    "esf": ("render", "working_copy_render", "install_policy_file", "policy_path",
+            "record_path", "verify"),
+    "et": ("grant", "revoke", "user_config_path", "probe_marker"),
+    "ev": ("sandboxing", "read_result"),
+    "fr": ("runner_call", "runner_path", "git_env", "sandboxed", "SANDBOXED"),
+    "fc": ("census", "fences", "view", "BRANCH_PUSH"),
+    "lr": ("record_path", "home_for", "launch_dir", "working_copy_entry", "write", "remove",
+           "VERSION"),
+    "ep": ("SANDBOX_ENV",),
+    "se": ("Orchestrator", "run_tag", "RUN_TAG_ENV"),
+    "orch": ("_sandbox_commit",),
+}
+LIVE_SCRIPTS = [(LIVE_SCRIPT, LIVE_CALLS), (SANDBOX_LIVE_SCRIPT, SANDBOX_LIVE_CALLS)]
 
 
-def _live_tree():
+def _live_tree(script=LIVE_SCRIPT):
     import ast
-    with open(LIVE_SCRIPT, encoding="utf-8") as fh:
-        return ast.parse(fh.read(), LIVE_SCRIPT)
+    with open(script, encoding="utf-8") as fh:
+        return ast.parse(fh.read(), script)
 
 
-def test_the_codex_live_script_calls_what_the_engine_has():
-    """REQ-662 TASK-266: `tools/adlc/tests/e2e/codex-exec-live.py` is never run by pytest (its
-    name is no test module's), so nothing ran its calls into the engine. This reads it with
-    `ast`: every attribute it takes from an engine module it imports, and every one it takes
-    from the loaded Codex adapter, must exist, so a renamed function cannot leave the script
-    stale unnoticed."""
+@pytest.mark.parametrize("script, calls", LIVE_SCRIPTS,
+                         ids=[os.path.basename(s) for s, _c in LIVE_SCRIPTS])
+def test_the_codex_live_script_calls_what_the_engine_has(script, calls):
+    """REQ-662 TASK-266: the live scripts under `tools/adlc/tests/e2e/` are never run by
+    pytest (their names are no test module's), so nothing ran their calls into the engine.
+    This reads each with `ast`: every attribute it takes from an engine module it imports, from
+    the loaded Codex adapter, and (REQ-726 TASK-303) from the engine's `Orchestrator`, which the
+    sandboxed-commit script binds to `orch` to run the engine's own commit pre-flight, must
+    exist, so a renamed function cannot leave a script stale unnoticed."""
     import ast
     import importlib
-    assert not os.path.basename(LIVE_SCRIPT).startswith("test_")
-    tree = _live_tree()
+    assert not os.path.basename(script).startswith("test_")
+    tree = _live_tree(script)
     modules = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if os.path.isfile(os.path.join(TOOLKIT, "tools", "adlc", alias.name + ".py")):
                     modules[alias.asname or alias.name] = importlib.import_module(alias.name)
-    assert {"ea", "esf", "et", "ev", "fc", "fr", "hp", "adlc_home"} <= set(modules)
-    owners = dict(modules, adapter=exec_codex())
+    assert {"hp", "adlc_home"} | (set(calls) - {"adapter", "orch"}) <= set(modules)
+    owners = dict(modules, adapter=exec_codex(),
+                  orch=importlib.import_module("sprint_exec").Orchestrator)
     used = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and \
@@ -1251,16 +1301,18 @@ def test_the_codex_live_script_calls_what_the_engine_has():
     missing = sorted("%s.%s" % (owner, attr) for owner, attrs in used.items()
                      for attr in attrs if not hasattr(owners[owner], attr))
     assert missing == []
-    for owner, attrs in LIVE_CALLS.items():
+    for owner, attrs in calls.items():
         assert set(attrs) <= used.get(owner, set()), (owner, set(attrs) - used.get(owner, set()))
 
 
-def test_the_codex_live_script_grants_under_the_real_probe_marker():
-    """REQ-662 BR-5: the live script edits the real user config, so its grant must refuse while
+@pytest.mark.parametrize("script", [s for s, _c in LIVE_SCRIPTS],
+                         ids=[os.path.basename(s) for s, _c in LIVE_SCRIPTS])
+def test_the_codex_live_script_grants_under_the_real_probe_marker(script):
+    """REQ-662 BR-5: a live script edits the real user config, so its grant must refuse while
     a probe run is mid-recovery, as the engine's does: the marker it passes is
     `et.probe_marker(adlc_home.adlc_home(), HARNESS)`, never a path of its own."""
     import ast
-    grants = [node for node in ast.walk(_live_tree()) if isinstance(node, ast.Call)
+    grants = [node for node in ast.walk(_live_tree(script)) if isinstance(node, ast.Call)
               and isinstance(node.func, ast.Attribute) and node.func.attr == "grant"
               and isinstance(node.func.value, ast.Name) and node.func.value.id == "et"]
     assert len(grants) == 1

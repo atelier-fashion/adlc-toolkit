@@ -167,8 +167,11 @@ def test_codex_exec_section_states_what_the_yml_declares():
     stated = list(zip(readings[0::2], readings[1::2]))
     assert stated == [(p["id"], p["status"]) for p in block["probes"]]
     for probe in block["probes"]:
-        row = result["probes"][probe["id"]]
-        assert (row["status"], row["ran_at"]) == (probe["status"], probe["ran_at"])
+        # A `probe/variant` row (REQ-726 BR-7) reads the variant's status and its probe's run.
+        name, _, sub = probe["id"].partition("/")
+        row = result["probes"][name]
+        status = row["sub_results"][sub]["status"] if sub else row["status"]
+        assert (status, row["ran_at"]) == (probe["status"], probe["ran_at"])
         assert probe["harness_version"] == block["harness_version"]
     variants = result["probes"]["fence-vs-allowlist"]["sub_results"]
     assert variants["runner-prefix"]["status"] == "pass"
@@ -221,7 +224,11 @@ def test_codex_exec_section_states_what_the_yml_declares():
     report = ea.load("codex", toolkit=TOOLKIT).exec_report(result)
     assert report.undeclared == []
     found = {f.command for f in report.findings if f.verdict.startswith("widened:")}
-    assert found == set(widened)
+    # REQ-726 BR-8: an exact entry that is not an exit has no allow to widen at exec; it runs
+    # in the sandbox, and only an exit's allow is widened.
+    sandboxed = {f.command for f in report.findings if f.verdict == hr.SANDBOXED}
+    assert found == set(widened) - sandboxed
+    assert found <= {" ".join(e["command"]) for e in block["exits"]}
     found = {f.command for f in report.findings
              if f.verdict == "inexpressible" and f.entry != "fence.partial-source"}
     assert found == set(omitted)
@@ -298,15 +305,20 @@ def test_declared_residuals_block_lists_a_to_f():
     assert "On Codex an allowed command runs outside the sandbox." in block
     assert "So do the fence runner and every fence it runs." in block
     assert "The sandbox is not what stops a deny-tier move; the approval halt is." in block
-    files = ea.load("codex", toolkit=TOOLKIT).rule_files("feat/REQ-900-docs", result=result)
+    codex = ea.load("codex", toolkit=TOOLKIT)
+    files = codex.rule_files("feat/REQ-900-docs", result=result)
+    sandboxed = {f.command for f in codex.exec_report(result).findings
+                 if f.verdict == hr.SANDBOXED}
     for named, pattern in (("npx", ["npx"]), ("npm run", ["npm", "run"]),
                            ("find -exec", ["find"]), ("awk", ["awk"]),
                            ("git rebase -x", ["git", "rebase"]),
                            ("git fetch --upload-pack", ["git", "fetch"]),
                            ("gh api", ["gh", "api"])):
         assert "`%s`" % named in block, named
+        # REQ-726 BR-8: no allow, so it runs in the sandbox, and its arguments with it.
         rule = 'prefix_rule(pattern=%s, decision="allow")' % json.dumps(pattern)
-        assert rule in files.rule_file, rule
+        assert rule not in files.rule_file, rule
+        assert " ".join(pattern) in sandboxed, pattern
     assert "includes the temp roots" in block
     # (c) semantic equivalents.
     assert "Semantic equivalents are outside the deny tier" in block
@@ -344,6 +356,150 @@ def test_declared_residuals_block_lists_a_to_f():
     # Rule B: the rules are a convenience, never the gate.
     assert "never the gate (Rule B)" in block
     assert not _GATE_CLAIM.search(section), _GATE_CLAIM.search(section).group(0)
+
+
+def _row(section, label):
+    rows = [line for line in section.split("\n") if line.startswith("| %s |" % label)]
+    assert len(rows) == 1, label
+    return _flat(rows[0])
+
+
+def test_codex_section_names_the_exits_and_roots():
+    """REQ-726 BR-24, BR-25, AC-18: the Codex exec section's routine-tier, working-copy and
+    residual rows say what changed, read back from `harness/codex.yml`, the result file and the
+    code: the exits with their reasons and the fallback's, the rule file's allows, the
+    `sandboxed` verdict, the commit roots and the probe row they stand on, the fallback's four
+    reasons, the measured lock line the prompt explains, and each residual REQ-726 leaves. Each
+    new Codex claim names its mark, in the README and in the yml. No exec `accepted_fidelity`
+    entry is one the exec render no longer makes."""
+    import sandbox_roots as sr
+    import sprint_exec as se
+    import test_req726_outside_fence_commands as ofc
+    section = _codex_section()
+    adapter, block, result = _codex()
+    codex = ea.load("codex", toolkit=TOOLKIT)
+
+    # Routine tier: the runner and the exits, each with its reason, and nothing else allowed.
+    routine = _row(section, "Routine tier (allowlisted)")
+    expected = []
+    for reason in dict.fromkeys(e["reason"] for e in block["exits"]):
+        expected += [" ".join(e["command"]) for e in block["exits"] if e["reason"] == reason]
+        expected.append(reason)
+    expected += [" ".join(e["command"]) for e in se.FALLBACK_EXITS]
+    expected.append(se.FALLBACK_EXITS[0]["reason"])
+    assert {e["reason"] for e in se.FALLBACK_EXITS} == {"write-outside"}
+    assert _listed(section, "The exits are `exec.exits`, each with its reason:") == expected
+    files = codex.rule_files("feat/REQ-900-docs", result=result)
+    allows = re.findall(r'^prefix_rule\(pattern=(\[.*\]), decision="allow"\)$', files.rule_file,
+                        re.M)
+    assert sorted(tuple(json.loads(a)) for a in allows) == sorted(
+        [(codex.fence_runner(),)] + [tuple(e["command"]) for e in block["exits"]])
+    assert "one for each exit, and no other allow (REQ-726 BR-8)" in routine
+    assert "the `%s` verdict" % hr.SANDBOXED in routine
+    assert "tools/adlc/tests/test_req726_outside_fence_commands.py" in routine
+    # Every exec `widened:` entry is one the exec render makes: none is left that nothing reads.
+    report = codex.exec_report(result)
+    declared = {scopes["exec"].split(":", 1)[1]
+                for scopes in adapter["accepted_fidelity"].values()
+                if isinstance(scopes, dict) and scopes.get("exec", "").startswith("widened:")}
+    assert declared == {f.command for f in report.findings if f.verdict.startswith("widened:")}
+
+    # Working copy: the roots, file by file, the probe row they stand on, the fallback.
+    working = _row(section, "Working copy")
+    roots = block["sandbox_write"]
+    assert roots["roots"] == list(sr.COMMIT_ROOT_TEMPLATES)
+    name, _, variant = roots["probe"].partition("/")
+    status = result["probes"][name]["sub_results"][variant]["status"]
+    assert "`exec.sandbox_write`, ADR-1" in working and "file by file" in working
+    assert "`%s`'s `%s` variant reads `%s`" % (name, variant, status) in working
+    assert "`worktree` stands on that variant alone" in working
+    for reason, words in ((se.NO_DECLARATION, "declares no `exec.sandbox_write`"),
+                          (se.REF_NOT_LOOSE, "the branch ref is not one loose file"),
+                          (se.SIGNED, "`commit.gpgsign` is true"),
+                          (se.HOOKED, "an executable commit hook is in the hooks path"),
+                          (se.FILTERED, "a tracked file takes a filter whose `clean` or "
+                                        "`process` program is configured")):
+        assert reason and words in working, reason
+    lock = "`error: Unable to create '…/packed-refs.lock': Operation not permitted`"
+    assert lock in working and lock in ep.SANDBOX_COMMIT_NOTE
+    assert "the prompt of a run with the roots says that line is not a blocker" in working
+    assert "its prompt keeps BUG-291's line byte for byte" in working
+    assert "the prompt it hands the session follows that launch's decision" in working
+
+    # Each new Codex claim carries its mark (BR-24).
+    for words in ("Real: with exactly these roots and no git allow loaded",
+                  "Real: such a commit can print",
+                  "Real: in a live launch a sandboxed write to each path a commit does not need failed"):
+        assert words in working, words
+    for words in ("(real: fact 8, LESSON-893)",
+                  "(real: fact 8's sandboxed fetch failed at `FETCH_HEAD`)",
+                  "that an install there fails for want of the network is unverified"):
+        assert words in routine, words
+
+    # The residuals REQ-726 leaves, each with its mark.
+    lo = section.index(RESIDUALS_OPEN)
+    residuals = section[lo:section.index(RESIDUALS_CLOSE, lo)]
+    items = {}
+    for line in residuals.split("\n"):
+        match = re.match(r"^- \*\*(.+?)\*\*", line)
+        if match:
+            items[match.group(1)] = _flat(line)
+    for title, words in (
+            ("The install exits run project code outside the sandbox.",
+             ("`package.json` scripts", "`.npmrc`", "(unverified)")),
+            ("The commit roots leave the object store and the run's own branch writable from "
+             "inside the sandbox.", ("object store", "branch ref and its reflog",
+                                     "The working copy's `HEAD` is writable", "Real:",
+                                     "(unverified)",
+                                     # REQ-726 Step D: D1, D2 and where the check runs.
+                                     "a Claude run, which has no sandbox, gets no record and "
+                                     "no check", "it fails the close-out", "no chore PR is "
+                                     "pushed", "The readings are chained", "`gc.auto=0`, "
+                                     "`maintenance.auto=false`, `fetch.writeCommitGraph=false`",
+                                     "`git commit-graph verify`",
+                                     "`git multi-pack-index verify`",
+                                     "A pack removed is not tolerated")),
+            ("A fence run through `fence-run` is bounded by the reach audit",
+             ("launch record", "is refused with nothing run, naming the key",
+              "`launch_record.CONFIG_KEYS`", "(unverified)",
+              "the git binary the engine read them with", "with `git` on `PATH` only when",
+              "must be started over")),
+            ("Two commands the exec text asks for have no route",
+             ("`adlc_trial_merge`", "`prCreatedAt`", "Both predate REQ-726",
+              "left for a follow-up", "four `git fetch` calls", "are the engine's",
+              "(real: a fetch in the sandbox fails at `FETCH_HEAD`, fact 8)", "Real, once"))):
+        assert title in items, title
+        for word in words:
+            assert word in items[title], (title, word)
+    assert len(ofc.OPEN) == 2
+    assert {shape for shape, _label in ofc.OPEN} == {"adlc_trial_merge", "adlc_forge_pr_view"}
+    # The fetches are the engine's: the routine-tier row says what it fetches, and how a
+    # failure is treated, and the child row names the variable `fence-run show` reads.
+    for words in ("names the two that have none", "the engine fetches "
+                  "`+refs/heads/<integrationBranch>:refs/remotes/origin/<integrationBranch>` "
+                  "from the primary path", "logged `integration_fetch_failed`",
+                  "(REQ-726 BR-6)"):
+        assert words in routine, words
+    assert "`%s=sandbox`" % ep.SANDBOX_ENV in _row(section, "Child environment")
+    assert len([r for r in ofc.TABLE if r.shape == "git fetch" and r.disposition == "engine"
+                and "SANDBOX_PAIRS" in r.reason]) == len(ep.SANDBOX_PAIRS) == 4
+    for name in ("`npm ci`", "`npm install`"):
+        assert name in items["The install exits run project code outside the sandbox."]
+
+    # The interactive table's `--writable-root` row says what the variant reads now.
+    assert result["probes"]["git-write-worktree"]["sub_results"]["writable-roots-repo"][
+        "status"] == "pass"
+    loss = _flat(read("README.md"))
+    assert "since 2026-11-17 it reads `pass` only because its commit runs under an allow" in loss
+
+    # The yml's new Codex sentences carry their marks.
+    yml = _flat(read("harness", "codex.yml").replace("#", " "))
+    for words in ("Real: a command no rule matches runs inside the sandbox",
+                  "printed the same line for AUTO_MERGE.lock (real, exploratory by OQ-7)"):
+        assert words in yml, words
+    for key in ("git.config.identity:git config user.email",
+                "git.config.identity:git config user.name", "shell.pwd:pwd"):
+        assert set(adapter["accepted_fidelity"][key]) == {"project"}, key
 
 
 def test_exec_engine_section_ships_codex():

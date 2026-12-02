@@ -1,6 +1,7 @@
 """fence-run: the one admitted entry point (REQ-682 BR-3, BR-5, BR-6, BR-9, BR-11, AC-5, AC-6),
 accepting the union of every exec-capable adapter's runner routes (REQ-662 ADR-8, ADR-9)."""
 
+import hashlib
 import io
 import json
 import os
@@ -18,6 +19,7 @@ import exec_adapter as ea  # noqa: E402
 import exec_matcher as em  # noqa: E402
 import fence_census as fc  # noqa: E402
 import fence_run as fr  # noqa: E402
+import launch_record as lr  # noqa: E402
 import recording_stubs as rs  # noqa: E402
 import toolkit_root  # noqa: E402
 
@@ -168,8 +170,44 @@ def forge_env(store, **extra):
     """The caller's environment for a run against the stateful mock forge in ``store``."""
     env = dict(os.environ, ADLC_FORGE_MOCK="1", ADLC_FORGE_MOCK_STORE=str(store),
                ADLC_DISABLE_DELEGATE="1", **extra)
-    for key in ("ADLC_FORGE_MOCK_SCENARIO", "ADLC_EXEC_RUN", "ADLC_FORGE_PROVIDER_OVERRIDE"):
+    for key in ("ADLC_FORGE_MOCK_SCENARIO", "ADLC_EXEC_RUN", "ADLC_FORGE_PROVIDER_OVERRIDE",
+                lr.TAG_ENV):
         env.pop(key, None)
+    return env
+
+
+def write_launch_record(env, works):
+    """The launch record the exec engine writes before a launch (REQ-726 ADR-6), for the
+    working copies ``works``, under ``env``'s ``ADLC_HOME``, tag and REQ, read as the engine
+    reads it: each one's git directories and branch, then the closed list of config keys under
+    the runner's own git environment (``launch_record.working_copy_entry``). Returns its path."""
+    gitenv = fr.git_env(env)
+    entries = []
+    for work in works:
+        dirs = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--absolute-git-dir",
+                               "--git-common-dir", "--show-toplevel"], cwd=str(work), env=gitenv,
+                              check=True, stdout=subprocess.PIPE,
+                              universal_newlines=True).stdout.splitlines()
+        branch = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+                                cwd=str(work), env=gitenv, stdout=subprocess.PIPE,
+                                universal_newlines=True).stdout.strip()
+        entries.append(lr.working_copy_entry(dirs[2], dirs[0], dirs[1], branch, gitenv))
+    tag = env[lr.TAG_ENV]
+    path = lr.record_path(lr.home_for(env), tag)
+    lr.write(path, {"version": lr.VERSION, "tag": tag, "req": env["ADLC_EXEC_RUN"],
+                    "writtenAt": "2026-12-01T00:00:00Z", "workingCopies": entries})
+    return path
+
+
+def exec_env(env, works, home, req="REQ-901"):
+    """``env`` as a session of the exec run of ``req`` sees it (``ADLC_EXEC_RUN``, its tag and
+    ``ADLC_HOME`` set), with that run's launch record written for the working copies
+    ``works`` under the throwaway ADLC home ``home``: what the engine does before a launch,
+    and what the runner holds every call of an exec run to (REQ-726 ADR-6)."""
+    tag = hashlib.sha256(str(home).encode("utf-8")).hexdigest()[:32]
+    env = dict(env, ADLC_EXEC_RUN=req, ADLC_HOME=str(home))
+    env[lr.TAG_ENV] = tag
+    write_launch_record(env, works)
     return env
 
 
@@ -396,11 +434,13 @@ def test_the_fence_git_environment_is_the_runners():
                    GIT_CONFIG_VALUE_0="/evil/fsmonitor", GIT_CONFIG_GLOBAL="/evil/gitconfig",
                    GIT_CONFIG_PARAMETERS="'core.hooksPath'='/evil'", GIT_EXEC_PATH="/evil",
                    GIT_SSH_COMMAND="/evil/ssh", GIT_TERMINAL_PROMPT="1")
-    want = {"core.fsmonitor": "false", "core.hooksPath": "/dev/null"}
+    # The two declared pins, then the ones that keep a fence's git from repacking the object
+    # store the engine checks after each launch (REQ-726 Phase 5).
+    want = {"core.fsmonitor": "false", "core.hooksPath": "/dev/null", "gc.auto": "0",
+            "maintenance.auto": "false", "fetch.writeCommitGraph": "false"}
     for env in (fr.child_env(hostile, [], {}, TOOLKIT), fr.git_env(hostile)):
-        assert sorted(k for k in env if k.startswith("GIT_")) == [
-            "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_0",
-            "GIT_CONFIG_VALUE_1"], env
+        assert sorted(k for k in env if k.startswith("GIT_")) == ["GIT_CONFIG_COUNT"] + sorted(
+            "GIT_CONFIG_%s_%d" % (kind, i) for kind in ("KEY", "VALUE") for i in range(5)), env
         assert _pins(env) == want
         assert env["HOME"] == os.environ["HOME"]
     prompt = fr.child_env(dict(hostile, GIT_TERMINAL_PROMPT="0"), [], {}, TOOLKIT)
@@ -482,12 +522,13 @@ def test_a_callers_git_dir_cannot_move_the_push(two, pushable, tmp_path, monkeyp
     assert _heads(remote) == ["refs/heads/feat/REQ-901-thing"]
 
 
-def test_branch_push_is_bound_to_the_runs_req(two, pushable, monkeypatch):
+def test_branch_push_is_bound_to_the_runs_req(two, pushable, monkeypatch, tmp_path):
     """REQ-662 ADR-9: under an exec run (`ADLC_EXEC_RUN` names its REQ) the push takes only
     `<type>/<that id>-<rest>`, checked out here; an id that is not `REQ-` and 3 to 6 digits
     refuses the push. Without the variable, or with it empty (the orchestrator reads an
     empty one as "not in a run" too), any checked-out feature branch is pushed, as before
-    (the must-not-refuse case of a plain /proceed)."""
+    (the must-not-refuse case of a plain /proceed). An exec run's push is held to its launch
+    record as well (REQ-726 ADR-6), so each one here has the record the engine writes."""
     root, censuses = two
     memo_census(monkeypatch)
     work, remote, _sentinel = pushable
@@ -496,7 +537,12 @@ def test_branch_push_is_bound_to_the_runs_req(two, pushable, monkeypatch):
 
     def push(branch, run):
         _git("-C", str(work), "checkout", "-q", "-B", branch)
-        env = dict(base) if run is None else dict(base, ADLC_EXEC_RUN=run)
+        if run is None:
+            env = dict(base)
+        elif fr._RUN_ID_RE.fullmatch(run):
+            env = exec_env(base, [work], tmp_path / "adlc-home", run)
+        else:
+            env = dict(base, ADLC_EXEC_RUN=run)
         return _run(fid, ["--arg", "worktree=%s" % work, "--arg", "branch=%s" % branch], work,
                     environ=env, root=root)
 
@@ -806,37 +852,53 @@ def linked(tmp_path):
     return main, work, remote
 
 
+def _home_env(home):
+    """:func:`_push_env` with ``home`` as ``$HOME``: the one path the sandbox check reads
+    (REQ-726 ADR-5)."""
+    home.mkdir(exist_ok=True)
+    return dict(_push_env(), HOME=str(home))
+
+
 def test_bug287_no_sandbox_no_refusal(linked, tmp_path):
-    """The benign path: where the git directory is writable, inside the working copy, or
-    absent, the check says nothing and the call goes on."""
+    """The benign path: where the home directory is writable the check says nothing and the
+    call goes on, with the git directory outside the working copy, inside it, or absent."""
     main, work, _remote = linked
-    env = _push_env()
-    assert fr.sandboxed(str(work), env) is None       # a linked worktree, writable
+    env = _home_env(tmp_path / "home")
+    assert fr.sandboxed(str(work), env) is None       # a linked worktree
     assert fr.sandboxed(str(main), env) is None       # the git directory is inside cwd
     plain = tmp_path / "plain"
     plain.mkdir()
     assert fr.sandboxed(str(plain), env) is None      # no repository at all
 
 
-def test_bug287_an_unwritable_git_dir_outside_the_working_copy_is_named(linked, monkeypatch):
+def test_bug287_an_unwritable_home_is_named(linked, monkeypatch, tmp_path):
+    """REQ-726 ADR-5: the check asks whether this process can write the home directory, by
+    its real path, and nothing else: a home it cannot write is the sandbox, wherever the git
+    directory is. No git directory is consulted."""
     main, work, _remote = linked
-    common = os.path.realpath(str(main / ".git"))
+    home = tmp_path / "home"
+    link = tmp_path / "home-link"
+    env = _home_env(home)
+    link.symlink_to(home)
+    real_home = os.path.realpath(str(home))
     real = os.access
     asked = []
 
     def access(path, mode, **kw):
         asked.append((os.path.realpath(path), mode))
-        if os.path.realpath(path) == common and mode == os.W_OK:
+        if os.path.realpath(path) == real_home and mode == os.W_OK:
             return False
         return real(path, mode, **kw)
 
     monkeypatch.setattr(os, "access", access)
-    why = fr.sandboxed(str(work), _push_env())
-    assert why and "inside the harness's sandbox" in why and "command of its own" in why
-    assert (common, os.W_OK) in asked
-    # The main checkout holds its own git directory: the same denial is never consulted.
-    del asked[:]
-    assert fr.sandboxed(str(main), _push_env()) is None and not asked
+    for cwd in (work, main):
+        del asked[:]
+        why = fr.sandboxed(str(cwd), env)
+        assert why == fr.SANDBOXED_WHY
+        assert "inside the harness's sandbox" in why and "command of its own" in why
+        assert asked == [(real_home, os.W_OK)], asked
+    # Another spelling of the same home is the same home.
+    assert fr.sandboxed(str(work), dict(env, HOME=str(link))) == fr.SANDBOXED_WHY
 
 
 def test_bug287_a_sandboxed_call_runs_nothing_and_says_how_to_rerun(two, linked, monkeypatch):
@@ -876,19 +938,20 @@ def _sandbox_exec_works():
 
 
 @pytest.mark.skipif(not _sandbox_exec_works(), reason="needs macOS sandbox-exec")
-def test_bug287_a_real_sandbox_is_detected_through_the_cli(two, linked):
+def test_bug287_a_real_sandbox_is_detected_through_the_cli(two, linked, tmp_path):
     """The real thing, not a stand-in: `fence-run` run under a macOS sandbox that denies
-    writes to the main checkout's git directory, which is what Codex's `workspace-write`
-    does to a line it runs sandboxed. Exit 69, nothing pushed; the same line outside the
+    writes to the home directory, which Codex's `workspace-write` never lets a line it runs
+    sandboxed write (REQ-726 ADR-5). The git directory stays writable, as the arrangement of
+    REQ-726 ADR-1 leaves part of it. Exit 69, nothing pushed; the same line outside the
     sandbox pushes."""
     root, censuses = two
     main, work, remote = linked
     runner = os.path.join(root, "tools", "adlc", "fence-run")
     call = [runner, "run", _push_fence(censuses)["id"], "--arg", "worktree=%s" % work,
             "--arg", "branch=feat/REQ-901-thing"]
+    env = _home_env(tmp_path / "home")
     profile = '(version 1)(allow default)(deny file-write* (subpath "%s"))' \
-        % os.path.realpath(str(main / ".git"))
-    env = _push_env()
+        % os.path.realpath(env["HOME"])
     boxed = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile] + call, cwd=str(work),
                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True)

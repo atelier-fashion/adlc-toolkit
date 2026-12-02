@@ -59,6 +59,9 @@
         },
         "writable-roots-repo": {
           "status": "pass"
+        },
+        "sandboxed-commit": {
+          "status": "pass"
         }
       }
     },

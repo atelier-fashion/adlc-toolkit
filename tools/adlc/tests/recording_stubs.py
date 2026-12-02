@@ -9,8 +9,10 @@ printed nothing, so a run proves the paths it took, never a branch it did not re
 of the exec set without touching the real toolkit.
 """
 
+import ast
 import json
 import os
+import re
 import shutil
 import stat
 
@@ -59,12 +61,44 @@ def command_text(call):
     return " ".join([call["cmd"]] + list(call["argv"]))
 
 
+def suite_temp_roots(base, roots):
+    """``roots`` (``launch_record.TEMP_ROOTS``) without the one that holds ``base``, the
+    suite's own temp directory: every home, ADLC home and working copy of a test lies under
+    it, and under that root (``/var/folders`` on macOS, ``/tmp`` on Linux) the runner's and the
+    engine's place checks would refuse each sandboxing run of the suite (REQ-726 Phase 5). The
+    other roots, and ``$TMPDIR`` as a test hands it, are still checked."""
+    real = os.path.realpath(base)
+
+    def holds(root):
+        top = os.path.realpath(root)
+        return real == top or real.startswith(top.rstrip("/") + "/")
+    return tuple(root for root in roots if not holds(root))
+
+
 def toolkit_copy(dest):
-    """A copy of the trees the census reads, under ``dest``; returns its real path."""
+    """A copy of the trees the census reads, under ``dest``; returns its real path. The copy's
+    ``launch_record.TEMP_ROOTS`` leaves out the temp root the copy lies under
+    (:func:`narrow_temp_roots`)."""
     for rel in COPY_TREES:
         shutil.copytree(os.path.join(TOOLKIT, rel), os.path.join(dest, rel),
                         ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", "tests"))
     for rel in COPY_FILES:
         os.makedirs(os.path.dirname(os.path.join(dest, rel)) or dest, exist_ok=True)
         shutil.copy(os.path.join(TOOLKIT, rel), os.path.join(dest, rel))
+    narrow_temp_roots(dest)
     return os.path.realpath(dest)
+
+
+def narrow_temp_roots(dest):
+    """Rewrite ``dest``'s ``launch_record.TEMP_ROOTS`` line as :func:`suite_temp_roots` leaves
+    it: a runner started from the copy, as a fake session starts one, runs in a process of its
+    own that no test fixture reaches. The line is found by its text, one tuple literal on one
+    line, as the comment above it in ``launch_record.py`` asks."""
+    record = os.path.join(str(dest), "tools", "adlc", "launch_record.py")
+    with open(record, encoding="utf-8") as fh:
+        text = fh.read()
+    shipped = re.search(r"^TEMP_ROOTS = (\([^)]*\))$", text, re.M)
+    assert shipped, "launch_record.TEMP_ROOTS is not one literal line"
+    kept = suite_temp_roots(str(dest), ast.literal_eval(shipped.group(1)))
+    with open(record, "w", encoding="utf-8") as fh:
+        fh.write(text[:shipped.start()] + "TEMP_ROOTS = %r" % (kept,) + text[shipped.end():])

@@ -648,6 +648,22 @@ is cut per `RELEASING.md`.
 
 ### Changed
 
+- **On Codex an exec session's own work stays in the sandbox, its commit included, and the
+  fence runner is the one way out (REQ-726).** The exec rule file allows the fence runner and
+  the adapter's exits (`npm ci`, `npm install`) and nothing else, so every other routine
+  command runs inside the sandbox however its line is chained. The engine names the paths a
+  commit of each working copy writes as writable roots before every launch, keeps `git add`
+  and `git commit` as exits for a repository that cannot take them (saying why in one
+  pre-flight line), fetches each repo's integration branch in the session's place, and checks
+  the object store after every launch. The fence runner's sandbox check reads the home
+  directory, and under an exec run it holds every fence, and every path a fence runs git in,
+  to a launch record of the repository and its program- and remote-shaping config, written
+  before the first launch. Every refused line and contained fence call is recorded and shown
+  in the run's row. Claude's prompts, rule files and census golden are unchanged. What was
+  measured, and how, is in `harness/codex.yml` and
+  `.adlc/research/harness-probes/codex-exec-manual.md`; what stays open is in the README's
+  declared residuals for Codex.
+
 - **The exec engine's open findings from its first real run (REQ-719).** BUG-287 left six
   findings that needed a decision first. Each is settled here, and no gate changes:
   - `abort` drops a `blocked` run that has no live process. The run ends `failed`: nothing is
