@@ -15,9 +15,11 @@ Companion to `spec/SKILL.md` (REQ-661). Step 1.4 sends you here at its step 3, o
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
    if [ -f .adlc/partials/delegate-tools-path.sh ]; then . .adlc/partials/delegate-tools-path.sh; else . "$ADLC_TOOLKIT_ROOT/partials/delegate-tools-path.sh"; fi
    flag=$("$DELEGATE_TOOLS"/skill-flag.sh create)
-   trap '"$DELEGATE_TOOLS"/skill-flag.sh clear "$flag" 2>/dev/null || true' EXIT  # cleanup on abort
    "$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" start_s "$(date -u +%s)"
+   printf 'flag=%s\n' "$flag"
    ```
+
+   The fence prints `flag=<path>`. That path is the flag every later fence of this step reads as `$flag`: start each of them with `flag='<path>'`. The fence sets no `trap`, because the flag has to outlive this fence's shell; the resolution fence clears it (BUG-307).
 
    Telemetry state (`start_s`, `invoked`, `exit`, `reason`) is persisted to the flag-file sidecar via `skill-flag.sh mark`, NOT to shell variables, because fenced blocks do not share shell state (REQ-522 BR-4).
 
@@ -91,5 +93,5 @@ Companion to `spec/SKILL.md` (REQ-661). Step 1.4 sends you here at its step 3, o
    ```sh
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
    if [ -f .adlc/partials/emit-step-telemetry.sh ]; then . .adlc/partials/emit-step-telemetry.sh; else . "$ADLC_TOOLKIT_ROOT/partials/emit-step-telemetry.sh"; fi
-   _adlc_emit_step_telemetry spec Step-1.4
+   _adlc_emit_step_telemetry spec Step-1.4 "$flag"
    ```
