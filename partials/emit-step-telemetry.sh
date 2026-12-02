@@ -23,8 +23,12 @@
 # Caller contract — the function reads ONLY:
 #   $1                  skill name, e.g. "analyze" / "spec" / "proceed" / "wrapup"
 #   $2                  step label, e.g. "Step-1.5" / "Step-1.6" / "Phase-5"
-#   $flag               flag path from skill-flag.sh create (the ONLY caller var;
-#                       it is a literal the skill threads through, not state)
+#   $3 or $flag         flag path from skill-flag.sh create: the optional third
+#                       argument, else the caller's $flag (the ONLY caller var; it
+#                       is a literal the skill threads through, not state). A
+#                       resolution fence passes "$flag" as $3 so the flag is named
+#                       in the fence's own text, where an exec runner binds it
+#                       (BUG-307); a two-argument call reads $flag as before.
 # Everything else (start_s, invoked, exit, reason) is read from the flag-file
 # sidecar that the skill `mark`ed. $DELEGATE_TOOLS is resolved by the source
 # below (defensive "tools/delegate" default → telemetry never blocks:
@@ -74,6 +78,8 @@ _adlc_emit_step_telemetry() {
     # flag-file sidecar — NEVER from caller shell vars (REQ-522 BR-4).
     _aest_skill="$1"
     _aest_step="$2"
+    # $3, when given, is the flag path (BUG-307); else the caller's $flag.
+    [ -z "${3:-}" ] || flag=$3
 
     _aest_start=$("$DELEGATE_TOOLS"/skill-flag.sh read "$flag" start_s 2>/dev/null || true)
     _aest_invoked=$("$DELEGATE_TOOLS"/skill-flag.sh read "$flag" invoked 2>/dev/null || true)

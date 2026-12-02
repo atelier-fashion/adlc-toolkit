@@ -1105,6 +1105,21 @@ prompt sends every scratch file to that folder and asks for no delete. Cleanup's
 remove --force` takes the folder with the working copy. No allow is added, no `rm` deny is
 dropped, and no repository config is written.
 
+**What BUG-307 changes.** An exec session is handed the skill flag its telemetry fences take
+(`codex-exec-manual.md`, fact 18). The create fence (`proceed/SKILL.md#1`, `wrapup/SKILL.md#3`)
+used to print nothing, and its `trap … EXIT` removed the flag and its `start_s` when the fence's
+own shell ended. The gate fence's `--arg flag=` could then be filled only by a flag file the
+session made itself, as launch 14's did. The resolution fence named no `$flag`, so the census
+gave it no value and every exec telemetry record said `no-flag`. Now the create fence prints
+`flag=<path>` and sets no trap, and the resolution fence passes `"$flag"` to
+`_adlc_emit_step_telemetry` as its third argument, so the census gives it a `flag` value
+(`partials/emit-step-telemetry.md`). The session threads the printed path to both later
+fences, and the resolver clears the flag. The engine creates nothing: a flag made by the engine
+would still need the create fence skipped, its `start_s` marked, and its cleanup owned outside
+the skill. Both census goldens change by the four fence ids and the two new `flag` values. The
+prompt rewrites and the exec file set are unchanged. A run that stops between the create and
+resolution fences now leaves its flag and `.state` file in `$TMPDIR`.
+
 ## `adlc agents render` (REQ-516)
 
 Every agent in [`agents/`](../../agents) declares a stable **tier class** in its

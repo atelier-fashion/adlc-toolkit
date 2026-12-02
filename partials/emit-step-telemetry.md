@@ -38,20 +38,26 @@ so a missing `tools/delegate` degrades silently rather than blocking telemetry
 
 ## The arguments
 
-`_adlc_emit_step_telemetry` takes two positional arguments:
+`_adlc_emit_step_telemetry` takes two positional arguments and an optional third:
 
 - **`$1` — skill name**, e.g. `analyze` / `spec` / `proceed` / `wrapup`.
   Passed through as the `skill` field of the emitted record.
 - **`$2` — step label**, e.g. `Step-1.5` / `Step-1.6` / `Phase-5`. Passed
   through as the `step` field.
+- **`$3` — the flag path** (optional, BUG-307). When it is given and not
+  empty, it is the flag; otherwise the caller's `$flag` is. `/proceed` and
+  `/wrapup` pass `"$flag"` here, so the resolution fence names the flag in its
+  own text: the exec fence census then gives that fence a `flag` value, and the
+  runner binds it. A two-argument call reads `$flag`, as before.
 
-## Caller contract — only `$flag`, everything else from the sidecar
+## Caller contract — only the flag, everything else from the sidecar
 
-The function reads exactly ONE caller-shell value, the flag path:
+The function reads exactly ONE caller value, the flag path, from `$3` when
+given and from the caller's `$flag` otherwise:
 
-| variable | meaning |
-|----------|---------|
-| `$flag`  | the flag path returned by `skill-flag.sh create` — a literal the skill threads through, not shared state |
+| value | meaning |
+|-------|---------|
+| `$3` or `$flag` | the flag path `skill-flag.sh create` returned, which the create fence prints as `flag=<path>` — a literal the skill threads through, not shared state |
 
 All telemetry FACTS are read from the flag-file sidecar (`$flag.state`) that
 the skill `mark`ed, via `"$DELEGATE_TOOLS"/skill-flag.sh read "$flag" <key>`.
