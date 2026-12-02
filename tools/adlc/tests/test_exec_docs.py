@@ -464,25 +464,30 @@ def test_codex_section_names_the_exits_and_roots():
               "`launch_record.CONFIG_KEYS`", "(unverified)",
               "the git binary the engine read them with", "with `git` on `PATH` only when",
               "must be started over")),
-            ("Two commands the exec text asks for have no route",
-             ("`adlc_trial_merge`", "`prCreatedAt`", "Both predate REQ-726",
-              "left for a follow-up", "four `git fetch` calls", "are the engine's",
+            ("Two commands the exec text asked for had no route, and on Codex it no longer "
+             "asks for them",
+             ("BUG-311", "`DROPPED`", "whose `OPEN` is now empty", "`adlc_trial_merge`",
+              "`prCreatedAt`", "Both predate REQ-726", "`exec_prompt.SANDBOX_PAIRS`",
+              "What is lost is the early `blocked`", "keep both sentences (REQ-726 BR-22)",
+              "so on Claude they still have no route", "four `git fetch` calls",
+              "are the engine's",
               "(real: a fetch in the sandbox fails at `FETCH_HEAD`, fact 8)", "Real, once"))):
         assert title in items, title
         for word in words:
             assert word in items[title], (title, word)
-    assert len(ofc.OPEN) == 2
-    assert {shape for shape, _label in ofc.OPEN} == {"adlc_trial_merge", "adlc_forge_pr_view"}
+    assert ofc.OPEN == set()
+    assert {d.shape for d in ofc.DROPPED} == {"adlc_trial_merge", "adlc_forge_pr_view"}
     # The fetches are the engine's: the routine-tier row says what it fetches, and how a
     # failure is treated, and the child row names the variable `fence-run show` reads.
-    for words in ("names the two that have none", "the engine fetches "
+    for words in ("the two that had none are dropped from the Codex text", "the engine fetches "
                   "`+refs/heads/<integrationBranch>:refs/remotes/origin/<integrationBranch>` "
                   "from the primary path", "logged `integration_fetch_failed`",
                   "(REQ-726 BR-6)"):
         assert words in routine, words
     assert "`%s=sandbox`" % ep.SANDBOX_ENV in _row(section, "Child environment")
     assert len([r for r in ofc.TABLE if r.shape == "git fetch" and r.disposition == "engine"
-                and "SANDBOX_PAIRS" in r.reason]) == len(ep.SANDBOX_PAIRS) == 4
+                and "SANDBOX_PAIRS" in r.reason]) == 4 == sum(
+        ep.ENGINE_FETCH_NOTE in new for pairs in ep.SANDBOX_PAIRS.values() for _old, new in pairs)
     for name in ("`npm ci`", "`npm install`"):
         assert name in items["The install exits run project code outside the sandbox."]
 

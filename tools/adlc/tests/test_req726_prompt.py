@@ -163,7 +163,9 @@ def test_claude_and_fallback_prompts_are_unchanged(monkeypatch):
     notes are `main`'s constant itself. On Claude and on the merge they are `main`'s bytes. On
     Codex, whose sandbox runs a fetch with no network, they are `main`'s bytes except the four
     sentences that ask for a `git fetch`, each replaced by what the engine fetched (TASK-302,
-    `exec_prompt.SANDBOX_PAIRS`); the close-out asks for none and is `main`'s. What
+    `exec_prompt.SANDBOX_PAIRS`), and the two steps dropped there because no route serves them
+    and nothing reads them, Phase 4's overlap gate and Step 0's `prCreatedAt` (BUG-311); the
+    close-out asks for none and is `main`'s. What
     `fence-run show` prints is unchanged unless the engine's sandbox variable is set. Claude's
     census golden is a fresh census, and Codex's too."""
     import fence_run as fr

@@ -607,16 +607,51 @@ ENGINE_FETCH_FAILED_NOTE = ("The orchestrator's fetch of `origin/<integrationBra
                             "sandbox a fetch has no network and cannot write `FETCH_HEAD`, so "
                             "it fails.")
 
+#: BUG-311: what a session on such a harness reads in place of Phase 4's early overlap gate.
+#: The gate sources a partial, which no exec allow admits, and its one use, an early `blocked`,
+#: is the engine's: it trial-merges the PR's head before its own merge (``sprint_exec._trial``),
+#: rebases on a conflict and holds the run when that fails (LESSON-925: the step is dropped).
+OVERLAP_GATE_NOTE = ("Under `--exec` you do not run this early gate: it sources "
+                     "`partials/trial-merge.sh`, and no allow here admits `.` or `source`. Go "
+                     "straight to implementing. The orchestrator runs the authoritative gate "
+                     "itself before it merges: it trial-merges the PR's head against "
+                     "`origin/<integrationBranch>` in a detached worktree of its own, and on a "
+                     "conflict rebases the branch or holds the run `blocked`.")
+#: BUG-311: Step 0's record of the draft PR on such a harness. `prCreatedAt` came from a forge
+#: read no fence makes, and nothing reads it back: `/manifest` and the engine read `createdAt`
+#: from the forge themselves (LESSON-925: the step is dropped).
+PR_CREATED_NOTE = ("Then record `repos[<id>].prUrl` and `prNumber` into `pipeline-state.json` "
+                   "(under `--exec` leave `prCreatedAt` unset: the forge read it takes is in "
+                   "no fence here, and nothing reads it back),")
+
 #: Per file, the sentences that ask a session for a `git fetch`, each replaced by
 #: :data:`ENGINE_FETCH_NOTE` on a sandboxing harness only (:func:`sandbox_rewrite`). Each ``old``
 #: must occur exactly once, so a changed sentence stops the build. Phase 4's overlap gate, the
 #: lite review's diff step and a Phase 5 resume are in the pipeline prompt; the pipeline
-#: runner's blocker rule is what ``fence-run show agents/pipeline-runner.md`` prints.
+#: runner's blocker rule is what ``fence-run show agents/pipeline-runner.md`` prints. Two more
+#: drop a step no route can serve and nothing in the run reads (BUG-311): Phase 4's overlap
+#: gate itself, whose fetch's pair it shares (:data:`OVERLAP_GATE_NOTE`), and Step 0's
+#: `prCreatedAt` (:data:`PR_CREATED_NOTE`).
 SANDBOX_PAIRS = {
     "proceed/SKILL.md": (
         ("Before implementing, `git -C <worktree> fetch origin <integrationBranch>` (refresh "
-         "the base — the Step-0 fetch is stale by now), then source",
-         ENGINE_FETCH_NOTE + " Before implementing, source"),),
+         "the base — the Step-0 fetch is stale by now), then source `partials/trial-merge.sh` "
+         "(the guarded spelling from conventions.md \"Bash in skills\") and run "
+         "`adlc_trial_merge \"<worktree>\" origin/<integrationBranch>`. On **rc=1** (real "
+         "conflict) with an in-flight REQ ranked **ahead** in `/manifest`'s verdict → return "
+         "the `blocked` terminal now, rather than sinking implementation effort into a branch "
+         "that must rebase (BR-9). **rc=0** (clean — including a footprint overlap that merges "
+         "clean) does NOT block (BR-7); **rc=2/3** (precondition / unfetched ref) is a setup "
+         "error, not a conflict — surface it, never as `blocked`. This early gate is "
+         "best-effort (an overlapping branch may not have code yet); the **authoritative** "
+         "gate is the orchestrator's, at approval. If the Step-0 `/manifest` verdict isn't in "
+         "context (post-compression), re-run `/manifest` with `MANIFEST_SKIP_FETCH=1` first — "
+         "a stale/absent verdict must not block.",
+         ENGINE_FETCH_NOTE + " " + OVERLAP_GATE_NOTE),),
+    "proceed/phase-0-setup.md": (
+        ("Then record `repos[<id>].prUrl`, `prNumber`, and `prCreatedAt` (from "
+         "`adlc_forge_pr_view <n> --json number,url,createdAt`) into `pipeline-state.json`,",
+         PR_CREATED_NOTE),),
     "proceed/phases-lite.md": (
         ("   `git -C <worktree> fetch origin <integrationBranch>`, then take\n"
          "   `git -C <worktree> diff",
