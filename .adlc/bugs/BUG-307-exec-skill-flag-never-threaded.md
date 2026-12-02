@@ -1,10 +1,10 @@
 ---
 id: BUG-307
 title: "No fence hands an exec session the skill flag its telemetry fences take, so every exec telemetry record says no-flag"
-status: open
+status: resolved
 severity: low
 created: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-02
 component: "adlc/partials/emit-step-telemetry"
 domain: "adlc"
 stack: ["sh", "markdown", "python"]
@@ -111,3 +111,18 @@ Regression tests are off for this project (no `.adlc/config.yml`). A test was st
 ## Follow-ups
 
 - `/analyze` (Steps 1.5, 1.6) and `/spec` (`spec/references/intake-source-read.md`, `retrieval-body-read.md`) carry the same create fence. Interactively, their flag is lost the same way, so their records say `no-flag`. They are outside the exec runner's flag routes, so they are left as they were.
+
+## Deployment
+
+Merged as `4de824e` (PR #370, squash, pinned to the tested head `04f43d9`) on 2026-12-02. Before
+the merge the branch was rebased onto BUG-303 (`7985a6b`) with no conflict. On the rebased tree,
+269 tests across the BUG-303, BUG-307, exec-prompt, census, exec-docs and cross-family-text files
+passed, `tools/lint-skills/check.sh` and `fence_census.py --check` exited 0, and the full sharded
+suite ran green apart from the 22 `test_harness_probe_e2e.py` cases that fail on `main` under a
+long `TMPDIR`. The toolkit has no deploy target. The regression gate read `off` (no
+`.adlc/config.yml` on `origin/main`). No real exec launch has run against the fix.
+
+## Lessons
+
+- LESSON-924: when one shell's steps move into separate fences, print every handle a later fence
+  needs, drop an `EXIT` trap that would clear it, and name it in the fence that reads it.
