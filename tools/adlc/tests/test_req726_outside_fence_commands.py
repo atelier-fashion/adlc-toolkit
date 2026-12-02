@@ -27,7 +27,12 @@ disposition is checked against what decides it:
 * ``named``: the text names it and does not ask for it (a prohibition, an operator's command, a
   description of a fence that does not run under `--exec`), in the row's own words;
 * ``open``: none of the above holds. BR-10 is not met for it, and :data:`OPEN` names each such
-  row, so one more cannot be added without the test saying so.
+  row, so one more cannot be added without the test saying so. Since BUG-311 there is none.
+
+A command a pipeline file asked for that no route can serve and nothing in the run reads is
+dropped from the Codex text by its sandbox rewrite (LESSON-925): each is a row of
+:data:`DROPPED`, held to the source sentence, the delivered sentence in its place, and the
+premise that nothing reads what it made.
 
 A command no row lists fails, naming where it is; so does a row no text holds any more. The
 close-out's own sources are read before their rewrites too, so the commands the engine took
@@ -386,21 +391,36 @@ TABLE = (
         "an agent checklist, run inline, which runs no test runner", (_INLINE,)),
     row("npm audit", ("agents/security-auditor.md",), "named",
         "an agent checklist, run inline, which runs no package manager", (_INLINE,)),
-    # No route (BR-10 unmet), both older than REQ-726 and left for a follow-up: each is in OPEN.
-    row("adlc_trial_merge", ("proceed/SKILL.md",), "open",
-        "Phase 4's overlap gate sources its partial in prose: no fence holds it, and no exec "
-        "allow admits `.` or `source`. Not REQ-726's: the same on every exec adapter, before "
-        "and after it", "Before implementing, source `partials/trial-merge.sh`"),
-    row("adlc_forge_pr_view", ("proceed/phase-0-setup.md",), "open",
-        "Step 0 records `prCreatedAt` from a forge read no fence makes: the draft-PR fence "
-        "prints `url=` and `number=`. Not REQ-726's: the same on every exec adapter since "
-        "forge calls moved into fences (REQ-719)", "prCreatedAt"),
 )
 
-#: The rows with no route, both older than REQ-726. One more is a change to this set, so it is
-#: seen in review.
-OPEN = {("adlc_trial_merge", "proceed/SKILL.md"),
-        ("adlc_forge_pr_view", "proceed/phase-0-setup.md")}
+#: The rows with no route. Empty since BUG-311; one more is a change to this set, so it is seen
+#: in review.
+OPEN = set()
+
+Dropped = collections.namedtuple("Dropped", "shape rel source delivered reason")
+#: BUG-311: what a pipeline file asked a Codex session to run that no route can serve and
+#: nothing in an exec run reads (LESSON-925), each dropped by its pair in
+#: `exec_prompt.SANDBOX_PAIRS`: the source's sentence, held to be in the view before the
+#: rewrite and gone after it, and the delivered sentence that says why, in its place. Both were
+#: REQ-726's two `open` rows (F20). A solo `/proceed` and every Claude prompt keep the sentence.
+DROPPED = (
+    Dropped("adlc_trial_merge", "proceed/SKILL.md",
+            "then source `partials/trial-merge.sh` (the guarded spelling from conventions.md "
+            "\"Bash in skills\") and run `adlc_trial_merge \"<worktree>\" "
+            "origin/<integrationBranch>`",
+            ep.OVERLAP_GATE_NOTE,
+            "Phase 4's early overlap gate sourced its partial, which no exec allow admits. Its "
+            "one use, an early `blocked`, is the engine's: it trial-merges the PR's head before "
+            "its own merge, rebases on a conflict, and holds the run when that fails "
+            "(`sprint_exec._trial`; `test_exec_approve.py::test_approval_protocol_per_adapter` "
+            "asserts verify < trial < merge)"),
+    Dropped("adlc_forge_pr_view", "proceed/phase-0-setup.md",
+            "and `prCreatedAt` (from `adlc_forge_pr_view <n> --json number,url,createdAt`)",
+            ep.PR_CREATED_NOTE,
+            "Step 0 recorded `prCreatedAt` from a forge read no fence makes. Nothing reads it "
+            "back: no engine module and no other text of the exec set names it, and `/manifest` "
+            "and the engine read `createdAt` from the forge themselves"),
+)
 
 Taken = collections.namedtuple("Taken", "shape source delivered reason")
 #: What the close-out's sources asked a session to run that the delivered close-out gives to
@@ -559,10 +579,11 @@ def test_every_outside_fence_command_has_a_disposition(monkeypatch):
     """BR-10, AC-7: in each sandbox commit mode, every command the Codex exec text asks for
     outside a runner fence is in :data:`TABLE` once, with a disposition its render, the census
     or the text's own words bear out; no row is left that no text holds; the close-out's
-    engine-taken commands are rows of :data:`TAKEN`, held to both sentences; and the rows with
-    no route are exactly :data:`OPEN`. The two findings of launches 13 and 14 are rows: the
-    close-out's forge read is the engine's (BUG-300), and `skill-flag.sh mark` runs in the
-    sandbox (fact 18)."""
+    engine-taken commands are rows of :data:`TAKEN`, held to both sentences; the steps dropped
+    on Codex are rows of :data:`DROPPED`, held the same way (BUG-311); and the rows with no
+    route are exactly :data:`OPEN`, which is empty. The two findings of launches 13 and 14 are
+    rows: the close-out's forge read is the engine's (BUG-300), and `skill-flag.sh mark` runs in
+    the sandbox (fact 18)."""
     used = collections.defaultdict(set)
     for mode in MODES:
         parts = delivered(mode)
@@ -591,9 +612,35 @@ def test_every_outside_fence_command_has_a_disposition(monkeypatch):
     texts = dict(delivered("exits"))
     assert set(ep.SANDBOX_PAIRS) <= set(texts)
     for rel, pairs in ep.SANDBOX_PAIRS.items():
-        assert texts[rel].count(ep.ENGINE_FETCH_NOTE) == 1, rel
+        fetches = sum(ep.ENGINE_FETCH_NOTE in new for _old, new in pairs)
+        assert texts[rel].count(ep.ENGINE_FETCH_NOTE) == fetches, rel
         for old, _new in pairs:
             assert old not in texts[rel], (rel, old[:60])
+    assert sum(ep.ENGINE_FETCH_NOTE in new for pairs in ep.SANDBOX_PAIRS.values()
+               for _old, new in pairs) == 4
+
+    # BUG-311: the steps dropped on Codex. Each source sentence is in the view before the
+    # sandbox rewrites and gone after them, the sentence in its place says why, and the command
+    # it asked for left that text with it. Nothing reads `prCreatedAt`: the one delivered
+    # mention is the note that leaves it unset, and no engine module names it (LESSON-925).
+    monkeypatch.setattr(ep, "SANDBOX_PAIRS", {})
+    raw = dict(ep.pipeline_parts(TOOLKIT, _codex()))
+    monkeypatch.undo()
+    assert len(DROPPED) == 2 and all(d.rel in ep.SANDBOX_PAIRS for d in DROPPED)
+    for d in DROPPED:
+        assert d.source in raw[d.rel], d.source
+        assert d.source not in texts[d.rel], d.source
+        assert texts[d.rel].count(d.delivered) == 1, d.delivered
+        assert d.shape in {occ.shape for occ in commands(d.rel, raw[d.rel])}, d.shape
+        assert d.shape not in {occ.shape for occ in commands(d.rel, texts[d.rel])}, d.shape
+    assert [label for label, text in texts.items() if "prCreatedAt" in text] == [
+        "proceed/phase-0-setup.md"]
+    assert texts["proceed/phase-0-setup.md"].count("prCreatedAt") == 1
+    adlc = os.path.join(HERE, "..")
+    engine = [name for name in sorted(os.listdir(adlc)) if name.endswith(".py")
+              and name != "exec_prompt.py"
+              and "prCreatedAt" in open(os.path.join(adlc, name), encoding="utf-8").read()]
+    assert engine == [], engine
 
     # The close-out's engine-taken commands: what the sources asked, the delivered text gives
     # to the orchestrator, and nothing else the sources asked is missing from what it gives.
