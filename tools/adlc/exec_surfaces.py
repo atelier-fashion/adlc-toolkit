@@ -72,6 +72,14 @@ LOCK_TIMEOUT_S = 30.0
 #: A file the engine writes into a working copy or a policy folder.
 FILE_MODE = 0o644
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+#: BUG-304: the folder at the root of each working copy where an exec session keeps its
+#: scratch files, such as a PR body it passes with ``--arg-file``. Its own ``.gitignore``
+#: ignores everything in it, itself included, so a scratch file never makes the tree dirty and
+#: no session has to delete one: Claude's tier admits no ``rm`` at all. Cleanup's ``git
+#: worktree remove --force`` takes the folder with the working copy.
+SCRATCH_DIR = ".adlc-scratch"
+SCRATCH_IGNORE = ("# Written by the ADLC exec engine (BUG-304): git ignores this folder, this "
+                  "file included.\n*\n")
 
 #: One path that is not what the manifest says: ``expected`` is a sha256 or None (absent),
 #: ``found`` a sha256, None or one of the markers above.
@@ -603,6 +611,14 @@ def render(root, plan, block):
                 guarded_remove(root, rel)
                 changes.append(Change(rel, None, what))
     return manifest, changes
+
+
+def make_scratch(root):
+    """Make the working copy's scratch folder (:data:`SCRATCH_DIR`) and write its ignore file
+    whole, through :func:`guarded_write`, so a symlink, a file in the folder's place or a
+    hardlinked ignore file refuses (:class:`SurfaceRefused`) instead of being followed. Run
+    before every launch, relaunch and close-out: the session may have edited the file."""
+    guarded_write(root, SCRATCH_DIR + "/.gitignore", SCRATCH_IGNORE)
 
 
 def verify(root, manifest):

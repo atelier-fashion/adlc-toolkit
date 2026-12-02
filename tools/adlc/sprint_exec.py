@@ -1312,7 +1312,8 @@ class Orchestrator(object):
         record, and each path the render wrote or removed is logged ``rule_file_rerendered``,
         ``checksum_matched`` false where it was not already the render (BR-4, BR-15). A
         refusal is :class:`Refused`, and nothing is launched. An adapter with no surface, no
-        rule file and no policy file writes and logs nothing (BR-1).
+        rule file and no policy file writes and logs nothing else (BR-1): every adapter gets the
+        scratch folder (:meth:`_scratch`, BUG-304), after the bypass scan.
 
         The run's record of the policy folder is its own copy of the engine's, taken at its
         pre-flight. When the engine's record is unmarked and was recorded since (the operator
@@ -1333,6 +1334,8 @@ class Orchestrator(object):
                     adapter.adapter, problems, where,
                     run.req if run.status == "blocked" else None))
         self._bypass_check(adapter, wcs, where, run)
+        for wc in wcs:
+            self._scratch(run, wc, where)
         if not esf.renders_files(adapter.block):
             return
         try:
@@ -1357,6 +1360,24 @@ class Orchestrator(object):
                                 "where": where})
             self._hide(run, wc, manifest, where)
         run.save()
+
+    def _scratch(self, run, wc, where):
+        """BUG-304: the working copy's scratch folder, made on every harness and proven ignored.
+        The prompt sends every scratch file there, because a session on Claude cannot delete
+        one, and a file left in the tree fails the lite lane check's clean-tree guard. Git must
+        see nothing there, tracked or not ignored (``ls-files --cached --others
+        --exclude-standard``): a path the branch tracks in the folder refuses the launch, since
+        a session writing it would dirty the tree after all."""
+        try:
+            esf.make_scratch(wc)
+        except (esf.SurfaceRefused, OSError) as exc:
+            raise Refused("the %s's scratch folder %s: %s" % (where, esf.SCRATCH_DIR, exc))
+        res = self.box(run).git(self._repo_of(run, wc), [
+            "ls-files", "--cached", "--others", "--exclude-standard", "--", esf.SCRATCH_DIR],
+            cwd=wc)
+        if res.returncode != 0 or res.stdout.strip():
+            raise Refused("the %s's scratch folder %s in %s is not hidden from git: %s" % (
+                where, esf.SCRATCH_DIR, wc, (res.stdout or res.stderr).strip()[:200]))
 
     def verify_surfaces(self, run, wcs, where):
         """Once a harness has exited (``where`` ``exit``), the one check of the surfaces after a

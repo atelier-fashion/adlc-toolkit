@@ -2167,7 +2167,8 @@ def test_prompt_delivery_renders_the_hook_file_absent(tmp_path, monkeypatch):
 def test_a_flags_adapter_writes_no_surface(box):
     """BR-1: claude renders both tiers as flags and declares no config surface, no rule file
     and no user policy file, so the engine writes nothing into its working copy or its user
-    folder, keeps no surface manifest and logs none of REQ-662 ADR-4's events."""
+    folder, keeps no surface manifest and logs none of REQ-662 ADR-4's events. The one file it
+    writes on every adapter is the scratch folder's ignore file (BUG-304), which git ignores."""
     orch = box.go(shared=True)
     run = orch.runs["REQ-901"]
     assert run.status == "awaiting_approval"
@@ -2177,7 +2178,8 @@ def test_a_flags_adapter_writes_no_surface(box):
     tracked = set(eh.git(run.wc, "ls-files").splitlines())
     untracked = eh.git(run.wc, "status", "--porcelain", "--ignored", "--untracked-files=all")
     assert {ln[3:] for ln in untracked.splitlines()} <= {
-        ".adlc/specs/REQ-901-thing/pipeline-state.json"}, untracked
+        ".adlc/specs/REQ-901-thing/pipeline-state.json", ".adlc-scratch/.gitignore"}, untracked
+    assert "!! .adlc-scratch/.gitignore" in untracked.splitlines(), untracked
     assert "src/REQ-901.txt" in tracked
 
 
