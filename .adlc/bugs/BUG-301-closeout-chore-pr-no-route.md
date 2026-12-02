@@ -10,7 +10,8 @@ domain: "adlc"
 stack: ["python", "markdown", "codex"]
 concerns: ["reliability", "unattended"]
 tags: ["sprint-exec", "exec-prompt", "close-out", "wrapup", "forge", "fence-run", "chore-pr", "codex", "push"]
-introduced_by: []
+introduced_by: [REQ-659]
+attribution: derived
 ---
 
 ## Description
@@ -68,7 +69,7 @@ LESSON-891 explains why no test caught it: the fake harness's `close_out` pushed
 
 **How REQ-726 bears on it.** BR-10 (AC-7) requires every command the exec file set asks a session to run outside a fence to run in the sandbox, be on the exit list, or move into a runner fence. OQ-2 drops every `gh` entry from the exit list, and BR-8 adds no allow. A forge call cannot run in the sandbox, so under REQ-726 it would have to be a fence. With this fix the exec file set asks for no forge call and no push in the close-out, so AC-7's enumeration has nothing to list there. The session's remaining commit is the `git add`/`git commit` case that BR-1 to BR-4 already cover. BR-16 binds "the engine's own git calls" too: the engine pushes an oid it checked, from the primary repo, and does not run in the session's working copy, so neither the close-out working copy's `.git` file nor its `config.worktree` decides where the push goes. The common config stays under REQ-659 BR-23's checksum. This does not implement REQ-726.
 
-Attribution: `git blame` of the root-cause ranges (`tools/adlc/exec_prompt.py:616-632`, `wrapup/SKILL.md:56`, `tools/adlc/tests/fake_harness/exec_harness.py:450-456`) returns two candidates, REQ-659 (the close-out prompt and its rule-5 rewrite) and REQ-662 (the fake's close-out). The owner has not chosen yet, so `introduced_by` stays empty and no `attribution` is written.
+Attribution: `git blame` of the root-cause ranges (`tools/adlc/exec_prompt.py:616-632`, `wrapup/SKILL.md:56`, `tools/adlc/tests/fake_harness/exec_harness.py:450-456`) returns two candidates, REQ-659 (the close-out prompt and its rule-5 rewrite) and REQ-662 (the fake's close-out). The owner chose REQ-659 on 2026-12-01: its rule-5 rewrite told an exec session to push and open the chore PR with no route for either.
 
 ## Resolution
 
