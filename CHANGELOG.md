@@ -798,6 +798,13 @@ is cut per `RELEASING.md`.
 
 ### Fixed
 
+- **An exec session's step telemetry goes where the operator pointed it.** Both adapters'
+  `exec.env_passthrough` and the orchestrator's own environment now carry
+  `ADLC_TELEMETRY_LOG`, as they already carried `ADLC_RUN_OUTCOMES_LOG` (BUG-287). Without
+  it a session's telemetry fences wrote the operator's real
+  `~/Library/Logs/adlc-skill-telemetry.log` from a run pointed at a staging folder: three
+  lines from the first real Claude run, and one from a Codex dogfood before it.
+
 - **The Phase-5 delegate pre-pass agrees with itself (BUG-299, #341).** Four
   disagreements in the REQ-417 pre-pass:
   - `/proceed` Phase 5 diffed against `main...HEAD`, so a local `main` behind `origin`

@@ -1953,7 +1953,7 @@ def test_req719_abort_drops_a_blocked_run(box, tmp_path):
     writes under a throwaway one. The signal patch ends in its own context, so conftest's HOME
     sandbox stays in place for the rest of the test."""
     for key in ("HOME", "ADLC_HOME", "XDG_STATE_HOME", "ADLC_FORGE_MOCK_STORE",
-                "ADLC_RUN_OUTCOMES_LOG"):
+                "ADLC_RUN_OUTCOMES_LOG", "ADLC_TELEMETRY_LOG"):
         assert os.path.realpath(box.environ[key]).startswith(os.path.realpath(str(tmp_path))), key
     assert box.environ["ADLC_FORGE_MOCK"] == "1"
     box.blocked()
