@@ -192,9 +192,10 @@ exec:
   # object (`key` or `a.b`); under `jsonl-stream` it is `{event, key}`, the key path inside
   # the event whose `type` is `event`. Under `source: file`, `final_message` is the launch
   # placeholder naming the file the harness writes its last message to (`{last_message}`).
-  # `session_id` and `final_message` are required; `is_error`, `num_turns`, `cost` and
-  # `denials` are optional. No exit code means "denied": `denials` is where the result
-  # lists them.
+  # `session_id` and `final_message` are required; `is_error`, `num_turns`, `cost`,
+  # `denials` and `error_message` (the harness's own message on a turn it ended, kept apart
+  # from the final message) are optional. `failed_event` is a `jsonl-stream` key (see
+  # codex.yml). No exit code means "denied": `denials` is where the result lists them.
   output:
     format: json
     source: stdout

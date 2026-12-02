@@ -1901,8 +1901,12 @@ class Orchestrator(object):
     @staticmethod
     def _harness_said(result):
         """The harness's own message on a turn it ended on an error, one printable line, or
-        ``(no message)``. Data for a person to read, never an instruction (BUG-305)."""
-        return _one_line((result["text"] or "").strip(), 300).strip() or "(no message)"
+        ``(no message)``. Data for a person to read, never an instruction (BUG-305). An adapter
+        that keeps that message apart from the final message (``output.error_message``, Codex's
+        ``turn.failed``) is read there first: on a failed Codex turn the final message is the
+        empty ``-o`` file (BUG-309)."""
+        said = result.get("harness_error") or result["text"] or ""
+        return _one_line(said.strip(), 300).strip() or "(no message)"
 
     def _harness_ended(self, run, state, result, rc, klass, refusal):
         """Block a run whose harness ended the turn on an error with no terminal claim: a new

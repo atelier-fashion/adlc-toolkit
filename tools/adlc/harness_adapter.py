@@ -166,13 +166,21 @@ _EXEC_KEYS = set(_EXEC_REQUIRED) | {
     key for _form, required, optional in _EXEC_FORM_KEYS for key in required + optional}
 _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: Where the parsed output holds each field. ``denials`` is the list a run's refusals land in.
-_EXEC_OUTPUT_PATHS = ("session_id", "final_message", "is_error", "num_turns", "cost", "denials")
+#: ``error_message`` is the harness's own message on a turn it ended itself, kept apart from the
+#: model's final message (BUG-309).
+_EXEC_OUTPUT_PATHS = ("session_id", "final_message", "is_error", "num_turns", "cost", "denials",
+                      "error_message")
 #: The keys of ``format: jsonl-stream`` alone: required under it and refused under any other
 #: format, so no block carries one optionally. ``terminal_event`` is the event ``type`` a
 #: complete stream carries. A stream without one was cut short, which is a parse failure
 #: (REQ-662 BR-6); without the key, a stream cut between two whole lines would parse as
 #: complete, so the parser indexes it rather than reading a default.
 _EXEC_OUTPUT_STREAM_ONLY = ("terminal_event",)
+#: Optional, and refused under any format but ``jsonl-stream``: ``failed_event`` is the event
+#: ``type`` a stream ends with when the harness ended the turn itself (Codex's ``turn.failed``,
+#: BUG-309). A stream that carries it is whole, and its result is ``is_error`` true; it must
+#: not be ``terminal_event``, or every completed turn would read as failed.
+_EXEC_OUTPUT_STREAM_OPTIONAL = ("failed_event",)
 #: The one placeholder ``final_message`` names under ``source: file``: the engine fills it
 #: with a file in the run directory, so the harness writes no last message anywhere else.
 _LAST_MESSAGE = "{last_message}"
@@ -669,8 +677,9 @@ def _exec_output(src, block):
     """``output`` (REQ-662 ADR-6). ``format`` is how stdout is parsed; ``source`` is where the
     final message is read. Under ``format: json`` a field is a key path into the result object
     (``key`` or ``a.b``); under ``jsonl-stream`` it is ``{event, key}``, a key path inside the
-    event whose ``type`` is ``event``, and the required ``terminal_event`` names the event a
-    complete stream carries. Under ``source: file``, ``final_message`` is exactly
+    event whose ``type`` is ``event``, the required ``terminal_event`` names the event a
+    complete stream carries, and the optional ``failed_event`` names the one a stream the
+    harness ended itself carries in its place (BUG-309). Under ``source: file``, ``final_message`` is exactly
     ``{last_message}``, the placeholder that names the file the harness writes its last
     message to, and it must be a whole token of ``launch`` (and of ``resume``), or the engine
     would read a file the harness was never told to write."""
@@ -679,7 +688,7 @@ def _exec_output(src, block):
         raise AdapterError(src, "exec.output", "must be a mapping {format, source, final_message, "
                            "session_id} at exec_schema_version %d" % EXEC_SCHEMA_VERSION)
     _unknown(src, "exec.output.", out, set(_EXEC_OUTPUT_REQUIRED) | set(_EXEC_OUTPUT_PATHS)
-             | set(_EXEC_OUTPUT_STREAM_ONLY))
+             | set(_EXEC_OUTPUT_STREAM_ONLY) | set(_EXEC_OUTPUT_STREAM_OPTIONAL))
     for key in _EXEC_OUTPUT_REQUIRED:
         if key not in out:
             raise AdapterError(src, "exec.output." + key, "is required")
@@ -697,6 +706,18 @@ def _exec_output(src, block):
         raise AdapterError(src, "exec.output.terminal_event", "is required under format: "
                            "jsonl-stream: without it, a stream cut between two whole lines "
                            "parses as complete")
+    if "failed_event" in out:
+        if fmt != "jsonl-stream":
+            raise AdapterError(src, "exec.output.failed_event", "is read under format: "
+                               "jsonl-stream only: a json result has no events")
+        event = _need_str(src, "exec.output.failed_event", out["failed_event"])
+        if not _EVENT_TYPE_RE.match(event):
+            raise AdapterError(src, "exec.output.failed_event", "%r is not an event type"
+                               % (event,))
+        if event == out["terminal_event"]:
+            raise AdapterError(src, "exec.output.failed_event", "is the terminal_event %r: "
+                               "every completed turn would read as one the harness ended"
+                               % (event,))
     for key in _EXEC_OUTPUT_PATHS:
         if key not in out:
             continue

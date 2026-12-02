@@ -686,10 +686,19 @@ class ExecAdapter(object):
         Whatever did parse is still returned. A missing session id is not a parse failure: it
         makes resume impossible (BR-7). ``terminal_event`` is indexed, never defaulted: the
         loader requires it under ``jsonl-stream``, and a stream block without it raises
-        ``KeyError`` here rather than reading a stream cut between two lines as complete."""
+        ``KeyError`` here rather than reading a stream cut between two lines as complete.
+
+        A stream may end instead with the optional ``failed_event``, the harness ending the
+        turn itself (BUG-309, Codex's ``turn.failed``). It is whole; the last of the two events
+        decides ``is_error``, true on the failed one and false on the terminal one, and a
+        failed turn's empty final message is no parse failure, since the agent left none. A
+        missing last-message file still is. ``harness_error`` is the ``error_message`` field,
+        the harness's own words, read from what the harness wrote and never from the model's
+        final message (LESSON-847); None when the adapter declares none or it is not text."""
         spec = self.output
         out = {"present": False, "session_id": None, "is_error": None, "num_turns": None,
-               "text": "", "cost": None, "denials": [], "error": None}
+               "text": "", "cost": None, "denials": [], "error": None, "harness_error": None}
+        failed_turn = False
         text = text or ""
         if spec["format"] == "json":
             doc = _json_result(text)
@@ -699,15 +708,27 @@ class ExecAdapter(object):
             def field(key, first=False):
                 return _at(doc, spec.get(key)) if doc is not None else None
         else:
-            events, error = _jsonl_events(text, spec["terminal_event"])
+            failed = spec.get("failed_event")
+            events, error = _jsonl_events(text, spec["terminal_event"], failed)
             out["present"] = bool(events)
 
             def field(key, first=False):
                 return _pick(events, spec.get(key), first)
+            if failed and error is None:
+                # The last turn's end decides: a stream whole on either event has one.
+                last = [e["type"] for e in events if e["type"] in (spec["terminal_event"],
+                                                                   failed)][-1]
+                failed_turn = last == failed
         sid = field("session_id", first=True)
         if isinstance(sid, str) and _SESSION_RE.match(sid):
             out["session_id"] = sid
         out["is_error"] = field("is_error")
+        if spec.get("failed_event") and error is None:
+            out["is_error"] = True if failed_turn else (out["is_error"] or False)
+        said = field("error_message")
+        if spec.get("failed_event") and not failed_turn:
+            said = None  # an earlier turn's failure says nothing about the last turn's end
+        out["harness_error"] = said if isinstance(said, str) and said.strip() else None
         turns = field("num_turns")
         out["num_turns"] = turns if isinstance(turns, int) else None
         if spec["source"] == "file":
@@ -717,7 +738,7 @@ class ExecAdapter(object):
         else:
             body = field("final_message")
         out["text"] = body if isinstance(body, str) else ""
-        if error is None and not out["text"].strip():
+        if error is None and not out["text"].strip() and not failed_turn:
             error = "the final message is empty"
         cost = field("cost")
         out["cost"] = cost if isinstance(cost, (int, float)) else None
@@ -808,12 +829,13 @@ def _json_result(text):
     return None
 
 
-def _jsonl_events(text, terminal):
+def _jsonl_events(text, terminal, failed=None):
     """``(events, error)``: each line of a JSONL stream as an event (a JSON object with a
     ``type``), and the parser's message when the stream is not one. A line ends at ``\\n``
     only (:func:`_lines`), and blank lines are skipped. A last line with no newline that does
     not parse was cut, and a stream with no event of type ``terminal`` (the adapter's
-    ``output.terminal_event``) was cut short. The events read before an error are kept."""
+    ``output.terminal_event``), nor of type ``failed`` (its optional ``output.failed_event``,
+    BUG-309), was cut short. The events read before an error are kept."""
     if not text.strip():
         return [], "stdout is empty: the harness printed no event stream"
     lines = _lines(text)
@@ -833,7 +855,7 @@ def _jsonl_events(text, terminal):
         if not isinstance(event, dict) or not isinstance(event.get("type"), str):
             return events, "stdout line %d is not an event (a JSON object with a type)" % number
         events.append(event)
-    if not any(event["type"] == terminal for event in events):
+    if not any(event["type"] in (terminal, failed) for event in events):
         return events, "the stream has no %s event: it was truncated" % terminal
     return events, None
 
