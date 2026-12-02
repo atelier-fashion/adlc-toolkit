@@ -639,8 +639,24 @@ CLOSEOUT_COMMIT_PAIR = (
     "the chore PR titled as the commit, gates and merges it, and removes the close-out worktree. "
     "Lesson ids were allocated and rechecked in Step 4, so that push is collision-safe.")
 
+#: BUG-303: Step 4's close-out rule told the session to mark the skill flag's ``jsonl`` empty with
+#: ``"$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" jsonl ""``, in prose. No fence in the view makes
+#: that mark or hands the session a flag, and only a partial sets ``$DELEGATE_TOOLS``, so Codex
+#: launch 14 (fact 18) made a flag file of its own and ran ``skill-flag.sh`` outside any fence.
+#: Under exec the mark has no reader: step 2's fence, the one that reads ``jsonl`` back, is
+#: excised with discovery (close-out rule 4), and the telemetry resolver reads no ``jsonl``. So
+#: the step is dropped here rather than given a route; the skill keeps it for a session that can
+#: source the partial.
+CLOSEOUT_FLAG_PAIR = (
+    "Mark the flag file's `jsonl` empty (`\"$DELEGATE_TOOLS\"/skill-flag.sh mark \"$flag\" jsonl "
+    "\"\"`, in a fence that re-sources `partials/delegate-tools-path.sh`) so step 2 falls through "
+    "to **Fallback drafting**, and draft there",
+    "Run nothing for it and mark nothing in a flag file: step 2's fence does not run here either, "
+    "so nothing would read the mark. Go straight to **Fallback drafting**, and draft there")
+
 _CLOSEOUT_PAIRS = CLOSEOUT_READ_PAIRS + (
     CLOSEOUT_COMMIT_PAIR,
+    CLOSEOUT_FLAG_PAIR,
     ("In close-out mode the summary is the mode's return value and the skill ends after the "
      "close-out commit (Close-out mode rules 5–6); Steps 6–8 below do not run.",
      "In close-out mode the summary is the mode's return value and the skill ends after the "

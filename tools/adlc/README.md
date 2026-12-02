@@ -1079,6 +1079,20 @@ forge call and no push at all. The close-out prompt changes on both adapters; th
 the census goldens are unchanged. The fake harness's close-out now only commits, as a real
 session can (LESSON-891).
 
+**What BUG-303 changes.** A close-out is asked to mark no skill flag
+(`codex-exec-manual.md`, fact 18). Step 4's close-out rule told the session to mark the flag's
+`jsonl` empty with `"$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" jsonl ""`, in prose. No fence
+in the close-out view makes that mark or hands the session a flag, and only a partial sets
+`$DELEGATE_TOOLS`. Launch 14's session made a flag file of its own and ran `skill-flag.sh`
+outside any fence. Under exec that mark has no reader: step 2's fence, the only one that reads
+`jsonl` back, is excised with discovery (close-out rule 4), and the telemetry resolver reads no
+`jsonl`. So `exec_prompt.CLOSEOUT_FLAG_PAIR` drops the step and sends the session straight to
+Fallback drafting. Giving the session a flag path would not have given it a route, because the
+mark would still need a fence that sources the partial: a new fence in `wrapup/SKILL.md`,
+renumbering both census goldens, to write a value nothing reads. The skill keeps the mark for
+an interactive or `/sprint` close-out. The close-out prompt changes by that one sentence on
+both adapters. The pipeline prompt, the skill and the census goldens are unchanged.
+
 **What BUG-304 changes.** An exec session no longer deletes its scratch files. The
 refused-line note used to say to remove each one with a plain `rm <path>`. Claude's exec tier
 admits no `rm`, so the first Claude run left its `--arg-file` PR body in the tree, and the lite
