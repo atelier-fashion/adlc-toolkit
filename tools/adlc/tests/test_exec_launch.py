@@ -308,8 +308,10 @@ def test_exit_classification(tmp_path):
     box.req(exit_early=1, is_error=True, text="it broke")
     orch = box.go(shared=True)
     run = orch.runs["REQ-901"]
-    assert run.status == "failed" and run.exec["exitClass"] == "error"
-    assert "it broke" in json.dumps(run.read_primary_state()["notes"])
+    # An error result with no terminal claim is the harness ending the turn: the run is
+    # blocked on a blocker naming its message, so an `answer` can take it on (BUG-305).
+    assert run.status == "blocked" and run.exec["exitClass"] == "error"
+    assert "it broke" in json.dumps(run.read_primary_state()["blockers"])
 
     b = tmp_path / "b"
     b.mkdir()
