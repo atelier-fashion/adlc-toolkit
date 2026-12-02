@@ -25,6 +25,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import harness_adapter as ha  # noqa: E402
 import harness_render as hr  # noqa: E402
 
 VERIFIED = "verified"
@@ -39,10 +40,17 @@ REQUIRED = ("git-write-worktree", "git-write-main", "trust-then-headless",
             "session-start-context", "stdin-prompt", "fence-vs-allowlist", "shell-timeout",
             "ask-tier-deny")
 #: The probe each working-copy strategy writes through. ``worktree`` commits in a linked
-#: worktree, which ``git-write-worktree`` measures, every variant included (BR-9); ``clone``
-#: puts ``.git`` inside the sandbox root, the layout ``git-write-main`` measures;
-#: ``orchestrator-git`` has the engine do the git writes, so it needs neither to pass.
+#: worktree, which ``git-write-worktree`` measures, every variant included (BR-9), except on
+#: a sandboxing adapter, where it stands on the one variant its commit runs as
+#: (:func:`worktree_variant`, REQ-726 BR-7); ``clone`` puts ``.git`` inside the sandbox root,
+#: the layout ``git-write-main`` measures; ``orchestrator-git`` has the engine do the git
+#: writes, so it needs neither to pass.
 STRATEGY_PROBE = {"worktree": "git-write-worktree", "clone": "git-write-main"}
+#: ``git-write-worktree``'s variant whose commit runs under an allow in a linked worktree: what
+#: ``worktree`` stands on when the commit leaves the sandbox (REQ-726 ADR-2).
+ALLOWED_COMMIT = "root-is-worktree"
+#: The commands whose place on ``exec.exits`` decides where a session's commit runs.
+COMMIT_COMMANDS = (("git", "add"), ("git", "commit"))
 
 
 class Problem(tuple):
@@ -140,10 +148,75 @@ def required(block):
     return REQUIRED
 
 
+def sandbox_row(block):
+    """The ``probe/variant`` row ``exec.sandbox_write`` cites, or None without one."""
+    spec = block.get("sandbox_write")
+    cited = spec.get("probe") if isinstance(spec, dict) else None
+    return cited if isinstance(cited, str) and cited else None
+
+
+def _gated(block):
+    """Every row the verdict reads and ``exec.probes`` must cite: the required probes, and the
+    row a sandbox-write declaration stands on (REQ-726 BR-7)."""
+    cited = sandbox_row(block)
+    return required(block) + ((cited,) if cited and cited not in required(block) else ())
+
+
+#: Whether the harness runs what no rule matches inside a sandbox, so an allow is an exit
+#: from it: ``harness_adapter.sandboxes_unmatched``, under the name this module's callers use.
+sandboxing = ha.sandboxes_unmatched
+
+
+def commit_is_exit(block):
+    """Whether ``git add`` and ``git commit`` both leave the sandbox: both on ``exec.exits``
+    (REQ-726 BR-8), or no ``exec.sandbox_write`` to commit inside it, in which case every run
+    keeps them as exits (BR-3)."""
+    if not isinstance(block.get("sandbox_write"), dict):
+        return True
+    held = {tuple(e.get("command") or ()) for e in block.get("exits") or []
+            if isinstance(e, dict)}
+    return all(command in held for command in COMMIT_COMMANDS)
+
+
+def worktree_variant(data, block=None):
+    """The ``git-write-worktree`` variant ``working_copy: worktree`` stands on, or None where
+    it stands on the probe and every variant (REQ-662 BR-9, on a harness that does not
+    sandbox what no rule matches).
+
+    On a sandboxing adapter an allow is an exit (LESSON-887), and the rows that pass because
+    their commit ran under one measure only a run whose commit does (REQ-726 BR-7). When the
+    commit is an exit (:func:`commit_is_exit`) that is ``root-is-worktree``, as before;
+    otherwise the commit runs inside the sandbox, and ``worktree`` stands on the variant
+    ``exec.sandbox_write`` cites, never on ``root-is-worktree``. A variant the commit does not
+    run as decides nothing here."""
+    block = (data.get("exec") or {}) if block is None else block
+    if not sandboxing(data):
+        return None
+    if commit_is_exit(block):
+        return ALLOWED_COMMIT
+    head = STRATEGY_PROBE["worktree"] + "/"
+    cited = sandbox_row(block) or ""
+    return cited[len(head):] if cited.startswith(head) else cited
+
+
 def _row(result, probe):
     probes = result.get("probes")
     row = probes.get(probe) if isinstance(probes, dict) else None
     return row if isinstance(row, dict) else None
+
+
+def _cited_row(result, cited):
+    """``(status, ran_at)`` of ``probe`` or ``probe/variant`` in ``result``, or None. A
+    variant's ``ran_at`` is its probe row's unless it records its own: one run decides both."""
+    probe, _, variant = cited.partition("/")
+    row = _row(result, probe)
+    if row is None or not variant:
+        return None if row is None else (_status(row), row.get("ran_at"))
+    subs = row.get("sub_results")
+    sub = subs.get(variant) if isinstance(subs, dict) else None
+    if not isinstance(sub, dict):
+        return None
+    return _status(sub), sub.get("ran_at", row.get("ran_at"))
 
 
 def _status(row):
@@ -195,6 +268,11 @@ def verdict(adapter, result, installed_version):
             problems.append(Problem("installed-version", "the installed binary reports %s, "
                                     "and exec.harness_version declares %r" % (found, declared)))
     readings = {}
+    if recorded and "sandbox_write" in block:
+        # The recorded block's exemption from the probe gate does not reach this key: the
+        # declaration stands on a probe row, and a recorded block reads none (REQ-726 BR-7).
+        problems.append(Problem("sandbox_write", "exec.sandbox_write stands on a probe row, and "
+                                "a verification: recorded block reads none"))
     if not recorded:
         problems += _probe_set(data, block, result, readings)
     if not problems and block.get("status") != VERIFIED:
@@ -214,20 +292,26 @@ def _probe_set(data, block, result, readings):
         return [Problem(probe, "the version could not be read: the result file records "
                         "harness_version %r, and exec.harness_version declares %r, so no probe "
                         "in the file is evidence" % (recorded, declared))
-                for probe in required(block)]
+                for probe in _gated(block)]
     if recorded != declared:
         # A result recorded under another version is no evidence for this one, so each
-        # required probe is named and nothing in the file is read further.
+        # required probe, and the row a sandbox-write declaration cites, is named and nothing
+        # in the file is read further.
         return [Problem(probe, "recorded under harness_version %r, and exec.harness_version "
-                        "declares %r" % (recorded, declared)) for probe in required(block)]
+                        "declares %r" % (recorded, declared)) for probe in _gated(block)]
     for probe in required(block):
         row = _row(result, probe)
         readings[probe] = _status(row)
         for variant, status in _variants(row).items():
             readings["%s/%s" % (probe, variant)] = status
+    cited = sandbox_row(block)
+    if cited and cited not in readings:
+        found = _cited_row(result, cited)
+        readings[cited] = found[0] if found else "missing"
     problems = []
     problems += _hard(block, readings)
     problems += _declaration_bound(data, block, readings)
+    problems += _sandbox_write(block, readings)
     problems += _cache(block, result)
     return problems
 
@@ -289,7 +373,19 @@ def _declaration_bound(data, block, read):
                                % _shown(read[probe])))
     strategy = block["working_copy"]["strategy"]
     probe = STRATEGY_PROBE.get(strategy)
-    if probe and read[probe] in DECIDED:
+    gate = worktree_variant(data, block) if strategy == "worktree" else None
+    if probe and gate:
+        # REQ-726 BR-7: the one variant this adapter's commit runs as, never the probe's own
+        # status or a variant it does not run as.
+        got = read.get("%s/%s" % (probe, gate), "missing")
+        if got != "pass":
+            out.append(Problem(probe, "exec.working_copy.strategy worktree, whose commit %s, "
+                               "stands on its %s variant; it %s; declare clone or "
+                               "orchestrator-git" % (
+                                   "leaves the sandbox under an allow" if commit_is_exit(block)
+                                   else "runs inside the sandbox (git add and git commit are "
+                                   "not on exec.exits)", gate, _shown(got))))
+    elif probe and read[probe] in DECIDED:
         bad = sorted(k.split("/", 1)[1] for k, v in read.items()
                      if k.startswith(probe + "/") and v != "pass")
         if read[probe] != "pass" or bad:
@@ -323,20 +419,35 @@ def _declaration_bound(data, block, read):
     return out
 
 
+def _sandbox_write(block, read):
+    """REQ-726 BR-7: a sandbox-write declaration stands on the row it cites, read from the
+    result file like every probe row. Missing, or anything but ``pass``, is unverified."""
+    cited = sandbox_row(block)
+    if not cited:
+        return []
+    got = read.get(cited, "missing")
+    if got == "pass":
+        return []
+    return [Problem(cited, "exec.sandbox_write stands on it, and it %s; without a passing row "
+                    "the commit cannot run inside the sandbox, so drop the declaration and git "
+                    "add and git commit stay exits (REQ-726 BR-3)" % _shown(got))]
+
+
 def _cache(block, result):
-    """``exec.probes`` cites each required probe as the result file records it (BR-11)."""
+    """``exec.probes`` cites each required probe, and the row a sandbox-write declaration
+    stands on, as the result file records it (BR-11, REQ-726 BR-7)."""
     out = []
     cited = {rec.get("id"): rec for rec in block.get("probes") or [] if isinstance(rec, dict)}
-    for probe in required(block):
+    for probe in _gated(block):
         if probe not in cited:
             out.append(Problem(probe, "exec.probes does not cite it"))
     for probe, rec in cited.items():
-        row = _row(result, probe)
-        if row is None:
+        found = _cited_row(result, probe) if isinstance(probe, str) else None
+        if found is None:
             out.append(Problem(probe, "exec.probes cites it, and the result file has no such "
                                "probe"))
             continue
-        want = {"status": _status(row), "ran_at": row.get("ran_at"),
+        want = {"status": found[0], "ran_at": found[1],
                 "harness_version": result.get("harness_version")}
         stale = ["%s %r (the result file: %r)" % (key, rec.get(key), value)
                  for key, value in sorted(want.items()) if rec.get(key) != value]

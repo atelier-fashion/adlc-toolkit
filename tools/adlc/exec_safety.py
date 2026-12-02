@@ -20,8 +20,10 @@ import shutil
 import stat
 import subprocess
 import time
+import zlib
 
 import exec_ledger as el
+import sandbox_roots as sr
 
 VALID_REQ = re.compile(r"^REQ-[0-9]{3,6}\Z")
 VALID_REPO_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
@@ -250,6 +252,57 @@ def engine_worktree_config(path, state_root):
     return True
 
 
+#: The files in a working copy's administrative directory that point it at its git directories
+#: (REQ-726 BR-6): ``commondir`` names the common directory every git call in the working copy
+#: reads its config, hooks and objects from, and ``gitdir`` names the working copy.
+POINTER_FILES = ("commondir", "gitdir")
+
+
+def _pointer(path):
+    """What a pointer file is, for the checksum: its sha256, ``symlink:<target>`` for a link,
+    the marker of anything that is not a regular file, or None when it is absent, a file
+    removed between the ``lstat`` and the read included. Never followed. Any other
+    ``OSError`` is raised."""
+    try:
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return "symlink:%s" % os.readlink(path)
+        if not stat.S_ISREG(st.st_mode):
+            return "not a regular file"
+        return sha256_file(path)
+    except FileNotFoundError:
+        return None
+
+
+def _pointer_owner(key):
+    """The working copy a checksum key is a pointer file of (``worktrees/<n>/commondir`` or
+    ``worktrees/<n>/gitdir``: ``<n>``), or None for every other key."""
+    parts = key.split("/")
+    if len(parts) == 3 and parts[0] == "worktrees" and parts[2] in POINTER_FILES:
+        return parts[1]
+    return None
+
+
+def gitdir_changes(recorded, now):
+    """The keys of two :func:`gitdir_digest` sets that differ, sorted (BR-23 b).
+
+    A working copy's pointer files count only where its administrative directory is in both
+    sets (REQ-726 BR-6): one made or removed in between, by the engine, another run or the
+    operator, is not a change, and a pointer rewritten, removed or turned into a link in a
+    working copy that is in both is. Every other key counts as it always has."""
+    def owners(items):
+        return {o for o in (_pointer_owner(k) for k in items) if o is not None}
+    both = owners(recorded) & owners(now)
+    out = []
+    for key in set(recorded) | set(now):
+        owner = _pointer_owner(key)
+        if owner is not None and owner not in both:
+            continue
+        if recorded.get(key) != now.get(key):
+            out.append(key)
+    return sorted(out)
+
+
 def gitdir_digest(common, state_root=None):
     """The launch-time checksum set of a common gitdir (BR-23 b).
 
@@ -261,7 +314,13 @@ def gitdir_digest(common, state_root=None):
     ``config.worktree`` that holds only the engine's ``core.excludesFile`` or nothing
     (:func:`engine_worktree_config`), so removing such a working copy changes nothing either.
     Everything else in those files counts. Without it, the set is REQ-659's, every byte
-    counted."""
+    counted.
+
+    Every working copy's pointer files, ``worktrees/<n>/commondir`` and
+    ``worktrees/<n>/gitdir``, are in the set too (REQ-726 ADR-6, BR-6), read without following
+    a link (:func:`_pointer`): a session's commit roots open files beside them, and a rewritten
+    one would point the engine's next git call at another repository. They are compared by
+    :func:`gitdir_changes`, so a working copy that comes or goes is not a change."""
     items = {}
     config = os.path.join(common, "config")
     if os.path.isfile(config):
@@ -286,12 +345,257 @@ def gitdir_digest(common, state_root=None):
     worktrees = os.path.join(common, "worktrees")
     if os.path.isdir(worktrees):
         for name in sorted(os.listdir(worktrees)):
-            path = os.path.join(worktrees, name, "config.worktree")
+            admin = os.path.join(worktrees, name)
+            if os.path.isdir(admin):
+                for pointer in POINTER_FILES:
+                    items["worktrees/%s/%s" % (name, pointer)] = _pointer(
+                        os.path.join(admin, pointer))
+            path = os.path.join(admin, "config.worktree")
             if os.path.isfile(path):
                 if state_root is not None and engine_worktree_config(path, state_root):
                     continue
                 items[os.path.join("worktrees", name, "config.worktree")] = sha256_file(path)
     return items
+
+
+#: A loose object's path under ``objects/``: its fan-out directory, then the rest of its name
+#: (SHA-1 or SHA-256).
+LOOSE_OBJECT = re.compile(r"^[0-9a-f]{2}/(?:[0-9a-f]{38}|[0-9a-f]{62})\Z")
+#: A pack's own file name, its checksum in it: ``pack-<hash>``, or ``loose-<hash>``, the name
+#: ``git maintenance``'s ``loose-objects`` task gives the pack it writes.
+PACK_FILE = re.compile(r"^pack/(?:pack|loose)-([0-9a-f]{40}|[0-9a-f]{64})\.pack\Z")
+_PACK_STEM = re.compile(r"^pack/((?:pack|loose)-(?:[0-9a-f]{40}|[0-9a-f]{64}))\.[a-z]+\Z")
+#: The files git keeps its commit-graph in, under ``objects/info/``: one file, or a chain of
+#: layers and the file naming them (``git commit-graph write --split``, which ``git
+#: maintenance``'s hourly ``commit-graph`` task runs).
+COMMIT_GRAPH_FILE = re.compile(r"^info/(?:commit-graph|commit-graphs/(?:commit-graph-chain|"
+                               r"graph-(?:[0-9a-f]{40}|[0-9a-f]{64})\.graph))\Z")
+#: The multi-pack-index under ``objects/pack/`` (``git maintenance``'s ``incremental-repack``).
+MIDX_FILE = "pack/multi-pack-index"
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}\Z")
+
+
+def object_store(common):
+    """What the common git directory's ``objects/`` holds now (REQ-726 Phase 5): every entry
+    that is not a directory, as ``{relative path: [inode, ctime ns, size, link]}`` read by one
+    ``lstat`` each, a link's target in ``link`` (else None), and under ``info`` each file of
+    ``objects/info/`` (alternates, commit-graph, packs) by content (:func:`_pointer`). Nothing
+    is followed. A missing ``objects/`` reads as empty.
+
+    The store is shared with the operator's own git, so an entry can go while it is read: one
+    removed between its listing and its read is absent. Any other error reading an entry, or
+    listing a directory, is a line under ``problems`` (absent when there is none), which
+    :func:`object_store_changes` reports as a change: what cannot be read is not held."""
+    root = os.path.join(common, "objects")
+    files, info, problems = {}, {}, []
+
+    def unlisted(exc):
+        if isinstance(exc, FileNotFoundError):
+            return                          # a directory gone mid-walk: what it held is absent
+        where = os.path.relpath(exc.filename, root) if exc.filename else "."
+        problems.append("%s cannot be listed (%s)"
+                        % (where.replace(os.sep, "/"), exc.strerror or type(exc).__name__))
+
+    for base, dirs, names in os.walk(root, onerror=unlisted):
+        for name in list(dirs):
+            if os.path.islink(os.path.join(base, name)):
+                names.append(name)          # a linked directory is an entry, never walked
+        for name in names:
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            try:
+                st = os.lstat(path)
+                link = os.readlink(path) if stat.S_ISLNK(st.st_mode) else None
+                content = _pointer(path) if rel.startswith("info/") else None
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                problems.append("%s cannot be read (%s)"
+                                % (rel, exc.strerror or type(exc).__name__))
+                continue
+            if rel.startswith("info/"):
+                if content is None:
+                    continue                # removed between the lstat and the read
+                info[rel] = content
+            files[rel] = [st.st_ino, st.st_ctime_ns, st.st_size, link]
+    out = {"files": files, "info": info}
+    if problems:
+        out["problems"] = sorted(problems)
+    return out
+
+
+def _hash_name(length):
+    return hashlib.sha256 if length == 64 else hashlib.sha1
+
+
+def loose_object_holds(common, rel):
+    """Whether the loose object at ``objects/<rel>`` still hashes to its own name: git's
+    ``<type> <size>\\0<content>`` deflated, as a commit that finds the object again leaves it
+    after touching it. A file that does not inflate, or names another object, is rewritten."""
+    name = rel.replace("/", "")
+    try:
+        with open(os.path.join(common, "objects", rel), "rb") as fh:
+            raw = zlib.decompress(fh.read())
+    except (OSError, zlib.error):
+        return False
+    return _hash_name(len(name))(raw).hexdigest() == name
+
+
+def pack_holds(common, rel):
+    """Whether the pack at ``objects/<rel>`` is still the pack its name is the checksum of:
+    its trailer is the hash of everything before it, and its name is that trailer. Git touches
+    a pack it finds an object in again; a pack edited in place reads otherwise."""
+    name = PACK_FILE.match(rel).group(1)
+    algo = _hash_name(len(name))
+    size = algo().digest_size
+    digest = algo()
+    try:
+        with open(os.path.join(common, "objects", rel), "rb") as fh:
+            total = os.fstat(fh.fileno()).st_size
+            left = total - size
+            if left < 0:
+                return False
+            while left > 0:
+                chunk = fh.read(min(left, 1 << 20))
+                if not chunk:
+                    return False
+                digest.update(chunk)
+                left -= len(chunk)
+            trailer = fh.read(size)
+    except OSError:
+        return False
+    return trailer == digest.digest() and trailer.hex() == name
+
+
+def _index_kind(rel):
+    """``commit-graph`` or ``multi-pack-index`` for a file of that index, else None."""
+    if COMMIT_GRAPH_FILE.match(rel):
+        return "commit-graph"
+    return "multi-pack-index" if rel == MIDX_FILE else None
+
+
+def _regular(common, rel):
+    """Whether ``objects/<rel>`` is a regular file now, read without following it: a verify is
+    run over nothing else (a FIFO would hold it)."""
+    try:
+        return stat.S_ISREG(os.lstat(os.path.join(common, "objects", rel)).st_mode)
+    except OSError:
+        return False
+
+
+def object_store_changes(before, now, common, verify_pack, present=None, verify_index=None):
+    """What changed in ``objects/`` between two :func:`object_store` readings that a commit
+    never does (REQ-726 Phase 5, BR-5): each as ``<path> <what>``, sorted, after any line
+    ``now`` holds under ``problems`` (an entry that could not be read).
+
+    A file that was there is a change when it is gone, when its inode, size or link differs
+    (a rename over it, or a rewrite to another length), or when only its ctime moved and it no
+    longer holds what its name says: a loose object that does not hash to its name
+    (:func:`loose_object_holds`), a pack whose trailer or name no longer match
+    (:func:`pack_holds`), and any other file at all. Git touches an object it writes again,
+    which moves the ctime and nothing else. A file under ``objects/info/`` is a change when it
+    is new, gone or its content differs. A new pack is taken only once ``verify_pack(<idx>)``
+    (``git verify-pack``) passes for its index, and the files beside it with it; any other new
+    file under ``pack/`` (an index of no new pack, a bitmap) is a change, a pack with no index
+    yet being one git does not read. A new link is a change. A new loose object is not: git
+    reads a pack before it, and a ref that names it is the session's own branch, which the
+    exit checks hold. Files git writes and removes within one command are left out
+    (:func:`_transient`).
+
+    ``objects/`` is shared with the operator's own git, whose ``git maintenance`` no pin of a
+    session or the engine reaches: hourly it rewrites the commit-graph, daily it packs loose
+    objects and removes the ones it packed (``prune-packed``). So two changes are not
+    tampering. A loose object that is gone is not a change when its id still resolves in the
+    store (``present(<oids>)``, the set of those that do, by ``git cat-file``: it was packed,
+    and a new pack has passed ``verify_pack`` or is reported). The commit-graph files and the
+    multi-pack-index (:func:`_index_kind`), written, rewritten or removed, are not a change once
+    ``verify_index(<kind>)`` (``git commit-graph verify``, ``git multi-pack-index verify``)
+    passes for what the store holds now, which reads each entry against the objects and packs
+    it indexes; when it fails each such file is reported. A link, or anything but a regular
+    file, among them is a change. Everything else stays one: an alternate, a pack removed or
+    failing ``verify-pack``, a loose object rewritten in place. Without ``present`` or
+    ``verify_index``, nothing is tolerated."""
+    was = {k: v for k, v in (before.get("files") or {}).items() if not _transient(k)}
+    is_ = {k: v for k, v in (now.get("files") or {}).items() if not _transient(k)}
+    out = []
+    gone = []           # loose objects removed: a change unless they still resolve
+    held = {}           # index kind -> its lines, a change unless its verify passes
+    for rel, old in sorted(was.items()):
+        if rel.startswith("info/"):
+            continue
+        cur = is_.get(rel)
+        kind = _index_kind(rel)
+        if kind and old[3] is None and (cur is None or _regular(common, rel)):
+            if cur is None or list(cur) != list(old):
+                held.setdefault(kind, []).append(
+                    "%s %s" % (rel, "removed" if cur is None else "rewritten"))
+        elif cur is None:
+            if LOOSE_OBJECT.match(rel):
+                gone.append(rel)
+            else:
+                out.append("%s removed" % rel)
+        elif list(cur) == list(old):
+            continue
+        elif cur[0] != old[0] or cur[2] != old[2] or cur[3] != old[3]:
+            out.append("%s replaced" % rel)
+        elif LOOSE_OBJECT.match(rel):
+            if not loose_object_holds(common, rel):
+                out.append("%s rewritten" % rel)
+        elif PACK_FILE.match(rel):
+            if not pack_holds(common, rel):
+                out.append("%s rewritten" % rel)
+        else:
+            out.append("%s changed" % rel)
+    info_was = {k: v for k, v in (before.get("info") or {}).items() if not _transient(k)}
+    info_is = {k: v for k, v in (now.get("info") or {}).items() if not _transient(k)}
+    for rel in sorted(set(info_was) | set(info_is)):
+        old, cur = info_was.get(rel), info_is.get(rel)
+        if old == cur:
+            continue
+        line = "%s %s" % (rel, "written" if rel not in info_was else
+                          "removed" if rel not in info_is else "changed")
+        if _index_kind(rel) and all(v is None or _SHA256_HEX.match(v) for v in (old, cur)):
+            held.setdefault(_index_kind(rel), []).append(line)
+        else:
+            out.append(line)
+    new = sorted(rel for rel in is_ if rel not in was and not rel.startswith("info/"))
+    verified = set()
+    for rel in new:
+        stem = _PACK_STEM.match(rel)
+        if stem and rel.endswith(".idx") and is_[rel][3] is None \
+                and "pack/%s.pack" % stem.group(1) in is_ \
+                and verify_pack(os.path.join(common, "objects", rel)):
+            verified.add(stem.group(1))
+    for rel in new:
+        stem = _PACK_STEM.match(rel)
+        if is_[rel][3] is not None:
+            out.append("%s linked" % rel)
+        elif LOOSE_OBJECT.match(rel) or not rel.startswith("pack/"):
+            continue
+        elif _index_kind(rel) and _regular(common, rel):
+            held.setdefault(_index_kind(rel), []).append("%s written" % rel)
+        elif stem and stem.group(1) in verified:
+            continue
+        elif PACK_FILE.match(rel) and "pack/%s.idx" % stem.group(1) not in is_:
+            continue            # git reads no pack without its index; a later one is checked
+        else:
+            out.append("%s written" % rel)
+    if gone:
+        found = present([rel.replace("/", "") for rel in gone]) if present else set()
+        out += ["%s removed" % rel for rel in gone if rel.replace("/", "") not in found]
+    for kind, lines in held.items():
+        if not (verify_index and verify_index(kind)):
+            out += lines
+    return list(now.get("problems") or []) + sorted(out)
+
+
+def _transient(rel):
+    """A file git writes and removes within one command, which a check can meet half-way: a
+    temp object, pack or graph (``tmp_*``), a fetch's ``.keep``, a receive's quarantine, and a
+    lock (``*.lock``: ``maintenance.lock``, ``commit-graph-chain.lock``,
+    ``multi-pack-index.lock``). Git reads none of them as an object or an index."""
+    return os.path.basename(rel).startswith("tmp_") or rel.endswith((".keep", ".lock")) \
+        or rel.startswith("incoming-")
 
 
 def install_files(toolkit):
@@ -473,6 +777,9 @@ class Toolbox(object):
         pairs += [("core.attributesFile", os.path.join(self.run_dir, "attributes-empty")),
                   ("commit.gpgsign", "false"), ("log.showSignature", "false"),
                   ("protocol.ext.allow", "never")]
+        # No repack, maintenance or commit-graph of the engine's own: the object store is
+        # checked after every launch for a file replaced or removed (REQ-726 Phase 5).
+        pairs += list(sr.MAINTENANCE_PINS)
         return pairs
 
     def env(self, extra=None):
@@ -516,19 +823,194 @@ class Toolbox(object):
                 self.violate("sha256 manifest mismatch: new install file %s" % rel)
 
     def check_gitdir(self, repo):
-        """Whether the common gitdir still matches. Stubbed by the fixtures that need to."""
+        """Whether the common gitdir still matches (:func:`gitdir_changes`). A working copy made
+        or removed since, and nothing else, is taken into the recorded set, so its pointer files
+        are held from the first check after it appears: the engine's own working copy is made
+        after the set is recorded, and checked before any session runs in it (REQ-726 BR-6).
+        Stubbed by the fixtures that need to."""
         tree = self.trees.get(repo)
         if tree is None:
             return True
-        return self.tree_digest(tree["common"]) == tree["digest"]
+        now = self.tree_digest(tree["common"])
+        if gitdir_changes(tree["digest"], now):
+            return False
+        if now != tree["digest"]:
+            tree["digest"] = now
+            self.save()
+        return True
 
     def verify_gitdir(self, repo):
         if not self.check_gitdir(repo):
             tree = self.trees[repo]
             now = self.tree_digest(tree["common"])
-            changed = sorted(k for k in set(now) | set(tree["digest"])
-                             if now.get(k) != tree["digest"].get(k))
+            changed = gitdir_changes(tree["digest"], now)
             self.violate("common gitdir checksum mismatch in %s: %s" % (repo, ", ".join(changed)))
+
+    def snapshot_objects(self, path, commons):
+        """Before a launch: each common git directory's object store (:func:`object_store`)
+        kept at ``path`` in the run directory, which no session writes (REQ-726 Phase 5).
+        Returns the problems found, ``[]`` once the reading is kept.
+
+        The readings are chained. When ``path`` already holds one, the reading the last
+        launch's exit check saw (:meth:`object_problems`), or the last launch's own when no
+        check kept one, the store is held to it first, by the exit check's rules
+        (:meth:`_changes`): a change made after that check and before this launch, by a process
+        the straggler sweep did not reach, is one line per store, and nothing is kept, so the
+        caller records it as the exit check's violation is and launches nothing. A reading that
+        holds an entry it could not read is a problem too, the first launch's included."""
+        kept, problem = self._kept_objects(path)
+        if problem:
+            return [problem]
+        readings, out = {}, []
+        for common in sorted(set(commons) | set(kept or {})):
+            now = self._reading(common)
+            readings[common] = now
+            if kept is not None and common in kept:
+                changed = self._changes(common, kept[common], now)
+            else:
+                changed = list(now.get("problems") or [])
+            if changed:
+                out.append(self._store_line(common, changed, " since the engine last read it"))
+        if out:
+            return out
+        self._keep_objects(path, readings)
+        self.log("object_store_recorded", sorted(readings), None, 0,
+                 detail={c: len(d["files"]) for c, d in readings.items()})
+        return []
+
+    @staticmethod
+    def _kept_objects(path, what="the engine last read"):
+        """``(readings, problem)`` of the object stores kept at ``path``: ``(None, None)`` when
+        there is no record (the run's first launch, or an older engine's run). ``what`` names
+        the record in a problem line."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except FileNotFoundError:
+            return None, None
+        except (OSError, ValueError) as exc:
+            return None, "the object store %s cannot be read: %s" % (what, exc)
+        if not isinstance(doc, dict) or not all(
+                isinstance(d, dict) and isinstance(d.get("files"), dict)
+                and isinstance(d.get("info"), dict) for d in doc.values()):
+            return None, "the object store %s does not parse" % what
+        return doc, None
+
+    @staticmethod
+    def _keep_objects(path, readings):
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(readings, fh, sort_keys=True)
+        os.replace(tmp, path)
+
+    @staticmethod
+    def _reading(common):
+        """:func:`object_store` of ``common``; a store that cannot be walked at all reads as one
+        problem line, never an exception, so a check fails closed and the supervisor lives."""
+        try:
+            return object_store(common)
+        except OSError as exc:
+            return {"files": {}, "info": {}, "problems": [
+                "objects/ cannot be read (%s)" % (exc.strerror or type(exc).__name__)]}
+
+    def _changes(self, common, before, now):
+        """:func:`object_store_changes` with this box's git: ``git verify-pack``, ``git cat-file``
+        and the two index verifies (:meth:`objects_present`, :meth:`verify_index`)."""
+        return object_store_changes(before, now, common, self.verify_pack,
+                                    present=lambda oids: self.objects_present(common, oids),
+                                    verify_index=lambda kind: self.verify_index(common, kind))
+
+    @staticmethod
+    def _store_line(common, changed, when=""):
+        more = " and %d more" % (len(changed) - 10) if len(changed) > 10 else ""
+        return "object store changed in %s%s: %s%s" % (common, when, ", ".join(changed[:10]),
+                                                       more)
+
+    def _git_read(self, common, args, stdin=None):
+        """``git --git-dir <common> <args>``, a read of the store itself, under this box's pinned
+        environment with no lazy fetch and no replace refs. None when git could not run."""
+        env = self.env({"GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"})
+        try:
+            return subprocess.run([self.tools["git"], "--git-dir", common] + list(args),
+                                  input=stdin if stdin is not None else "", cwd=common,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+                                  universal_newlines=True, timeout=600)
+        except (OSError, subprocess.SubprocessError):
+            return None
+
+    def objects_present(self, common, oids):
+        """The ids of ``oids`` that resolve in ``common``'s store (``git cat-file
+        --batch-check``, ``git cat-file -e`` for each in one call): a loose object ``git
+        prune-packed`` removed resolves from the pack that holds it. An empty set when git
+        could not answer."""
+        wanted = set(oids)
+        res = self._git_read(common, ["cat-file", "--batch-check=%(objectname)"],
+                             "".join(oid + "\n" for oid in sorted(wanted)))
+        found = set()
+        if res is not None and res.returncode == 0:
+            found = {line for line in res.stdout.splitlines() if line in wanted}
+        self.log("objects_present", [common], None, res.returncode if res else None,
+                 detail={"asked": len(wanted), "found": len(found)})
+        return found
+
+    def verify_index(self, common, kind):
+        """Whether ``git commit-graph verify`` or ``git multi-pack-index verify`` (``kind``)
+        passes for ``common``'s store as it is now: every entry read against the commit or
+        the pack it indexes, so a rewritten index git's maintenance wrote passes and a forged
+        one does not."""
+        if kind not in ("commit-graph", "multi-pack-index"):
+            return False
+        res = self._git_read(common, [kind, "verify"])
+        rc = res.returncode if res is not None else None
+        self.log("verify_index", [kind, common], None, rc)
+        return rc == 0
+
+    def verify_pack(self, idx):
+        """Whether ``git verify-pack`` passes for the pack index ``idx``: every object of its
+        pack hashes to the name the index gives it. Under this box's pinned environment."""
+        try:
+            res = subprocess.run([self.tools["git"], "verify-pack", idx], cwd=os.path.dirname(idx),
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, env=self.env(), timeout=600)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        self.log("verify_pack", [idx], None, res.returncode)
+        return res.returncode == 0
+
+    def object_problems(self, path, keep=False):
+        """After a launch: each object store recorded at ``path`` against what it holds now
+        (:meth:`_changes`), as one line per store that changed in a way a commit never does.
+        No record (an older engine's run, a harness with no sandbox) is no problem. With
+        ``keep``, and no problem, the reading this check saw replaces the record, so the next
+        launch's :meth:`snapshot_objects` holds the store to it (the chain); a reading that
+        cannot be kept is a problem, since the chain would then start from an older one."""
+        kept, problem = self._kept_objects(path, "recorded before the launch")
+        if problem:
+            return [problem]
+        if kept is None:
+            return []
+        out, readings = [], {}
+        for common, before in sorted(kept.items()):
+            now = self._reading(common)
+            readings[common] = now
+            changed = self._changes(common, before, now)
+            if changed:
+                out.append(self._store_line(common, changed))
+        if keep and not out:
+            try:
+                self._keep_objects(path, readings)
+            except OSError as exc:
+                out.append("the object store read as the launch ended could not be kept for "
+                           "the next launch: %s" % exc)
+        return out
+
+    def check_objects(self, path):
+        """:meth:`object_problems`, the reading it saw kept for the next launch, the first
+        problem a Rule B violation recorded and raised as a changed common gitdir is
+        (:meth:`violate`): nothing further runs in this tree."""
+        problems = self.object_problems(path, keep=True)
+        if problems:
+            self.violate("; ".join(problems))
 
     def violate(self, message):
         self.halted = True

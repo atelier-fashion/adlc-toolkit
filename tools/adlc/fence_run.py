@@ -26,6 +26,18 @@ its run directory and would break the operator's own push credentials. Otherwise
 git calls honour the repository's config, which a model can write. The pins are defense in
 depth, and the README's declared residual (f) says what stays open.
 
+**The launch record** (REQ-726 ADR-6). Under an exec run, after the sandbox check and before
+the PR tie and any command of the fence, the runner reads the record the engine wrote before
+the launch (``launch_record.py``, :func:`launch_record`) and holds the call to it
+(:func:`held`): a call from a working copy whose git directories are not the recorded ones,
+or from a repository built inside one, is refused, and so is a call after any remote- or
+program-shaping key of the record's closed list changed since the launch, naming the key, and
+a call whose ``worktree`` (or other confined path value) names a repository other than a
+recorded working copy, naming the argument (:func:`held_paths`). The check runs before the PR
+tie and again immediately before the fence; the fence itself gets no ``GIT_DIR``, so a
+partial's ``git -C`` in another repository still reaches that repository. Outside an exec run
+there is no record and nothing changes.
+
 ``show`` prints a file of the exec set with every fence replaced by its route's form, which is
 how toolkit skills and agents reach an exec model: under BUG-260's isolation flags they are
 not loaded (ADR-5).
@@ -33,7 +45,8 @@ not loaded (ADR-5).
 **The PR tie** (REQ-719 ADR-3). A value bound to a placeholder with the PR mark
 (``fence_census.Placeholder.pr``) must be the caller's PR: an open PR of the forge repository
 of the calling directory, not cross-repository, whose head is the branch checked out there.
-After the value checks and the sandbox check, and before any command of the fence, the runner
+After the value checks, the sandbox check and the launch record, and before any command of the
+fence, the runner
 reads each such value once through the forge adapter, with the text
 ``fence_census.pr_tie_text`` spells, the fence's preload and the fence's environment
 (:func:`pr_tie`).
@@ -81,6 +94,8 @@ sys.path.insert(0, HERE)
 
 import exec_prompt as ep  # noqa: E402
 import fence_census as fc  # noqa: E402
+import launch_record as lr  # noqa: E402
+import sandbox_roots as sr  # noqa: E402
 import toolkit_root as tkr  # noqa: E402
 
 REFUSED = 3
@@ -204,15 +219,27 @@ def rewrite_text(text, rel, records, root):
     return "\n".join(out)
 
 
-def show(rel, root, out=None, err=None):
+def show_text(rel, root, records, sandboxed=False):
+    """What ``show`` prints of ``rel``, from the census ``records``. ``sandboxed``: the
+    caller's run is on a harness that sandboxes what no rule matches, so the text takes the
+    prompt's own sandbox rewrites (``exec_prompt.SANDBOX_PAIRS``, REQ-726 TASK-302)."""
+    text = rewrite_text(fc.view(root, rel), rel, records, root)
+    # The one `!` line a skill keeps is ETHOS, already at the top of the prompt.
+    text = ep._render_bang_lines(text, rel)
+    return ep.sandbox_rewrite(text, rel) if sandboxed else text
+
+
+def show(rel, root, out=None, err=None, environ=None):
+    """Print ``rel`` as an exec session reads it. ``exec_prompt.SANDBOX_ENV`` set to
+    ``sandbox``, which the engine sets only on such a harness, chooses the sandbox wording; it
+    changes which words are printed and nothing that runs."""
     out = out or sys.stdout
+    environ = os.environ if environ is None else environ
     if rel not in fc.EXEC_FILES:
         return refuse("show %s" % rel, "not in the exec file set (fence_census.EXEC_FILES)", err)
     try:
         records = fc.census(root)
-        text = rewrite_text(fc.view(root, rel), rel, records, root)
-        # The one `!` line a skill keeps is ETHOS, already at the top of the prompt.
-        text = ep._render_bang_lines(text, rel)
+        text = show_text(rel, root, records, environ.get(ep.SANDBOX_ENV) == "sandbox")
     except (fc.CensusError, ep.PromptBuildError) as exc:
         return refuse("show %s" % rel, str(exc), err)
     hits = ep.scan(text, "close-out" if rel == fc.CLOSEOUT_FILE else "pipeline")
@@ -357,16 +384,24 @@ def read_arg_file(path, cwd, spellings=()):
 
 
 def git_env(environ):
-    """``environ`` with every caller ``GIT_*`` variable dropped and :data:`GIT_PINS` set
-    through ``GIT_CONFIG_COUNT``, which outranks every config file. A caller's ``GIT_DIR`` or
+    """``environ`` with every caller ``GIT_*`` variable dropped and :data:`GIT_PINS` and
+    ``sandbox_roots.MAINTENANCE_PINS`` set through ``GIT_CONFIG_COUNT``, which outranks every
+    config file: a repack a fence's fetch set off would read as a change to the object store
+    the engine checks (REQ-726 Phase 5). A caller's ``GIT_DIR`` or
     ``GIT_WORK_TREE`` would point the branch check and the push at different repositories,
     and its ``GIT_CONFIG_*`` or ``GIT_SSH_COMMAND`` would run its own program. A caller's
-    ``GIT_TERMINAL_PROMPT=0`` stays: it only makes git fail sooner."""
+    ``GIT_TERMINAL_PROMPT=0`` stays: it only makes git fail sooner.
+
+    No ``GIT_DIR`` is set for the fence, under an exec run either: a fence's partials run git
+    in other repositories by ``git -C`` (``id-recheck.sh``, ``id-alloc.sh``), which a set
+    ``GIT_DIR`` would turn back to this one. The launch record holds the calling working
+    copy's git directories instead, checked just before the fence (:func:`held_to_record`)."""
     env = {k: v for k, v in environ.items() if not k.startswith("GIT_")}
     if environ.get("GIT_TERMINAL_PROMPT") == "0":
         env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_CONFIG_COUNT"] = str(len(GIT_PINS))
-    for i, (key, value) in enumerate(GIT_PINS):
+    pins = GIT_PINS + sr.MAINTENANCE_PINS
+    env["GIT_CONFIG_COUNT"] = str(len(pins))
+    for i, (key, value) in enumerate(pins):
         env["GIT_CONFIG_KEY_%d" % i] = key
         env["GIT_CONFIG_VALUE_%d" % i] = value
     return env
@@ -542,8 +577,17 @@ UNVERIFIED = 75
 PR_TIE_TIMEOUT = 20
 
 
+#: The reason on the ``fence_run_sandboxed:`` line. It names what the check reads, the home
+#: directory (:func:`sandboxed`). The prefix, exit 69 and the two sentences a session acts on,
+#: "Nothing ran." and "Run this fence-run line again as a command of its own.", are the ones
+#: real sessions have met and rerun on since BUG-287 (REQ-726 BR-15).
+SANDBOXED_WHY = ("this call cannot write the home directory, so it is running inside the "
+                 "harness's sandbox, as a call chained after another command does. Nothing ran. "
+                 "Run this fence-run line again as a command of its own.")
+
+
 def sandboxed(cwd, environ):
-    """Why this call cannot do a fence's work, or None.
+    """Why this call cannot do a fence's work, or None (REQ-726 ADR-5).
 
     A fence pushes, fetches, calls the forge and writes the primary repo path's state file,
     all outside the working copy. On a harness whose sandbox contains every command no allow
@@ -551,27 +595,256 @@ def sandboxed(cwd, environ):
     after a command with no allow (``printf … > f && fence-run run …``), the whole line runs
     inside the sandbox, and each fence then fails in its own way: a lane check that cannot
     fetch reads as a check error and escalates the REQ. So the runner asks one thing first:
-    can it write the repository's git directory, which a linked worktree keeps outside the
-    working copy? ``os.access`` sees a sandbox's denial. A git directory inside the working
-    copy, or no repository at all, says nothing, and the call goes on."""
+    can it write the home directory, ``$HOME`` by its real path? The sandbox writes only the
+    working copy and the temp roots, never the home, and outside it the operator's home is
+    writable; ``os.access`` sees a sandbox's denial (LESSON-893). The check reads no git state
+    and no path in the working copy or under a temp root, which the sandbox can write, so it
+    answers the same however a working copy's git directory is laid out (REQ-726 BR-13).
+
+    A home that is unset, empty, not absolute, ``/`` or not a directory cannot answer. Under
+    an exec run (``ADLC_EXEC_RUN`` set) that is the same answer as a denial, so a runner that
+    cannot tell where it is runs nothing (BR-14, LESSON-909); outside one it says nothing and
+    the call goes on, as on a harness with no sandbox. ``cwd`` is not read: the call shape
+    stays the one the PR tie's tests replace."""
+    home = environ.get("HOME") or ""
     try:
-        res = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=cwd,
-                             env=git_env(environ), stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, universal_newlines=True, timeout=15)
-    except (OSError, subprocess.SubprocessError):
+        real = os.path.realpath(home) if home.startswith("/") and "\x00" not in home else ""
+        usable = bool(real) and real != "/" and os.path.isdir(real)
+    except (OSError, ValueError):
+        real, usable = "", False
+    if not usable:
+        return SANDBOXED_WHY if environ.get("ADLC_EXEC_RUN") else None
+    if os.access(real, os.W_OK):
         return None
-    out = res.stdout.strip()
-    if res.returncode != 0 or not out:
-        return None
-    common = os.path.realpath(os.path.join(cwd, out))
+    return SANDBOXED_WHY
+
+
+# --------------------------------------------------------------------------- the launch record
+def launch_record(environ):
+    """The launch record of the exec run ``environ`` is under, checked (REQ-726 ADR-6), or
+    :class:`Refusal`: the record ``ADLC_EXEC_RUN_TAG`` names under the ADLC home, a regular
+    file owned by this user with mode no wider than 0600, parsed and holding this tag and the
+    REQ ``ADLC_EXEC_RUN`` names. A tag of another shape, and a record that is missing,
+    unreadable, a symlink, foreign-owned, group- or world-readable, another run's or does not
+    parse, each refuse: the runner cannot tell what the repository was at launch, so it runs
+    nothing (``launch_record.read``).
+
+    On a harness that sandboxes what no rule matches (``exec_prompt.SANDBOX_ENV`` set to
+    ``sandbox``, which the engine sets there and nowhere else), a record a sandboxed command
+    could have written is refused before it is read: one whose real path lies under a temp
+    root (``$TMPDIR``, ``launch_record.TEMP_ROOTS``), and, once read, one under a working copy
+    it names or a commit root the engine can render for one (REQ-726 BR-13, Phase 5). An
+    unsandboxed runner call carries the environment the engine handed the harness: a session
+    that spells another one runs sandboxed, where the home check has already answered 69."""
+    tag = environ.get(lr.TAG_ENV) or ""
+    sandboxing = environ.get(ep.SANDBOX_ENV) == "sandbox"
+    try:
+        path = lr.record_path(lr.home_for(environ), tag)
+        if sandboxing:
+            _record_place(path, lr.temp_roots(environ))
+        entries = lr.working_copies(lr.read(path), tag, environ.get("ADLC_EXEC_RUN"))
+        if sandboxing:
+            _record_place(path, _writable_roots(entries))
+        return entries
+    except lr.RecordError as exc:
+        raise Refusal(None, "%s, so under this exec run nothing runs" % exc)
+
+
+def _writable_roots(entries):
+    """``[(label, path)]``: each recorded working copy, and each commit root ADR-1 can render
+    for it (every template ``sandbox_roots`` knows): what the sandbox writes on such a
+    harness."""
+    out = []
+    for entry in entries:
+        out.append(("a working copy it names", entry["path"]))
+        try:
+            roots = sr.sandbox_commit_roots(entry["admin"], entry["common"],
+                                            entry.get("branch") or "")
+        except sr.RootsError:
+            continue
+        out += [("a commit root of one", root) for root in roots]
+    return out
+
+
+def _record_place(path, roots):
+    """:class:`launch_record.RecordError` when the record at ``path`` lies under one of
+    ``roots`` (``[(label, path)]``), which a sandboxed command can write."""
+    hit = lr.exposed(path, roots)
+    if hit:
+        raise lr.RecordError("the launch record %s lies under %s (%s), which a sandboxed "
+                             "command can write" % (lr.shown(path, 200), lr.shown(hit[0], 200),
+                                                    lr.shown(hit[1], 200)))
+
+
+def _git_dirs(cwd, environ):
+    """``(admin, common, top)`` git reads for ``cwd``, real paths, or :class:`Refusal`. Read
+    with no ``GIT_DIR`` of anyone's, so a rewritten ``.git`` file or ``commondir`` shows."""
+    env = dict(git_env(environ), LC_ALL="C")
+    try:
+        proc = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--absolute-git-dir",
+                               "--git-common-dir", "--show-toplevel"], cwd=cwd, env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, errors="replace",
+                              timeout=lr.GIT_TIMEOUT)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Refusal(None, "the calling directory's git directory could not be read (%s), so "
+                            "it cannot be held to the launch record"
+                      % (getattr(exc, "strerror", None) or type(exc).__name__))
+    lines = proc.stdout.splitlines()
+    if proc.returncode != 0 or len(lines) != 3 or not all(ln.startswith("/") for ln in lines):
+        first = proc.stderr.strip().splitlines()[0][:200] if proc.stderr.strip() else "no answer"
+        raise Refusal(None, "the calling directory's git directory could not be read (%s), so "
+                            "it cannot be held to the launch record" % lr.shown(first, 200))
+    return tuple(os.path.realpath(ln) for ln in lines)
+
+
+def held_to_record(cwd, record, environ):
+    """The record's entry for the working copy ``cwd`` lies in, once the call is held to it
+    (REQ-726 ADR-6, BR-16), or :class:`Refusal`, before any command of the fence:
+
+    - ``cwd`` in no recorded working copy, by real path: 3;
+    - git's administrative directory, common directory or top level for ``cwd`` not the
+      recorded ones (a ``.git`` file or ``commondir`` rewritten to point at a repository built
+      in the working copy): 3;
+    - any key of ``launch_record.CONFIG_KEYS`` whose effective value or origin, read again
+      under the recorded directories, differs from the record's (written into the
+      repository's config, or into a file an ``include.path`` reaches, during the run): 3,
+      naming each such key. A value of the operator's user or system config, or of the
+      repository's config before the launch, reads the same and is honoured (BR-17).
+
+    - a ``.git`` (file or directory) in a directory between the working copy's root and
+      ``cwd``, ``cwd`` included: a repository built inside the working copy, called from
+      within it: 3.
+
+    A config git cannot read refuses too. The values themselves are never printed."""
     here = os.path.realpath(cwd)
-    if common == here or common.startswith(here + os.sep) or not os.path.isdir(common):
+    entry = _recorded_entry(here, record)
+    if entry is None:
+        raise Refusal(None, "the calling directory %s is in no working copy this exec run was "
+                            "launched in, so the launch record holds nothing for it"
+                      % lr.shown(here, 200))
+    nested = nested_git(entry["path"], here)
+    if nested:
+        raise Refusal(None, "the calling directory lies in a repository built inside the "
+                            "working copy %s (%s holds a .git), not the one recorded at launch, "
+                            "so nothing runs" % (lr.shown(entry["path"], 200),
+                                                 lr.shown(nested, 200)))
+    admin, common, top = _git_dirs(cwd, environ)
+    if (admin, common, top) != (entry["admin"], entry["common"], entry["path"]):
+        raise Refusal(None, "the calling directory's git directory is %s (common %s, working "
+                            "tree %s), not the %s (common %s) recorded at launch: its .git file "
+                            "or commondir points elsewhere now, so nothing runs"
+                      % (lr.shown(admin), lr.shown(common), lr.shown(top),
+                         lr.shown(entry["admin"]), lr.shown(entry["common"])))
+    try:
+        # With the git binary the engine read the record's values with, where it names one
+        # (REQ-726 Phase 5): another git reads its system config from another file.
+        now = lr.read_config(entry["path"], dict(git_env(environ), **lr.git_dirs_env(entry)),
+                             git=lr.record_git(entry))
+    except lr.RecordError as exc:
+        raise Refusal(None, "the repository's config could not be read to hold it to the "
+                            "launch record (%s), so nothing runs" % lr.shown(exc, 240))
+    changed = lr.changed_keys(entry["config"], now)
+    if changed:
+        names = ", ".join(lr.shown(key, 300) for key in changed[:5])
+        more = " and %d more" % (len(changed) - 5) if len(changed) > 5 else ""
+        raise Refusal(None, "%s%s changed since the launch: a value written during the run "
+                            "is not honoured, so nothing runs (the launch record holds what it "
+                            "was)" % (names, more))
+    return entry
+
+
+def _recorded_entry(real, record):
+    """The record's entry for the working copy the real path ``real`` lies in (the deepest
+    one), or None."""
+    inside = [e for e in record if real == e["path"] or real.startswith(e["path"] + os.sep)]
+    return max(inside, key=lambda e: len(e["path"])) if inside else None
+
+
+def nested_git(top, below):
+    """The first directory strictly below ``top`` on the way down to ``below`` (``below``
+    included) that holds a ``.git``, a file, a directory or a link, or None. Both are real
+    paths, ``below`` at or under ``top``. One ``lstat`` per directory, nothing followed."""
+    rel = os.path.relpath(below, top)
+    # `..` as a whole component, not as a prefix: `<top>/..evil` lies below `top`.
+    if rel == "." or rel == os.pardir or rel.startswith(os.pardir + os.sep):
         return None
-    if os.access(common, os.W_OK):
-        return None
-    return ("this call cannot write the repository's git directory, so it is running inside "
-            "the harness's sandbox, as a call chained after another command does. Nothing "
-            "ran. Run this fence-run line again as a command of its own.")
+    here = top
+    for part in rel.split(os.sep):
+        here = os.path.join(here, part)
+        if os.path.lexists(os.path.join(here, ".git")):
+            return here
+    return None
+
+
+def git_target_placeholders(placeholders):
+    """The fence's placeholders whose values are paths the census confines (``scope``): the
+    directories its git calls run in (``scope`` ``cwd``: ``worktree``, the primary worktree,
+    ``PRIMARY_WORKTREE``), and the spec-directory files beside them."""
+    return [ph for ph in placeholders if ph.path and ph.scope]
+
+
+def held_paths(placeholders, values, cwd, record, environ):
+    """None once every path-valued argument the fence takes is held to the launch record
+    (REQ-726 BR-6, BR-16, Phase 5), else :class:`Refusal` naming the argument. A fence runs
+    git in what its ``worktree`` (and the primary worktree, and ``PRIMARY_WORKTREE``) names,
+    and such a value has only to lie in the calling directory, so a repository the session
+    built inside its working copy would pass as one:
+
+    - a value that lies in a recorded working copy must reach it with no ``.git`` on the way
+      down from that working copy's root (:func:`nested_git`);
+    - a directory a fence runs git in (``scope`` ``cwd``) must read, through git, as that
+      working copy: the same administrative directory, common directory and top level as the
+      record holds.
+
+    A spec-directory file outside every recorded working copy (the primary path's state file
+    or spec, which ``fence_census.SCOPES`` admits) is a file the fence reads or writes, never a
+    place it runs git, and lies outside what the sandbox can write."""
+    for ph in git_target_placeholders(placeholders):
+        for value in values.get(ph.arg) or []:
+            if not value:
+                continue
+            real = os.path.realpath(os.path.join(cwd, value))
+            entry = _recorded_entry(real, record)
+            if entry is None:
+                if ph.scope == "cwd":
+                    raise Refusal(None, "value for %s, %s, is in no working copy this exec run "
+                                        "was launched in, so nothing runs"
+                                  % (ph.arg, lr.shown(value, 200)))
+                continue
+            folder = real if os.path.isdir(real) or ph.scope == "cwd" else os.path.dirname(real)
+            nested = nested_git(entry["path"], folder)
+            if nested:
+                raise Refusal(None, "value for %s, %s, lies in a repository built inside the "
+                                    "working copy (%s holds a .git), not the one recorded at "
+                                    "launch, so nothing runs"
+                              % (ph.arg, lr.shown(value, 200), lr.shown(nested, 200)))
+            if ph.scope != "cwd":
+                continue
+            try:
+                dirs = _git_dirs(folder, environ)
+            except Refusal as exc:
+                raise Refusal(None, "value for %s, %s: %s" % (ph.arg, lr.shown(value, 200),
+                                                               exc.reason))
+            if dirs != (entry["admin"], entry["common"], entry["path"]):
+                raise Refusal(None, "value for %s, %s, reads as the git directory %s (common "
+                                    "%s, working tree %s), not the %s (common %s) recorded at "
+                                    "launch, so nothing runs"
+                              % (ph.arg, lr.shown(value, 200), lr.shown(dirs[0]),
+                                 lr.shown(dirs[1]), lr.shown(dirs[2]), lr.shown(entry["admin"]),
+                                 lr.shown(entry["common"])))
+    return None
+
+
+def held(cwd, placeholders, values, environ):
+    """The whole hold (REQ-726 ADR-6, Phase 5), or :class:`Refusal`: the launch record read
+    (:func:`launch_record`), the calling directory held to it (:func:`held_to_record`), and
+    every path-valued argument (:func:`held_paths`). The runner makes it twice, before the PR
+    tie and again immediately before the fence: the tie's forge read takes up to
+    :data:`PR_TIE_TIMEOUT`, during which a session could rewrite its working copy's ``.git``."""
+    record = launch_record(environ)
+    held_to_record(cwd, record, environ)
+    held_paths(placeholders, values, cwd, record, environ)
 
 
 # --------------------------------------------------------------------------- the PR tie
@@ -770,6 +1043,16 @@ def run(fid, argv, root, environ=None, cwd=None, err=None):
     if why:
         (err or sys.stderr).write("fence_run_sandboxed: %s: %s\n" % (fid, why))
         return SANDBOXED
+    under_exec = bool(environ.get("ADLC_EXEC_RUN"))
+    if under_exec:
+        # After the sandbox check, so a chained call still reads 69, and before the PR tie and
+        # any command of the fence: the call, and every path it names, is held to the
+        # repository and the remote config recorded at launch (REQ-726 ADR-6). Outside an
+        # exec run there is no record.
+        try:
+            held(cwd, placeholders, values, environ)
+        except Refusal as exc:
+            return refuse(fid, exc.reason, err)
     env = child_env(environ, placeholders, values, root)
     # After the value checks and the sandbox check, so a chained call reads 69 and makes no
     # forge call, and before any command of the fence (REQ-719 BR-12, LESSON-893).
@@ -778,6 +1061,14 @@ def run(fid, argv, root, environ=None, cwd=None, err=None):
         status = pr_tie(fid, tied, values, root, cwd, environ, env, err)
         if status is not None:
             return status
+        if under_exec:
+            # Again, immediately before the fence: the tie's forge read leaves a window in
+            # which a session could rewrite its working copy's `.git` (REQ-726 Phase 5). What
+            # this cannot close is a rewrite during the fence's own run (README, residuals).
+            try:
+                held(cwd, placeholders, values, environ)
+            except Refusal as exc:
+                return refuse(fid, exc.reason, err)
     proc = subprocess.run(["/bin/sh", "-c", script], cwd=cwd, env=env, stdin=subprocess.DEVNULL)
     return proc.returncode
 

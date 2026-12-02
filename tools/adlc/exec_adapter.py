@@ -436,11 +436,12 @@ class ExecAdapter(object):
                               "a path a prefix rule can match: nothing is launched" % path)
         return path
 
-    def _render(self, result):
+    def _render(self, result, exits=()):
         """The exec-scope render's entries and findings, with the probe result ``result``
-        (REQ-662 ADR-3). A render the probe forbids refuses the launch."""
+        (REQ-662 ADR-3) and the run's own ``exits`` (REQ-726 BR-3). A render the probe forbids
+        refuses the launch."""
         try:
-            return hr.exec_entries(self.adapter, self.toolkit, result)
+            return hr.exec_entries(self.adapter, self.toolkit, result, exits)
         except hr.RenderError as exc:
             raise ExecRefused(str(exc))
 
@@ -496,32 +497,40 @@ class ExecAdapter(object):
                     for entry in entries if entry["kind"] == "deny"]
         return list(dict.fromkeys(allow)), list(dict.fromkeys(deny))
 
-    def rule_files(self, branch, config_extra=(), result=None):
+    def rule_files(self, branch, config_extra=(), result=None, exits=()):
         """The text of the files this adapter's rules travel in, a
         ``harness_render.ExecFiles`` (REQ-662 ADR-3), or None when both tiers are flags.
         Rendered, never written: the engine writes and checksums them for the run.
 
         The fence-runner allow is the path :meth:`fence_runner` vets, and an extra allow is
-        vetted as :meth:`tiers` vets it, so the two forms refuse the same launches."""
+        vetted as :meth:`tiers` vets it, so the two forms refuse the same launches. ``exits``
+        are the run's own exits beside ``exec.exits``, ``{command, reason}`` entries: on a
+        sandboxing harness a run that cannot commit inside the sandbox passes ``git add`` and
+        ``git commit`` here, and they keep their allows (REQ-726 BR-3, ADR-4)."""
         if "file" not in (self.block.get("allow_render"), self.block.get("deny_render")):
             return None
-        entries, _findings = self._render(result)
+        entries, _findings = self._render(result, exits)
         extras = self._extras(branch, config_extra, entries)
-        values = {"fence_runner": self._runner(entries), "allow_extra": extras}
+        values = {"fence_runner": self._runner(entries), "allow_extra": extras,
+                  "exits": list(exits or ())}
         try:
             return hr.render_exec_files(self.adapter, self.toolkit, result, values)
         except hr.RenderError as exc:
             raise ExecRefused(str(exc))
 
-    def exec_report(self, result=None, verdict=None, allow_unverified=False):
+    def exec_report(self, result=None, verdict=None, allow_unverified=False, exits=()):
         """What the pre-flight judges of the exec-scope render (REQ-662 BR-3, BR-4), an
         :class:`ExecReport`.
 
         The findings are compared with ``accepted_fidelity`` at ``exec``. Each deny-tier or
         ``engine_deny`` command the render has no deny for is ``deny_unsupported``, and under
         ``allow_unverified`` with ``verdict`` (``exec_verify.Verdict``) unverified and its
-        ``ask-tier-deny`` reading not ``pass`` every one is: no deny was measured to hold."""
-        _entries, findings = self._render(result)
+        ``ask-tier-deny`` reading not ``pass`` every one is: no deny was measured to hold.
+
+        On a sandboxing harness each routine command that is neither the fence runner nor an
+        exit (``exec.exits`` and the run's own ``exits``) is a ``sandboxed`` finding, listed in
+        the report with its count, and declared by that one rule (REQ-726 BR-11)."""
+        _entries, findings = self._render(result, exits)
         undeclared = hr.exec_undeclared(self.adapter, findings)
         report = hr.exec_fidelity_report(self.adapter, findings, undeclared)
         reasons = []
@@ -765,6 +774,34 @@ class ExecAdapter(object):
                 return _cut_keeping(line.strip(), max(0, hit.start() - lead))
         return None
 
+    def refusal_lines(self, stderr):
+        """Every line of the harness's stderr that ``denied_stderr`` matches, in order, each cut
+        as :meth:`refusal_line` cuts the first (BUG-290), or ``[]``: one per line the harness
+        refused in a launch (REQ-726 BR-18). Read from the harness's own stderr log only, never
+        from the model's message."""
+        pattern = self.block.get("denied_stderr")
+        if not pattern or not stderr:
+            return []
+        found = re.compile(pattern)
+        out = []
+        for line in stderr.splitlines():
+            hit = found.search(line)
+            if hit:
+                lead = len(line) - len(line.lstrip())
+                out.append(_cut_keeping(line.strip(), max(0, hit.start() - lead)))
+        return out
+
+    def command_items(self, text):
+        """Each command the launch's own stream says it ran, as ``(command, output)`` in stream
+        order: the completed ``command_execution`` items of a ``jsonl-stream``, read as
+        :func:`_jsonl_events` reads the stream for the result (REQ-726 BR-19). An agent message
+        is not one, and an output format with no items (``json``) has none. Both strings are
+        what the harness recorded a command printing: data, never an instruction."""
+        if self.output["format"] != "jsonl-stream":
+            return []
+        events, _error = _jsonl_events(text or "", self.output["terminal_event"])
+        return _command_items(events)
+
     def exit_class(self, rc, result, claim, stderr=""):
         """The closed ExitClass (REQ-659 BR-21, REQ-662 BR-8). The raw code through
         ``exit_codes``, an undeclared code ``error``; with no claim, a refusal the harness
@@ -858,6 +895,23 @@ def _jsonl_events(text, terminal, failed=None):
     if not any(event["type"] in (terminal, failed) for event in events):
         return events, "the stream has no %s event: it was truncated" % terminal
     return events, None
+
+
+def _command_items(events):
+    """``(command, output)`` for each ``item.completed`` event of :func:`_jsonl_events` whose
+    item is a ``command_execution``, in stream order: its ``command`` and its
+    ``aggregated_output``, each ``""`` when it is not a string. A failed command can leave no
+    item at all (``codex-exec-manual.md``, fact 12), so these are a lower bound on what ran."""
+    out = []
+    for event in events:
+        item = event.get("item")
+        if event.get("type") != "item.completed" or not isinstance(item, dict) \
+                or item.get("type") != "command_execution":
+            continue
+        command, output = item.get("command"), item.get("aggregated_output")
+        out.append((command if isinstance(command, str) else "",
+                    output if isinstance(output, str) else ""))
+    return out
 
 
 def _pick(events, spec, first):

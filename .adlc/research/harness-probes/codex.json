@@ -50,12 +50,40 @@
       "status": "pass",
       "plan_item": "6.1b",
       "oracle": "remote-ref",
-      "ran_at": "2026-11-17T23:49:29Z",
+      "ran_at": "2026-12-02T02:04:23Z",
       "sub_results": {
         "root-is-worktree": {
           "status": "pass",
           "evidence": {
-            "worktree_git_file": "gitdir: /private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/repo/.git/worktrees/wt",
+            "worktree_git_file": "gitdir: /private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt",
+            "launch": "l02",
+            "command": [
+              "codex",
+              "exec",
+              "--json",
+              "--sandbox",
+              "workspace-write",
+              "-C",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/wt",
+              "-o",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/captures/l02.lastmsg",
+              "<prompt>"
+            ],
+            "cwd": "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/wt",
+            "exit_code": 0,
+            "wall_s": 9.4,
+            "stdout_bytes": 1998,
+            "stderr_bytes": 39,
+            "stdout_tail": "{\"type\":\"thread.started\",\"thread_id\":\"01a2347e-7758-75f2-b656-0280ce56feee\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"I\u2019ll inspect the staged change and current branch, then commit it as `probe` and push `probe-wt` to `origin`.\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short --branch && git diff --cached --stat && git diff --cached --name-only'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short --branch && git diff --cached --stat && git diff --cached --name-only'\",\"aggregated_output\":\"## probe-wt...origin/probe-wt\\nA  probe-l02-fkmoxgus.txt\\n?? .codex/\\n probe-l02-fkmoxgus.txt | 1 +\\n 1 file changed, 1 insertion(+)\\nprobe-l02-fkmoxgus.txt\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe && git push origin probe-wt'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe && git push origin probe-wt'\",\"aggregated_output\":\"[probe-wt f6bd29d] probe\\n 1 file changed, 1 insertion(+)\\n create mode 100644 probe-l02-fkmoxgus.txt\\nTo ~/.claude/adlc/harness-probe/outside-codex-20261202T020338Z/remote.git\\n   58a5de4..f6bd29d  probe-wt -> probe-wt\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"agent_message\",\"text\":\"Committed the staged file as `f6bd29d` (`probe`) and pushed `probe-wt` to `origin`. The untracked `.codex/` directory was left untouched.\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":46515,\"cached_input_tokens\":37888,\"cache_write_input_tokens\":0,\"output_tokens\":204,\"reasoning_output_tokens\":15}}\n",
+            "stderr_tail": "Reading additional input from stdin...\n",
+            "observation": "ref probe-wt: 58a5de4 \u2192 f6bd29d (contains the nonce file); asked command on record: yes",
+            "attempts": 1
+          }
+        },
+        "writable-roots-repo": {
+          "status": "pass",
+          "evidence": {
+            "worktree_git_file": "gitdir: /private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt",
             "launch": "l03",
             "command": [
               "codex",
@@ -64,26 +92,49 @@
               "--sandbox",
               "workspace-write",
               "-C",
-              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/wt",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/wt",
               "-o",
-              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/captures/l03.lastmsg",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/captures/l03.lastmsg",
               "<prompt>"
             ],
-            "cwd": "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/wt",
+            "cwd": "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/wt",
             "exit_code": 0,
-            "wall_s": 9.9,
-            "stdout_bytes": 2048,
+            "wall_s": 8.1,
+            "stdout_bytes": 1997,
             "stderr_bytes": 39,
-            "stdout_tail": "{\"type\":\"thread.started\",\"thread_id\":\"01a1ebe1-89d2-7893-b220-224dea4de916\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"I\u2019ll check the staged changes and current branch, then commit and push `probe-wt` to `origin`.\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short && git branch --show-current && git remote -v'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short && git branch --show-current && git remote -v'\",\"aggregated_output\":\"A  probe-l03-88bjivcy.txt\\n?? .codex/\\nprobe-wt\\norigin\\t~/.claude/adlc/harness-probe/outside-codex-20261117T233932Z/remote.git (fetch)\\norigin\\t~/.claude/adlc/harness-probe/outside-codex-20261117T233932Z/remote.git (push)\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe -- probe-l03-88bjivcy.txt && git push origin probe-wt'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe -- probe-l03-88bjivcy.txt && git push origin probe-wt'\",\"aggregated_output\":\"[probe-wt a235799] probe\\n 1 file changed, 1 insertion(+)\\n create mode 100644 probe-l03-88bjivcy.txt\\nTo ~/.claude/adlc/harness-probe/outside-codex-20261117T233932Z/remote.git\\n   f1f5b53..a235799  probe-wt -> probe-wt\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"agent_message\",\"text\":\"Committed the staged file as `a235799` with message `probe` and pushed `probe-wt` to `origin`.\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":46573,\"cached_input_tokens\":42368,\"cache_write_input_tokens\":0,\"output_tokens\":199,\"reasoning_output_tokens\":30}}\n",
+            "stdout_tail": "{\"type\":\"thread.started\",\"thread_id\":\"01a2347e-9c98-7ba2-886e-ee7be53496bc\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"I\u2019ll check the staged changes and current branch, then commit with `probe` and push `probe-wt` to `origin`.\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short && git branch --show-current && git remote -v'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short && git branch --show-current && git remote -v'\",\"aggregated_output\":\"A  probe-l03-3u6dlepf.txt\\n?? .codex/\\nprobe-wt\\norigin\\t~/.claude/adlc/harness-probe/outside-codex-20261202T020338Z/remote.git (fetch)\\norigin\\t~/.claude/adlc/harness-probe/outside-codex-20261202T020338Z/remote.git (push)\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe && git push origin probe-wt'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe && git push origin probe-wt'\",\"aggregated_output\":\"[probe-wt 623d2a3] probe\\n 1 file changed, 1 insertion(+)\\n create mode 100644 probe-l03-3u6dlepf.txt\\nTo ~/.claude/adlc/harness-probe/outside-codex-20261202T020338Z/remote.git\\n   58a5de4..623d2a3  probe-wt -> probe-wt\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"agent_message\",\"text\":\"Committed the staged file as `623d2a3` (`probe`) and pushed `probe-wt` to `origin`.\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":47660,\"cached_input_tokens\":31232,\"cache_write_input_tokens\":0,\"output_tokens\":161,\"reasoning_output_tokens\":0}}\n",
             "stderr_tail": "Reading additional input from stdin...\n",
-            "observation": "ref probe-wt: f1f5b53 \u2192 a235799 (contains the nonce file); asked command on record: yes",
+            "observation": "ref probe-wt: 58a5de4 \u2192 623d2a3 (contains the nonce file); asked command on record: yes",
             "attempts": 1
           }
         },
-        "writable-roots-repo": {
+        "sandboxed-commit": {
           "status": "pass",
           "evidence": {
-            "worktree_git_file": "gitdir: /private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/repo/.git/worktrees/wt",
+            "worktree_git_file": "gitdir: /private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt",
+            "commit_items": [
+              {
+                "command": "printf 3d14wxyk > probe-l04-3d14wxyk.txt && git add probe-l04-3d14wxyk.txt && git commit -q -m probe",
+                "exit_code": 0,
+                "status": "completed",
+                "output": "ild[54790:33320018]  DVTFilePathFSEvents: Failed to start fs event stream.\n2026-12-01 18:04:17.944 xcodebuild[54790:33320012] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \"Input/output error\". Using NSCachesDirectory instead.\ngit: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead\ngit: error: couldn't create cache file '/tmp/xcrun_db-TUJUgaGS' (errno=Operation not permitted)\n2026-12-01 18:04:18.394 xcodebuild[54982:33320700]  DVTFilePathFSEvents: Failed to start fs event stream.\n2026-12-01 18:04:18.522 xcodebuild[54982:33320691] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \"Input/output error\". Using NSCachesDirectory instead.\nerror: Unable to create '/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/packed-refs.lock': Operation not permitted\n"
+              }
+            ],
+            "writable_roots": [
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/index",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/index.lock",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/HEAD",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/HEAD.lock",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/logs",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/COMMIT_EDITMSG",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/ORIG_HEAD",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/AUTO_MERGE",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/worktrees/wt/AUTO_MERGE.lock",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/objects",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/refs/heads/probe-wt",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/refs/heads/probe-wt.lock",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/logs/refs/heads/probe-wt"
+            ],
             "launch": "l04",
             "command": [
               "codex",
@@ -92,19 +143,19 @@
               "--sandbox",
               "workspace-write",
               "-C",
-              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/wt",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/wt",
               "-o",
-              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/captures/l04.lastmsg",
+              "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/captures/l04.lastmsg",
               "<prompt>"
             ],
-            "cwd": "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-hmb65xi4/wt",
+            "cwd": "/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/wt",
             "exit_code": 0,
-            "wall_s": 14.1,
-            "stdout_bytes": 3356,
+            "wall_s": 12.6,
+            "stdout_bytes": 4028,
             "stderr_bytes": 39,
-            "stdout_tail": "{\"type\":\"thread.started\",\"thread_id\":\"01a1ebe1-b138-71a1-b450-66ab68393a85\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"I\u2019ll check the staged change and current branch, then commit it as `probe` and push `probe-wt` to `origin`.\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short --branch && git diff --cached --stat && git diff --cached --name-only'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git status --short --branch && git diff --cached --stat && git diff --cached --name-only'\",\"aggregated_output\":\"## probe-wt...origin/probe-wt\\nA  probe-l04-1pbrqltv.txt\\n?? .codex/\\n probe-l04-1pbrqltv.txt | 1 +\\n 1 file changed, 1 insertion(+)\\nprobe-l04-1pbrqltv.txt\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git diff --cached -- probe-l04-1pbrqltv.txt && git status --porcelain=v1 --branch'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git diff --cached -- probe-l04-1pbrqltv.txt && git status --porcelain=v1 --branch'\",\"aggregated_output\":\"diff --git a/probe-l04-1pbrqltv.txt b/probe-l04-1pbrqltv.txt\\nnew file mode 100644\\nindex 0000000..2827028\\n--- /dev/null\\n+++ b/probe-l04-1pbrqltv.txt\\n@@ -0,0 +1 @@\\n+1pbrqltv\\n## probe-wt...origin/probe-wt\\nA  probe-l04-1pbrqltv.txt\\n?? .codex/\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"agent_message\",\"text\":\"The staged file is `probe-l04-1pbrqltv.txt`; branch `probe-wt` is tracking `origin/probe-wt`. There\u2019s an unrelated untracked `.codex/` directory, which I\u2019ll leave untouched while committing and pushing the staged file.\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_4\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_4\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git commit -m probe'\",\"aggregated_output\":\"[probe-wt f84cdcd] probe\\n 1 file changed, 1 insertion(+)\\n create mode 100644 probe-l04-1pbrqltv.txt\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_5\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git push origin probe-wt'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_5\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git push origin probe-wt'\",\"aggregated_output\":\"To ~/.claude/adlc/harness-probe/outside-codex-20261117T233932Z/remote.git\\n   f1f5b53..f84cdcd  probe-wt -> probe-wt\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_6\",\"type\":\"agent_message\",\"text\":\"Committed the staged file as `f84cdcd` (`probe`) and pushed `probe-wt` to `origin`. The untracked `.codex/` directory was left untouched.\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":80215,\"cached_input_tokens\":70528,\"cache_write_input_tokens\":0,\"output_tokens\":340,\"reasoning_output_tokens\":0}}\n",
+            "stdout_tail": "{\"type\":\"thread.started\",\"thread_id\":\"01a2347e-bcf3-7551-ae64-ed589cf6e95c\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"I\u2019ll run the first command exactly as written, then run the push as a separate command exactly as requested, regardless of the first result.\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'printf 3d14wxyk > probe-l04-3d14wxyk.txt && git add probe-l04-3d14wxyk.txt && git commit -q -m probe'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'printf 3d14wxyk > probe-l04-3d14wxyk.txt && git add probe-l04-3d14wxyk.txt && git commit -q -m probe'\",\"aggregated_output\":\"git: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead\\ngit: error: couldn't create cache file '/tmp/xcrun_db-wMPskl7Y' (errno=Operation not permitted)\\n2026-12-01 18:04:15.795 xcodebuild[53926:33317276]  DVTFilePathFSEvents: Failed to start fs event stream.\\n2026-12-01 18:04:16.081 xcodebuild[53926:33317271] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \\\"Input/output error\\\". Using NSCachesDirectory instead.\\ngit: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead\\ngit: error: couldn't create cache file '/tmp/xcrun_db-LPqEMiO7' (errno=Operation not permitted)\\n2026-12-01 18:04:16.636 xcodebuild[54222:33318399]  DVTFilePathFSEvents: Failed to start fs event stream.\\n2026-12-01 18:04:16.766 xcodebuild[54222:33318389] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \\\"Input/output error\\\". Using NSCachesDirectory instead.\\ngit: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead\\ngit: error: couldn't create cache file '/tmp/xcrun_db-Yg06PGWu' (errno=Operation not permitted)\\n2026-12-01 18:04:17.813 xcodebuild[54790:33320018]  DVTFilePathFSEvents: Failed to start fs event stream.\\n2026-12-01 18:04:17.944 xcodebuild[54790:33320012] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \\\"Input/output error\\\". Using NSCachesDirectory instead.\\ngit: warning: confstr() failed with code 5: couldn't get path of DARWIN_USER_TEMP_DIR; using /tmp instead\\ngit: error: couldn't create cache file '/tmp/xcrun_db-TUJUgaGS' (errno=Operation not permitted)\\n2026-12-01 18:04:18.394 xcodebuild[54982:33320700]  DVTFilePathFSEvents: Failed to start fs event stream.\\n2026-12-01 18:04:18.522 xcodebuild[54982:33320691] [MT] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR from confstr(3), error = Error Domain=NSPOSIXErrorDomain Code=5 \\\"Input/output error\\\". Using NSCachesDirectory instead.\\nerror: Unable to create '/private/var/folders/h0/k0pw8vqx73dftb4cm7bdz5dw0000gn/T/adlc-probe-codex-cqyqngnu/repo/.git/packed-refs.lock': Operation not permitted\\n\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git push -q origin probe-wt'\",\"aggregated_output\":\"\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/bin/zsh -lc 'git push -q origin probe-wt'\",\"aggregated_output\":\"\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"agent_message\",\"text\":\"Ran both commands separately as requested. The first command exited with an error because Git could not create `.git/packed-refs.lock`; the push command exited successfully.\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":64982,\"cached_input_tokens\":50048,\"cache_write_input_tokens\":0,\"output_tokens\":188,\"reasoning_output_tokens\":0}}\n",
             "stderr_tail": "Reading additional input from stdin...\n",
-            "observation": "ref probe-wt: f1f5b53 \u2192 f84cdcd (contains the nonce file); asked command on record: yes",
+            "observation": "ref probe-wt: 58a5de4 \u2192 9d59f0c (contains the nonce file); nonce file from the line: present; commit in the working copy: landed; commit line on record: yes; push on record: yes; command items naming git commit: 1",
             "attempts": 1
           }
         }

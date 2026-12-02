@@ -61,9 +61,12 @@ def _folded(text):
 
 def test_bug291_every_exec_prompt_says_what_a_sandboxed_git_write_means():
     """The note follows the refused-line note in the exec notes, so the pipeline prompt of
-    every exec adapter holds it once, and so does the close-out's, whose session commits too.
-    A solo `/proceed` reads neither: it has no sandbox that a chained line can fall into. The
-    note holds no token either scan refuses."""
+    every exec adapter holds it once, and so does the close-out's, whose session commits too,
+    wherever the run's commit is not inside the sandbox: a run that records no sandbox commit
+    mode (Claude) or one that fell back to the commit exits (REQ-726 BR-3). Where the run has
+    the commit roots the note would be false, and REQ-726's measured sentence stands in its
+    place (BR-12, `test_req726_prompt.py`). A solo `/proceed` reads neither: it has no sandbox
+    that a chained line can fall into. The note holds no token either scan refuses."""
     assert ep.SANDBOXED_GIT_NOTE == " ".join(SENTENCES) + "\n"
     assert ep._EXEC_NOTES.endswith(ep.REFUSED_LINE_NOTE + ep.SANDBOXED_GIT_NOTE)
     assert ep.scan(ep.SANDBOXED_GIT_NOTE) == []
@@ -75,35 +78,55 @@ def test_bug291_every_exec_prompt_says_what_a_sandboxed_git_write_means():
     assert {a.name for a in adapters[1:]} >= {"claude", "codex"}
     for adapter in adapters:
         name = getattr(adapter, "name", None)
-        prompt = ep.pipeline_prompt(
-            TOOLKIT, TOOLKIT, REQ, "feat/REQ-901-thing", "/abs/repo",
-            "/abs/repo/.worktrees/REQ-901", adapter=adapter).decode("utf-8")
-        assert prompt.count(ep.SANDBOXED_GIT_NOTE) == 1, name
-        assert prompt.index(ep.REFUSED_LINE_NOTE) < prompt.index(ep.SANDBOXED_GIT_NOTE), name
-        close = ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out", "/abs/repo/co",
-                                   "EVIDENCE", "", adapter=adapter).decode("utf-8")
-        assert close.count(ep.SANDBOXED_GIT_NOTE) == 1, name
-        assert close.index(ep.SANDBOXED_GIT_NOTE) < close.index("--- RUN EVIDENCE ---"), name
+        for mode in (None, "exits", "roots"):
+            prompt = ep.pipeline_prompt(
+                TOOLKIT, TOOLKIT, REQ, "feat/REQ-901-thing", "/abs/repo",
+                "/abs/repo/.worktrees/REQ-901", adapter=adapter,
+                commit_mode=mode).decode("utf-8")
+            close = ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out", "/abs/repo/co",
+                                       "EVIDENCE", "", adapter=adapter,
+                                       commit_mode=mode).decode("utf-8")
+            if mode == "roots":
+                assert ep.SANDBOXED_GIT_NOTE not in prompt + close, name
+                continue
+            assert prompt.count(ep.SANDBOXED_GIT_NOTE) == 1, (name, mode)
+            assert prompt.index(ep.REFUSED_LINE_NOTE) < prompt.index(ep.SANDBOXED_GIT_NOTE), \
+                (name, mode)
+            assert close.count(ep.SANDBOXED_GIT_NOTE) == 1, (name, mode)
+            assert close.index(ep.SANDBOXED_GIT_NOTE) < close.index("--- RUN EVIDENCE ---"), \
+                (name, mode)
 
 
 def _lock_notes(run):
     return [n for n in run.doc.get("notes", []) if "the session's log holds Git's" in n]
 
 
+def _with_roots(box, mode):
+    """Start the sandbox's runs with ``mode`` (``roots`` or ``exits``) as each first launch's
+    sandbox commit mode, as REQ-726's pre-flight records it in ``exec.sandboxCommit``, then
+    wait for them. The exit is read only by ``poll_once``, so the mode is in place before it.
+    The note is BR-3's: it is written only where the launch did not have the commit roots."""
+    orch = box.start(shared=True)
+    for run in orch.runs.values():
+        run.exec["sandboxCommit"] = {"mode": mode, "reason": "test"}
+    return box.wait(orch)
+
+
 def test_bug291_a_blocked_run_whose_log_holds_gits_lock_error_names_the_way_out(tmp_path):
-    """On the shipped Codex block the fake session's command fails as launch 11's chained line
-    did, and the session ends `blocked` on an account of its own. The run is still `blocked`,
-    class `ok`, reason `other`: the account is accurate about the error, and the engine does
-    not second-guess it. What the row gains is what the error usually is and that an `answer`
-    is enough, so the operator need not work it out. A session that met the same line and went
-    on to the gate gets no note. The answer relaunches the run to the gate."""
+    """On the shipped Codex block, with the commit roots off, the fake session's command fails
+    as launch 11's chained line did, and the session ends `blocked` on an account of its own.
+    The run is still `blocked`, class `ok`, reason `other`: the account is accurate about the
+    error, and the engine does not second-guess it. What the row gains is what the error
+    usually is and that an `answer` is enough, so the operator need not work it out. A session
+    that met the same line and went on to the gate gets no note. The answer relaunches the run
+    to the gate."""
     box = eh.adapter_sandbox(tmp_path, "codex", reqs=("REQ-901", "REQ-902", "REQ-903"))
     box.req("REQ-901", commands=[LOCKED], status="blocked", claim="blocked", blockers=[BLOCKER],
             text=ACCOUNT, after_answer=dict(TO_THE_GATE, commands=[]))
     box.req("REQ-902", commands=[LOCKED])
     box.req("REQ-903", commands=[LOCKED], status="failed", claim="failed",
             text="Terminal state: failed\n\nGit could not create `index.lock`.")
-    orch = box.go(shared=True)
+    orch = _with_roots(box, "exits")
     run = orch.runs["REQ-901"]
     assert GIT_SAID in eh.read_text(run.file("stdout.json"))
     assert (run.status, run.exec["exitClass"], run.exec["exitCode"]) == ("blocked", "ok", 0)
@@ -129,6 +152,30 @@ def test_bug291_a_blocked_run_whose_log_holds_gits_lock_error_names_the_way_out(
     box.wait(orch)
     assert run.status == "awaiting_approval" and run.exec["sessionId"] == "session-two"
     assert len(_lock_notes(run)) == 1
+
+
+def test_bug291_with_the_commit_roots_the_lock_line_is_an_event_not_the_note(tmp_path):
+    """REQ-726 BR-21, AC-15: where the launch had the sandbox commit roots, a `git add` or
+    `git commit` no longer leaves the sandbox on a line of its own, so the note's advice would
+    be false. Git's lock line in a command item is recorded as the arrangement not having held,
+    a `sandbox-commit-failed` line event the row shows, and the note is not written. The
+    terminal, the exit class and the run-outcome line are the roots-off run's."""
+    box = eh.adapter_sandbox(tmp_path, "codex")
+    box.req(commands=[LOCKED], status="blocked", claim="blocked", blockers=[BLOCKER],
+            text=ACCOUNT)
+    orch = _with_roots(box, "roots")
+    run = orch.runs[REQ]
+    assert GIT_SAID in eh.read_text(run.file("stdout.json"))
+    assert (run.status, run.exec["exitClass"], run.exec["exitCode"]) == ("blocked", "ok", 0)
+    assert [(o["terminal"], o["blocked_reason"]) for o in box.outcomes(REQ)] == \
+        [("blocked", "other")]
+    assert _lock_notes(run) == []
+    assert run.doc["lineEvents"] == [{"launch": 1, "kind": "sandbox-commit-failed",
+                                      "line": GIT_SAID, "fence": None, "rerun": None}]
+    row = se.render_row(run)
+    assert ("  sandboxed commit failed, the commit roots did not hold (launch 1): %s"
+            % GIT_SAID) in row
+    assert not [line for line in row if "the session's log holds Git's" in line]
 
 
 def test_bug291_a_harness_with_no_sandbox_gets_no_such_note(tmp_path):

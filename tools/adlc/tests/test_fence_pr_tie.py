@@ -27,8 +27,8 @@ import fence_census as fc  # noqa: E402
 import fence_run as fr  # noqa: E402
 import recording_stubs as rs  # noqa: E402
 import toolkit_root  # noqa: E402
-from test_fence_run import (PR_BRANCH, _git, forge_env, memo_census, mock_pr,  # noqa: E402
-                            pr_store, repo_wc)
+from test_fence_run import (PR_BRANCH, _git, exec_env, forge_env, memo_census,  # noqa: E402
+                            mock_pr, pr_store, repo_wc)
 
 TOOLKIT = toolkit_root.toolkit_root()
 OTHER_BRANCH = "feat/REQ-902-other"
@@ -352,12 +352,12 @@ def test_req719_no_forge_call_before_the_value_and_sandbox_checks(cached, tmp_pa
     argv[argv.index("FINAL_TITLE=The final title")] = "FINAL_TITLE=two\nlines"
     rc, err = forge.run(p6, argv)
     assert rc == fr.BAD_VALUE and "value for FINAL_TITLE" in err and forge.calls() == []
-    # The linked worktree's git directory is the main checkout's: deny writing it, as the
-    # harness sandbox does to a chained call (BUG-287's measured case).
-    common = os.path.realpath(str(main / ".git"))
+    # Deny writing the home directory, as the harness sandbox does to a chained call: the one
+    # path the sandbox check reads (REQ-726 ADR-5).
+    home = os.path.realpath(forge.env["HOME"])
     real_access = os.access
     monkeypatch.setattr(os, "access", lambda path, mode, **kw: False if (
-        os.path.realpath(path) == common and mode == os.W_OK) else real_access(path, mode, **kw))
+        os.path.realpath(path) == home and mode == os.W_OK) else real_access(path, mode, **kw))
     for rec in (p6, lite):
         rc, err = forge.run(rec, _argv(rec, work, "101"))
         assert rc == fr.SANDBOXED == 69, err
@@ -455,11 +455,12 @@ OWN, SIBLING = "feat/REQ-100-own", "feat/REQ-200-sibling"
 
 def _sibling_forge(tmp_path):
     """REQ-100's exec run: PR 101 open on its branch and PR 202 open on REQ-200's, and the
-    session has made a local branch named after REQ-200's head, never pushed."""
+    session has made a local branch named after REQ-200's head, never pushed. The run's launch
+    record is the engine's, written before the launch (REQ-726 ADR-6)."""
     forge = Forge(tmp_path, prs=[mock_pr(101, OWN), mock_pr(202, SIBLING)],
                   wc=repo_wc(tmp_path / "wc", branch=OWN, commit=True))
+    forge.env = exec_env(forge.env, [forge.wc], tmp_path / "adlc-home", "REQ-100")
     _git("-C", str(forge.wc), "checkout", "-q", "-b", SIBLING)
-    forge.env = dict(forge.env, ADLC_EXEC_RUN="REQ-100")
     return forge
 
 

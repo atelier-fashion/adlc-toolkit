@@ -17,6 +17,8 @@ Sources are read from the toolkit install and the primary path, never a working 
 import os
 import re
 
+import harness_adapter as ha
+
 PIPELINE_SOURCES = ("proceed/phases-state.md", "proceed/phases-telemetry.md",
                     "proceed/phase-0-setup.md", "proceed/phases-1-3-validation.md",
                     "proceed/phase-4-implementation.md", "proceed/phases-6-8-ship.md",
@@ -335,8 +337,10 @@ REFUSED_LINE_NOTE = (
 #: the sandbox, where Git cannot write a linked worktree's git directory, and the session
 #: reported a blocker without running the two alone. No fence runner was on the line, so
 #: nothing printed ``fence_run_sandboxed``: Git's own message was all the session had. One
-#: line, after :data:`REFUSED_LINE_NOTE` wherever that goes. A solo ``/proceed`` reads neither:
-#: it has no sandbox for a chained line to fall into, so the sentence would be false there.
+#: line, after :data:`REFUSED_LINE_NOTE` wherever that goes, except in a run whose working copy
+#: has the commit roots, where :data:`SANDBOX_COMMIT_NOTE` takes its place (REQ-726 BR-12). A
+#: solo ``/proceed`` reads neither: it has no sandbox for a chained line to fall into, so the
+#: sentence would be false there.
 SANDBOXED_GIT_NOTE = (
     "A `git add` or a `git commit` chained after another command can run inside the harness's "
     "sandbox, where Git cannot write its index. "
@@ -346,6 +350,26 @@ SANDBOXED_GIT_NOTE = (
     "`git commit` on a line of its own, and go on. "
     "Report a blocker only if one of them fails that way when run alone.\n")
 
+#: REQ-726 ADR-8, BR-12: what Git's one non-fatal line means where the run's working copy has
+#: the commit roots (``exec.sandboxCommit`` mode ``roots``, ``sprint_exec._sandbox_commit``).
+#: There a `git commit` runs inside the sandbox whatever the line holds, so
+#: :data:`SANDBOXED_GIT_NOTE`'s advice would be false, and this line takes its place. Real: the
+#: hand runs of 2026-12-02 (``codex-exec-manual.md``, "REQ-726: a commit inside the sandbox")
+#: committed under the thirteen roots, exited 0 and printed the ``packed-refs.lock`` line
+#: (``AUTO_MERGE.lock`` under C2), and both sessions reported a commit that had landed as failed.
+#: Git 2.54 tries to delete ``AUTO_MERGE`` on a commit and takes the packed-refs lock to do it.
+#: Where the run fell back (mode ``exits``), and on a harness with no sandbox, the notes are
+#: byte for byte what they were (BR-22).
+SANDBOX_COMMIT_NOTE = (
+    "Your `git add` and `git commit` run inside the harness's sandbox in this run, and a "
+    "`git commit` there can print `error: Unable to create '…/packed-refs.lock': Operation not "
+    "permitted`, or the same line for `'…/AUTO_MERGE.lock'`, and still exit 0: the commit "
+    "landed, `git log -1` shows it, and that line is not a blocker, so go on.\n")
+
+#: The sandbox commit modes a run records (``exec.sandboxCommit.mode``). None is a run with no
+#: such record: a harness that does not sandbox what no rule matches, or an older record.
+COMMIT_MODES = (None, "exits", "roots")
+
 _EXEC_NOTES = """The argument to this pipeline is {req}, on branch `{branch}`.
 Every companion file the text names is inlined in this prompt, so do not look for them on disk.
 `git -C` is not on your allowlist: where the text writes `git -C <worktree> <command>`, run `<command>` from your working copy.
@@ -354,6 +378,25 @@ Dispatch no toolkit agent by name: none is loaded, and a name the Agent tool doe
 A fence shown as a `{runner} run <id>` call runs only that way. Replace each `'<…>'` stub with its value as one single-quoted literal, every `'` in it written `'\\''`, or pass a file with `--arg-file NAME=PATH`: the runner reads only a file inside your working copy, so write it in that copy's `.adlc-scratch/` folder, and never commit it. Run each such call as a command of its own, never chained after another command: a chained call can run inside the harness's sandbox, where it cannot push, fetch or write `<state>`. Exit 69 with a `fence_run_sandboxed:` line is that case and not a refusal: nothing ran, so run the same line again on its own; if it answers the same way a second time, report the line and stop. Exit 65 with a `fence_run_bad_value:` line means a value you passed has the wrong shape, such as a relative path where the fence takes an absolute one, or an `--arg-file` outside your working copy: nothing ran, so correct the value the line names and run the call again. For a PR number, 65 can also mean it is not the open PR of your working copy's branch: correct it from `repos[<id>].prNumber` in the state file and run the line once more, and if a second 65 names the same value, report it as a blocker and stop instead of retrying. Only exit 3 with an `opaque_entry_refused:` line is a refusal; the line the runner prints names the case, never the number alone. Never source a partial yourself: no allow admits `.` or `source`. Exit 3 with an `opaque_entry_refused:` line is the runner refusing, so report the line and stop as the gate protocol says.
 Exit 75 with a `fence_run_unverified:` line means the runner could not read the forge to check that a PR number you passed is the open PR of your working copy's branch: nothing ran, so run the same line once more, and if it answers the same way, report it as a blocker and stop.
 """ + REFUSED_LINE_NOTE + SANDBOXED_GIT_NOTE
+
+
+def git_note(commit_mode=None):
+    """The line after :data:`REFUSED_LINE_NOTE` for a run whose sandbox commit mode is
+    ``commit_mode``: :data:`SANDBOX_COMMIT_NOTE` with the roots, else
+    :data:`SANDBOXED_GIT_NOTE` (REQ-726 ADR-8). A mode outside :data:`COMMIT_MODES` stops the
+    build: the prompt cannot say what is true for a run it cannot read."""
+    if commit_mode not in COMMIT_MODES:
+        raise PromptBuildError("unknown sandbox commit mode %r" % (commit_mode,))
+    return SANDBOX_COMMIT_NOTE if commit_mode == "roots" else SANDBOXED_GIT_NOTE
+
+
+def exec_notes(commit_mode=None):
+    """The pipeline prompt's exec notes for ``commit_mode`` (:func:`git_note`). Without the
+    roots they are :data:`_EXEC_NOTES` itself, so that text is the same object it was."""
+    note = git_note(commit_mode)
+    if note is SANDBOXED_GIT_NOTE:
+        return _EXEC_NOTES
+    return _EXEC_NOTES[:-len(SANDBOXED_GIT_NOTE)] + note
 
 
 def ethos_text(toolkit, primary):
@@ -446,7 +489,8 @@ _STATE_NOTE = ("Wherever a fence takes `<state>`, pass `{state}`: the parent rep
                "merges the two when the session ends.\n")
 
 
-def unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo=None, state=None):
+def unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo=None, state=None,
+                     commit_mode=None):
     rel = "sprint/SKILL.md"
     text = _read(toolkit, rel)
     match = re.search(r"^```\nWORKTREE PATH \(mandatory\): <absolute-path>\n\n(.*?)^```$", text,
@@ -461,7 +505,7 @@ def unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo=None,
                                   "Run the /proceed pipeline below for %s in the repository at %s."
                                   % (req, repo_path)),))
     head = "WORKTREE PATH (mandatory): %s\n\n" % worktree
-    notes = _EXEC_NOTES.replace("{req}", req).replace("{branch}", branch).replace(
+    notes = exec_notes(commit_mode).replace("{req}", req).replace("{branch}", branch).replace(
         "{runner}", _runner(toolkit))
     notes += _CLOCK_NOTE
     # A value the runtime scan would refuse (a repository named `wrapup-bot` holds `/wrapup`)
@@ -541,6 +585,86 @@ def route_fences(toolkit, parts, adapter=None):
     return out
 
 
+#: REQ-726 TASK-302, BR-10: the variable the engine sets in its child's environment, to
+#: ``sandbox``, on a harness that runs what no rule matches inside a sandbox, and on no other.
+#: ``fence-run show`` reads it to give a file the same :data:`SANDBOX_PAIRS` the prompt has. It
+#: chooses which words a session reads, never what runs.
+SANDBOX_ENV = "ADLC_EXEC_UNMATCHED_DEFAULT"
+
+#: What the engine did in place of the session's own `git fetch`. On such a harness a fetch
+#: runs inside the sandbox, where it has no network and cannot write `FETCH_HEAD` (real:
+#: ``codex-exec-manual.md`` fact 8), so the engine fetches the integration branch from the
+#: primary path before each pipeline launch and relaunch (``sprint_exec._fetch_for_launch``).
+ENGINE_FETCH_NOTE = ("The orchestrator fetched `origin/<integrationBranch>` before this "
+                     "launch, so use that ref as it stands and do not run `git fetch` "
+                     "yourself: inside the harness's sandbox a fetch has no network and cannot "
+                     "write `FETCH_HEAD`, so it fails.")
+#: :data:`ENGINE_FETCH_NOTE` for a launch whose fetch by the engine failed (REQ-726 Phase 5,
+#: LESSON-920): the prompt says what the engine did, never a fetch it did not make.
+ENGINE_FETCH_FAILED_NOTE = ("The orchestrator's fetch of `origin/<integrationBranch>` failed "
+                            "before this launch, so that ref may be stale: use it as it stands, "
+                            "and still do not run `git fetch` yourself: inside the harness's "
+                            "sandbox a fetch has no network and cannot write `FETCH_HEAD`, so "
+                            "it fails.")
+
+#: Per file, the sentences that ask a session for a `git fetch`, each replaced by
+#: :data:`ENGINE_FETCH_NOTE` on a sandboxing harness only (:func:`sandbox_rewrite`). Each ``old``
+#: must occur exactly once, so a changed sentence stops the build. Phase 4's overlap gate, the
+#: lite review's diff step and a Phase 5 resume are in the pipeline prompt; the pipeline
+#: runner's blocker rule is what ``fence-run show agents/pipeline-runner.md`` prints.
+SANDBOX_PAIRS = {
+    "proceed/SKILL.md": (
+        ("Before implementing, `git -C <worktree> fetch origin <integrationBranch>` (refresh "
+         "the base — the Step-0 fetch is stale by now), then source",
+         ENGINE_FETCH_NOTE + " Before implementing, source"),),
+    "proceed/phases-lite.md": (
+        ("   `git -C <worktree> fetch origin <integrationBranch>`, then take\n"
+         "   `git -C <worktree> diff",
+         "   " + ENGINE_FETCH_NOTE + " Take\n   `git -C <worktree> diff"),),
+    "proceed/phases-cross-family.md": (
+        ("(LESSON-391), and it must be\n  fetched: Phase 4's overlap gate fetched it, and a run "
+         "that resumes in Phase 5\n  fetches it first with `git -C <worktree> fetch origin "
+         "<integrationBranch>`.",
+         "(LESSON-391).\n  " + ENGINE_FETCH_NOTE),),
+    "agents/pipeline-runner.md": (
+        ("you MUST first `git fetch origin` and re-check against", "you MUST first re-check "
+                                                                   "against"),
+        ("Only after a fresh fetch confirms the artifact is genuinely absent",
+         ENGINE_FETCH_NOTE + " Only after that ref confirms the artifact is genuinely absent"),),
+}
+
+
+def sandboxes(adapter):
+    """Whether ``adapter`` (an ``ExecAdapter``, or None for the merge) runs what no rule
+    matches inside a sandbox (``harness_adapter.sandboxes_unmatched``)."""
+    return ha.sandboxes_unmatched(getattr(adapter, "adapter", None))
+
+
+def sandbox_rewrite(text, rel, fetched=True):
+    """``text``, a delivered view of ``rel``, with :data:`SANDBOX_PAIRS` applied. ``fetched``
+    False (the engine's fetch before this launch failed) says so in each pair's place
+    (:data:`ENGINE_FETCH_FAILED_NOTE`)."""
+    pairs = SANDBOX_PAIRS.get(rel, ())
+    if not fetched:
+        pairs = tuple((old, new.replace(ENGINE_FETCH_NOTE, ENGINE_FETCH_FAILED_NOTE))
+                      for old, new in pairs)
+    return rewrite(text, rel, pairs)
+
+
+def pipeline_parts(toolkit, adapter=None, fetched=True):
+    """``[(rel, text)]``: ``proceed/SKILL.md`` and each companion as the pipeline prompt
+    delivers it for ``adapter``, fences routed by its census and, on a sandboxing harness,
+    :data:`SANDBOX_PAIRS` applied, for a launch whose fetch by the engine succeeded or not
+    (``fetched``). On any other harness the texts are what they were."""
+    views = [("proceed/SKILL.md", _proceed_body(toolkit))]
+    views += [(rel, _companion(toolkit, rel)) for rel in PIPELINE_SOURCES]
+    routed = route_fences(toolkit, views, adapter)
+    if sandboxes(adapter):
+        routed = [sandbox_rewrite(text, rel, fetched)
+                  for (rel, _view), text in zip(views, routed)]
+    return [(rel, text) for (rel, _view), text in zip(views, routed)]
+
+
 def _coverage(toolkit, text):
     """A file the delivered text sends the model to that the exec set lacks refuses (BR-8)."""
     import fence_census as fc
@@ -575,18 +699,22 @@ def _finish(text, kind, extra_tokens=()):
 
 
 def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=None,
-                    adapter=None, forge_repo=None, state=None):
+                    adapter=None, forge_repo=None, state=None, commit_mode=None, fetched=True):
     """The exact bytes of a first launch, or of an ``answer`` relaunch (BR-6, BR-14).
 
     ``adapter`` is the run's ``ExecAdapter``: its census routes the fences (REQ-662 ADR-8).
-    Without one the fences take the merge over every exec-capable adapter."""
-    views = [("proceed/SKILL.md", _proceed_body(toolkit))]
-    views += [(rel, _companion(toolkit, rel)) for rel in PIPELINE_SOURCES]
-    routed = route_fences(toolkit, views, adapter)
-    parts = [ethos_text(toolkit, primary), routed[0]]
-    for (rel, _view), text in zip(views[1:], routed[1:]):
+    Without one the fences take the merge over every exec-capable adapter. ``commit_mode`` is
+    the sandbox commit mode of the launch these bytes are for (``exec.sandboxCommit.mode``):
+    with ``roots`` the notes carry :data:`SANDBOX_COMMIT_NOTE` where they otherwise carry
+    :data:`SANDBOXED_GIT_NOTE`, and nothing else changes (REQ-726 ADR-8). On an adapter that
+    sandboxes what no rule matches, the texts take :data:`SANDBOX_PAIRS` in either mode
+    (:func:`pipeline_parts`), saying the engine's fetch failed where ``fetched`` is False."""
+    routed = pipeline_parts(toolkit, adapter, fetched)
+    parts = [ethos_text(toolkit, primary), routed[0][1]]
+    for rel, text in routed[1:]:
         parts.append("<!-- %s -->\n%s" % (rel, text))
-    parts.append(unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo, state))
+    parts.append(unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo, state,
+                                  commit_mode))
     if answer is not None:
         parts.append("This is a relaunch of a run that ended `blocked`. Read "
                      "`pipeline-state.json` and resume from its `currentPhase`. The operator's "
@@ -720,19 +848,20 @@ STATE_FILE_NOTE = (
 
 
 def closeout_prompt(toolkit, req, branch, worktree, evidence, deploy_command="", adapter=None,
-                    state_file=None):
-    """The resumed close-out's bytes, built by section (BR-14). ``adapter`` as for
-    :func:`pipeline_prompt`. ``state_file`` is the close-out working copy's copy of the primary
-    repo path's ``pipeline-state.json``, on a harness with no second writable directory: the
-    prompt then opens with :data:`STATE_FILE_NOTE`. Without it the bytes are as before."""
+                    state_file=None, commit_mode=None):
+    """The resumed close-out's bytes, built by section (BR-14). ``adapter`` and
+    ``commit_mode`` as for :func:`pipeline_prompt`, the mode being the close-out launch's own.
+    ``state_file`` is the close-out working copy's copy of the primary repo path's
+    ``pipeline-state.json``, on a harness with no second writable directory: the prompt then
+    opens with :data:`STATE_FILE_NOTE`. Without it the bytes are as before."""
+    note = git_note(commit_mode)
     body = route_fences(toolkit, [("wrapup/SKILL.md", closeout_view(toolkit))], adapter)[0]
     head = ("WORKTREE PATH (mandatory): %s\n\nYou are resuming this REQ's own session. Run "
             "the close-out mode below for %s (the argument carries `--close-out`), in that "
             "worktree, on branch `%s`, which the orchestrator created from the integration "
             "branch. It is unattended: no operator is present. You never merge. A fence shown "
             "as a `%s run <id>` call runs only that way, as earlier in this session.\n\n"
-            % (worktree, req, branch, _runner(toolkit))) + REFUSED_LINE_NOTE + \
-        SANDBOXED_GIT_NOTE + "\n"
+            % (worktree, req, branch, _runner(toolkit))) + REFUSED_LINE_NOTE + note + "\n"
     if state_file:
         head = STATE_FILE_NOTE % state_file + head
     tail = "\n--- RUN EVIDENCE ---\n%s\n--- END RUN EVIDENCE ---\n" % evidence

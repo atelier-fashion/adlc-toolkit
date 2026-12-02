@@ -26,6 +26,7 @@ import select
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -42,9 +43,50 @@ import exec_safety as es  # noqa: E402
 import exec_surfaces as esf  # noqa: E402
 import exec_trust as et  # noqa: E402
 import exec_verify as ev  # noqa: E402
+import fence_run as fr  # noqa: E402
+import harness_adapter as ha  # noqa: E402
+import launch_record as lr  # noqa: E402
+import sandbox_roots as sr  # noqa: E402
 import toolkit_root  # noqa: E402
 
 MAX_CONCURRENT = 5
+#: The exits a run adds when its commit cannot run inside the harness's sandbox (REQ-726 BR-3,
+#: ADR-4): `git add` and `git commit`, each a write beyond the sandbox's writable area. Data in
+#: the run's render, never a branch on a harness.
+FALLBACK_EXITS = tuple({"command": list(c), "reason": "write-outside"}
+                       for c in ev.COMMIT_COMMANDS)
+#: The hooks a `git commit` runs (REQ-726 OQ-9): one that is there and executable may write or
+#: reach what the sandbox does not give, so the commit stays an exit. Besides the four commit
+#: hooks, a commit runs `reference-transaction` as it moves the ref, `post-index-change` as it
+#: writes the index, `pre-auto-gc` before its automatic gc, and `post-rewrite` on `--amend`
+#: (REQ-726 Phase 5).
+COMMIT_HOOKS = ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit",
+                "reference-transaction", "post-index-change", "pre-auto-gc", "post-rewrite")
+#: Why a run keeps the commit commands as exits (REQ-726 ADR-1 "Where it cannot be set up").
+NO_DECLARATION = "no-declaration"
+REF_NOT_LOOSE = "branch-ref-not-loose"
+SIGNED = "commit-gpgsign"
+HOOKED = "commit-hook"
+FILTERED = "commit-filter"
+#: The one pre-flight line of a run that falls back: the REQ, the reason, what was found.
+SANDBOX_COMMIT_LINE = ("NOTE: %s: git add and git commit stay exits for this run (%s: %s), so "
+                       "its commits run outside the harness's sandbox, and whether one lands "
+                       "depends on how the session composes its line (REQ-726 BR-3)")
+#: How long one read of the working copy's own git config may take.
+SESSION_GIT_TIMEOUT = 30
+#: The run directory's record of each object store as a launch started (REQ-726 Phase 5).
+OBJECT_STORE = "object-store.json"
+#: The run directory's record of each working copy's launch-record entry as its first launch
+#: wrote it, which every later launch writes again (REQ-726 BR-16, Phase 5).
+LAUNCH_BASELINE = "launch-baseline.json"
+#: The one line a relaunch or resume says when a key the kept first-launch entry holds reads
+#: otherwise now (REQ-726 BR-16, Phase 5): the REQ, then the keys.
+LAUNCH_BASELINE_NOTE = (
+    "NOTE: %s: %s changed after this run's first launch recorded the repository and remote "
+    "config, and every later launch holds its fences to that first record (REQ-726 BR-16), so "
+    "each fence is refused naming it. A change made outside the session after the first "
+    "launch (`gh auth setup-git` writes a credential helper, say) is not taken into a run "
+    "that has started: start the run over to take it")
 
 
 def _forge_repo(origin):
@@ -54,6 +96,12 @@ def _forge_repo(origin):
     if origin.get("owner") and origin.get("name"):
         return "%s/%s" % (origin["owner"], origin["name"])
     return None
+
+
+def _commit_mode(run):
+    """The sandbox commit mode recorded for ``run``'s latest launch decision (``roots`` or
+    ``exits``, REQ-726 ADR-1), or None on a harness that records none."""
+    return (run.exec.get("sandboxCommit") or {}).get("mode")
 
 
 MOCK_HOST = "mock.forge"
@@ -96,6 +144,22 @@ HARNESS_ENDED_LINE = ("launch %d: the harness ended the turn itself (exit %s, cl
                       "this launch's may be an earlier launch's. The harness said: %s. If that "
                       "names the login, the plan or a usage limit, put it right, then answer "
                       "again: the reply the launch carried reached no session")
+#: The most line events one launch adds to the run record (REQ-726 ADR-7), so a session that
+#: loops on a refused line or a chained fence call cannot grow ``run.json`` without bound.
+LINE_EVENTS_MAX = 50
+#: The fence runner's line for a call it found inside the harness's sandbox
+#: (``fence_run_sandboxed: <id>: …``, REQ-726 BR-15), at the start of a line of a command
+#: item's own output. The id has ``fence_run._ID_RE``'s shape: the runner checks it before it
+#: prints this line, so text with any other shape there is not the runner's.
+CONTAINED = re.compile(r"^fence_run_sandboxed: "
+                       r"([A-Za-z0-9_./-]{1,300}#[0-9]{1,4}:[0-9a-f]{8}): ", re.M)
+#: A command item's call of the runner for one fence id, the id quoted or bare, as a session
+#: writes it (``fence-run run '<id>'``): the id ends where its shape does.
+RUNNER_CALL = re.compile(r"fence-run['\"]?\s+run\s+['\"]?"
+                         r"([A-Za-z0-9_./-]{1,300}#[0-9]{1,4}:[0-9a-f]{8})(?![A-Za-z0-9_./#:-])")
+#: The kind of a line event for Git's index-lock line in a command item, in a launch that had
+#: the sandbox commit roots: the arrangement did not hold (REQ-726 BR-21).
+SANDBOX_COMMIT_FAILED = "sandbox-commit-failed"
 #: The statuses under which a run's launched harness is alive: only then is its ``exec.pid`` a
 #: live exec pid (REQ-662 BR-18).
 HARNESS_LIVE = ("running", "stalled")
@@ -111,6 +175,11 @@ CARRY_ENGINE_OWNED = "engine-owned"
 
 class Refused(Exception):
     """An operator-facing refusal: the message says why, nothing happened."""
+
+
+class StoreChanged(Refused):
+    """The object store changed after the engine last read it and before a launch (REQ-726
+    Phase 5): a Rule B violation, recorded as the exit check's is; nothing was launched."""
 
 
 def _commands(items):
@@ -258,11 +327,13 @@ PS = shutil.which("ps", path="/bin:/usr/bin") or "ps"
 
 #: Beside ``ADLC_EXEC_RUN`` in every child's environment: a digest of the run directory, so the
 #: straggler sweep is one run's own. A digest, because the directory's path is kept from the
-#: model (REQ-659 AC-33).
-RUN_TAG_ENV = "ADLC_EXEC_RUN_TAG"
+#: model (REQ-659 AC-33). It also names the run's launch record, so the name and its pattern
+#: are ``launch_record``'s, which the runner reads too (REQ-726 ADR-6).
+RUN_TAG_ENV = lr.TAG_ENV
 
 
 def run_tag(run_dir):
+    """The run's tag: 32 lowercase hex digits (``launch_record.TAG_RE``)."""
     return hashlib.sha256(os.path.realpath(run_dir).encode("utf-8")).hexdigest()[:32]
 
 
@@ -681,6 +752,7 @@ class Orchestrator(object):
         except ea.ExecRefused as exc:
             raise Refused(str(exc))
         adapter = batch.adapter
+        self._home_preflight()
         if adapter.strategy != "worktree":
             raise Refused("working_copy %s has no engine arm yet (%s)"
                           % (adapter.strategy, ea.EXEC_ADAPTERS_REQ))
@@ -748,6 +820,7 @@ class Orchestrator(object):
                           "primary repo's working copy, and this run has %d repos (%s): a "
                           "multi-repo REQ is refused on this harness"
                           % (adapter.name, len(batch.repos), ", ".join(batch.order)))
+        self._anchors_preflight(adapter, reqs, batch.repos)
         batch.flags = [str(f) for f in batch.config["harness_flags"]] + list(flags)
         # The probe result reaches the render, so only a valid deny_under_allow pass restores
         # a wrapper allow (REQ-662 ADR-3). Read from ToolkitRoot, never a working copy.
@@ -848,6 +921,42 @@ class Orchestrator(object):
         self.batch = batch
         return batch
 
+    def _home_preflight(self):
+        """REQ-726 Phase 5, on every adapter: the home directory the harness is handed is an
+        absolute directory this user can write. The fence runner reads exactly that under an
+        exec run (``fence_run.sandboxed``, ADR-5): a home it cannot write answers 69 to every
+        fence, so a run there would end as a string of `fence_run_sandboxed:` lines. One line,
+        and nothing is launched."""
+        home = self.environ.get("HOME") or ""
+        real = os.path.realpath(home) if home.startswith("/") and "\x00" not in home else ""
+        if not real or real == "/" or not os.path.isdir(real) or not os.access(real, os.W_OK):
+            raise Refused("HOME is %r, not a directory this user can write: under an exec run "
+                          "the fence runner reads that as running inside a harness sandbox and "
+                          "answers 69 to every fence (REQ-726 ADR-5), so nothing is launched"
+                          % home[:200])
+
+    def _anchors_preflight(self, adapter, reqs, repos):
+        """REQ-726 BR-13, Phase 5, before anything is prepared: on a sandboxing harness, the
+        home directory and the launch record's directory lie where no sandboxed command can
+        write (:meth:`_anchor_problem`), with each working copy the batch will make and each
+        repository's common git directory standing for what the sandbox will write. One line,
+        and nothing is launched."""
+        try:
+            record_dir = lr.launch_dir(lr.home_for(self.environ))
+        except lr.RecordError as exc:
+            raise Refused("the launch record's place cannot be named: %s" % exc)
+        wcs = [os.path.join(spec["path"], ".worktrees", req) for req in reqs
+               for spec in repos.values()]
+        commons = []
+        for spec in repos.values():
+            res = self._git_plain(spec["path"], "rev-parse", "--path-format=absolute",
+                                  "--git-common-dir")
+            if res.returncode == 0 and res.stdout.strip().startswith("/"):
+                commons.append(res.stdout.strip())
+        why = self._anchor_problem(adapter, record_dir, wcs, commons)
+        if why:
+            raise Refused(why)
+
     def _judge_render(self, adapter, batch, report):
         """REQ-662 BR-3 and BR-4 on the exec-scope render, before anything is launched.
 
@@ -881,10 +990,12 @@ class Orchestrator(object):
                           "forge's branch protection does not reach a working copy, so nothing "
                           "is launched (REQ-662 BR-4)" % (adapter.name, _commands(destructive)))
 
-    def _log_render(self, box, batch):
+    def _log_render(self, box, batch, fidelity=None):
         """Each run's log carries the pre-flight's fidelity report and its deny_unsupported
-        entries (REQ-662 BR-3, BR-4)."""
-        box.log("fidelity_report", batch.fidelity, None, 0)
+        entries (REQ-662 BR-3, BR-4). ``fidelity`` is the run's own report where its render
+        differs from the batch's: a run that keeps the commit commands as exits (REQ-726
+        BR-3)."""
+        box.log("fidelity_report", batch.fidelity if fidelity is None else fidelity, None, 0)
         for item in batch.deny_unsupported:
             box.log("deny_unsupported", [item.entry, item.command, item.reason], None, 0)
 
@@ -964,18 +1075,28 @@ class Orchestrator(object):
             # Per repo id, whether the pre-flight found extensions.worktreeConfig or set it
             # (REQ-662 BR-17). Absent for an adapter that renders nothing into a working copy.
             doc["worktreeConfig"] = dict(batch.worktree_config)
+        # REQ-726 BR-3, OQ-9: whether this run's commits can run inside the sandbox, read from
+        # each repository before its working copy exists, and said once if they cannot. Each
+        # launch reads it again from the working copy itself (`prepare_surfaces`).
+        commit, _roots = self._sandbox_commit(
+            batch.adapter, box, [(spec["path"], None) for spec in repos.values()], branch)
+        fidelity = None
+        if commit is not None:
+            doc["exec"]["sandboxCommit"] = commit
+            if commit["mode"] == "exits":
+                self.say(SANDBOX_COMMIT_LINE % (req, commit["reason"], commit["detail"]))
+                try:
+                    # The run log's report is this run's render, its exits included.
+                    fidelity = batch.adapter.exec_report(batch.result, batch.verdict,
+                                                         batch.allow_unverified,
+                                                         FALLBACK_EXITS).report
+                except ea.ExecRefused as exc:
+                    raise Refused(str(exc))
         run = Run(run_dir, doc)
-        try:
-            data = ep.pipeline_prompt(self.toolkit, self.primary, req, branch, self.primary,
-                                      repos[rid]["workingCopy"], adapter=batch.adapter,
-                                      forge_repo=_forge_repo(batch.origin),
-                                      state=run.primary_state_path())
-        except (ep.PromptBuildError, ep.PromptRefused) as exc:
-            self._prompt_refused(req, exc)
-            raise Refused(str(exc))
+        data = self._pipeline_prompt(run, batch.adapter)
         el.atomic_write(run.file("prompt.txt"), data)
         os.makedirs(run.file("gh-empty"), exist_ok=True)
-        self._log_render(box, batch)
+        self._log_render(box, batch, fidelity)
         run.save()
         self.runs[req] = run
         self.boxes[req] = box
@@ -986,6 +1107,35 @@ class Orchestrator(object):
         """Say a prompt refusal; an unrouted fence is ``exec_prompt_refused`` (REQ-682 BR-8)."""
         if isinstance(exc, ep.ExecPromptRefused):
             self.say("%s %s" % (req, exc))
+
+    def _pipeline_prompt(self, run, adapter, answer=None):
+        """``run``'s pipeline prompt for its next launch, under the sandbox commit mode its
+        record holds now (REQ-726 ADR-8). A refusal is said and raised as :class:`Refused`."""
+        try:
+            return ep.pipeline_prompt(self.toolkit, self.primary, run.req, run.doc["branch"],
+                                      self.primary, run.wc, answer=answer, adapter=adapter,
+                                      forge_repo=_forge_repo(run.doc.get("origin")),
+                                      state=run.primary_state_path(),
+                                      commit_mode=_commit_mode(run), fetched=self._fetched(run))
+        except (ep.PromptBuildError, ep.PromptRefused) as exc:
+            self._prompt_refused(run.req, exc)
+            raise Refused(str(exc))
+
+    def _prompt_basis(self, run):
+        """What a pipeline prompt built now says that only the launch decides: the sandbox
+        commit mode and whether the engine's fetch succeeded (:meth:`_prompt_follows_launch`)."""
+        return _commit_mode(run), self._fetched(run)
+
+    def _prompt_follows_launch(self, run, name, basis, answer=None):
+        """REQ-726 ADR-8: prompt ``name``, written under ``basis`` (:meth:`_prompt_basis`)
+        before :meth:`prepare_surfaces` decided this launch's commit mode and before the
+        engine's fetch for it (:meth:`_fetch_for_launch`), written again when either differs.
+        The pre-flight reads each repository before its working copy exists, and a relaunch's
+        prompt is built before its surfaces, so a branch ref packed, a hook added or signing
+        turned on since is found only here, and so is a fetch that failed: the session then
+        reads what is true for the launch it is in (REQ-726 Phase 5, LESSON-920)."""
+        if self._prompt_basis(run) != basis:
+            el.atomic_write(run.file(name), self._pipeline_prompt(run, self.adapter(run), answer))
 
     def _collision_check(self, box, repo, path, branch):
         out = box.git(repo, ["worktree", "list", "--porcelain"]).stdout
@@ -1133,7 +1283,9 @@ class Orchestrator(object):
         """``wc``'s grant alone (the close-out's), or every grant the run holds and then
         ``exec.trustRevokedAt``, set whatever revoke found once no grant is held (REQ-662
         BR-5). Safe to call again. `none` writes nothing and records the moment. Then the user
-        config is compared with what it was before the grant (:meth:`_trust_file_check`)."""
+        config is compared with what it was before the grant (:meth:`_trust_file_check`). The
+        run's launch record goes with it, the close-out's included (REQ-726 ADR-6)."""
+        self._remove_launch_record(run)
         mechanism = run.exec["trustMechanism"]
         held = self._revoke_grants(run, wc)
         self._trust_file_checks(run, wc)
@@ -1269,13 +1421,15 @@ class Orchestrator(object):
         """Every repo's working copy of the run: each is a root the harness is handed."""
         return [spec["workingCopy"] for spec in run.doc["repos"].values()]
 
-    def _bypass_check(self, adapter, roots, where, run=None):
+    def _bypass_check(self, adapter, roots, where, run=None, commit_roots=None):
         """BR-16: a ``bypass_config_keys`` key set to anything but the toolkit's own value, in
         the user config or the config of a working copy in ``roots``, refuses the launch or
         the resume, and so does a config that cannot be read with certainty. With a ``run``,
-        its log names the refusal as ``adapter_refused``."""
+        its log names the refusal as ``adapter_refused``. ``commit_roots`` maps a working copy
+        to the commit roots the engine last rendered into its config, the one value of the
+        writable-roots key the scan accepts there (REQ-726 BR-7)."""
         try:
-            hits = esf.bypass_scan(adapter, roots, self.environ)
+            hits = esf.bypass_scan(adapter, roots, self.environ, commit_roots)
         except esf.SurfaceRefused as exc:
             reason, rows = str(exc), [{"path": exc.path, "key": None, "value": None}]
         else:
@@ -1320,7 +1474,13 @@ class Orchestrator(object):
         looked and ran `adlc harness install --exec`, or a later pre-flight recorded the folder
         as it then stood), the run takes it as its copy, and the folder is checked strictly
         against that. A refusal here marks nothing: only the check at a harness's exit does
-        (:meth:`verify_surfaces`)."""
+        (:meth:`verify_surfaces`).
+
+        On a sandboxing harness each launch first decides, from the working copies themselves,
+        where a commit runs (:meth:`_sandbox_commit`, REQ-726 ADR-1, BR-3): with the commit
+        roots, each working copy's config names its own, and the bypass scan accepts exactly
+        the roots the engine last rendered there; without them, `git add` and `git commit` are
+        this launch's exits, and a reason not said before is said in one line."""
         adapter = self.adapter(run)
         record = run.doc.get("policyManifest")
         if record:
@@ -1333,25 +1493,36 @@ class Orchestrator(object):
                 raise Refused(esf.policy_refusal(
                     adapter.adapter, problems, where,
                     run.req if run.status == "blocked" else None))
-        self._bypass_check(adapter, wcs, where, run)
+        self._bypass_check(adapter, wcs, where, run, run.doc.get("sandboxRoots"))
         for wc in wcs:
             self._scratch(run, wc, where)
         if not esf.renders_files(adapter.block):
             return
+        box = self.box(run)
+        commit, roots = self._sandbox_commit(
+            adapter, box, [(self._repo_of(run, wc), wc) for wc in wcs], branch, run)
+        exits = ()
+        if commit is not None:
+            self._record_sandbox_commit(run, commit, where)
+            exits = FALLBACK_EXITS if commit["mode"] == "exits" else ()
         try:
             files = adapter.rule_files(branch, run.doc["config"]["allow_extra"],
-                                       ev.read_result(adapter, self.toolkit))
-            plan = esf.working_copy_render(adapter, files, self.toolkit)
+                                       ev.read_result(adapter, self.toolkit), exits)
+            plans = {wc: esf.working_copy_render(adapter, files, self.toolkit, roots.get(wc))
+                     for wc in wcs}
         except (ea.ExecRefused, esf.SurfaceRefused) as exc:
             raise Refused(str(exc))
-        box = self.box(run)
         manifests = run.doc.setdefault("surfaces", {})
         for wc in wcs:
             try:
-                manifest, changes = esf.render(wc, plan, adapter.block)
+                manifest, changes = esf.render(wc, plans[wc], adapter.block)
             except (esf.SurfaceRefused, OSError) as exc:
                 raise Refused("harness %s: the %s is refused: %s" % (adapter.name, where, exc))
             manifests[wc] = manifest
+            if commit is not None:
+                # What the bypass scan accepts in this working copy's config before the next
+                # launch: the roots just rendered there, or none (REQ-726 BR-7).
+                run.doc.setdefault("sandboxRoots", {})[wc] = list(roots.get(wc) or [])
             for change in changes:
                 box.log("rule_file_rerendered", [adapter.name, change.path], wc, None,
                         detail={"harness": adapter.name, "path": change.path,
@@ -1457,8 +1628,11 @@ class Orchestrator(object):
                             box = self.box(other)
                         except (OSError, ValueError, KeyError):
                             continue        # a run whose toolbox is gone checks nothing
+                        # A box that has not yet seen a working copy made since reads the same
+                        # (`exec_safety.gitdir_changes`, REQ-726 BR-6).
                         held = [t for t in box.trees.values()
-                                if t["common"] == tree["common"] and t["digest"] == before]
+                                if t["common"] == tree["common"]
+                                and not es.gitdir_changes(t["digest"], before)]
                         for entry in held:
                             entry["digest"] = after
                         if held:
@@ -1553,11 +1727,474 @@ class Orchestrator(object):
         env = adapter.child_env(self.environ, run.req, token, run.file("gh-empty"),
                                 run.doc["sharedCredentials"])
         env[RUN_TAG_ENV] = run_tag(run.path)
+        if ha.sandboxes_unmatched(adapter.adapter):
+            # `fence-run show` gives a file the prompt's sandbox wording (REQ-726 TASK-302).
+            env[ep.SANDBOX_ENV] = "sandbox"
+            # The session's own git repacks nothing: its commit's automatic gc would rewrite
+            # the object store the engine checks after the launch (REQ-726 Phase 5). Appended
+            # to whatever the environment already pins.
+            count = env.get("GIT_CONFIG_COUNT") or "0"
+            index = int(count) if count.isdigit() else 0
+            for key, value in sr.MAINTENANCE_PINS:
+                env["GIT_CONFIG_KEY_%d" % index] = key
+                env["GIT_CONFIG_VALUE_%d" % index] = value
+                index += 1
+            env["GIT_CONFIG_COUNT"] = str(index)
         return env
 
-    def _spawn(self, run, argv, prompt, cwd, stem):
-        env = self._child_env(run)
+    @staticmethod
+    def _fetched(run):
+        """Whether the engine's fetch before the launch now starting succeeded, as the prompt
+        must say (``exec_prompt.ENGINE_FETCH_FAILED_NOTE``): only a recorded failure is not."""
+        return run.doc.get("integrationFetch") != "failed"
+
+    def _fetch_for_launch(self, run):
+        """REQ-726 TASK-302, BR-10: on a harness that sandboxes what no rule matches, the
+        session's own `git fetch` runs in the sandbox, which has no network and cannot write
+        `FETCH_HEAD`, so before each pipeline launch and relaunch the engine fetches, in each
+        repo of the run from that repo's own path, its integration branch
+        (``integrationBranches[<repo id>]``, else ``integrationBranch``), with the toolbox's
+        pinned git environment, and the prompt says so in place of the fetch
+        (``exec_prompt.SANDBOX_PAIRS``). A fetch that fails is logged
+        ``integration_fetch_failed`` and the launch goes on with the ref as it stands, as it
+        did with a stale ref before, and its prompt says the fetch failed: the outcome is kept
+        in ``integrationFetch`` (``ok`` or ``failed``) before the prompt is final, so the
+        prompt never says the engine fetched when it did not (REQ-726 Phase 5, LESSON-920). A
+        toolbox check that fails is recorded as the violation it is and refuses the launch.
+        Any other harness gets no call."""
+        if not ha.sandboxes_unmatched(self.adapter(run).adapter):
+            return
         box = self.box(run)
+        ibs = run.doc.get("integrationBranches") or {}
+        failed = False
+        for rid, spec in run.doc["repos"].items():
+            ib = ibs.get(rid) or run.doc["integrationBranch"]
+            try:
+                res = box.git(spec["path"], ["fetch", "origin",
+                                             "+refs/heads/%s:refs/remotes/origin/%s" % (ib, ib)])
+            except es.RuleBViolation as exc:
+                run.violation(str(exc))
+                raise Refused("%s: the integration fetch in %s: %s" % (PROTOCOL, spec["path"],
+                                                                        exc))
+            except es.SafetyError as exc:
+                raise Refused("the integration fetch in %s: %s" % (spec["path"], exc))
+            except (OSError, ValueError) as exc:
+                box.log("integration_fetch_failed", [ib], spec["path"], None,
+                        detail={"error": type(exc).__name__})
+                failed = True
+                continue
+            if res.returncode != 0:
+                box.log("integration_fetch_failed", [ib], spec["path"], res.returncode,
+                        detail={"stderr": res.stderr.strip()[:300]})
+                failed = True
+        run.doc["integrationFetch"] = "failed" if failed else "ok"
+        run.save()
+
+    # ---- REQ-726 ADR-1, BR-3: where a session's commit runs ------------------------------------
+    def _session_git(self, adapter, box, cwd, args, stdin=None):
+        """``git <args>`` in ``cwd`` as the session's own `git commit` reads its config: the
+        toolbox's git binary, the environment the harness is handed (``exec.env_passthrough``,
+        no ``GIT_*`` variable), with nothing pinned but ``core.fsmonitor``, so the operator's
+        user and system config and the repository's own are what git reads. A read, logged
+        ``session_git_read``; the toolbox's own pins would hide the very keys it reads."""
+        env = {k: self.environ[k] for k in adapter.block.get("env_passthrough") or []
+               if k in self.environ and not k.startswith("GIT_")}
+        env.update({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.fsmonitor",
+                    "GIT_CONFIG_VALUE_0": "false", "GIT_TERMINAL_PROMPT": "0"})
+        argv = [box.tools["git"], "-C", cwd] + list(args)
+        try:
+            res = subprocess.run(argv, input=stdin if stdin is not None else "",
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 universal_newlines=True, env=env, timeout=SESSION_GIT_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refused("git could not read %s's config for the commit pre-flight: %s"
+                          % (cwd, type(exc).__name__))
+        box.log("session_git_read", argv, cwd, res.returncode)
+        return res
+
+    def _sandbox_commit(self, adapter, box, targets, branch, run=None):
+        """REQ-726 ADR-1, BR-3, OQ-9: whether a commit of ``branch`` in each of ``targets``
+        (``(repo, working copy)`` pairs; the working copy None before it exists, when the repo
+        itself is read) can run inside the harness's sandbox. ``(record, roots)``:
+
+        * ``record`` is ``{"mode": "roots", "reason": None, "detail": None}``, or
+          ``{"mode": "exits", "reason": <one of the five>, "detail": <what was found>}``, or
+          None on an adapter that does not sandbox what no rule matches;
+        * ``roots`` maps each working copy to its ADR-1 roots (``sandbox_roots``), resolved
+          from the toolbox's pinned ``git rev-parse`` and real paths, in mode ``roots`` only.
+
+        The commit commands stay exits (mode ``exits``) when the adapter declares no
+        ``exec.sandbox_write``; when the branch ref is not one loose file under the common
+        directory (a packed ref, another ref store, a link), because no root can name it; when
+        ``commit.gpgsign`` is true in the working copy's effective config; when an executable
+        hook a commit runs (:data:`COMMIT_HOOKS`) is in its effective hooks path; or when a
+        tracked file takes a filter driver whose ``clean`` or ``process`` program is set in its
+        effective config, since that program runs inside the sandbox with each `git add`
+        (:meth:`_filtered_path`, REQ-726 Phase 5). The first that holds is the reason. Git that
+        cannot answer, or a path a root cannot hold (a newline, a quote), refuses, and so does a
+        toolbox check that fails, recorded on ``run`` (when there is one yet) as the violation
+        it is (REQ-726 Phase 5)."""
+        if not ha.sandboxes_unmatched(adapter.adapter):
+            return None, {}
+
+        def box_git(repo, args, cwd=None):
+            try:
+                return box.git(repo, args, cwd=cwd)
+            except es.RuleBViolation as exc:
+                if run is not None:
+                    run.violation(str(exc))
+                raise Refused("%s: the commit pre-flight in %s: %s" % (PROTOCOL, cwd or repo, exc))
+            except es.SafetyError as exc:
+                raise Refused("the commit pre-flight in %s: %s" % (cwd or repo, exc))
+
+        def falls_back(reason, detail):
+            return {"mode": "exits", "reason": reason, "detail": detail}, {}
+        if not isinstance(adapter.block.get("sandbox_write"), dict):
+            return falls_back(NO_DECLARATION, "harness %s declares no exec.sandbox_write"
+                              % adapter.name)
+        roots = {}
+        for repo, wc in targets:
+            where = wc or repo
+            dirs = box_git(repo, ["rev-parse", "--path-format=absolute", "--git-dir",
+                                  "--git-common-dir"], cwd=where)
+            lines = dirs.stdout.split("\n")
+            lines = lines[:-1] if lines and lines[-1] == "" else lines
+            if dirs.returncode != 0 or len(lines) != 2:
+                raise Refused("git cannot read the git directories of %s for the commit "
+                              "pre-flight: %s" % (where, (dirs.stderr.strip() or "no answer")
+                                                  [:200]))
+            admin, common = (os.path.realpath(p) for p in lines)
+            ref = os.path.join(common, "refs", "heads", *branch.split("/"))
+            if wc is None:
+                # Before the working copy exists its branch may not either; a new one is made
+                # loose, and each launch reads the ref again.
+                known = box_git(repo, ["rev-parse", "--verify", "-q",
+                                       "refs/heads/%s" % branch]).returncode == 0
+            else:
+                known = True
+            try:
+                loose = known and stat.S_ISREG(os.lstat(ref).st_mode)
+            except OSError:
+                loose = False
+            if known and not loose:
+                return falls_back(REF_NOT_LOOSE, "refs/heads/%s is not a loose file under %s, "
+                                  "so no writable root can name it" % (branch, common))
+            sign = self._session_git(adapter, box, where,
+                                     ["config", "--type=bool", "--get", "commit.gpgsign"])
+            if sign.returncode not in (0, 1):
+                raise Refused("git cannot read commit.gpgsign in %s for the commit pre-flight: "
+                              "%s" % (where, sign.stderr.strip()[:200]))
+            if sign.returncode == 0 and sign.stdout.strip() == "true":
+                return falls_back(SIGNED, "commit.gpgsign is true in %s's git config" % where)
+            hooks = self._session_git(adapter, box, where, ["rev-parse", "--path-format=absolute",
+                                                            "--git-path", "hooks"])
+            folder = hooks.stdout.strip()
+            if hooks.returncode != 0 or not os.path.isabs(folder) or "\n" in folder:
+                raise Refused("git cannot name the hooks path of %s for the commit pre-flight: "
+                              "%s" % (where, hooks.stderr.strip()[:200]))
+            for name in COMMIT_HOOKS:
+                hook = os.path.join(folder, name)
+                if os.path.isfile(hook) and os.access(hook, os.X_OK):
+                    return falls_back(HOOKED, "the %s hook %s is executable" % (name, hook))
+            filtered = self._filtered_path(adapter, box, where)
+            if filtered:
+                return falls_back(FILTERED, "%s is set in %s's git config and %s takes that "
+                                  "filter, whose program runs with each `git add` and may write "
+                                  "where the sandbox does not let it (git-lfs writes under the "
+                                  "common git directory)" % filtered)
+            if wc is not None:
+                try:
+                    # The adapter's own declaration, which the loader holds to ADR-1's list
+                    # (REQ-726 Phase 5): one source of truth for what is rendered.
+                    roots[wc] = sr.sandbox_commit_roots(admin, common, branch,
+                                                        adapter.block["sandbox_write"]["roots"])
+                except sr.RootsError as exc:
+                    raise Refused("the commit roots of %s cannot be named: %s" % (wc, exc))
+        return {"mode": "roots", "reason": None, "detail": None}, roots
+
+    def _filtered_path(self, adapter, box, where):
+        """``(key, where, path)`` when a file the repository at ``where`` tracks takes a filter
+        driver whose ``clean`` or ``process`` program is set in its effective config (REQ-726
+        Phase 5): the commit's `git add` runs that program inside the sandbox, and git-lfs's
+        writes under the common directory fail there. A driver that is configured (as a user's
+        `git lfs install` does for every repository) but that no tracked file takes runs for
+        nothing, and is not a reason; nor is a file that takes no driver. Git that cannot
+        answer refuses."""
+        found = self._session_git(adapter, box, where, [
+            "config", "--get-regexp", r"^filter\..+\.(clean|process)$"])
+        if found.returncode not in (0, 1):
+            raise Refused("git cannot read the filters of %s for the commit pre-flight: %s"
+                          % (where, found.stderr.strip()[:200]))
+        drivers = {}
+        for line in found.stdout.splitlines() if found.returncode == 0 else []:
+            key = line.split(" ", 1)[0]
+            drivers.setdefault(key[len("filter."):].rsplit(".", 1)[0], key)
+        if not drivers:
+            return None
+        files = self._session_git(adapter, box, where, ["ls-files", "-z"])
+        attrs = self._session_git(adapter, box, where, ["check-attr", "--stdin", "-z", "filter"],
+                                  stdin=files.stdout) if files.returncode == 0 else files
+        if attrs.returncode != 0:
+            raise Refused("git cannot read the filter attributes of %s for the commit "
+                          "pre-flight: %s" % (where, attrs.stderr.strip()[:200]))
+        fields = attrs.stdout.split("\0")
+        for path, _attr, value in zip(fields[0::3], fields[1::3], fields[2::3]):
+            if value in drivers:
+                return drivers[value], where, path
+        return None
+
+    def _record_sandbox_commit(self, run, commit, where):
+        """``commit`` (:meth:`_sandbox_commit`) as the run's ``exec.sandboxCommit``, logged
+        ``sandbox_commit``. A fall-back not recorded before, the reason included, is said in its
+        one line; one the run already said is not said again."""
+        before = run.exec.get("sandboxCommit") or {}
+        run.exec["sandboxCommit"] = commit
+        self.box(run).log("sandbox_commit", [commit["mode"]], None, 0,
+                          detail=dict(commit, where=where))
+        if commit["mode"] == "exits" and (before.get("mode"), before.get("reason")) != \
+                (commit["mode"], commit["reason"]):
+            self.say(SANDBOX_COMMIT_LINE % (run.req, commit["reason"], commit["detail"]))
+
+    def _judged(self, adapter, run):
+        """The adapter the verdict reads for ``run``: its own, or, for a run whose commit
+        commands are exits (``exec.sandboxCommit`` mode ``exits``), the same with those exits in
+        its block, so `worktree` stands on the variant whose commit runs under an allow
+        (REQ-726 BR-3, BR-7)."""
+        commit = (run.exec.get("sandboxCommit") or {}) if run is not None else {}
+        if commit.get("mode") != "exits":
+            return adapter
+        block = dict(adapter.block)
+        block["exits"] = list(block.get("exits") or []) + [dict(e) for e in FALLBACK_EXITS]
+        return dict(adapter.adapter, exec=block)
+
+    # ---- REQ-726 ADR-6: the launch record the runner holds every fence to ---------------------
+    def _launch_record_path(self, run):
+        return lr.record_path(lr.home_for(self.environ), run_tag(run.path))
+
+    def _write_launch_record(self, run, working_copy, child_env=None):
+        """Before a launch, a relaunch, a resume or a close-out launch in ``working_copy``: the
+        run's launch record, replaced whole (REQ-726 ADR-6). It holds every working copy the
+        launch hands the harness (the run's own, every repo's, or the close-out's alone), each
+        with its real path and its administrative and common directories and branch as the
+        toolbox's pinned git reads them, and each key of ``launch_record.CONFIG_KEYS`` with its
+        effective value and origin as the runner will read them: under the runner's own pinned
+        git environment for this child (``fence_run.git_env`` of ``child_env``), which is what
+        makes a value set before the launch compare equal at a fence. Written for every
+        adapter, because the runner cannot tell which harness called it. A failure is
+        :class:`Refused`, and nothing is launched; a toolbox check that fails is also recorded
+        as the violation it is.
+
+        A working copy keeps the entry its first launch recorded (:data:`LAUNCH_BASELINE`, a
+        file of the run directory beside the run record, which holds the system config's and
+        the git binary's paths and so is kept out of ``run.json``): a relaunch, a resume and an
+        engine relaunch write that entry again, never one
+        read from the repository as a session left it, so a key a session changed during an
+        earlier launch is refused at the next launch's first fence, naming it (REQ-726 BR-16:
+        "as recorded before the session started"). On a harness that sandboxes what no rule
+        matches, a record the sandbox could write is refused here, before it is written
+        (:meth:`_exposure`).
+
+        The kept entry is never taken again, but it is compared with a fresh read, as the
+        runner will read it at the next fence (:meth:`_kept_entry_differs`): a key that differs
+        is one :data:`LAUNCH_BASELINE_NOTE` line, so an operator who changed it outside the
+        session while the run waited learns why every fence is refused and what to do."""
+        env = child_env if child_env is not None else self._child_env(run)
+        tag = env.get(RUN_TAG_ENV) or ""
+        wcs = self._working_copies(run) if working_copy == run.wc else [working_copy]
+        box = self.box(run)
+        baseline = el.read_json(run.file(LAUNCH_BASELINE), {})
+        baseline = baseline if isinstance(baseline, dict) else {}
+        fresh = False
+        entries = []
+        differs = []
+        try:
+            path = lr.record_path(lr.home_for(self.environ), tag)
+            self._exposure(run, path)
+            for wc in wcs:
+                known = baseline.get(os.path.realpath(wc))
+                if isinstance(known, dict):
+                    entries.append(known)
+                    differs += [k for k in self._kept_entry_differs(known, env)
+                                if k not in differs]
+                    continue
+                repo = self._repo_of(run, wc)
+                dirs = box.git(repo, ["rev-parse", "--path-format=absolute", "--absolute-git-dir",
+                                      "--git-common-dir", "--show-toplevel"], cwd=wc)
+                lines = dirs.stdout.splitlines()
+                if dirs.returncode != 0 or len(lines) != 3:
+                    raise lr.RecordError("git cannot read the git directories of %s: %s"
+                                         % (wc, dirs.stderr.strip()[:200]))
+                branch = box.git(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"], cwd=wc)
+                entry = lr.working_copy_entry(lines[2], lines[0], lines[1],
+                                              branch.stdout.strip(), fr.git_env(env))
+                entries.append(entry)
+                baseline[os.path.realpath(wc)] = entry
+                fresh = True
+            if fresh:
+                el.atomic_json(run.file(LAUNCH_BASELINE), baseline)
+            lr.write(path, {"version": lr.VERSION, "tag": tag, "req": run.req,
+                            "writtenAt": el.now(), "workingCopies": entries})
+        except es.RuleBViolation as exc:
+            run.violation(str(exc))
+            raise Refused("%s: the launch record for %s: %s" % (PROTOCOL, working_copy, exc))
+        except (lr.RecordError, es.SafetyError, OSError, ValueError) as exc:
+            raise Refused("the launch record for %s could not be written: %s"
+                          % (working_copy, exc))
+        box.log("launch_record_written", [path], working_copy, 0,
+                detail={"workingCopies": [e["path"] for e in entries],
+                        "keys": sorted({row[0] for e in entries for row in e["config"]})})
+        if differs:
+            names = ", ".join(lr.shown(key, 200) for key in differs[:5])
+            more = " and %d more" % (len(differs) - 5) if len(differs) > 5 else ""
+            line = LAUNCH_BASELINE_NOTE % (run.req, names + more)
+            run.doc.setdefault("notes", []).append(line)
+            box.log("launch_baseline_kept", [run.req], working_copy, 0,
+                    detail={"changed": [lr.shown(key, 200) for key in differs]})
+            self.say(line)
+
+    @staticmethod
+    def _kept_entry_differs(entry, child_env):
+        """The keys of ``launch_record.CONFIG_KEYS`` whose value in the kept first-launch
+        ``entry`` differs from a read now, made as the runner makes its own at a fence: the
+        runner's pinned git environment for this child, the recorded git directories and the
+        recorded git binary (``launch_record.changed_keys``). None when the config cannot be
+        read; the runner says so itself at the fence."""
+        try:
+            now = lr.read_config(entry["path"], dict(fr.git_env(child_env),
+                                                     **lr.git_dirs_env(entry)),
+                                 git=lr.record_git(entry))
+            return lr.changed_keys(entry.get("config") or [], now)
+        except (lr.RecordError, KeyError, TypeError, ValueError):
+            return []
+
+    def _anchor_problem(self, adapter, record_dir, working_copies, rendered=()):
+        """REQ-726 BR-13, Phase 5: on a harness that sandboxes what no rule matches, why the
+        home directory (what the runner's sandbox check reads, ADR-5) or the launch record's
+        directory (ADR-6) lies where a sandboxed command can write, else None: under a temp
+        root (``$TMPDIR`` as the harness is handed it, ``launch_record.TEMP_ROOTS``), a working
+        copy, or a commit root the engine renders (``rendered``; at the pre-flight, each
+        repository's common git directory, which holds them all). Every path by its real
+        path. Any other harness: None."""
+        if not ha.sandboxes_unmatched(adapter.adapter):
+            return None
+        roots = lr.temp_roots(self.environ)
+        roots += [("a working copy of the run", wc) for wc in working_copies]
+        roots += [("where the commit roots are", root) for root in rendered]
+        home = self.environ.get("HOME") or ""
+        for what, path in (("the home directory", home),
+                           ("the launch record's directory", record_dir)):
+            if not path.startswith("/"):
+                continue
+            hit = lr.exposed(path, roots)
+            if hit:
+                return ("harness %s runs what no rule matches in a sandbox that can write %s "
+                        "(%s), and %s %s lies there: the runner's sandbox check and the launch "
+                        "record must stand where no sandboxed command can write, so nothing is "
+                        "launched (REQ-726 BR-13)" % (adapter.name, hit[0], hit[1], what,
+                                                      os.path.realpath(path)))
+        return None
+
+    def _exposure(self, run, path):
+        """Before each launch record is written: :meth:`_anchor_problem` for the run's working
+        copies, the close-out's included, and the commit roots last rendered for each, as
+        :class:`Refused`."""
+        wcs = self._working_copies(run) + [p for p in [run.doc.get("closeOutWorkingCopy")] if p]
+        rendered = [root for roots in (run.doc.get("sandboxRoots") or {}).values()
+                    for root in roots or []]
+        why = self._anchor_problem(self.adapter(run), os.path.dirname(path), wcs, rendered)
+        if why:
+            raise Refused(why)
+
+    def _remove_launch_record(self, run):
+        """The run's launch record gone (REQ-726 ADR-6): at every end of a launch the trust
+        revoke marks, every terminal, abort and cleanup path among them. Never raises: a record
+        that cannot be removed is a note, and the next write replaces it whole."""
+        try:
+            removed = lr.remove(self._launch_record_path(run))
+        except (lr.RecordError, OSError) as exc:
+            run.doc.setdefault("notes", []).append("the launch record could not be removed: %s"
+                                                   % exc)
+            return
+        if removed:
+            try:
+                self.box(run).log("launch_record_removed", [run.req], None, 0)
+            except (OSError, ValueError, KeyError):
+                pass
+
+    def _object_commons(self, run):
+        """Each common git directory a launch of ``run`` hands the harness a working copy of:
+        every repo's, the primary's holding the close-out's."""
+        box = self.box(run)
+        out = []
+        for spec in run.doc["repos"].values():
+            tree = box.trees.get(spec["path"])
+            out.append(tree["common"] if tree else box.common_dir(spec["path"]))
+        return out
+
+    def _object_store_hits(self, run, halt=True):
+        """After a launch: the object store against what it held when the launch started
+        (REQ-726 Phase 5), as the text of the Rule B violation it is, or none. A sandboxed
+        command can write ``{common}/objects`` (ADR-1), so an object replaced in place, an
+        alternate, or a pack that does not verify is found here. After a pipeline launch it
+        stops the run's tree as a changed common gitdir does (``Toolbox.check_objects``); after
+        the close-out (``halt`` False) the merge stands and the cleanup still runs, so it is
+        recorded as the surface checks record theirs, and the close-out fails. A clean check
+        keeps the reading it saw, which the next launch holds the store to (:meth:`_spawn`)."""
+        box = self.box(run)
+        if halt:
+            try:
+                box.check_objects(run.file(OBJECT_STORE))
+            except es.RuleBViolation as exc:
+                return [str(exc)]
+            return []
+        texts = box.object_problems(run.file(OBJECT_STORE), keep=True)
+        for text in texts:
+            box.log("protocol_violation", [text], "", None)
+            run.violation(text)
+        return texts
+
+    def _store_changed(self, run, texts, halt):
+        """What the chained check found before a launch (``Toolbox.snapshot_objects``),
+        recorded as :meth:`_object_store_hits` records the exit check's: before a pipeline
+        launch it stops the run's tree (``halt``), before the close-out's it is logged and the
+        close-out fails. The :class:`StoreChanged` to raise, naming it."""
+        box = self.box(run)
+        text = "; ".join(texts)
+        if halt:
+            try:
+                box.violate(text)
+            except es.RuleBViolation:
+                pass
+            run.violation(text)
+        else:
+            for one in texts:
+                box.log("protocol_violation", [one], "", None)
+                run.violation(one)
+        return StoreChanged("%s: %s" % (PROTOCOL, text))
+
+    def _spawn(self, run, argv, prompt, cwd, stem):
+        """Start the harness for one launch. The close-out's (``stem`` ``close-out``) object
+        store violation fails the close-out and stops nothing else; a pipeline launch's stops
+        the run's tree."""
+        env = self._child_env(run)
+        # The record first, under the same child environment: no harness exists without one
+        # (REQ-726 ADR-6).
+        self._write_launch_record(run, cwd, env)
+        box = self.box(run)
+        if ha.sandboxes_unmatched(self.adapter(run).adapter):
+            # What the object store holds as the harness starts, for the check at its exit:
+            # on a harness whose sandbox the commit roots open `{common}/objects` to, and whose
+            # session's git is pinned to repack nothing (`_child_env`). Held first to what the
+            # engine last read, the last launch's exit check's reading, so a change made after
+            # that check by a process the sweep missed is found here, before anything else
+            # starts (REQ-726 Phase 5).
+            try:
+                texts = box.snapshot_objects(run.file(OBJECT_STORE), self._object_commons(run))
+            except (OSError, ValueError, es.SafetyError) as exc:
+                raise Refused("the object store could not be recorded before the launch: %s"
+                              % exc)
+            if texts:
+                raise self._store_changed(run, texts, halt=stem != "close-out")
         box.log("exec_launch", argv, cwd, None)
         with open(run.file(stem + ".json"), "wb") as out, \
                 open(run.file(stem + ".stderr.log"), "wb") as err, \
@@ -1576,7 +2213,7 @@ class Orchestrator(object):
         for its own pre-flight and starts, an `answer`'s for its relaunch, and nothing for the
         close-out or a relaunch an `approve` drains (REQ-662 BR-18). A flag this supervisor's
         `run` received never reaches a launch another invocation asks for."""
-        verdict = ev.recompute(adapter, self.toolkit, binary, self.environ)
+        verdict = ev.recompute(self._judged(adapter, run), self.toolkit, binary, self.environ)
         self.verdicts[adapter.name] = verdict
         if verdict.verified:
             return verdict
@@ -1598,6 +2235,17 @@ class Orchestrator(object):
             run.save()
         return verdict
 
+    def _regate(self, run, mode, where, allow_unverified=False, invocation=None):
+        """REQ-726 Phase 5: the verdict again (:meth:`_gate`), when :meth:`prepare_surfaces`
+        decided this launch's sandbox commit mode differently from ``mode``, the one the gate
+        before it judged (``_judged`` reads the run's recorded mode). A working copy that
+        falls back to the commit exits stands on ``root-is-worktree``, the roots on
+        ``sandboxed-commit``, so a launch is judged with the mode it runs under. A refusal is
+        :class:`Refused`, as the gate's own."""
+        if _commit_mode(run) != mode:
+            self._gate(self.adapter(run), run.doc["binary"], where, run, allow_unverified,
+                       invocation)
+
     def spawn(self, run):
         try:
             # A pending start is the `run` invocation's own launch: its flag, and no other.
@@ -1612,7 +2260,12 @@ class Orchestrator(object):
             for rid, spec in run.doc["repos"].items():
                 self._make_worktree(box, spec["path"], spec["workingCopy"], run.doc["branch"],
                                     run.doc["integrationBranches"][rid])
+            # prompt.txt was built at the pre-flight, before this launch's fetch and mode.
+            basis = (_commit_mode(run), True)
+            self._fetch_for_launch(run)
             self.prepare_surfaces(run, self._working_copies(run), run.doc["branch"], "launch")
+            self._regate(run, basis[0], "launch", self.allow_unverified)
+            self._prompt_follows_launch(run, "prompt.txt", basis)
         except (Refused, OSError) as exc:
             # This REQ starts nothing, and the supervisor goes on with the others.
             self.say("%s refused before launch: %s" % (run.req, exc))
@@ -1793,6 +2446,10 @@ class Orchestrator(object):
     def on_exit(self, run, rc):
         """The harness is gone. Nothing it wrote is read before the reap (BR-10)."""
         left = self.reap(run, run.exec["pid"])
+        # The launch is over: its record goes at every end, whatever the trust mechanism, so a
+        # run at the gate or blocked holds none (REQ-726 ADR-6, Phase 5). The revoke below
+        # removes it too, and the next launch writes a fresh one.
+        self._remove_launch_record(run)
         if run.doc.get("trustGrants"):
             # The harness is gone: its grant in the user config goes now, at every exit, the
             # halt's included, so no trust entry outlives the launch it was made for. A
@@ -1807,6 +2464,9 @@ class Orchestrator(object):
         # The harness's own stderr, never the model's message, is where a refusal line is
         # looked for (REQ-662 ADR-6).
         stderr = self._read_text(run.file(stem.replace(".json", ".stderr.log"))) or ""
+        # Recorded before any branch below decides the terminal, which they never change
+        # (REQ-726 ADR-7, BR-21).
+        self._line_events(run, stem, result, stderr)
         claim = ea.terminal_claim(result["text"])
         klass = adapter.exit_class(rc, result, claim, stderr)
         run.exec.update({"exitCode": rc, "exitClass": klass,
@@ -1828,7 +2488,9 @@ class Orchestrator(object):
             run.doc.setdefault("notes", []).append(parsed)
             notes = state.get("notes") if isinstance(state.get("notes"), list) else []
             state = dict(state, notes=notes + [parsed])
-        hits = []
+        # The object store first: a violation there stops the box, and every exit check after
+        # it then reads the stopped tree, as after a changed common gitdir (REQ-726 Phase 5).
+        hits = self._object_store_hits(run)
         try:
             for rid, spec in run.doc["repos"].items():
                 hits += eg.exit_checks(self.box(run), spec["path"],
@@ -1938,13 +2600,85 @@ class Orchestrator(object):
         elsewhere the engine has no cause to offer. The log is the launch's own stdout, so the
         line may be one the model quoted; it is shown as data, the terminal stays the session's,
         and a run that reaches the gate gets no note."""
-        caps = self.adapter(run).adapter.get("capabilities") or {}
-        if caps.get("unmatched_default") != "sandbox":
+        if not ha.sandboxes_unmatched(self.adapter(run).adapter):
+            return
+        if _commit_mode(run) == "roots":
+            # With the commit roots the two commands no longer leave the sandbox on a line of
+            # their own, so the advice would be false: the line is a `sandbox-commit-failed`
+            # line event instead (REQ-726 BR-21).
             return
         found = SANDBOXED_GIT.search(self._read_text(run.file(stem)) or "")
         if found:
             run.doc.setdefault("notes", []).append(
                 SANDBOXED_GIT_LINE % (run.doc.get("launches") or 1, _one_line(found.group(0), 500)))
+
+    @staticmethod
+    def _launch_of(stem):
+        """The launch a log belongs to: ``stdout.json`` is launch 1, ``stdout.<n>.json``
+        launch n, and the close-out's is ``close-out``."""
+        if stem.startswith("close-out"):
+            return "close-out"
+        match = re.match(r"^stdout\.([0-9]{1,6})\.json$", stem)
+        return int(match.group(1)) if match else 1
+
+    def _line_events(self, run, stem, result, stderr):
+        """What the harness's own records say it refused or contained in the launch whose log is
+        ``stem``, kept in ``run.doc["lineEvents"]`` whatever the run's terminal (REQ-726 ADR-7).
+
+        Read when the launch ends, after the reap, never from the model's message:
+
+        - ``refused``: each ``denied_stderr`` line of the launch's ``stderr``, cut as BUG-290
+          cuts it, and each entry of the result's denial list (BR-18);
+        - ``contained``: each ``fence_run_sandboxed: <id>:`` line in a ``command_execution``
+          item's own output, with ``rerun`` true when a later item of the same launch ran
+          ``fence-run run '<id>'`` and printed no such line (BR-19). A failed command can leave
+          no item, so these are a lower bound;
+        - ``sandbox-commit-failed``: Git's ``index.lock … Operation not permitted`` line in an
+          item's output, only in a launch that had the commit roots (BR-21). Git's non-fatal
+          ``packed-refs.lock`` line after a commit that landed is not one.
+
+        Each event is ``{launch, kind, line, fence, rerun}``, at most :data:`LINE_EVENTS_MAX`
+        per launch. A launch's events replace any recorded for it before, and a run with none
+        gains no key. The engine informs: no event changes the terminal, the exit class or the
+        run-outcome line (BR-21)."""
+        adapter = self.adapter(run)
+        launch = self._launch_of(stem)
+
+        def event(kind, line, fence=None, rerun=None):
+            return {"launch": launch, "kind": kind, "line": line, "fence": fence,
+                    "rerun": rerun}
+        found = [event("refused", line) for line in adapter.refusal_lines(stderr)]
+        found += [event("refused", json.dumps(denial)[:300])
+                  for denial in result.get("denials") or []]
+        found = found[:LINE_EVENTS_MAX]
+        roots = _commit_mode(run) == "roots"
+        items = adapter.command_items(self._read_text(run.file(stem)) or "")
+        # Each item's rerun ids, in one pass from the last item back: `later[i]` holds every
+        # fence id an item after the i-th ran through the runner without being contained, so
+        # a long launch is read once, not once per contained line (REQ-726 Phase 5).
+        later, seen = [frozenset()] * len(items), set()
+        for index in range(len(items) - 1, -1, -1):
+            later[index] = frozenset(seen)
+            command, output = items[index]
+            for called in RUNNER_CALL.finditer(command):
+                if "fence_run_sandboxed: %s:" % called.group(1) not in output:
+                    seen.add(called.group(1))
+        for index, (_command, output) in enumerate(items):
+            if len(found) >= LINE_EVENTS_MAX:
+                break
+            for hit in CONTAINED.finditer(output):
+                fence = hit.group(1)
+                line = output[hit.start():].split("\n", 1)[0]
+                found.append(event("contained", line[:300], fence, fence in later[index]))
+            if roots:
+                found += [event(SANDBOX_COMMIT_FAILED, hit.group(0)[:500])
+                          for hit in SANDBOXED_GIT.finditer(output)]
+        recorded = run.doc.get("lineEvents")
+        if not found and recorded is None:
+            return
+        kept = [e for e in recorded if isinstance(e, dict) and e.get("launch") != launch] \
+            if isinstance(recorded, list) else []
+        run.doc["lineEvents"] = kept + found[:LINE_EVENTS_MAX]
 
     def _model_values(self, run, state):
         """What state says that the orchestrator would act on is checked first (BR-17)."""
@@ -2454,20 +3188,16 @@ class Orchestrator(object):
         self._gate(self.adapter(run), run.doc["binary"], "relaunch", run, allow_unverified,
                    invocation)
         branch = run.doc["branch"]
-        try:
-            data = ep.pipeline_prompt(self.toolkit, self.primary, run.req, branch, self.primary,
-                                      run.wc, answer=text if text is not None else
-                                      "The REQ this run was held behind has merged, and this "
-                                      "branch has been rebased. Continue.",
-                                      adapter=self.adapter(run),
-                                      forge_repo=_forge_repo(run.doc.get("origin")),
-                                      state=run.primary_state_path())
-        except (ep.PromptBuildError, ep.PromptRefused) as exc:
-            self._prompt_refused(run.req, exc)
-            raise Refused(str(exc))
+        answer = text if text is not None else ("The REQ this run was held behind has merged, "
+                                                "and this branch has been rebased. Continue.")
+        data = self._pipeline_prompt(run, self.adapter(run), answer)
+        basis = self._prompt_basis(run)
         name = "prompt.%d.txt" % (run.doc["launches"] + 1)
         el.atomic_write(run.file(name), data)
+        self._fetch_for_launch(run)
         self.prepare_surfaces(run, self._working_copies(run), branch, "launch")
+        self._regate(run, basis[0], "relaunch", allow_unverified, invocation)
+        self._prompt_follows_launch(run, name, basis, answer)
         self.grant_trust(run)
         # The commit point (REQ-720 ADR-3): no token relaunches this run again.
         self._drop_answer_token(run)
@@ -2494,7 +3224,13 @@ class Orchestrator(object):
                 # The answer was accepted and spent, and started nothing: no harness pid was
                 # recorded for it. `_terminal` saves the record (REQ-720 BR-8).
                 entry["started"] = False
-            self._terminal(run, "failed", "setup-error", {}, note=why)
+            if isinstance(exc, StoreChanged):
+                # The object store changed while the run waited: blocked on the Rule B
+                # violation, its tree stopped, as when the exit check finds it (REQ-726
+                # Phase 5).
+                self._block(run, run.read_primary_state(), why)
+            else:
+                self._terminal(run, "failed", "setup-error", {}, note=why)
             raise Refused(why)
 
     def abort(self, req, by="", caller_pid=None, caller_env=None, channel="shell"):
@@ -2853,6 +3589,18 @@ class Orchestrator(object):
     def _rebase(self, run, rid, pr, plan):
         """BR-12, in a detached worktree of the orchestrator's own."""
         box = self.box(run)
+        # The rebase reads objects from the shared store and pushes what it writes, so the
+        # store is held to the last launch's exit check first, as the next launch's would be: a
+        # change made since by a process the sweep missed blocks the run before anything is
+        # rebased or pushed (REQ-726 Phase 5). No record (a harness with no sandbox) is none.
+        texts = box.object_problems(run.file(OBJECT_STORE), keep=True)
+        if texts:
+            for text in texts:
+                box.log("protocol_violation", [text], "", None)
+                run.violation(text)
+            self._block(run, run.read_primary_state(),
+                        "the object store changed after the last launch: %s" % "; ".join(texts))
+            return "blocked"
         repo = run.doc["repos"][rid]["path"]
         ib = run.doc["integrationBranches"][rid]
         branch = run.doc["branch"]
@@ -3119,7 +3867,9 @@ class Orchestrator(object):
         # The close-out working copy gets its own render and checks, for the resume's branch
         # (REQ-662 BR-4, BR-7, BR-15, BR-16).
         try:
+            mode = _commit_mode(run)
             self.prepare_surfaces(run, [path], branch, "resume")
+            self._regate(run, mode, "close-out")
         except Refused as exc:
             self._close_out_failed(run, "failed", str(exc))
             return
@@ -3143,9 +3893,12 @@ class Orchestrator(object):
                 return
         try:
             deploy = (plan.get("deployPlan") or {}).get("command", "")
+            # The close-out launch's own sandbox commit mode, decided for its working copy by
+            # `prepare_surfaces` above (REQ-726 ADR-8).
             data = ep.closeout_prompt(self.toolkit, run.req, branch, path,
                                       self._evidence(run, plan), deploy,
-                                      adapter=self.adapter(run), state_file=carried)
+                                      adapter=self.adapter(run), state_file=carried,
+                                      commit_mode=_commit_mode(run))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             self._close_out_failed(run, "failed", str(exc))
@@ -3163,9 +3916,17 @@ class Orchestrator(object):
             return
         try:
             proc = self._spawn(run, argv, run.file("close-out-prompt.txt"), path, "close-out")
-        except OSError as exc:
-            # The binary went, or stopped being executable, since the pre-flight: the close-out
-            # fails, its trust revoked; the merge stands (REQ-662 BR-5).
+        except StoreChanged as exc:
+            # The object store changed after the last launch's exit check: a Rule B violation,
+            # recorded, and the close-out fails before its session or its push; the merge
+            # stands and the cleanup still runs (REQ-726 Phase 5).
+            self.revoke_trust(run, path)
+            self._close_out_failed(run, "failed", str(exc))
+            return
+        except (OSError, Refused) as exc:
+            # The binary went, or stopped being executable, since the pre-flight, or its launch
+            # record could not be written (REQ-726 ADR-6): the close-out fails, its trust
+            # revoked; the merge stands (REQ-662 BR-5).
             self.revoke_trust(run, path)
             self._close_out_failed(run, "failed", "the close-out's harness could not be "
                                    "started: %s" % exc)
@@ -3177,9 +3938,14 @@ class Orchestrator(object):
         run.save()
         rc = proc.wait()
         self.reap(run, proc.pid)
+        result = self._read_result(run, "close-out.json")
+        # Recorded before any branch below decides how the close-out ends (REQ-726 ADR-7).
+        self._line_events(run, "close-out.json", result,
+                          self._read_text(run.file("close-out.stderr.log")) or "")
         run.exec["closeOutLive"] = False
         run.save()
         surface_hits = self.verify_surfaces(run, [path], "exit")
+        surface_hits += self._object_store_hits(run, halt=False)
         self.revoke_trust(run, path)
         if surface_hits:
             # A surface or the policy folder changed while the close-out ran: a Rule B violation,
@@ -3189,7 +3955,6 @@ class Orchestrator(object):
             return
         if carried is not None:
             self._carry_close_out(run, path)
-        result = self._read_result(run, "close-out.json")
         lines = (result["text"] or "").strip().split("\n")
         claim = ea.terminal_claim(result["text"])
         match = re.match(r"^Chore commit: ([0-9a-f]{40})\s*$", lines[1]) if len(lines) > 1 \
@@ -3300,7 +4065,9 @@ class Orchestrator(object):
         recorded for any of them, a close-out that stopped early or a supervisor that died
         between a grant and its revoke, is revoked first (REQ-662 BR-5). What the engine
         rendered and hid in each is restored next, and a removal that takes a working copy's
-        own config with it is the engine's own gitdir change (REQ-662 BR-17)."""
+        own config with it is the engine's own gitdir change (REQ-662 BR-17). The launch record
+        goes first (REQ-726 ADR-6)."""
+        self._remove_launch_record(run)
         self._revoke_grants(run)
         box = self.box(run)
         self.restore_surfaces(run)
@@ -3658,6 +4425,49 @@ def _one_line(value, limit=200):
     return "".join(c if c.isprintable() else " " for c in str(value))[:limit]
 
 
+def _launches(where):
+    """The launches a row line names, each once and in order: ``launch 1, launch 2``, with the
+    close-out's as ``the close-out``."""
+    seen = list(dict.fromkeys(_one_line(launch, 20) for launch in where))
+    return ", ".join("the close-out" if launch == "close-out" else "launch %s" % launch
+                     for launch in seen)
+
+
+def _line_event_lines(events):
+    """The row's lines for a run's line events (REQ-726 ADR-7, BR-20): none for a run with
+    none, so its row is today's; else one count line, then each distinct refusal's words once,
+    each fence contained and never rerun, and each Git index-lock line in a launch that had the
+    commit roots, with the launches each was seen in. The words are the harness's, or a
+    command's that a session ran, so every field goes through :func:`_one_line` (LESSON-917)."""
+    if not isinstance(events, list):
+        return []
+    refused, stranded, failed = {}, {}, {}
+    counts = {"refused": 0, "contained": 0}
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        kind, where = event.get("kind"), event.get("launch")
+        if kind == "refused":
+            counts["refused"] += 1
+            refused.setdefault(_one_line(event.get("line"), 300), []).append(where)
+        elif kind == "contained":
+            counts["contained"] += 1
+            if not event.get("rerun"):
+                stranded.setdefault(_one_line(event.get("fence"), 300), []).append(where)
+        elif kind == SANDBOX_COMMIT_FAILED:
+            failed.setdefault(_one_line(event.get("line"), 500), []).append(where)
+    if not (counts["refused"] or counts["contained"] or failed):
+        return []
+    lines = ["  lines: %d refused, %d fence calls contained (a lower bound)"
+             % (counts["refused"], counts["contained"])]
+    lines += ["  refused (%s): %s" % (_launches(where), words) for words, where in refused.items()]
+    lines += ["  contained and never rerun (%s): %s" % (_launches(where), fence)
+              for fence, where in stranded.items()]
+    lines += ["  sandboxed commit failed, the commit roots did not hold (%s): %s"
+              % (_launches(where), words) for words, where in failed.items()]
+    return lines
+
+
 def render_row(run, violations=(), answer_token=None):
     """One dashboard row, and for a run at the gate what approval will perform.
 
@@ -3753,6 +4563,8 @@ def render_row(run, violations=(), answer_token=None):
     if isinstance(closing, dict) and closing.get("status") not in (None, "ok"):
         lines.append("  close-out: %s — %s" % (_one_line(closing.get("status")),
                                                _one_line(closing.get("reason"))))
+    # What the harness refused or contained, in every state the row is read in (REQ-726 BR-20).
+    lines += _line_event_lines(run.doc.get("lineEvents"))
     # Evidence and notes hold text a caller sent or a session wrote, a client's violation
     # included: each stays one line of printable text on the operator's terminal (REQ-720 BR-4).
     for evidence in violations:

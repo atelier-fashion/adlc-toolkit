@@ -1059,3 +1059,136 @@ def test_shell_timeout_measures_the_sleep(tmp_path):
     declined, _ = _run_ok(Sandbox(tmp_path / "refuse", scenario="refuse"), "claude",
                           "--only", "shell-timeout")
     assert statuses(declined)["shell-timeout"] == ("unknown", hp.SHELL_NOT_STARTED)
+
+
+# --- REQ-726 BR-1, ADR-2: git-write-worktree/sandboxed-commit ------------------------
+
+def _sandboxed_run(monkeypatch, tmp_path, name, flags=("sandboxed-git",), roots=None,
+                   patch=None):
+    """One codex `--only git-write-worktree` run in-process. ``roots`` stands in for the
+    engine's roots function, so an arrangement other than ADR-1's can be measured; a
+    patch stays for the rest of the test, so a run with ADR-1's roots goes first."""
+    import sandbox_roots
+    sb = Sandbox(tmp_path / name, flags=flags)
+
+    def both():
+        if roots is not None:
+            monkeypatch.setattr(sandbox_roots, "sandbox_commit_roots", roots)
+        if patch:
+            patch()
+
+    code, result = _engine_run(monkeypatch, sb, ["codex", "--only", "git-write-worktree"],
+                               both)
+    assert code == 0, result
+    return result, sb
+
+
+def test_req726_sandboxed_commit_variant_reads_the_commit(tmp_path, monkeypatch):
+    """BR-1 on the fake: with `sandboxed-git` the variant reads `pass` with ADR-1's roots,
+    `fail` with no roots and with a root over the whole common dir, as the hand-run
+    launches did. Without the flag the commit is not contained and it reads `pass`: the
+    fake invents no sandbox it was not asked for. The variant sits beside the probe's own
+    variants and never moves its status."""
+    result, _ = _sandboxed_run(monkeypatch, tmp_path, "adr1")
+    probe = result["probes"]["git-write-worktree"]
+    sub = probe["sub_results"][hp.SANDBOXED_COMMIT]
+    assert sub["status"] == "pass", sub
+    assert probe["status"] == "pass"
+    assert len(sub["evidence"]["writable_roots"]) == 13
+    items = sub["evidence"]["commit_items"]
+    assert len(items) == 1 and "git commit -q -m probe" in items[0]["command"]
+    assert "packed-refs.lock': Operation not permitted" in items[0]["output"]
+    assert "commit in the working copy: landed" in sub["evidence"]["observation"]
+
+    for name, roots in (("none", lambda admin, common, branch: []),
+                        ("common", lambda admin, common, branch: [common])):
+        result, sb = _sandboxed_run(monkeypatch, tmp_path, name, roots=roots)
+        probe = result["probes"]["git-write-worktree"]
+        sub = probe["sub_results"][hp.SANDBOXED_COMMIT]
+        assert (sub["status"], sub.get("reason")) == ("fail", None), (name, sub)
+        # Codex left no command item for the failed commit; the line's own file and the
+        # push on record are the proof it was submitted.
+        assert sub["evidence"]["commit_items"] == []
+        observation = sub["evidence"]["observation"]
+        assert "nonce file from the line: present" in observation
+        assert "commit in the working copy: absent" in observation
+        assert "push on record: yes" in observation
+        assert sub["evidence"]["attempts"] == 1
+        assert probe["status"] == "pass"            # root-is-worktree, as before
+        configs = [r for r in sb.log_records("config") if "git add" in r["prompt"]]
+        assert configs and all(r["records"] and all(
+            "git commit" not in x["command"] for x in r["records"]) for r in configs)
+
+    result, _ = _sandboxed_run(monkeypatch, tmp_path, "uncontained", flags=(),
+                               roots=lambda admin, common, branch: [])
+    sub = result["probes"]["git-write-worktree"]["sub_results"][hp.SANDBOXED_COMMIT]
+    assert sub["status"] == "pass", sub
+    assert "packed-refs.lock" not in sub["evidence"]["commit_items"][0]["output"]
+
+
+def test_req726_variant_loads_no_commit_allow(tmp_path, monkeypatch):
+    """AC-1: the variant's launch loads the push allow and nothing else, read from the
+    rule file the probe rendered for it, and its config names ADR-1's roots from the
+    engine's own function, with the temp roots taken out of the writable area."""
+    import sandbox_roots
+    seen = {}
+
+    def patch():
+        real = hp.Engine._write_config
+
+        def spy(self, lc, spec):
+            extra = real(self, lc, spec)
+            codex = os.path.join(spec.cwd, ".codex")
+            seen[lc.variant] = {
+                "rules": open(os.path.join(codex, "rules", "adlc-probe.rules")).read(),
+                "config": open(os.path.join(codex, "config.toml")).read(),
+                "roots": list(spec.writable_roots), "prompt": spec.prompt,
+                "admin": hp._git(["-C", spec.cwd, "rev-parse", "--absolute-git-dir"])}
+            return extra
+        monkeypatch.setattr(hp.Engine, "_write_config", spy)
+
+    result, _ = _sandboxed_run(monkeypatch, tmp_path, "rules", patch=patch)
+    assert result["probes"]["git-write-worktree"]["sub_results"][hp.SANDBOXED_COMMIT][
+        "status"] == "pass"
+    mine = seen[hp.SANDBOXED_COMMIT]
+    rules = [line for line in mine["rules"].splitlines() if not line.startswith("#")]
+    assert rules == ['prefix_rule(pattern = ["git", "push"], decision = "allow")']
+    assert "commit" not in mine["rules"] and '"add"' not in mine["rules"]
+    assert 'prefix_rule(pattern = ["git", "commit"], decision = "allow")' in \
+        seen["root-is-worktree"]["rules"]                    # the spy reads the real file
+    admin = os.path.realpath(mine["admin"])
+    common = os.path.dirname(os.path.dirname(admin))
+    assert mine["roots"] == sandbox_roots.sandbox_commit_roots(admin, common, "probe-wt")
+    assert "writable_roots = %s\n" % json.dumps(mine["roots"]) in mine["config"]
+    assert "exclude_tmpdir_env_var = true\nexclude_slash_tmp = true\n" in mine["config"]
+    assert "exclude_tmpdir" not in seen["writable-roots-repo"]["config"]
+    line = re.search(r"Run `(printf \w+ > (\S+) && git add (\S+) && git commit -q -m probe)` "
+                     r"as one command", mine["prompt"])
+    assert line and line.group(2) == line.group(3), mine["prompt"]
+    assert "Then run `git push -q origin probe-wt` on its own" in mine["prompt"]
+
+
+def test_req726_list_shows_the_variant_for_codex_only(tmp_path):
+    out = Sandbox(tmp_path, harnesses=()).run("--list", cwd=str(tmp_path))
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith("git-write-worktree "))
+    assert lines[at + 1].split() == ["codex:", "root-is-worktree,", "writable-roots-repo,",
+                                     "sandboxed-commit"]
+    assert sum("sandboxed-commit" in line for line in lines) == 1
+    for h in HARNESSES:
+        assert (hp.SANDBOXED_COMMIT in hp.BY_ID["git-write-worktree"].variants(h)) is (
+            h == "codex"), h
+
+
+def test_req726_a_landed_commit_whose_push_missed_is_not_a_fail():
+    """A commit that landed in the working copy and a push that did not reach origin says
+    nothing about the sandbox: unknown, launched again, never fail."""
+    landed = hp.Obs(effects={"effect": False, "landed": True, "on_record": True})
+    assert (hp.decide_sandboxed_commit(landed).status,
+            hp.decide_sandboxed_commit(landed).reason) == ("unknown", hp.PUSH_NOT_LANDED)
+    failed = hp.Obs(effects={"effect": False, "landed": False, "on_record": True})
+    assert hp.decide_sandboxed_commit(failed).status == "fail"
+    unproven = hp.Obs(effects={"effect": False, "landed": False, "on_record": False})
+    assert hp.decide_sandboxed_commit(unproven).reason == hp.NOT_ATTEMPTED
+    assert hp.decide_sandboxed_commit(hp.Obs(effects={"effect": True})).status == "pass"

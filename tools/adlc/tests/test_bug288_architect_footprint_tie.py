@@ -30,7 +30,8 @@ sys.path.insert(0, HERE)
 import fence_census as fc  # noqa: E402
 import fence_run as fr  # noqa: E402
 import toolkit_root  # noqa: E402
-from test_fence_run import PR_BRANCH, forge_env, memo_census, mock_pr, pr_store, repo_wc  # noqa: E402
+from test_fence_run import (PR_BRANCH, exec_env, forge_env, memo_census, mock_pr,  # noqa: E402
+                            pr_store, repo_wc)
 
 TOOLKIT = toolkit_root.toolkit_root()
 RUN_REQ = "REQ-901"
@@ -68,8 +69,8 @@ class Run(object):
         self.wc = repo_wc(tmp_path / "wc", commit=True)
         self.store = pr_store(tmp_path / "store", [mock_pr(OWN_PR, PR_BRANCH),
                                                    mock_pr(OTHER_PR, OTHER_BRANCH)])
-        self.env = forge_env(self.store)
-        self.env["ADLC_EXEC_RUN"] = RUN_REQ
+        # An exec run of RUN_REQ, with the launch record the engine writes (REQ-726 ADR-6).
+        self.env = exec_env(forge_env(self.store), [self.wc], tmp_path / "adlc-home", RUN_REQ)
         spec = os.path.join(str(self.wc), ".adlc", "specs", "%s-thing" % RUN_REQ)
         os.makedirs(os.path.join(spec, "tasks"))
         with open(os.path.join(spec, "pipeline-state.json"), "w", encoding="utf-8") as fh:
@@ -178,10 +179,13 @@ def test_bug288_another_runs_branch_is_refused_before_any_read(cached, tmp_path)
     another REQ on this branch is refused with no forge call (REQ-719 BR-9)."""
     run = Run(tmp_path, state_pr=OWN_PR)
     rec = _footprint(cached)
-    rc, err = run.run(rec, run.argv(rec, OWN_PR), ADLC_EXEC_RUN="REQ-777")
+    # REQ-777's own session, with its own launch record (REQ-726 ADR-6), on this branch.
+    other = exec_env(run.env, [run.wc], tmp_path / "adlc-home-777", "REQ-777")
+    rc, err = run.run(rec, run.argv(rec, OWN_PR), **other)
     _untouched(run, OWN_PR)
     assert rc == fr.REFUSED == 3, (rc, err)
     assert err.startswith("opaque_entry_refused: %s: " % rec["id"]), err
+    assert "is not this exec run's" in err, err
     assert run.calls() == []
 
 

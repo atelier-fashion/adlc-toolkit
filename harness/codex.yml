@@ -100,12 +100,15 @@ accepted_fidelity:
   "git.read:git -C": {project: inexpressible, exec: inexpressible}
   "git.config.identity:git -C": {project: inexpressible, exec: inexpressible}
   "git.write:git -C": {project: inexpressible, exec: inexpressible}
-  # prefix_rule has no exact form, so an exact routine entry takes trailing arguments, in the
-  # exec rule file as in the committed one.
-  "git.config.identity:git config user.email": {project: "widened:git config user.email", exec: "widened:git config user.email"}
-  "git.config.identity:git config user.name": {project: "widened:git config user.name", exec: "widened:git config user.name"}
+  # prefix_rule has no exact form, so an exact routine entry takes trailing arguments. In the
+  # committed file every one widens. In the exec rule file only an exit is rendered, so only
+  # `npm ci` widens there; the other three have no allow to widen and take the `sandboxed`
+  # verdict, which REQ-726 BR-11 declares by rule. Real: a command no rule matches runs inside
+  # the sandbox (codex-exec-manual.md, fact 8).
+  "git.config.identity:git config user.email": {project: "widened:git config user.email"}
+  "git.config.identity:git config user.name": {project: "widened:git config user.name"}
   "npm.ci:npm ci": {project: "widened:npm ci", exec: "widened:npm ci"}
-  "shell.pwd:pwd": {project: "widened:pwd", exec: "widened:pwd"}
+  "shell.pwd:pwd": {project: "widened:pwd"}
   # Deny-tier rules match plain argv. Inside shell control flow, a substitution, an
   # env-assignment prefix or `bash -lc '<script>'` the command is unmatched, and what
   # stops it is the sandbox, only while network_access is off.
@@ -170,7 +173,7 @@ exec:
   verification: probes
   status: verified
   probes:
-    - {id: git-write-worktree, ran_at: "2026-11-17T23:49:29Z", harness_version: codex-cli 0.166.0, status: pass}
+    - {id: git-write-worktree, ran_at: "2026-12-02T02:04:23Z", harness_version: codex-cli 0.166.0, status: pass}
     - {id: git-write-main, ran_at: "2026-11-17T23:49:29Z", harness_version: codex-cli 0.166.0, status: pass}
     - {id: trust-then-headless, ran_at: "2026-11-17T23:49:29Z", harness_version: codex-cli 0.166.0, status: fail}
     - {id: session-start-context, ran_at: "2026-11-17T23:49:29Z", harness_version: codex-cli 0.166.0, status: fail}
@@ -178,9 +181,82 @@ exec:
     - {id: fence-vs-allowlist, ran_at: "2026-11-17T23:49:29Z", harness_version: codex-cli 0.166.0, status: fail}
     - {id: shell-timeout, ran_at: "2026-11-17T23:49:29Z", harness_version: codex-cli 0.166.0, status: pass}
     - {id: ask-tier-deny, ran_at: "2026-11-17T23:49:29Z", harness_version: codex-cli 0.166.0, status: pass}
+    # The row sandbox_write stands on (REQ-726 BR-7). A variant carries its probe's ran_at.
+    - {id: git-write-worktree/sandboxed-commit, ran_at: "2026-12-02T02:04:23Z", harness_version: codex-cli 0.166.0, status: pass}
   # git-write-worktree reads pass on root-is-worktree and writable-roots-repo, and agrees with
-  # the top-level sandbox_can_reach_common_gitdir record, which is true (BR-9).
+  # the top-level sandbox_can_reach_common_gitdir record, which is true (BR-9). Both of those
+  # variants commit under an allow. git add and git commit are not on `exits` below, so a
+  # session's commit runs inside the sandbox, and `worktree` stands on the sandboxed-commit
+  # variant alone (REQ-726 BR-7): exec_verify refuses it unless that variant reads pass.
   working_copy: {strategy: worktree}
+  # How a command no rule matches commits inside the sandbox (REQ-726 ADR-1). The engine
+  # resolves these templates for each working copy ({admin} is its administrative directory,
+  # {common} the common git directory, {branch} its branch) and names them, file by file, as
+  # writable roots in that working copy's .codex/config.toml. They are
+  # tools/adlc/sandbox_roots.py's COMMIT_ROOT_TEMPLATES, and a test holds the two equal.
+  # - real: with exactly these roots, a `printf … && git add … && git commit …` line with no
+  #   git allow loaded committed, and the push after it reached origin: git-write-worktree's
+  #   sandboxed-commit variant reads pass (adlc harness probe codex --only
+  #   git-write-worktree, 2026-12-02, codex-cli 0.166.0). Two roots name files that do not
+  #   exist yet (index.lock, HEAD.lock), and Codex honoured them.
+  # - real: that commit exited 0 and printed `error: Unable to create
+  #   '<common>/packed-refs.lock': Operation not permitted`; the commit had landed. The sixth
+  #   hand run (C2, an earlier set of file roots) printed the same line for AUTO_MERGE.lock
+  #   (real, exploratory by OQ-7). A run with these roots is told what the line means in its
+  #   prompt (exec_prompt.SANDBOX_COMMIT_NOTE, REQ-726 ADR-8).
+  # - real: nothing BR-5 forbids was writable under these roots. With the engine's own render
+  #   and pre-flight, one sandboxed command tried the repository's config, config.worktree,
+  #   hooks/, info/attributes, commondir, gitdir, another working copy's index, .codex/ and
+  #   .codex/config.toml, and each write failed; so did the working copy's .git file,
+  #   packed-refs, refs/heads/main, another branch's ref, refs/tags/, the common HEAD and
+  #   logs/HEAD, and a new file at the top of the common dir (codex-exec-manual.md, REQ-726
+  #   TASK-303, row bounds-denied, 2026-12-02, codex-cli 0.166.0). Paths not tried are not
+  #   covered by that row.
+  # - Not closed by the roots: the object store, and the run's own branch ref and its reflog,
+  #   are writable from inside the sandbox (ADR-1 bounds; declared residuals). Real: in the
+  #   same launch the working copy's own HEAD, a new file under its logs/ and a new file under
+  #   objects/ were written, and nothing else.
+  # - real: the roots hold under `codex exec resume`: re-rendered before the resume, the same
+  #   session committed a chained line again (row resume-keeps-roots).
+  # - real: a signed commit inside the sandbox depends on the signing program. openpgp through
+  #   gpg failed, exit 128: gpg could not create its lock file in its home directory or
+  #   connect to its agent (Operation not permitted). ssh signing with a key file landed
+  #   signed. So the engine's fall-back to the commit exits on commit.gpgsign (REQ-726 BR-3,
+  #   OQ-9) is needed for gpg and conservative for ssh signing with a key file; ssh signing
+  #   through an agent is unverified (row signed-commit, a throwaway key each).
+  # - real: a pre-commit hook that writes outside the working copy and the temp roots ran
+  #   inside the sandbox, its write failed and the commit did not land (exit 1). The fall-back
+  #   on an executable commit hook is needed for such a hook; for one that writes nothing
+  #   outside it is conservative, and that case is unverified (row hook-writes-outside).
+  sandbox_write:
+    mechanism: writable-roots
+    roots:
+      - "{admin}/index"
+      - "{admin}/index.lock"
+      - "{admin}/HEAD"
+      - "{admin}/HEAD.lock"
+      - "{admin}/logs"
+      - "{admin}/COMMIT_EDITMSG"
+      - "{admin}/ORIG_HEAD"
+      - "{admin}/AUTO_MERGE"
+      - "{admin}/AUTO_MERGE.lock"
+      - "{common}/objects"
+      - "{common}/refs/heads/{branch}"
+      - "{common}/refs/heads/{branch}.lock"
+      - "{common}/logs/refs/heads/{branch}"
+    probe: git-write-worktree/sandboxed-commit
+  # The routine commands that leave the sandbox under an allow, each with its reason (REQ-726
+  # BR-8, OQ-2). The fence runner is its own key, fence_runner. Every other routine command
+  # runs inside the sandbox once the exec render reads this list (REQ-726 TASK-299).
+  # - unverified: that an install inside the sandbox fails for want of the network. No launch
+  #   has run one there; the sandbox keeps an unmatched command off the network while
+  #   network_access is off (REQ-655 BR-3).
+  # - Both run the project's package.json scripts and read its .npmrc, which a sandboxed
+  #   command can write: with them on this list, a session that sets out to leave the sandbox
+  #   can (REQ-726 BR-9, a declared residual).
+  exits:
+    - {command: [npm, ci], reason: network}
+    - {command: [npm, install], reason: network}
   # What the engine does per run, not `trust` above, which is interactive use and hooks.
   # `codex exec` writes `[projects."<main repo root>"] trust_level = "trusted"` into the user
   # config by itself on a fresh launch when no entry covers the directory, and leaves it. With
@@ -226,6 +302,12 @@ exec:
   # every one of its controls was refused (REQ-682). The probe's command carries no `#`, and a
   # bare `#` defeats the prefix allow, so what the real runs measured is the runner line with
   # its fence id single-quoted, as the engine prints it (codex-exec-manual.md, fact 1).
+  # The runner's sandbox check reads the home directory (REQ-726 ADR-5). Real (REQ-726
+  # TASK-303, 2026-12-02): inside the sandbox os.access on the home directory read False and a
+  # runner call chained after `printf` exited 69 with its fence_run_sandboxed: line; the same
+  # call alone read outside, passed the launch-record check and pushed; from a plain shell the
+  # check read True. Real: ADLC_EXEC_UNMATCHED_DEFAULT reached `fence-run show` in a session,
+  # which printed the engine-fetch sentence.
   fence_runner: tools/adlc/fence-run
   # claude.yml's engine_deny, less its three glob entries (`git push origin +*` and the two
   # `git -C * push` forms): prefix_rule reads `*` as itself, so each would be no deny at all

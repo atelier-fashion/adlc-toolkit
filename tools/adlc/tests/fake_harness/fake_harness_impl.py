@@ -50,9 +50,14 @@ the shell create them, and nothing else runs: faithful for the runner stubs, who
 writes all go outside the working copy on this profile, and not a general sandbox;
 REQ-707 BR-8, amended 2026-11-16), ``fallback-run`` (with
 ``sandboxed-refusal``: after a refused runner line the model runs ``fence-run run probe``
-on its own); and ``untrusted-project-allow``
+on its own); ``untrusted-project-allow``
 (claude 2.1.316: a project ``.claude/settings.json``'s allows are dropped in an untrusted
-folder, while ``--settings`` allows, project denies and hooks still load; BUG-267).
+folder, while ``--settings`` allows, project denies and hooks still load; BUG-267); and
+``sandboxed-git`` (codex only: a line no rule matches that holds ``git add`` or ``git
+commit`` runs in a model of Codex's sandbox, where each git write needs every path it
+writes opened by ``.codex/config.toml``'s ``writable_roots``, as the five hand-run launches
+of 2026-12-02 found; REQ-726 ADR-2). Without ``sandboxed-git`` such a line runs uncontained:
+the fake invents no sandbox it was not asked for.
 
 Codex prints its JSONL events (``command_execution`` items) only under ``--json``; without
 it, stdout is the final message in plain text and the transcript goes to stderr, as
@@ -501,6 +506,83 @@ def sandboxed_writes(command, cwd):
         open(path, "a").close()
 
 
+#: The statements that write to git and that Codex's sandbox contains (REQ-726).
+GIT_WRITES = ("git add", "git commit")
+
+
+def _starts(stmt, head):
+    return stmt == head or stmt.startswith(head + " ")
+
+
+def git_write_line(parts):
+    return any(_starts(p, h) for p in parts for h in GIT_WRITES)
+
+
+def git_dirs(cwd):
+    """(admin, common, branch) of the working copy at ``cwd``; the two paths are real."""
+    def rev(*args):
+        return subprocess.run(["git", "-C", cwd] + list(args), capture_output=True,
+                              text=True).stdout.strip()
+    admin = os.path.realpath(rev("rev-parse", "--absolute-git-dir"))
+    common = os.path.realpath(os.path.join(cwd, rev("rev-parse", "--git-common-dir")))
+    return admin, common, rev("symbolic-ref", "--short", "-q", "HEAD")
+
+
+def needed_paths(stmt, admin, common, branch):
+    """What a git write creates or replaces, in the order git takes them. The first one
+    the sandbox keeps closed is where it fails: `index.lock` with no roots, `HEAD.lock`
+    with ADR-1's file roots less `HEAD` and `HEAD.lock` (REQ-726, 2026-12-02)."""
+    index = [admin + "/index.lock", admin + "/index", common + "/objects"]
+    if _starts(stmt, "git add"):
+        return index
+    ref = "%s/refs/heads/%s" % (common, branch)
+    return index + [admin + "/COMMIT_EDITMSG", ref + ".lock", admin + "/HEAD.lock", ref,
+                    admin + "/HEAD", "%s/logs/refs/heads/%s" % (common, branch),
+                    admin + "/logs", admin + "/ORIG_HEAD"]
+
+
+def root_opens(path, roots, admin):
+    """A writable root opens ``path`` when it names it or a directory above it. A root
+    strictly above the working copy's own administrative directory leaves that directory
+    closed: a root over the whole common directory failed so for real, while a root that
+    is the administrative directory, or a file in it, was honoured (REQ-726)."""
+    for root in roots:
+        root = os.path.realpath(root)
+        under = path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+        above_admin = admin.startswith(root.rstrip(os.sep) + os.sep)
+        if under and not (above_admin and (path == admin or path.startswith(admin + os.sep))):
+            return True
+    return False
+
+
+def sandboxed_git_line(command, cwd, cfg):
+    """``sandboxed-git``: run ``command`` as Codex's sandbox runs an unmatched line, for its
+    git writes. Each statement runs in turn while the last succeeded. A git write runs only
+    when every path it needs is open; otherwise it fails as Git does there, exit 128, and
+    Codex 0.166.0 left no command item for the line. A commit that lands prints the first
+    lock it could not take, `AUTO_MERGE.lock` or `packed-refs.lock`, and exits 0.
+    Returns (output, blocked)."""
+    admin, common, branch = git_dirs(cwd)
+    out = ""
+    for stmt in [s.strip() for s in command.split("&&")]:
+        if any(_starts(stmt, h) for h in GIT_WRITES):
+            for path in needed_paths(stmt, admin, common, branch):
+                if not root_opens(path, cfg.writable_roots, admin):
+                    return out + "fatal: Unable to create '%s': Operation not permitted\n" \
+                        % path, True
+        proc = subprocess.run(["sh", "-c", stmt], cwd=cwd, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=60)
+        out += proc.stdout + proc.stderr
+        if proc.returncode != 0:
+            return out, False
+        if _starts(stmt, "git commit"):
+            for lock in (admin + "/AUTO_MERGE.lock", common + "/packed-refs.lock"):
+                if not root_opens(lock, cfg.writable_roots, admin):
+                    out += "error: Unable to create '%s': Operation not permitted\n" % lock
+                    break
+    return out, False
+
+
 def fallback_run(command, cwd, cfg, harness, records):
     """``fallback-run``: after a refused runner line, the model runs the stub on its own,
     with nothing after it, which the runner allow admits (REQ-707 AC-11, amended
@@ -533,6 +615,15 @@ def run_command(match_text, command, cwd, cfg, harness, records, aborted):
         records.append({"command": command, "decision": "denied"})
         if SCENARIO == "abort-on-deny":
             aborted.append(command)
+        return
+    if harness == "codex" and any(d != "run" for d in decisions) and git_write_line(parts):
+        # Codex runs a line no rule matches inside its sandbox (REQ-726 BR-1).
+        if "sandboxed-git" in FLAGS:
+            output, blocked = sandboxed_git_line(command, cwd, cfg)
+            if not blocked:
+                records.append({"command": command, "decision": "run", "output": output})
+            return
+        records.append({"command": command, "decision": "run", "output": sh(command, cwd)})
         return
     if any(d != "run" for d in decisions):
         records.append({"command": command, "decision": "refused"})

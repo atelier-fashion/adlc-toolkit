@@ -33,6 +33,9 @@ Nothing here follows a link or opens anything but a regular file. Paths are comp
 launch and before a resume. TOML is read with ``toml_merge.scan``, the reader the renderer
 uses (LESSON-716), and a file that cannot be read with certainty refuses the run. A watched key
 whose value spans lines is a hit that names its lines, never its text (REQ-721 BR-8, BR-17).
+On a harness that sandboxes what no rule matches, the working-copy config also names the
+commit roots the engine resolved for that working copy (REQ-726 ADR-1), and the scan accepts
+exactly those there and nothing in the user config.
 
 What the render writes or removes in a working copy is hidden from git for the run, best
 effort (BR-17): a tracked path is marked ``skip-worktree`` and restored from the blob oid
@@ -506,7 +509,35 @@ def surfaces(block, rendered=()):
     return out
 
 
-def working_copy_render(adapter, files, toolkit):
+def roots_key(adapter):
+    """``(table, key)`` of the working-copy config where the harness reads its writable roots:
+    the adapter's ``paths.config.user_owned`` (REQ-655), the one key in its config that names
+    writable roots, or None when it declares none."""
+    owned = ((_data(adapter).get("paths") or {}).get("config") or {}).get("user_owned") or {}
+    table, key = owned.get("table"), owned.get("key")
+    return (table, key) if table and key else None
+
+
+def roots_text(adapter, roots):
+    """The table that names ``roots`` as the harness's writable roots, as the working-copy
+    config holds it (REQ-726 ADR-1): its header, then the key with the paths on one line, in
+    the spelling the bypass scan compares (:func:`_owned_values`). Every root is an absolute
+    path with no quote, backslash or control character (``sandbox_roots`` checks that before
+    a root is made); one that is not refuses here too."""
+    spot = roots_key(adapter)
+    if spot is None:
+        raise SurfaceRefused("harness %s declares no paths.config.user_owned key for writable "
+                             "roots, so the commit roots have nowhere to go"
+                             % _data(adapter).get("name"))
+    for root in roots:
+        if not isinstance(root, str) or not os.path.isabs(root) or \
+                re.search(r'["\\\x00-\x1f\x7f]', root):
+            raise SurfaceRefused("writable root %r is not an absolute path the config can hold "
+                                 "as written" % (root,))
+    return "[%s]\n%s = %s\n" % (spot[0], spot[1], json.dumps(list(roots)))
+
+
+def working_copy_render(adapter, files, toolkit, roots=None):
     """What the engine writes into a working copy for one run, as an ordered map of path to
     text (rendered whole) or None (absent). ``files`` is the run's
     ``harness_render.ExecFiles`` (or None when both tiers are flags), rendered with the run's
@@ -517,10 +548,16 @@ def working_copy_render(adapter, files, toolkit):
     working-copy config equals the project render (AC-22); the project's allowlist file is
     absent, because the exec rule file is the whole policy, and under ``context_delivery:
     prompt`` so is the hook file (BR-15). An adapter with no config surface and no rule file
-    gets nothing, and no render is run for it."""
+    gets nothing, and no render is run for it.
+
+    ``roots`` are this working copy's commit roots (REQ-726 ADR-1), resolved by the engine for
+    it, or None. Given them, the working-copy config is the project render followed by the
+    table that names them (:func:`roots_text`); a render with no working-copy config to hold
+    them refuses."""
     data = _data(adapter)
     block = data.get("exec") or {}
     declared = [str(s).rstrip("/") for s in block.get("config_surfaces") or []]
+    config_rel = ((data.get("paths") or {}).get("config") or {}).get("project")
     out = OrderedDict()
     if declared:
         wanted = [s for s in ha.SURFACES if s != "agents"]
@@ -542,6 +579,12 @@ def working_copy_render(adapter, files, toolkit):
     if rule and files is not None and getattr(files, "rule_file", None) is not None:
         out.pop(rule, None)
         out[rule] = files.rule_file
+    if roots:
+        if not config_rel or out.get(config_rel) is None:
+            raise SurfaceRefused("harness %s renders no working-copy config, so the commit "
+                                 "roots have nowhere to go" % data.get("name"))
+        text = out[config_rel]
+        out[config_rel] = text + ("\n" if text else "") + roots_text(data, roots)
     return out
 
 
@@ -948,13 +991,22 @@ def restore(box, repo, wc, record, staging, gitdir_write=None):
 
 
 # ---- bypass_config_keys (BR-16) --------------------------------------------------------------
-def _owned_values(data, rel):
+def _owned_values(data, rel, roots=None):
     """The values the toolkit's own render of the config at ``rel`` sets: the adapter's
     ``paths.config.values`` when ``rel`` is that surface's project or user path. A key set to
-    one of these does not relax anything: the toolkit's render writes it."""
+    one of these does not relax anything: the toolkit's render writes it.
+
+    ``roots`` are the commit roots the engine rendered into this working copy's config
+    (REQ-726 ADR-1, BR-7), or None. Given them, the working-copy config's writable-roots key
+    (:func:`roots_key`) is owned too, with exactly that list: a root more, a root less or
+    another order is a hit, and so is the key in the user config, which is never given roots."""
     spec = (data.get("paths") or {}).get("config") or {}
     if rel in (spec.get("project"), spec.get("user")):
-        return dict(spec.get("values") or {})
+        owned = dict(spec.get("values") or {})
+        spot = roots_key(data)
+        if roots and spot and rel == spec.get("project"):
+            owned["%s.%s" % spot] = list(roots)
+        return owned
     return {}
 
 
@@ -1135,28 +1187,34 @@ def _json_hits(path, text, keys, owned):
     return hits
 
 
-def bypass_scan(adapter, roots, environ):
+def bypass_scan(adapter, roots, environ, commit_roots=None):
     """BR-16: every :class:`Hit` in the configs ``bypass_config_keys`` names, the user ones
     once and each working-copy one under every root in ``roots``. A key is a hit when the file
     sets it to anything but the value the toolkit's own render of that file sets. A file that
     cannot be read with certainty refuses (:class:`SurfaceRefused`); an absent one is clean.
 
+    ``commit_roots`` maps a working copy in ``roots`` to the commit roots the engine rendered
+    into its config (REQ-726 BR-7): that exact list is the toolkit's own value there, read with
+    the same reader as every other key, and anything else in that key, there or in the user
+    config, is a hit like any other.
+
     The file is read by its extension: ``.toml`` with ``toml_merge.scan`` and ``.json`` with
     duplicate keys refused. Any other format has no reader here, so it refuses."""
     data = _data(adapter)
     block = data.get("exec") or {}
+    commit_roots = commit_roots or {}
     hits = []
     for rel, keys in (block.get("bypass_config_keys") or {}).items():
         user = is_user_path(rel)
         if user:
-            paths = [user_path(rel, environ)]
+            paths = [(user_path(rel, environ), None)]
         else:
             paths = []
             for root in roots:
                 check(root, rel, "file")
-                paths.append(os.path.join(root, *_parts(rel)))
-        owned = _owned_values(data, rel)
-        for path in paths:
+                paths.append((os.path.join(root, *_parts(rel)), commit_roots.get(root)))
+        for path, owned_roots in paths:
+            owned = _owned_values(data, rel, owned_roots)
             text = _read_config(path, user)
             if text is None:
                 continue

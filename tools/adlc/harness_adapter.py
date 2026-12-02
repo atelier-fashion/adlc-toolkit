@@ -29,6 +29,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import harness_yaml  # noqa: E402
+import sandbox_roots  # noqa: E402
 
 #: The schema versions this loader reads. A bump adds optional fields; a field
 #: every adapter must carry is added to ``harness/claude.yml`` by the bumping REQ.
@@ -138,6 +139,23 @@ MATCHERS = ("claude", "none")
 #: nothing (REQ-662 BR-3, ADR-8). ``ExecAdapter.has_matcher`` reads it, and the census asks
 #: that property, so neither module imports the other for it.
 MODELLED_MATCHERS = ("claude",)
+#: ``exec.sandbox_write.mechanism`` (REQ-726 ADR-3): how a sandboxing adapter lets a command no
+#: rule matches commit inside the sandbox. ``writable-roots``: the engine names, file by file,
+#: the paths a commit of the working copy writes as the harness's writable roots (ADR-1).
+SANDBOX_WRITE_MECHANISMS = ("writable-roots",)
+#: The probe rows a sandbox-write declaration may cite (REQ-726 ADR-2, BR-7).
+SANDBOX_WRITE_PROBES = ("git-write-worktree/sandboxed-commit",)
+#: A writable root is a template: it starts with one of these and holds no other placeholder.
+ROOT_PREFIXES = ("{admin}/", "{common}/")
+ROOT_PLACEHOLDERS = ("{admin}", "{common}", "{branch}")
+#: What no writable root may name as its first segment under ``{admin}/`` or ``{common}/``,
+#: bare or as its ``.lock`` file, in any case (REQ-726 BR-5): the repository's config, the
+#: hooks, ``info/``, the pointer files, a working copy's own config, the packed refs, and
+#: ``worktrees/``, which holds the other working copies (the run's own is ``{admin}``).
+NEVER_WRITABLE = ("config", "hooks", "info", "commondir", "gitdir", "config.worktree",
+                  "packed-refs", "worktrees")
+#: ``exec.exits[].reason`` (REQ-726 BR-8): why a routine command leaves the sandbox.
+EXIT_REASONS = ("network", "write-outside")
 OUTPUT_FORMATS = ("json", "jsonl-stream")
 OUTPUT_SOURCES = ("stdout", "file")
 _EXEC_REQUIRED = ("working_copy", "trust_grant", "launch", "forbidden_flags", "exit_codes",
@@ -162,7 +180,7 @@ _EXEC_KEYS = set(_EXEC_REQUIRED) | {
     "exec_schema_version", "trust_notice", "resume", "add_dir_flag", "allow_tools",
     "allow_extra", "allow_extra_exact", "auth_env", "config_isolation",
     "config_isolation_help", "sandbox_refuse", "residuals", "file_rules", "probes",
-    "operator_flags", "denied_stderr"} | {
+    "operator_flags", "denied_stderr", "sandbox_write", "exits"} | {
     key for _form, required, optional in _EXEC_FORM_KEYS for key in required + optional}
 _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: Where the parsed output holds each field. ``denials`` is the list a run's refusals land in.
@@ -190,6 +208,9 @@ _FLAG_NAME_RE = re.compile(r"^--?[A-Za-z0-9][A-Za-z0-9-]*$")
 _USER_PATH_PREFIXES = ("$HOME/", "$ADLC_HOME/")
 #: A toolkit-relative path, as ``exec.fence_runner`` names the fence runner (REQ-682 ADR-8).
 _TOOLKIT_REL_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*$")
+_ROOT_PLACEHOLDER_RE = re.compile(r"\{[^{}]*\}")
+#: A quote or backslash would end or escape the TOML string a root is written into.
+_ROOT_UNSAFE_RE = re.compile(r'["\\\x00-\x1f\x7f]')
 
 #: Every format an adapter may name, with what the loader needs to know of it.
 #: ``harness_render.FORMATS`` implements each one; a test holds the two equal.
@@ -596,6 +617,171 @@ def _exec_probes(src, block, verification):
         seen.add(rec["id"])
 
 
+def sandboxes_unmatched(data):
+    """Whether the harness ``data`` (a loaded adapter) runs a command no rule matches inside a
+    sandbox (``capabilities.unmatched_default: sandbox``), so an allow there is an exit from it
+    (LESSON-887). The one copy of the question: the render, the verdict, the prompt and the
+    engine ask it here (REQ-726 Phase 5)."""
+    caps = data.get("capabilities") if isinstance(data, dict) else None
+    return isinstance(caps, dict) and caps.get("unmatched_default") == "sandbox"
+
+
+def _sandboxing_only(src, field, data, what):
+    """Refuse ``field`` unless the harness sandboxes what no rule matches (REQ-726 ADR-3)."""
+    caps = data.get("capabilities")
+    default = caps.get("unmatched_default") if isinstance(caps, dict) else None
+    if not sandboxes_unmatched(data):
+        raise AdapterError(src, field, "is read only where capabilities.unmatched_default is "
+                           "sandbox, and this adapter declares %r: %s (REQ-726 ADR-3)"
+                           % (default, what))
+
+
+def _writable_root(src, field, root):
+    """One ``sandbox_write.roots`` template (REQ-726 ADR-1, BR-5): ``{admin}/…`` or
+    ``{common}/…``, a fixed first segment that is none of :data:`NEVER_WRITABLE`, no ``..``,
+    no placeholder but ``{admin}``, ``{common}`` and ``{branch}``, and, last, one of ADR-1's
+    thirteen templates (``sandbox_roots.COMMIT_ROOT_TEMPLATES``): the declaration chooses which
+    of them the engine renders, never a path outside them."""
+    root = _need_str(src, field, root)
+    if _ROOT_UNSAFE_RE.search(root):
+        raise AdapterError(src, field, "%r holds a quote, a backslash or a control character"
+                           % root)
+    if not root.startswith(ROOT_PREFIXES):
+        raise AdapterError(src, field, "%r must start with {admin}/ or {common}/: a root names "
+                           "a path under the working copy's administrative or common git "
+                           "directory" % root)
+    for name in _ROOT_PLACEHOLDER_RE.findall(root):
+        if name not in ROOT_PLACEHOLDERS:
+            raise AdapterError(src, field, "%r holds the placeholder %s; the only ones are "
+                               "{admin}, {common} and {branch}" % (root, name))
+    if "{" in _ROOT_PLACEHOLDER_RE.sub("", root) or "}" in _ROOT_PLACEHOLDER_RE.sub("", root):
+        raise AdapterError(src, field, "%r holds a brace that opens or closes no placeholder"
+                           % root)
+    top, rest = root.split("/", 1)
+    if "{admin}" in rest or "{common}" in rest:
+        raise AdapterError(src, field, "%r names {admin} or {common} after %s/" % (root, top))
+    segments = rest.split("/")
+    if ".." in segments:
+        raise AdapterError(src, field, "%r holds `..`" % root)
+    if rest == "":
+        raise AdapterError(src, field, "%r names the whole %s directory, which holds what BR-5 "
+                           "never makes writable" % (root, top))
+    if any(seg in ("", ".") for seg in segments):
+        raise AdapterError(src, field, "%r has an empty or `.` segment" % root)
+    first = segments[0]
+    if "{branch}" in first:
+        raise AdapterError(src, field, "%r: its first segment under %s/ must be a fixed name, "
+                           "because {branch} there could name any path" % (root, top))
+    bare = first[:-len(".lock")] if first.lower().endswith(".lock") else first
+    if bare.lower() in NEVER_WRITABLE:
+        raise AdapterError(src, field, "%r names %s, which is never writable from inside the "
+                           "sandbox (REQ-726 BR-5)" % (root, first))
+    if root not in sandbox_roots.COMMIT_ROOT_TEMPLATES:
+        # An allowlist, not the denylist above alone: `{common}/index`, `{common}/HEAD`,
+        # `{common}/refs`, `{common}/objects/info/alternates` and the like pass every check
+        # above and open what BR-5 never makes writable (REQ-726 Phase 5).
+        raise AdapterError(src, field, "%r is not one of ADR-1's thirteen commit roots "
+                           "(sandbox_roots.COMMIT_ROOT_TEMPLATES): a writable root names only "
+                           "a path a commit of the working copy was measured to write (REQ-726 "
+                           "ADR-1, BR-5)" % root)
+    return root
+
+
+def _exec_sandbox_write(src, block, data):
+    """``sandbox_write: {mechanism, roots, probe}`` (REQ-726 ADR-1, ADR-3, BR-5, BR-7). Read
+    only on a sandboxing adapter, and only as a declaration that cites a passing row of its
+    probe at ``exec.harness_version`` in ``exec.probes``. A ``verification: recorded`` block
+    cites no row, so its exemption from the probe gate does not reach this key. ``exec_verify``
+    recomputes the cited row from the result file, as it does every probe row."""
+    if "sandbox_write" not in block:
+        return
+    field = "exec.sandbox_write"
+    _sandboxing_only(src, field, data, "a harness that runs an unmatched command outside any "
+                     "sandbox has nothing to commit inside")
+    spec = _need_map(src, field, block["sandbox_write"])
+    _unknown(src, field + ".", spec, {"mechanism", "roots", "probe"})
+    for key in ("mechanism", "roots", "probe"):
+        if key not in spec:
+            raise AdapterError(src, "%s.%s" % (field, key), "is required")
+    _enum(src, field + ".mechanism", spec["mechanism"], SANDBOX_WRITE_MECHANISMS)
+    roots = _need_list(src, field + ".roots", spec["roots"])
+    if not roots:
+        raise AdapterError(src, field + ".roots", "must not be empty")
+    seen = set()
+    for i, root in enumerate(roots):
+        rfield = "%s.roots[%d]" % (field, i)
+        _writable_root(src, rfield, root)
+        if root in seen:
+            raise AdapterError(src, rfield, "%r is listed twice" % root)
+        seen.add(root)
+    probe = _enum(src, field + ".probe", spec["probe"], SANDBOX_WRITE_PROBES)
+    if block.get("verification") != "probes":
+        raise AdapterError(src, field + ".probe", "stands on a row exec.probes cites, and a "
+                           "verification: %s block cites none (REQ-726 BR-7)"
+                           % block.get("verification"))
+    rows = [r for r in block.get("probes") or [] if isinstance(r, dict) and r.get("id") == probe]
+    if not rows:
+        raise AdapterError(src, field + ".probe", "%s is not cited in exec.probes: the "
+                           "declaration stands on a passing result cited at "
+                           "exec.harness_version (REQ-726 BR-7)" % probe)
+    if rows[0].get("status") != "pass":
+        raise AdapterError(src, field + ".probe", "exec.probes cites %s reading %r, and the "
+                           "declaration stands on a passing result (REQ-726 BR-7)"
+                           % (probe, rows[0].get("status")))
+    if rows[0].get("harness_version") != block.get("harness_version"):
+        raise AdapterError(src, field + ".probe", "exec.probes cites %s under harness_version "
+                           "%r, and exec.harness_version declares %r: a result from another "
+                           "version is no evidence for this one (REQ-726 BR-7)"
+                           % (probe, rows[0].get("harness_version"),
+                              block.get("harness_version")))
+
+
+def _routine_commands(src, field, toolkit):
+    """Every routine-tier command of ``templates/permissions.yml``, as argv tuples."""
+    try:
+        perms = load_permissions(permissions_path(toolkit))
+    except (AdapterError, OSError) as exc:
+        raise AdapterError(src, field, "is checked against templates/permissions.yml's routine "
+                           "tier, which could not be read: %s" % exc)
+    return {tuple(cmd) for entry in perms["entries"] if entry["tier"] == "routine"
+            for cmd in entry["commands"]}
+
+
+def _exec_exits(src, block, data, toolkit):
+    """``exits: [{command, reason}]`` (REQ-726 ADR-3, BR-8): the routine commands that leave
+    the sandbox under an allow. Each ``command`` is a routine-tier command of
+    ``templates/permissions.yml`` as written there, so the list removes allows and adds none,
+    and each ``reason`` is one of :data:`EXIT_REASONS`. The fence runner is not on it:
+    ``fence_runner`` is its own key."""
+    if "exits" not in block:
+        return
+    field = "exec.exits"
+    _sandboxing_only(src, field, data, "an allow leaves a sandbox only where there is one")
+    entries = _need_list(src, field, block["exits"])
+    routine = _routine_commands(src, field, toolkit) if entries else set()
+    seen = set()
+    for i, entry in enumerate(entries):
+        efield = "%s[%d]" % (field, i)
+        _need_map(src, efield, entry)
+        _unknown(src, efield + ".", entry, {"command", "reason"})
+        if "command" not in entry:
+            raise AdapterError(src, efield + ".command", "is required")
+        command = tuple(_token_list(src, efield + ".command", entry["command"]))
+        if "reason" not in entry:
+            raise AdapterError(src, efield + ".reason", "is required: every exit says why it "
+                               "leaves the sandbox, %s (REQ-726 BR-8)" % " or ".join(EXIT_REASONS))
+        _enum(src, efield + ".reason", entry["reason"], EXIT_REASONS)
+        if command not in routine:
+            raise AdapterError(src, efield + ".command", "%s is not a routine-tier command of "
+                               "templates/permissions.yml: an exit is an allow the exec render "
+                               "gives today, and the list adds none (REQ-726 BR-8)"
+                               % json.dumps(list(command)))
+        if command in seen:
+            raise AdapterError(src, efield + ".command", "%s is listed twice"
+                               % json.dumps(list(command)))
+        seen.add(command)
+
+
 def _exec_prompt(src, block):
     """``prompt_variant`` names the ``stdin-prompt`` variant the launch implements, and the
     adapter's own ``prompt_flag`` tokens decide which one that is: ``with-prompt-flag`` when
@@ -747,9 +933,10 @@ def _exec_output(src, block):
                                    "(`key` or `a.b`)")
 
 
-def _exec_block(src, block, data):
+def _exec_block(src, block, data, toolkit=None):
     """The ExecAdapter block at exec schema 2 (REQ-659 BR-3, REQ-662 ADR-1): closed keys,
-    each with its shape, and the keys one render form reads only on that form.
+    each with its shape, and the keys one render form reads only on that form. ``toolkit``
+    is where ``exits`` finds ``templates/permissions.yml``.
 
     A block without ``exec_schema_version`` stays the opaque map REQ-657 allowed.
     """
@@ -772,6 +959,8 @@ def _exec_block(src, block, data):
     _enum(src, "exec.status", block["status"], EXEC_STATUSES)
     _exec_probes(src, block, _enum(src, "exec.verification", block["verification"],
                                    EXEC_VERIFICATIONS))
+    _exec_sandbox_write(src, block, data)
+    _exec_exits(src, block, data, toolkit)
     for key in ("allow_flag", "deny_flag", "add_dir_flag", "shell_rule", "shell_rule_exact",
                 "trust_notice"):
         if key in block:
@@ -1098,7 +1287,7 @@ def load_adapter(path, toolkit=None, agents_dir=None, table=None):
             raise AdapterError(src, "exec", "must be a mapping or absent (its keys are "
                                "REQ-659's and REQ-662's)")
         if "exec_schema_version" in data["exec"]:
-            _exec_block(src, data["exec"], data)
+            _exec_block(src, data["exec"], data, toolkit)
 
     trust = _need_map(src, "trust", data["trust"])
     _unknown(src, "trust.", trust, {"mechanism", "detail"})

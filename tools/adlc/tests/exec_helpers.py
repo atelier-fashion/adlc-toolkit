@@ -14,6 +14,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
 
 import exec_adapter as ea  # noqa: E402
 import exec_surfaces as esf  # noqa: E402
@@ -21,6 +22,7 @@ import exec_trust as et  # noqa: E402
 import exec_verify as ev  # noqa: E402
 import harness_adapter as ha  # noqa: E402
 import harness_render as hr  # noqa: E402
+import recording_stubs as rs  # noqa: E402
 import sprint_exec as se  # noqa: E402
 import toolkit_root  # noqa: E402
 
@@ -481,6 +483,9 @@ def toolkit_copy(dest):
         target = os.path.join(str(dest), rel)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         shutil.copy2(src, target, follow_symlinks=False)
+    # A runner the fake session starts from the copy reads the copy's temp roots (REQ-726
+    # Phase 5): the one the suite's temp directory lies under is left out there.
+    rs.narrow_temp_roots(dest)
     return str(dest)
 
 

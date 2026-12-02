@@ -702,6 +702,7 @@ never reads: `allow_flag`, `shell_rule` and `settings_keys` (and optionally
 |---|---|
 | `harness_version`, `verification`, `status`, `probes` | the harness version the block was written against; `probes` (the REQ-664 result file decides) or `recorded` (a block that predates the probe gate and stands on REQ-659's recorded evidence); the cached BR-11 verdict; and, under `probes`, one `{id, ran_at, harness_version, status}` row per required probe, copied from `.adlc/research/harness-probes/<name>.json`. `status` and `probes` are caches: `exec_verify` recomputes the verdict (below) |
 | `working_copy` | `{strategy: worktree \| clone \| orchestrator-git}`. `worktree` needs the top-level `sandbox_can_reach_common_gitdir: true`, and `exec_verify` binds it to `git-write-worktree`. Only `worktree` runs today: the other two are pre-flight refusals until an adapter ships one |
+| `sandbox_write`, `exits` | REQ-726, read only where `capabilities.unmatched_default` is `sandbox`. `sandbox_write` is `{mechanism: writable-roots, roots, probe}`: the path templates (`{admin}/…`, `{common}/…`, `{branch}`) a commit of the working copy writes, which the loader refuses when one names the whole directory, `..`, another placeholder, or a path BR-5 never makes writable (`config`, `hooks`, `info`, `commondir`, `gitdir`, `config.worktree`, `packed-refs`, `worktrees`), and the probe row it stands on, `git-write-worktree/sandboxed-commit`, cited in `probes` reading `pass` at `harness_version`. `exits` is `[{command, reason}]`: routine-tier commands of `templates/permissions.yml` that leave the sandbox under an allow, each with `reason` `network` or `write-outside`. Where `git add` and `git commit` are not both exits and `sandbox_write` is declared, `exec_verify` binds `worktree` to the `sandboxed-commit` variant alone; otherwise to `root-is-worktree` |
 | `trust_grant` | What the **engine** does per run: `none`, `flag`, `user-config-entry`, `trusted-folders-file`. Not the top-level `trust`, which is what the harness reads. `none` and `user-config-entry` (through `exec_trust.py`) run; the other two refuse at pre-flight until an adapter ships one. `user-config-entry` appends a TOML `[projects."<path>"]` table to `paths.config.user`, so the loader refuses it when that user config's format (`formats.config`) is not one the registry marks `trust_entry`, and the grant refuses at launch when there is no user config |
 | `launch`, `resume` | argv templates after the binary, each placeholder one whole token: `{worktree}`, `{last_message}`, `{session_id}`, `{settings}`, `{branch}`. `resume` must hold `{session_id}`. A block without `resume` cannot resume, and the halt says so before approval is asked for. A block without `add_dir_flag` resumes its close-out with no second directory: the engine copies the primary's `pipeline-state.json` into the close-out working copy and carries the session's changes back as data, never its `status`, `exec` or `approval`, nor `lessons`, `harness`, `validateAttempts` or `verify` where the primary copy holds them, and a REQ spanning more than one repository is refused at the pre-flight |
 | `prompt_delivery`, `prompt_flag`, `prompt_variant` | `stdin`, always. `prompt_flag` is the token run that makes a launch `stdin-prompt`'s `with-prompt-flag` variant, and the loader holds `prompt_variant` to whether `launch` carries it |
@@ -794,10 +795,11 @@ executable:
   `fence_run_bad_value:` line, is a value to correct: a value of the wrong shape (a relative
   path where the fence takes an absolute one, an `--arg-file` outside the working copy, a name
   the fence does not take), or a PR number that is not the caller's PR (below). **69**, with
-  one `fence_run_sandboxed:` line, is a call that cannot write the repository's git directory,
-  which on Codex means it was chained after a command with no allow and the whole line ran
-  inside the sandbox: run it again as a command of its own. The check is skipped where the git
-  directory is inside the working copy. **75**, with one `fence_run_unverified:` line, is a PR
+  one `fence_run_sandboxed:` line, is a call that cannot write the home directory, which on
+  Codex means it was chained after a command with no allow and the whole line ran inside the
+  sandbox: run it again as a command of its own. The check reads no git state, so it answers
+  the same wherever the git directory is; under an exec run a home it cannot read (unset, not
+  absolute, not a directory) is 69 too (REQ-726 ADR-5). **75**, with one `fence_run_unverified:` line, is a PR
   number the runner could not check because the forge could not be read: run the same line
   once more, then report it as a blocker. The three numbers sit above what a fence's own
   commands return, and the stderr line is what names the case.
@@ -868,7 +870,22 @@ executable:
   Those are two of the keys the orchestrator pins for its own git calls; its ssh and credential
   pins point at its run directory and would break an operator's push credentials, so the
   runner does not take them. The rest of that config is honoured, and a model can write it, so
-  the two pins are defense in depth (the README's declared residual (f)).
+  the two pins are defense in depth (the README's declared residual (f)). The same variables
+  also pin `sandbox_roots.MAINTENANCE_PINS` (`gc.auto=0`, `maintenance.auto=false`,
+  `fetch.writeCommitGraph=false`), the one list the engine's own git and, on Codex, the
+  session's carry too: a repack a fence's fetch set off would read as a change to the object
+  store the engine checks around each launch (REQ-726 Phase 5).
+- **The launch record (REQ-726 ADR-6).** Under an exec run, before the PR tie and again
+  immediately before the fence, the runner holds the call to the record the engine wrote
+  before the launch (`launch_record.py`): the calling directory's git directories, each path
+  value the census confines to it, and each key of `launch_record.CONFIG_KEYS`, read again
+  with `git config --show-origin` and compared with `launch_record.changed_keys`. It reads them
+  with the git binary the engine read them with, the absolute path the record names
+  (`launch_record.record_git`), and falls back to `git` on `PATH` only when the record names
+  none or that path is not an executable regular file: another git reads its system config
+  from another file. Every launch writes the first launch's entry again (BR-16), so a key
+  changed after it is refused at every later fence, and the relaunch prints one
+  `sprint_exec.LAUNCH_BASELINE_NOTE` line naming it.
 - **Its Python.** A fence runs in the working copy, which the session writes. Every inline
   `python3 -c` helper in `partials/forge.sh` runs as `python3 -I -c` (REQ-719), so a module
   planted there, such as a `json.py`, is not imported in place of the standard library's.
@@ -950,7 +967,8 @@ scenarios `checks-pass`, `checks-fail`, `checks-pending`, `checks-none` and
   alone would give one field two meanings, so on an answered run it is wall-clock time and
   not the time the sessions took.
 - *Git's lock error on a chained line.* The exec notes gain `exec_prompt.SANDBOXED_GIT_NOTE`,
-  after the refused-line note in the pipeline prompt and in the close-out's head: a `git add`
+  after the refused-line note in the pipeline prompt and in the close-out's head (since REQ-726,
+  only where the run's commit is not inside the sandbox; see below): a `git add`
   or `git commit` chained after another command can run in the sandbox, where it fails with
   `index.lock` and `Operation not permitted`; that is not a blocker; the two are run again,
   each on a line of its own; a blocker is reported only if one fails that way alone. A solo
@@ -1119,6 +1137,40 @@ would still need the create fence skipped, its `start_s` marked, and its cleanup
 the skill. Both census goldens change by the four fence ids and the two new `flag` values. The
 prompt rewrites and the exec file set are unchanged. A run that stops between the create and
 resolution fences now leaves its flag and `.state` file in `$TMPDIR`.
+
+**What REQ-726 changes in the prompt (ADR-8, ADR-9).** `pipeline_prompt` and `closeout_prompt`
+take `commit_mode`, the launch's `exec.sandboxCommit.mode`. With `roots` the line after
+`REFUSED_LINE_NOTE` is `exec_prompt.SANDBOX_COMMIT_NOTE` in place of `SANDBOXED_GIT_NOTE`: the
+session's `git add` and `git commit` run inside the sandbox, and a commit there can print
+`error: Unable to create '…/packed-refs.lock': Operation not permitted` (or the same line for
+`AUTO_MERGE.lock`) and still exit 0, landed, `git log -1` showing it, which is not a blocker.
+With `exits`, and with no mode (Claude records none), the bytes are what they were:
+`exec_notes()` is `_EXEC_NOTES` itself, and `test_req726_prompt.py` builds each prompt both
+ways and compares them. A mode outside `exec_prompt.COMMIT_MODES` stops the build. The engine
+builds the first prompt at the pre-flight and a relaunch's before its surfaces, while
+`prepare_surfaces` decides each launch's mode from its working copy, so
+`sprint_exec._prompt_follows_launch` writes the prompt again when that decision differs (a
+commit hook or signing set up, or a ref packed, since). The close-out's prompt is built after
+its surfaces, under its own working copy's mode. BR-10's list is
+`tests/test_req726_outside_fence_commands.py`: every command the Codex exec text asks for in a
+code span or fence line, read through `fence_census.EXEC_FILES`, the prompt views and notes and
+what `fence-run show` prints, is held to one row, `sandbox` (no rule in that mode's rule file
+matches it, and it needs neither the network nor a write outside), `exit`, `runner` (a runner
+fence holds it), `engine`, `named` (the text's own words say it is not asked for) or `open`.
+The close-out's sources are read before BUG-300's and BUG-301's rewrites, and each command
+those took over is a row of `TAKEN`. Four prose `git fetch` calls were allows before REQ-726;
+in the sandbox a fetch has no network, and an exit would run it on config a sandboxed command
+can write (BR-6). So on an adapter that sandboxes what no rule matches,
+`sprint_exec._fetch_for_launch` fetches `+refs/heads/<ib>:refs/remotes/origin/<ib>` in each
+repo, from its own path and for its own integration branch, through the toolbox before each
+pipeline launch and relaunch (a failure is logged `integration_fetch_failed`, the launch goes
+on, and its prompt carries `ENGINE_FETCH_FAILED_NOTE` instead, decided before the prompt is
+final), and `exec_prompt.SANDBOX_PAIRS`
+replaces each of the four sentences with `ENGINE_FETCH_NOTE`: in the pipeline prompt through
+`pipeline_parts`, and in `fence-run show agents/pipeline-runner.md` through `show_text`, when
+the engine's child environment holds `ADLC_EXEC_UNMATCHED_DEFAULT=sandbox`. That variable
+chooses words only. Claude gets neither the call, the variable nor the words. `OPEN` holds the
+two commands still without a route, both older than REQ-726 and on every exec adapter.
 
 ## `adlc agents render` (REQ-516)
 

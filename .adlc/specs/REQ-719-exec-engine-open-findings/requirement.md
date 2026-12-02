@@ -219,6 +219,7 @@ Also read, outside the top 15: REQ-648 (the RunOutcome vocabulary), REQ-520 (the
 - **The harness stamp can run before the state file exists under an exec run** (research note, fact 10). It ended launch 7. It has its own follow-up.
 - **Test helpers are still imported across test modules** (`test_fence_run` is imported by four other test files). Left as it was: moving them while three fix groups edited those files would have risked more than it fixed.
 - **A fence's `git fetch` honours repository config** (REQ-662 BR-19 (f)), now at one more site, the Phase 7 diff fence. BR-12 leaves it to the sandbox proposal.
+- **2026-12-02: BR-12's deferral is REQ-726.** The sandbox proposal BR-12 and the Description name is REQ-726. The runner's sandbox check now reads the home directory rather than the git directory, and still runs after the value checks and before the PR tie and any command of the fence (REQ-726 BR-13, BR-14, ADR-5). The fence's git environment gets no further pin; instead, under an exec run, every git call of a fence, its `git fetch` included, is held to the repository and the remote-shaping config the engine recorded before the launch, and a changed value refuses the call with nothing run (REQ-726 BR-16, ADR-6). BR-12's text is left as written.
 - **`pass`, `fail` and `pending` were not read against GitHub.** This repository has no CI workflow, so BR-26's real read covers `none` and the missing-PR error only.
 
 ## Amendment (2026-11-27, REQ-720)

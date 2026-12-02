@@ -13,7 +13,7 @@ def test_list_prints_eleven_ids(tmp_path):
     sb = Sandbox(tmp_path, harnesses=())
     out = sb.run("--list", cwd=str(tmp_path))
     assert out.returncode == 0, out.stderr
-    rows = out.stdout.splitlines()[1:]
+    rows = [r for r in out.stdout.splitlines()[1:] if not r.startswith(" ")]   # not variants
     assert [r.split()[0] for r in rows] == [p.id for p in hp.CATALOGUE]
     assert len(rows) == 11
     assert "6.10" in out.stdout and "claude" in out.stdout and "gemini" in out.stdout
@@ -27,7 +27,7 @@ def test_dry_run_lists_launches_and_user_files(tmp_path):
     out = sb.run("codex", "--dry-run")
     assert out.returncode == 0, out.stderr
     text = out.stdout
-    assert "launches: 31" in text
+    assert "launches: 32" in text
     assert sum(1 for line in text.splitlines() if "ask-tier-deny/" in line) == 7
     assert "<run_dir>/repo" in text and "<run_dir>/wt" in text and "bare origin" in text
     edits = text.split("user files it would edit")[1].split("\n")

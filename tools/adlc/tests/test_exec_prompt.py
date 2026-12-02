@@ -28,14 +28,19 @@ MATCHER_NONE = os.path.join(HERE, "fixtures", "harness", "fake-exec-file.yml")
 PUSH_FENCE = "git -C <worktree> push -u origin <branch-name>"
 
 
-def pipeline(toolkit=TOOLKIT, answer=None, adapter=None):
+#: The sandbox commit modes a run can record (REQ-726 ADR-8): none (Claude), the fallback, the
+#: roots. Each pin below that holds for every run holds in each.
+MODES = (None, "exits", "roots")
+
+
+def pipeline(toolkit=TOOLKIT, answer=None, adapter=None, commit_mode=None):
     return ep.pipeline_prompt(toolkit, toolkit, REQ, BRANCH, "/abs/repo", WT, answer=answer,
-                              adapter=adapter)
+                              adapter=adapter, commit_mode=commit_mode)
 
 
-def closeout(toolkit=TOOLKIT, deploy="", adapter=None):
+def closeout(toolkit=TOOLKIT, deploy="", adapter=None, commit_mode=None):
     return ep.closeout_prompt(toolkit, REQ, "chore/REQ-901-close-out", "/abs/repo/co", "EVIDENCE",
-                              deploy, adapter=adapter)
+                              deploy, adapter=adapter, commit_mode=commit_mode)
 
 
 def matcher_none(root):
@@ -122,7 +127,9 @@ def test_allowlists_have_no_stale_entry():
 
 
 def test_prompt_is_stable_bytes():
-    assert pipeline() == pipeline()
+    for mode in MODES:
+        assert pipeline(commit_mode=mode) == pipeline(commit_mode=mode)
+        assert closeout(commit_mode=mode) == closeout(commit_mode=mode)
 
 
 def test_a_changed_anchor_refuses_the_build(install):
@@ -189,18 +196,21 @@ def test_closeout_state_file_note_is_the_only_difference():
     """REQ-662 ADR-7: a close-out on a harness with no second writable directory opens with one
     note naming the state file it writes in place of the primary repo path's, and is otherwise
     the same bytes; with no state file, as on Claude, the prompt is as it was. The note passes
-    the close-out scan."""
+    the close-out scan. It holds under every sandbox commit mode (REQ-726 ADR-8)."""
     for adapter in (None, ea.load("claude", TOOLKIT), ea.load("codex", TOOLKIT)):
-        plain = closeout(adapter=adapter)
-        assert ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out", "/abs/repo/co",
-                                  "EVIDENCE", "", adapter=adapter, state_file=None) == plain
-        state = "/abs/repo/co/.adlc/specs/REQ-901-thing/pipeline-state.json"
-        noted = ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out", "/abs/repo/co",
-                                   "EVIDENCE", "", adapter=adapter, state_file=state)
-        assert noted == (ep.STATE_FILE_NOTE % state).encode("utf-8") + plain
-        assert noted.decode("utf-8").startswith("STATE FILE (mandatory): %s\n\n" % state)
-        assert plain.decode("utf-8").startswith("WORKTREE PATH (mandatory): /abs/repo/co\n")
-        assert "STATE FILE" not in plain.decode("utf-8")
+        for mode in MODES:
+            plain = closeout(adapter=adapter, commit_mode=mode)
+            assert ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out", "/abs/repo/co",
+                                      "EVIDENCE", "", adapter=adapter, state_file=None,
+                                      commit_mode=mode) == plain
+            state = "/abs/repo/co/.adlc/specs/REQ-901-thing/pipeline-state.json"
+            noted = ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out", "/abs/repo/co",
+                                       "EVIDENCE", "", adapter=adapter, state_file=state,
+                                       commit_mode=mode)
+            assert noted == (ep.STATE_FILE_NOTE % state).encode("utf-8") + plain
+            assert noted.decode("utf-8").startswith("STATE FILE (mandatory): %s\n\n" % state)
+            assert plain.decode("utf-8").startswith("WORKTREE PATH (mandatory): /abs/repo/co\n")
+            assert "STATE FILE" not in plain.decode("utf-8")
     assert not ep.scan(ep.STATE_FILE_NOTE % state, "close-out")
 
 

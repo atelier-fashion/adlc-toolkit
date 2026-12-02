@@ -270,7 +270,8 @@ def test_the_gitdir_digest_ignores_the_engines_own_writes(repo, tmp_path):
     a working copy's core.excludesFile under the engine's state root, the empty
     config.worktree a restore leaves, and the removal of such a working copy each leave its
     checksum unchanged, so its run is not blocked. Without a state root the digest is
-    today's, which counts every byte."""
+    today's, which counts every byte. The working copy's own pointer files come and go with
+    it, and a working copy that comes or goes is no change (REQ-726 BR-6)."""
     import exec_ledger as el
     box, work, _ = repo
     common = str(work / ".git")
@@ -278,12 +279,12 @@ def test_the_gitdir_digest_ignores_the_engines_own_writes(repo, tmp_path):
     before = es.gitdir_digest(common, state)
     assert before == es.gitdir_digest(common)       # nothing to ignore yet: the same digest
     wt, excludes = _engine_writes(box, work, tmp_path)
-    assert es.gitdir_digest(common, state) == before
-    assert es.gitdir_digest(common) != before       # the default keeps today's digest
+    assert es.gitdir_changes(before, es.gitdir_digest(common, state)) == []
+    assert es.gitdir_changes(before, es.gitdir_digest(common)) != []    # today's digest
     box.verify_gitdir(str(work))
-    assert box.tree_digest(common) == before
+    assert es.gitdir_changes(before, box.tree_digest(common)) == []
     git(wt, "config", "--worktree", "--unset", "core.excludesFile")
-    assert es.gitdir_digest(common, state) == before
+    assert es.gitdir_changes(before, es.gitdir_digest(common, state)) == []
     box.verify_gitdir(str(work))
     git(wt, "config", "--worktree", "core.excludesFile", excludes)
     git(work, "worktree", "remove", "--force", str(wt))
