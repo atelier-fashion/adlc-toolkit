@@ -1,7 +1,7 @@
 ---
 id: BUG-311
 title: "On Codex the exec prompt still asks for Phase 4's trial merge and Step 0's prCreatedAt read, which have no route"
-status: open
+status: resolved
 severity: low
 created: 2026-12-02
 updated: 2026-12-02
@@ -111,3 +111,12 @@ asks to pin. `OPEN` is empty. The README's exec residual says what changed.
 - `tools/adlc/tests/test_exec_docs.py` — the residual's words, and the fetch-pair count.
 - `tools/adlc/tests/test_req726_prompt.py` — the docstring names the two dropped steps.
 - `README.md` — the exec residual.
+
+## Deployment
+
+n/a: the toolkit has no deploy target. The fix merged to `main` as 1ff628b (PR #378, 2026-12-02).
+
+## Lessons Captured
+
+NO_ENTRY: LESSON-925 already holds the transferable rule (drop an unroutable step whose result
+nothing reads in that mode, and pin the premise in a test); this bug applied it.
