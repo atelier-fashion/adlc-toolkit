@@ -1,17 +1,17 @@
 ---
 id: BUG-305
 title: "A launch the harness refuses with an error and no terminal claim ends with no reason the operator can read"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-01
-updated: 2026-12-01
+updated: 2026-12-02
 component: "adlc/sprint-exec"
 domain: "exec"
 stack: ["python"]
 concerns: ["operability"]
 tags: [sprint-exec, exec-engine, on-exit, is-error, relaunch, answer, dashboard, claude]
-introduced_by: []
-attribution: none
+introduced_by: [REQ-659]
+attribution: derived
 ---
 
 ## Description
@@ -78,8 +78,8 @@ The close-out path has the same gap: `_close_out` reports `the resumed session e
 which reads `ended None, rc 1` when the harness ended the turn.
 
 Attribution: `git blame` on the root-cause lines names two REQs, REQ-659 (the engine and its
-state-driven exit branches) and REQ-662 (the exit classes the branch order now uses). Neither is
-recorded here: the operator picks.
+state-driven exit branches) and REQ-662 (the exit classes the branch order now uses). The operator
+picked REQ-659, whose state-driven exit branches read a relaunch's stale state.
 
 ### The terminal state: `blocked`, not `failed`
 
@@ -135,3 +135,15 @@ harness is blocked too: one `answer` lets it re-halt.
 - `tools/adlc/tests/test_bug305_harness_refused_turn.py`: new
 - `tools/adlc/tests/test_exec_launch.py`: `test_exit_classification` reads the first-launch
   case as `blocked`
+
+## Deployment
+
+Merged as `19bbf41` (PR #364, squash, head `65f80b4`) on 2026-12-02, onto `810c4de`. The
+toolkit has no deploy target. The regression gate read `off` (no `.adlc/config.yml` on
+`origin/main`). No live `claude` launch has run against the fix: the next relaunch the harness
+refuses is the first to show the harness's message on the dashboard.
+
+## Lessons
+
+- No new lesson. The failure is LESSON-903's: a relaunch read the state launch 1 left behind.
+  The Codex half, a turn ended on `turn.failed`, went to BUG-309 and LESSON-926.
