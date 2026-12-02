@@ -39,9 +39,11 @@ SENTENCES = (
     "that fails when run that way.",
     "Never put a cleanup on the same line as a `git add`, a `git commit`, a push or a fence "
     "call.",
-    "Keep scratch files inside your working copy, never under `/tmp`; remove each with a plain "
-    "`rm <path>` on a line of its own, or, if that is refused too, leave it and name it in "
-    "your report; never commit one.",
+    # BUG-304: no delete is asked for; the engine's scratch folder is ignored by git.
+    "Write every scratch file, such as a body you pass with `--arg-file`, in `.adlc-scratch/` "
+    "at the root of your working copy, never under `/tmp` and never elsewhere in the tree: the "
+    "engine made that folder, git ignores everything in it, and the engine removes it with "
+    "the working copy, so do not delete a scratch file and never commit one.",
 )
 #: Launch 9's line, as the session wrote it, and the prefix Codex named when it refused it.
 LINE = ("rm -f /tmp/req900-main-csp /tmp/req900-worktree-csp && git add space/index.html "

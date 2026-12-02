@@ -1079,6 +1079,18 @@ forge call and no push at all. The close-out prompt changes on both adapters; th
 the census goldens are unchanged. The fake harness's close-out now only commits, as a real
 session can (LESSON-891).
 
+**What BUG-304 changes.** An exec session no longer deletes its scratch files. The
+refused-line note used to say to remove each one with a plain `rm <path>`. Claude's exec tier
+admits no `rm`, so the first Claude run left its `--arg-file` PR body in the tree, and the lite
+lane check's clean-tree guard sent the REQ to the full lane. Now, before every launch,
+relaunch and close-out, `SprintExec._scratch` makes `.adlc-scratch/` in each working copy, on
+every adapter (`exec_surfaces.make_scratch`). The folder holds a `.gitignore` of `*`, which
+ignores everything in it, itself included. The launch is refused if git still lists anything
+there (`ls-files --cached --others --exclude-standard`), such as a path the branch tracks. The
+prompt sends every scratch file to that folder and asks for no delete. Cleanup's `git worktree
+remove --force` takes the folder with the working copy. No allow is added, no `rm` deny is
+dropped, and no repository config is written.
+
 ## `adlc agents render` (REQ-516)
 
 Every agent in [`agents/`](../../agents) declares a stable **tier class** in its
