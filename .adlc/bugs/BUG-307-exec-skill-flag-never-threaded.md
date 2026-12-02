@@ -110,7 +110,7 @@ Regression tests are off for this project (no `.adlc/config.yml`). A test was st
 
 ## Follow-ups
 
-- `/analyze` (Steps 1.5, 1.6) and `/spec` (`spec/references/intake-source-read.md`, `retrieval-body-read.md`) carry the same create fence. Interactively, their flag is lost the same way, so their records say `no-flag`. They are outside the exec runner's flag routes, so they are left as they were.
+- `/analyze` (Steps 1.5, 1.6) and `/spec` (`spec/references/intake-source-read.md`, `retrieval-body-read.md`) carry the same create fence. Interactively, their flag is lost the same way, so their records say `no-flag`. They are outside the exec runner's flag routes, so they are left as they were. Fixed by BUG-308 (PR #373, `ba93172`).
 
 ## Deployment
 

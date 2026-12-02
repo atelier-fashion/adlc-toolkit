@@ -1,7 +1,7 @@
 ---
 id: BUG-308
 title: "/analyze and /spec lose the skill flag between their telemetry fences, so every record they write says no-flag"
-status: open
+status: resolved
 severity: low
 created: 2026-12-02
 updated: 2026-12-02
@@ -90,3 +90,21 @@ Regression tests are off for this project (no `.adlc/config.yml`). A test was st
 - `partials/emit-step-telemetry.md`: the `$3` entry and the call-site example
 - `harness/claude/exec-fence-census.json`, `harness/codex/exec-fence-census.json`: regenerated
 - `tools/adlc/tests/test_bug308_interactive_skill_flag_threaded.py`: new
+
+## Deployment
+
+Merged as `ba93172` (PR #373, squash, pinned to the tested head `410b6d6`) on 2026-12-02. The
+branch was rebased from BUG-307's branch onto `main` at `4547503` after #370 merged; `main` then
+gained BUG-309 (`621005f`, `ed8f7d8`), which touches none of this fix's files. A trial merge of
+the head with that `main` passed `fence_census.py --check` and 214 tests across the BUG-308,
+BUG-307, BUG-309 and fence-census files. Before the rebase the full sharded suite ran green:
+`tools/adlc` 3685 passed and 256 skipped, `tools/delegate` 1240, `tools/launch` 518,
+`tools/lint-skills` 1518, `tools/dataset` 449, and `partials/tests/run.sh` rc 0. The toolkit has
+no deploy target. The regression gate read `off` (no `.adlc/config.yml` on `origin/main`). No
+interactive `/analyze` or `/spec` run has written a record since the fix.
+
+## Lessons
+
+- NO_ENTRY: LESSON-924 already states the rule this bug breaks (print the handle, drop the `EXIT`
+  trap, name the flag in the fence that reads it), and BUG-307 named these four call sites as its
+  follow-up; the fix applied that remedy unchanged, so nothing new survived.
