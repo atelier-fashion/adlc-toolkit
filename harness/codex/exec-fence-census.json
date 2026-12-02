@@ -834,7 +834,7 @@
       "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
     },
     {
-      "id": "spec/references/intake-source-read.md#1:f569882e",
+      "id": "spec/references/intake-source-read.md#1:fa6d2eb2",
       "route": "excised",
       "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
     },
@@ -854,12 +854,12 @@
       "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
     },
     {
-      "id": "spec/references/intake-source-read.md#5:73238cec",
+      "id": "spec/references/intake-source-read.md#5:a21d402e",
       "route": "excised",
       "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
     },
     {
-      "id": "spec/references/retrieval-body-read.md#1:f569882e",
+      "id": "spec/references/retrieval-body-read.md#1:fa6d2eb2",
       "route": "excised",
       "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
     },
@@ -874,7 +874,7 @@
       "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
     },
     {
-      "id": "spec/references/retrieval-body-read.md#4:26b1a499",
+      "id": "spec/references/retrieval-body-read.md#4:6be57d8d",
       "route": "excised",
       "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
     },

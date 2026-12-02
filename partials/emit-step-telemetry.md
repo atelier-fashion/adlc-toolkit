@@ -45,10 +45,11 @@ so a missing `tools/delegate` degrades silently rather than blocking telemetry
 - **`$2` — step label**, e.g. `Step-1.5` / `Step-1.6` / `Phase-5`. Passed
   through as the `step` field.
 - **`$3` — the flag path** (optional, BUG-307). When it is given and not
-  empty, it is the flag; otherwise the caller's `$flag` is. `/proceed` and
-  `/wrapup` pass `"$flag"` here, so the resolution fence names the flag in its
-  own text: the exec fence census then gives that fence a `flag` value, and the
-  runner binds it. A two-argument call reads `$flag`, as before.
+  empty, it is the flag; otherwise the caller's `$flag` is. `/proceed`,
+  `/wrapup`, `/analyze` and `/spec` pass `"$flag"` here (BUG-307, BUG-308), so
+  the resolution fence names the flag in its own text: the exec fence census
+  then gives that fence a `flag` value, and the runner binds it. A
+  two-argument call, such as a vendored skill's, reads `$flag`, as before.
 
 ## Caller contract — only the flag, everything else from the sidecar
 
@@ -132,8 +133,11 @@ the source immediately before the call:
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 if [ -f .adlc/partials/emit-step-telemetry.sh ]; then . .adlc/partials/emit-step-telemetry.sh; else . "$ADLC_TOOLKIT_ROOT/partials/emit-step-telemetry.sh"; fi
-_adlc_emit_step_telemetry analyze Step-1.5
+_adlc_emit_step_telemetry analyze Step-1.5 "$flag"
 ```
+
+The fence starts with the `flag='<path>'` the create fence printed, like every
+fence of the step after it (BUG-307, BUG-308).
 
 Never define-here-call-there. Each emit point re-sources the partial; that is
 intentional, not redundant (mirrors how `delegate-gate.sh` is deliberately

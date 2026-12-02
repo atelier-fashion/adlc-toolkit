@@ -56,9 +56,11 @@ Before launching the audit agents, produce a one-paragraph "project shape" summa
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 if [ -f .adlc/partials/delegate-tools-path.sh ]; then . .adlc/partials/delegate-tools-path.sh; else . "$ADLC_TOOLKIT_ROOT/partials/delegate-tools-path.sh"; fi
 flag=$("$DELEGATE_TOOLS"/skill-flag.sh create)
-trap '"$DELEGATE_TOOLS"/skill-flag.sh clear "$flag" 2>/dev/null || true' EXIT  # cleanup on abort
 "$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" start_s "$(date -u +%s)"
+printf 'flag=%s\n' "$flag"
 ```
+
+The fence prints `flag=<path>`. That path is the flag every later fence of this step reads as `$flag`: start each of them with `flag='<path>'`. The fence sets no `trap`, because the flag has to outlive this fence's shell; the resolution fence clears it (BUG-307).
 
 Telemetry state (`start_s`, `invoked`, `exit`, `reason`) is persisted to the flag-file sidecar via `skill-flag.sh mark`, NOT to shell variables (single-fence-safe telemetry, REQ-522 BR-4). Gate the delegation via the shared predicate (REQ-416 ADR-2 — see `partials/delegate-gate.md`):
 
@@ -102,7 +104,7 @@ Pass the validated, delimiter-wrapped summary as an additional context paragraph
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 if [ -f .adlc/partials/emit-step-telemetry.sh ]; then . .adlc/partials/emit-step-telemetry.sh; else . "$ADLC_TOOLKIT_ROOT/partials/emit-step-telemetry.sh"; fi
-_adlc_emit_step_telemetry analyze Step-1.5
+_adlc_emit_step_telemetry analyze Step-1.5 "$flag"
 ```
 
 ### Step 1.6: Optional audit candidate-list pre-pass via adlc-read
@@ -115,9 +117,11 @@ Before launching the audit agents, optionally produce a per-dimension candidate-
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 if [ -f .adlc/partials/delegate-tools-path.sh ]; then . .adlc/partials/delegate-tools-path.sh; else . "$ADLC_TOOLKIT_ROOT/partials/delegate-tools-path.sh"; fi
 flag=$("$DELEGATE_TOOLS"/skill-flag.sh create)
-trap '"$DELEGATE_TOOLS"/skill-flag.sh clear "$flag" 2>/dev/null || true' EXIT  # cleanup on abort
 "$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" start_s "$(date -u +%s)"
+printf 'flag=%s\n' "$flag"
 ```
+
+The fence prints `flag=<path>`. That path is the flag every later fence of this step reads as `$flag`: start each of them with `flag='<path>'`. The fence sets no `trap`, because the flag has to outlive this fence's shell; the resolution fence clears it (BUG-307).
 
 Telemetry state (`start_s`, `invoked`, `exit`, `reason`) is persisted to the flag-file sidecar via `skill-flag.sh mark`, NOT to shell variables (single-fence-safe telemetry, REQ-522 BR-4). Gate the delegation via the shared predicate (REQ-416 ADR-2 — see `partials/delegate-gate.md`):
 
@@ -170,7 +174,7 @@ Split the validated output into the 4 per-dimension blocks (code-quality, conven
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 if [ -f .adlc/partials/emit-step-telemetry.sh ]; then . .adlc/partials/emit-step-telemetry.sh; else . "$ADLC_TOOLKIT_ROOT/partials/emit-step-telemetry.sh"; fi
-_adlc_emit_step_telemetry analyze Step-1.6
+_adlc_emit_step_telemetry analyze Step-1.6 "$flag"
 ```
 
 ### Step 1.8: Delegation-fidelity audit
