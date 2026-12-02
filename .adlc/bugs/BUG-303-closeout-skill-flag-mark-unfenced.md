@@ -10,7 +10,8 @@ domain: "adlc"
 stack: ["python", "markdown", "codex"]
 concerns: ["reliability", "unattended"]
 tags: ["sprint-exec", "exec-prompt", "close-out", "wrapup", "skill-flag", "fence-run", "codex", "telemetry"]
-introduced_by: []
+introduced_by: [REQ-659]
+attribution: derived
 ---
 
 ## Description
@@ -67,7 +68,7 @@ Attribution: `git blame` of the root-cause ranges (`wrapup/SKILL.md:198`, `tools
 - REQ-659: the close-out prompt and `_CLOSEOUT_PAIRS`.
 - REQ-682: the fence routing that excised #5 to #7.
 
-The owner has not chosen yet, so `introduced_by` stays empty and no `attribution` is written.
+The owner chose REQ-659 on 2026-12-01: its close-out prompt delivered Step 4's flag mark to an exec session with no route for it.
 
 **Why drop the step, not hand the session a flag (option a).** A flag path in the RUN EVIDENCE would not give the mark a route. The session still could not set `$DELEGATE_TOOLS` or run `skill-flag.sh` except as launch 14 did. Making it routable would take a new runner fence in `wrapup/SKILL.md`, which the interactive and `/sprint` close-outs also run. That would renumber every later wrapup id in both census goldens, and the engine would have to create and clean up a temp file. All of it would serve a value no exec fence reads. Dropping the step removes the command, and close-out mode skips discovery anyway.
 
