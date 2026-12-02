@@ -279,6 +279,14 @@ exec:
     final_message: "{last_message}"
     session_id: {event: thread.started, key: thread_id}
     terminal_event: turn.completed
+    # A turn Codex ends itself, on a plan's usage limit among the causes, ends with an `error`
+    # event and a `turn.failed` event, each with Codex's message, in place of
+    # `turn.completed`, and the -o file is empty (fact 16, BUG-309). The stream is then whole,
+    # the result is_error, and the message is read from `turn.failed`, Codex's own record,
+    # never the model's. Shapes from codex-cli 0.166.0's exec event schema (`turn.failed`
+    # holds `error.message`); no raw failed stream was kept to check them against.
+    failed_event: turn.failed
+    error_message: {event: turn.failed, key: error.message}
   # The harness's own refusal line for a `forbidden` rule, on stderr (deny-under-allow, launch
   # l06). Read from the harness's stderr only, never from the model's text (LESSON-847).
   denied_stderr: "rejected: policy forbids commands starting with"

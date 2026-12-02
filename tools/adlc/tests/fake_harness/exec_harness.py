@@ -60,9 +60,11 @@ they shape a launch's (REQ-662 BR-6).
 
 The refusal key (BUG-305, both a launch and ``closeout``): ``refuse_turn`` (the harness's own
 message). The harness refuses the turn before the session runs: nothing is written in the
-working copy, the result is an error (``is_error: true`` on the claude profile) whose message is
-the key's text, and the exit is the scenario's ``exit``, 1 by default (1 for a close-out). This
-is `claude -p` on an expired login.
+working copy, the result is an error whose message is the key's text, and the exit is the
+scenario's ``exit``, 1 by default (1 for a close-out). On the claude profile that is
+``is_error: true``, as `claude -p` on an expired login. On the jsonl profile (BUG-309) the
+stream ends with an ``error`` event and a ``turn.failed`` event carrying the message in place of
+``turn.completed``, and the ``-o`` file is empty, as `codex exec` on a usage limit (fact 16).
 
 The trust key (REQ-662 BR-5, the jsonl profile): ``trust_itself`` (the user config, relative to
 ``$HOME`` or absolute). As ``codex exec`` does (``codex-exec-manual.md``, fact 2), a launch that no
@@ -204,7 +206,13 @@ def jsonl_result(text, spec, sid):
             events.append({"type": "item.completed", "item": {
                 "type": "command_execution", "command": rec["command"],
                 "aggregated_output": rec["output"]}})
-        if spec.get("stream") != "no-terminal":
+        if spec.get("is_error"):
+            # codex exec ending the turn itself (fact 16, BUG-309): an `error` event and a
+            # `turn.failed` event, each with the harness's message, in place of
+            # `turn.completed`.
+            events.append({"type": "error", "message": text})
+            events.append({"type": "turn.failed", "error": {"message": text}})
+        elif spec.get("stream") != "no-terminal":
             events.append({"type": "turn.completed"})
         lines = [json.dumps(event) for event in events]
         if spec.get("stream") == "cut" and lines:
@@ -213,8 +221,11 @@ def jsonl_result(text, spec, sid):
         else:
             sys.stdout.write("".join(line + "\n" for line in lines))
     if opts.get("last") and not spec.get("no_last_message"):
+        # On a failed turn the agent left no message, and codex writes the -o file empty
+        # ("no last agent message; wrote empty content", BUG-309).
+        body = "" if spec.get("is_error") else text
         with open(opts["last"], "w", encoding="utf-8") as fh:
-            fh.write(text + "\n" if text else "")
+            fh.write(body + "\n" if body else "")
 
 
 def run_commands(spec, wt, key="commands"):
