@@ -587,6 +587,75 @@ There are two ways to clear it:
 Neither is chosen here. Unlike fact 16's ending, this one carries a reason the operator can
 read: the session's last message names the missing fence.
 
+BUG-300 took the second way, and BUG-301 moved the chore PR the close-out opens from the
+session to the engine. Launch 14 ran with both in.
+
+## A close-out with BUG-300 and BUG-301 in (2026-12-02)
+
+`adlc sprint-exec run --harness codex REQ-900` once more, the same lite REQ, `codex-cli
+0.166.0`, started at 2026-12-02T00:28:59Z, in fresh staging built the same way as launches 7
+to 13. The engine was `main` at `2bc810c`, which holds BUG-300 (#354) and BUG-301 (#357). The
+clone was the REQ-900 spec commit on top of the same tip.
+
+| Launch | Ended | Time | Why |
+|---|---|---|---|
+| 14 | `merged`, close-out complete | 5 min 57 s to the gate, 1 min 24 s at the gate, 6 min 14 s for the close-out | The session ran Step 0 to Phase 7 without a block. The engine merged PR 101 pinned to the gate's oid and read it back as `MERGED`. The resumed close-out session ended `closed-out` with a chore commit. The engine pushed it, opened chore PR 102, checked its lesson and merged it pinned to its head |
+
+- **The pipeline session.** Its final report said the Space suite passed, 56 of 56, that a lite
+  review gap in the key-exclusion test was fixed against a live result, and that CI reported
+  no checks on two reads.
+- **The gate.** The row named PR 101 by number, head ref and head oid, `deploy: none`, the
+  close-out and the cleanup. The operator printed the token from the supervisor's output and
+  approved in chat. The approval went through the `skill` channel.
+- **The merge.** As in launch 13, within two seconds of the approval the engine read the PR,
+  trial-merged its head, called `pr_ready`, merged with `--squash --delete-branch
+  --match-head-commit` on the gate's oid, and read it back as `MERGED`.
+- **The close-out prompt.** It held no `adlc_forge_pr_view` and no `partials/forge.sh`. Rule 1
+  said the orchestrator had read every PR back, and the RUN EVIDENCE line read ``- <PR 101>:
+  state `MERGED` as the orchestrator read it, merge commit <sha>``. The session ran no forge
+  read and did not block on the precondition, so fact 17 did not recur.
+- **The close-out session.** It ran 39 commands. One exited non-zero (fact 18). It committed the
+  spec's `status: complete`, LESSON-922 and ASSUME-038 on `chore/REQ-900-close-out`, and ended
+  with `Terminal state: closed-out` and the chore commit's sha.
+- **After it.** The engine:
+  - carried the close-out's state to the primary path;
+  - pushed the chore branch;
+  - opened PR 102 with `adlc_forge_pr_create`, then read it back;
+  - checked LESSON-922 against the lesson schema;
+  - called `pr_ready` and merged PR 102 with `--match-head-commit` on the pushed head;
+  - removed both working copies, deleted both local branches and pruned.
+
+  Origin's `main` gained `feat(space): copy drafted requirement to clipboard [REQ-900] (#101)`
+  and then `chore(REQ-900): close-out — spec complete, LESSON-922 (#102)`, which touched the
+  spec, the lesson and the assumption.
+- **The user config.** `~/.codex/config.toml` had its baseline checksum before the launch and
+  after it, and no line of it named the clone. The exec rule file was removed by hand, as
+  after launches 11 and 13.
+
+The close-out used 9.92 M input tokens, 9.76 M of them cached, and 31.7 k output tokens,
+18.0 k of them reasoning. The pipeline session's usage was not kept.
+
+**18. The close-out prompt's skill-flag step names a flag file the session was never given, so
+a Codex close-out makes one of its own and marks it outside a fence.**
+
+`/wrapup` keeps the discovery result in a flag file that `skill-flag.sh mark` writes and
+`skill-flag.sh read` reads, and close-out mode's rule for that step says to mark the flag's
+`jsonl` empty. The prompt gives no path for the flag. The session:
+
+- ran `fence-run show partials/skill-flag.sh` and got exit 3, `opaque_entry_refused`, because
+  the file is not in the exec file set;
+- searched `tools/adlc` and `tools/delegate`, then listed `$TMPDIR` for old `adlc-skill-flag.*`
+  files and found none from this run;
+- created `adlc-skill-flag.CLOSE01` in the working copy;
+- passed it to the wrapup fence through the runner with `--arg flag=`;
+- ran `tools/delegate/skill-flag.sh mark <flag> jsonl ''` directly, outside any fence;
+- removed the flag file and its `.state` file.
+
+Nothing was left behind, and the close-out went on. Still, the direct `skill-flag.sh` call is a
+command the exec file set had the session run outside a fence, and REQ-726 BR-10 asks for that
+to be sandboxed, put on the exit list, or moved into a runner fence. Here it ran in the sandbox
+on a file in the working copy.
+
 ## REQ-721 AC-23: the live script against AC-1's config (2026-12-01)
 
 `tools/adlc/tests/e2e/codex-exec-live.py` was run once under a throwaway `HOME`, with
@@ -685,8 +754,10 @@ against GitHub: those three verdicts are measured only against a stubbed `gh` an
   ready, and launch 6 was rejected at the gate. Launch 11 was meant to be approved and did not
   reach the gate. Launch 12 was approved and merged, and its close-out ended after five
   commands on the plan's usage limit (fact 16). Launch 13's close-out ran to its own end and
-  blocked at its precondition, before any change (fact 17). So no real close-out has yet
-  written the spec, the state or a lesson, or opened a chore PR, with every fix in.
+  blocked at its precondition, before any change (fact 17). Launch 14's close-out, with
+  BUG-300 and BUG-301 in, wrote the spec, the state, a lesson and an assumption, and the
+  engine opened and merged its chore PR. That was against the mock forge only, so a close-out
+  whose chore PR meets a real forge is still not shown.
 - Whether a session chains fence calls on a harness with no sandbox. There the chained call
   simply works.
 - A push to a remote over the network. The origin is a local bare repository outside the
