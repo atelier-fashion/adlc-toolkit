@@ -4,7 +4,7 @@ title: "/sprint exec engine — a shell orchestrator that runs one headless harn
 status: in-progress
 deployable: false
 created: 2026-10-27
-updated: 2026-11-18
+updated: 2026-12-02
 component: "adlc/sprint"
 domain: "adlc"
 stack: ["sh", "python", "markdown", "claude-skills", "json"]
@@ -319,12 +319,15 @@ PR #245 merged as `562ebff` on 2026-11-01, on the operator's approval, with the 
 
 **How to run them.** `tools/adlc/tests/e2e/claude-exec-manual.sh` is the way: it holds the throwaway repo, bare origin and `HOME` these checks need, under `env -i`, with no bypass flag. Today it reruns the logged-out rows in `.adlc/research/harness-probes/claude-exec-manual.md`, and each item below becomes a row there, with a login in that `HOME`.
 
-- **AC-1, AC-3, AC-4, AC-8, AC-15: owed a logged-in `claude` run.** Each names what `claude -p` itself does: a real session reaching the gate and leading with `Terminal state: awaiting_approval`, a real question and a real reply, and a `--resume` that continues a conversation and drafts a lesson. Each passes on the test harness. The real binary accepted the whole argv and stopped at `Not logged in`.
-- **Unverified: `--allowedTools` in an untrusted workspace (ASSUME-020).** Claude's notice names only the project's `permissions.allow`, which is not proof the command-line tier holds.
-- **Unverified: deny over a matching allow (ASSUME-021).** Until then BR-8's tiers are text the binary accepted, not behaviour anyone observed, and that a tool outside the allow tier is denied rather than prompted for rests on the same run. The structural gates do not rest on either.
+- **AC-3 shown; AC-1, AC-4, AC-8 and AC-15 shown in part, by one logged-in `claude` run (2026-11-27 to 2026-12-02).** One run of REQ-900 on `claude` 2.1.316, engine `913cae3`, recorded in `.adlc/research/harness-probes/claude-exec-manual.md` ("One `/sprint --exec` run on Claude, answered and approved"). It blocked, was answered, reached the gate, and was approved; the engine merged it pinned to the gate's oid, then ran a resumed close-out that drafted a lesson, and merged that close-out's chore PR. Each AC still passes on the test harness. Still owed:
+  - AC-1 and AC-4 with two REQs at once (one REQ was run);
+  - AC-8 with a reflector question (the block was a Phase 4 gate the session could not run);
+  - AC-15 from a terminal with no Claude session (the approve went through the `shell` channel from a Claude session's shell input).
+- **Shown (ASSUME-020): `--allowedTools` holds in an untrusted workspace.** First by the 2026-11-02 `allow-engine-only` row, then on a full run with no trust entry for the clone: under `--setting-sources ""` the command-line tier admitted every commit, push and `fence-run` call.
+- **Unverified: deny over a matching allow (ASSUME-021a).** No real run has met one. That a call outside the allow tier is denied rather than prompted for (ASSUME-021b) is shown: by the 2026-11-02 `outside-tier` row, and in the 2026-12 run, where every refused call reached `permission_denials` and the session ran on. The structural gates do not rest on either.
 - **Answered by REQ-682 (ASSUME-022, superseded by ASSUME-030): whether a multi-statement fence matches an allow entry.** It does not: a compound command is checked statement by statement, and `.` is refused under any allow, so every fence runs through `<ToolkitRoot>/tools/adlc/fence-run`. As first written: Every fence opens with the ToolkitRoot line and holds several statements, and neither `Bash(ADLC_TOOLKIT_ROOT=:*)` nor the `if [ -f` spelling has met a model. If neither matches, the first fence ends the run `denied`, which is loud. The fix may need a broader shell entry than AC-26's reading allows.
-- **Unverified: a `--resume` that continues a conversation from another working copy (ASSUME-023).** The session file is found from a sibling worktree. Nothing has continued from it.
-- **First-run needs.** `--allow-unprotected`, or branch protection first: this repo's `main` reads `unprotected` (`adlc_forge_branch_protection`, read-only, 2026-10-31). `sprint.exec.allow_extra` for `python3`, `sh` and test runners, which are not routine, so a real project meets `denied` halts until it names them.
+- **Shown (ASSUME-023): a `--resume` from another working copy continues the conversation.** The 2026-11-02 `resume-sibling` row recalled a word. In the 2026-12 run, the close-out resumed launch 3's session from `.worktrees/REQ-900-close-out`, kept its session id, appended to its transcript, and drafted a lesson from the run.
+- **First-run needs.** `--allow-unprotected`, or branch protection first: this repo's `main` reads `unprotected` (`adlc_forge_branch_protection`, read-only, 2026-10-31). A test command the tier admits: the engine refuses `node`, `python3` and `sh` as `sprint.exec.allow_extra` entries (each runs its arguments), so a REQ whose gate is `node --test` blocks at Phase 4 on Claude, as REQ-900 did. `npm test`, `pytest` and `make test` are accepted.
 - **Azure DevOps.** The fields, list and flag allowlist are in, and `--exec` stays refused until a merge can be pinned there.
 
 ## Out of Scope

@@ -183,3 +183,258 @@ REQ-664's `fence-vs-allowlist` probe asks the question these rows answer. Its re
 verdict (`claude.json`) is `unknown`, from a logged-out run on 2026-10-29, so it does not
 contradict them; a logged-in rerun should read that no prefix entry admits a partial-sourcing
 fence.
+
+## One `/sprint --exec` run on Claude, answered and approved (2026-11-27 to 2026-12-02)
+
+`adlc sprint-exec run REQ-900` on the default harness, `claude` 2.1.316, logged in through
+claude.ai (Max). This is the first engine run on Claude whose session reached a model. The REQ
+and the staging are the ones the Codex launches use (`codex-exec-manual.md`). REQ-900 is a
+forced-lite spec, "Space: copy the drafted requirement to the clipboard". It runs in a
+throwaway clone with a local bare origin and the mock forge, under `env -i` with only `HOME`,
+`USER`, `LOGNAME`, `TMPDIR`, `PATH`, `LANG`, `TERM` and the staging variables (`ADLC_HOME`,
+`XDG_STATE_HOME`, `ADLC_FORGE_MOCK*`, `ADLC_RUN_OUTCOMES_LOG`, `ADLC_DISABLE_DELEGATE`, the
+child token's placeholder, an empty `GH_CONFIG_DIR`). So no variable of the desktop session the
+operator worked in (`CLAUDECODE`, `CLAUDE_CODE_*`, `ANTHROPIC_BASE_URL`) reached the
+supervisor or the harness. The engine and the clone were `main` at `913cae3`, which predates
+REQ-720's answer token and BUG-300 and BUG-301. No flag was added to `run`.
+
+The staging folder sat at `~/adlc-exec-dogfood`, not under `~/.claude`. Claude Code's docs
+list `.claude` as a protected directory whose writes are checked before allow rules, and they
+do not say whether that covers a working copy under `~/.claude/adlc/...`. That was not tested.
+
+`adlc harness install --exec --harness claude` printed `claude: nothing to install — its exec
+block declares no user policy file` and wrote nothing.
+
+| Launch | Ended | Time | Why |
+|---|---|---|---|
+| 1 | `blocked`, Phase 4 | 2 min 55 s | Step 0 ran, the session implemented the REQ, committed `748d30f`, pushed and opened draft PR 101. Its gate `node --test 'space/tests/*.test.js'` and `node space/build.mjs --check` were refused, so it blocked with `gates-not-run` (fact 1) |
+| 2 | still `blocked` | 0.4 s | The relaunch after `answer`. The binary answered `Failed to authenticate: OAuth session expired and could not be refreshed`, exit 1. The CLI read `loggedIn: false` until the operator ran `claude auth login` (fact 3) |
+| 3 | `awaiting_approval` | 6 min 37 s | The same answer, relaunched. Phases 4 to 7 on the operator's test evidence, an escalation to the full lane (fact 2), PR 101 ready, the gate |
+| close-out | `closed-out` | 2 min 54 s | Resumed from launch 3's session after the approval. LESSON-917 and ASSUME-036 on `chore/REQ-900-close-out`, chore PR 102, merged by the engine |
+
+The run was blocked for 4 days 2 h 25 min and waited 2 min 45 s at the gate. The run-outcome line reads
+`merged`, `elapsed_s` 355293, which counts both waits.
+
+### Spend
+
+Every session ran on `claude-fable-5-2`, per each result's `modelUsage`. Each launch's
+stderr held one line, `[claude-code:unrecognized_model] {"model":"claude-fable-5-2", …}`,
+and nothing else. Costs are the result's `total_cost_usd`, an API-equivalent figure on a plan
+login.
+
+| Session | Turns | Input | Cache write | Cache read | Output | Cost |
+|---|---|---|---|---|---|---|
+| launch 1 | 39 | 45 | 146 k | 3.06 M | 18.9 k | $3.71 |
+| launch 2 | 1 | 0 | 0 | 0 | 0 | $0 |
+| launch 3 | 97 | 75 | 182 k | 5.85 M | 33.2 k | $5.41 |
+| close-out | 42 | 48 | 63 k | 6.28 M | 15.4 k | $8.29 |
+
+That is about 15.2 M input tokens in all, nearly all cache reads, and $17.41. No session
+dispatched a subagent (`subagent_stats.spawned` 0): launch 3 ran its Phase 5 review inline,
+and said so.
+
+### What the run shows of the owed ACs
+
+- **AC-1, for one REQ.** The engine launched `claude -p --output-format json --setting-sources
+  "" --settings <run dir>/settings.json --strict-mcp-config --allowedTools …
+  --disallowedTools …`. That is 117 tokens: 74 allow rules and 32 deny rules. It ran in
+  `<clone>/.worktrees/REQ-900`, with the prompt on stdin and no forbidden flag.
+  - **Prompt checks.** The delivered `prompt.txt` (153 KB):
+    - held no line starting with `!`;
+    - held none of `adlc_forge_pr_merge`, `gh pr merge`, `az repos pr`, `you own the merge`,
+      ``report `merged` ``, `pr-ready` or `{merged`;
+    - held no `### Phase 8: Wrapup`;
+    - held one each of the `WORKTREE PATH (mandatory):` line, the UNATTENDED block, `You never
+      merge. Stop at the merge gate` and `Terminal state: <awaiting_approval|blocked|failed>`.
+  - **Not checked here.** The full-line allowlist for the `/wrapup` and `worktree remove`
+    mentions was not checked.
+  - **Not shown.** Two REQs in parallel.
+- **AC-3, for one REQ.** Launch 3's final message led with `Terminal state:
+  awaiting_approval`. The working copy's state read `status: awaiting_approval`, `completed:
+  false`, phases 0 to 7, and an `approval` object for `merge` naming PR 101 with `deploy:
+  false`. The mock held PR 101 `OPEN` and not a draft. Origin's `main` was still the launch tip
+  `a60dc35`, and the branch head `2e428cd` was not its ancestor. No merge call appears in either
+  session's tool calls.
+- **AC-4, for one REQ.** The ledger records `approved` through the `shell` channel at
+  2026-12-02T00:46:50Z, with no gate change. The orchestrator log then reads, within two
+  seconds:
+  - the fetches and the BR-15 checks again;
+  - `adlc_forge_pr_view` and `adlc_forge_pr_list` on the ledger's PR;
+  - `git worktree add --detach` at the gate's oid under the run directory, and
+    `adlc_trial_merge` there, rc 0;
+  - `pr_ready`;
+  - `adlc_forge_pr_merge … --squash --delete-branch --match-head-commit 2e428cd5…`, read back
+    as `MERGED`;
+  - `chore/REQ-900-close-out` created from the refreshed `origin/main` in
+    `.worktrees/REQ-900-close-out`.
+
+  The close-out:
+  - **Launch.** It was launched with `--resume <launch 3's session id>`, the three isolation
+    flags and `--add-dir` for the spec folder; `exec.closeOutPid` was recorded.
+  - **Prompt.** Its prompt (44 KB) held the `WORKTREE PATH (mandatory):` line, the branch name
+    and the merge commit `5f4913a`. It held none of `adlc_forge_pr_merge`, `gh pr merge`,
+    `az repos pr`, `worktree remove`, `branch -D` or `--force-with-lease`, no `### Step 2`, 6,
+    7 or 8, no `Steps 6`, and no `!` line.
+  - **State.** The primary path's state then read `completed: true`, `currentPhase: 8`, `8` in
+    `completedPhases`, a phase 8 `phaseHistory` entry naming the merge, `closeOut.status: ok`,
+    `lessonsWritten: [LESSON-917]`, `repos.toolkit-copy.merged: true`.
+
+  After the close-out, the engine:
+  - read PR 102 and fetched its head;
+  - ran the local `git diff --raw -z` gate;
+  - ran `adlc_lesson_check` on LESSON-917;
+  - called `pr_ready` and merged it with `--match-head-commit 20e9ba0…`;
+  - removed both working copies, deleted both branches, pruned and wrote `merged`.
+
+  The mock's log holds exactly two `pr_merge` calls, both the engine's.
+- **AC-8, with a gate block, not a reflector question.** Launch 1 ended `blocked` with its
+  account in `blockers[0].detail`. `sprint-exec answer --channel skill REQ-900 '<reply>'`
+  printed `REQ-900: answer recorded`. After launch 2's failure, the same answer started
+  launch 3, which was fresh in every respect AC-8 names:
+  - a new pid (39623, against 11542);
+  - a new session id;
+  - the same working copy;
+  - no `--resume`;
+  - a prompt (`prompt.3.txt`) carrying the reply.
+
+  It went on from Phase 4. The reply said the operator had run both gates (60 of 60, build
+  check 0) and told it not to run `node`. The session relied on that, ran no test, and said so
+  in the PR body.
+- **AC-15, through the shell channel, not from a shell with no Claude session.** The operator
+  typed the approve with `--token` into the `!` input of the Claude Code session that staged the
+  run, under the same `env -i` wrapper. The ledger records `channel: shell`. Its parent process
+  was still that session, so this shows the plain-shell verb works. It does not show it from a
+  terminal with no session.
+- **Refusals around the gate.**
+  - Two approves carrying a placeholder in place of the token were refused: `the approve token
+    is wrong or already spent`. Neither spent the real token, which the engine compares by
+    digest.
+  - A third approve after the real one was refused: `REQ-900 is merging, not
+    awaiting_approval`.
+
+### The assumptions
+
+- **ASSUME-020 holds on a full run.** `~/.claude.json` held no entry naming the staging path
+  before or after. Under `--setting-sources ""`, the command-line tier admitted everything the
+  run did:
+  - 14 `git commit` lines across the sessions;
+  - 92 `fence-run` calls across the sessions;
+  - the branch pushes, and the close-out's `git push -u origin chore/REQ-900-close-out`.
+
+  The 2026-11-02 `allow-engine-only` row showed the same for one command.
+- **ASSUME-021b again: a call outside the tier is denied, not prompted.** Each session ran to
+  its end under `-p`, and each refused call is in `permission_denials`: five in launch 1, none
+  in launch 2, four in launch 3 and six in the close-out. The engine read launch 1's into its dashboard note. No
+  deny over a matching allow was met (ASSUME-021a).
+- **ASSUME-023: a `--resume` from another working copy continues the conversation.** The
+  close-out ran from `.worktrees/REQ-900-close-out` with launch 3's session id. Its result
+  carries the same id, and Claude appended it to launch 3's transcript file under the REQ-900
+  worktree's project folder. Its report used what launch 3 had done: the escalation, the
+  scratch file and the six commits. Much of that was also in the run evidence the engine gave
+  it.
+
+### Five facts
+
+**1. Claude admits no test runner a REQ like this needs.** `node` is not in the routine tier,
+and the engine refuses it as an extra allow (`FORBIDDEN_FIRST_TOKENS`: it runs its arguments).
+The same holds for `python3` and `sh`. The toolkit has no `package.json`, so the routine `npm
+test` has nothing to run. Under `-p` the session's `node --test` was denied, where Codex runs
+an unallowed command in its sandbox. The session blocked rather than going on without its gate.
+That is the right stop, and an `answer` carrying an operator's run is one way through. A real
+project on Claude needs a test command the tier admits (`npm test`, `pytest`, `make test` all
+pass `vet_extra`).
+
+**2. A plain `rm` has no allow on Claude, so a scratch file cannot be removed, and a lite run
+escalates.** The exec prompt says to remove a scratch file "with a plain `rm <path>` on a line
+of its own". On Claude:
+- `rm` has no routine allow;
+- `rm -f`, `-r`, `-fr` and `-rf` are denies.
+
+So launch 3's `rm .req900-pr-body.md` was refused, and so was an `mv` of the file into a
+gitignored folder. The file was the PR body passed with `--arg-file`. The lane check's
+clean-tree guard then returned `check-error: the worktree has uncommitted changes`. By the
+unattended rule the session escalated to the full lane and wrote an architecture and a task.
+That is commits `4ea1d1c` to `2e428cd`.
+
+The close-out could not remove its own body file either. It sat under `.adlc/.session/`,
+which is gitignored, and cleanup's `git worktree remove --force` took both files with the
+working copies. Codex launch 13 removed its scratch file and the check passed. LESSON-917 in
+the throwaway clone records this; it is not in the toolkit.
+
+**3. A relaunch that fails to authenticate leaves the run `blocked`, with nothing that says
+so.** Launch 2's result:
+- `is_error: true`;
+- `terminal_reason: api_error`;
+- `result: "Failed to authenticate: OAuth session expired and could not be refreshed"`;
+- exit 1, which the engine classed `error`.
+
+The run stayed `blocked`, and another run-outcome line read `blocked`. The dashboard still
+showed launch 1's blocker and its refused-line note, and no line named the authentication
+failure. An operator reading the row would answer the same question again. The CLI had read
+`loggedIn: true` on 2026-11-27 and read `false` on 2026-12-01; why it lapsed is not known. The
+desktop app's own session was unaffected. This is fact 16's ending (`codex-exec-manual.md`) on
+a pipeline relaunch: the harness refused the turn and the engine carries no reason.
+
+**4. The supervisor ends with the session that started it, and `resume` brings the run back.**
+The first supervisor ran as a background shell of the staging session. When that session's
+process ended, so did the supervisor, with no `supervisor exit` line. `sprint-exec resume`
+started a new one over the blocked run, and `answer` went through it. On `913cae3` an answer
+needs no token; since REQ-720 it does, and `resume` prints a fresh one.
+
+**5. The close-out did not stop at fact 17, and wrote the primary checkout's id counter.** On
+`913cae3` close-out rule 1 still asks for a forge read that no fence runs (fact 17 in the Codex
+record, fixed by BUG-300). This session did not block on it. It took the merge commit and
+`merged: true` as given, and said so under "Departures from the close-out procedure". It also
+opened chore PR 102 itself, through Step 0's draft-PR fence and the Phase 6 fence; since
+BUG-301 the engine opens it.
+
+Its id allocation fences:
+- reserved ASSUME-036 and LESSON-917 on the throwaway origin;
+- wrote the staging `ADLC_HOME`'s counter and reservations;
+- changed the primary checkout's `.adlc/.next-assume` from 7 to 37.
+
+That last change was uncommitted, sat outside both of the session's write roots, and was made
+by toolkit code through the runner. It is the residual `harness/claude.yml` declares for a
+fence-run fence. The session's direct reads of `~/.claude/.global-next-lesson` and
+`~/.claude/.adlc-own-reservations` were refused: they are outside its read roots.
+
+The dashboard row kept launch 1's refused-line note at the gate and after `merged`.
+
+### Outside the staging folder
+
+Baselines were taken just before the launch.
+
+- **Unchanged.** `~/.claude/settings.json` and `~/.gitconfig` were byte-identical afterwards.
+  `~/.claude.json` held no project entry naming the staging path before or after; it went from
+  342 to 343 entries, the new one not this run's.
+- **Changed by other sessions only.** The real `.global-next-*` counters and
+  `.adlc-own-reservations` changed over the four days, through other sessions' work. Neither
+  staging reservation hash is in the real file.
+- **The run-outcome log.** `~/Library/Logs/adlc-run-outcomes.log` gained only other REQs'
+  lines; this run's went to the staging log.
+- **Telemetry.** `~/Library/Logs/adlc-skill-telemetry.log` gained three lines naming
+  `toolkit-copy`, at times inside launch 3 and the close-out. The child is not given
+  `ADLC_TELEMETRY_LOG`, so a session's step telemetry reaches the operator's real log. A Codex
+  launch of REQ-900 in another copy was running at the same time, so the three lines are this
+  run's by time, not by anything in them. They were left in place.
+- **Claude's own files.** Claude wrote:
+  - two folders under `~/.claude/projects/`, named for the clone and its REQ-900 worktree. They
+    held the three transcripts and an empty `memory` folder; the close-out appended to launch
+    3's transcript;
+  - two empty `~/.claude/session-env/<session id>` folders.
+
+  Those four were removed after this record was written. `file-history`, `sessions` and
+  `shell-snapshots` gained entries, none carrying this run's session ids.
+
+### What this does not show
+
+- Two REQs at once: AC-1's two processes, AC-4's two rows, AC-6's queue.
+- A reflector question at AC-8: the block here was a gate the session could not run.
+- An approve from a terminal with no Claude session (AC-15 as written).
+- Deny over a matching allow in a real run (ASSUME-021a). No such call was made.
+- A run against a real forge, branch protection read from GitHub, or CI checks. Every forge
+  call went to the mock, which read `protected`.
+- Whether a working copy under `~/.claude/` meets Claude's protected-path check.
+- REQ-720's answer token, BUG-300 and BUG-301 on Claude: the engine predates all three.
+- Why the CLI login lapsed between 2026-11-27 and 2026-12-01.
+- That the three telemetry lines are this run's rather than the concurrent Codex launch's.
