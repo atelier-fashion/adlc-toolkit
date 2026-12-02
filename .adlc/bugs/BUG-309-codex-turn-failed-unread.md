@@ -1,7 +1,7 @@
 ---
 id: BUG-309
 title: "A Codex turn the harness ends with turn.failed shows a parse failure, not Codex's message"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-02
 updated: 2026-12-02
@@ -10,8 +10,8 @@ domain: "exec"
 stack: ["python", "yaml"]
 concerns: ["operability"]
 tags: [exec-adapter, codex, jsonl-stream, turn-failed, is-error, parse-result, close-out, usage-limit]
-introduced_by: []
-attribution: none
+introduced_by: [REQ-662]
+attribution: derived
 ---
 
 ## Description
@@ -86,8 +86,8 @@ in the 0.166.0 binary). No raw failed stream was kept from launch 12, so the sha
 checked against a captured line.
 
 Attribution: `git blame` on the root-cause lines (`harness/codex.yml`'s `output` block,
-`exec_adapter.parse_result` and `_jsonl_events`) names two REQs, REQ-659 and REQ-662. Neither
-is recorded here: the operator picks.
+`exec_adapter.parse_result` and `_jsonl_events`) names two REQs, REQ-659 and REQ-662. The operator picked
+REQ-662, whose output spec (ADR-6, BR-6) gave a stream only one whole ending.
 
 ## Resolution
 
@@ -142,3 +142,21 @@ is recorded here: the operator picks.
   and that folder's README: the derived failed stream
 - `tools/adlc/tests/test_bug309_codex_turn_failed.py`: new
 - `tools/adlc/README.md`: the `output` row names the two keys
+
+## Deployment
+
+Merged as `621005f` (PR #372, squash, pinned to the tested head `9037ff7`) on 2026-12-02,
+with `main` unchanged since the branch was cut (`4547503`). The toolkit has no deploy target.
+The regression gate read `off` (no `.adlc/config.yml` on `origin/main`). No live `codex`
+launch has run against the fix, and no raw failed Codex stream has been captured to check the
+event shape against.
+
+## Lessons
+
+- LESSON-926: a streamed harness can end a turn on a failure event: declare that ending as
+  whole, read `is_error` from which event came last, and take the harness's message from that
+  event, never from the model's final message.
+
+## Follow-ups
+
+- There is still no command to rerun a failed close-out, the other half of fact 16.
