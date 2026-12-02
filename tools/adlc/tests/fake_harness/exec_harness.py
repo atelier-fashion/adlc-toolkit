@@ -57,6 +57,12 @@ resumed session runs its own ``nested`` the same way.
 Under ``closeout``, ``stream`` and ``no_last_message`` shape the resumed session's output as
 they shape a launch's (REQ-662 BR-6).
 
+The refusal key (BUG-305, both a launch and ``closeout``): ``refuse_turn`` (the harness's own
+message). The harness refuses the turn before the session runs: nothing is written in the
+working copy, the result is an error (``is_error: true`` on the claude profile) whose message is
+the key's text, and the exit is the scenario's ``exit``, 1 by default (1 for a close-out). This
+is `claude -p` on an expired login.
+
 The trust key (REQ-662 BR-5, the jsonl profile): ``trust_itself`` (the user config, relative to
 ``$HOME`` or absolute). As ``codex exec`` does (``codex-exec-manual.md``, fact 2), a launch that no
 ``[projects."<p>"] trust_level = "trusted"`` entry covers, neither for its working directory (or
@@ -312,6 +318,12 @@ def write_state(wt, spec_dir, doc):
 
 
 def first_launch(top, spec, prompt):
+    if spec.get("refuse_turn") is not None:
+        # The harness refuses the turn before the session runs (BUG-305): it writes nothing
+        # in the working copy, prints its own error result and exits, as `claude -p` did on
+        # an expired login.
+        result(spec["refuse_turn"], dict(spec, is_error=True))
+        raise SystemExit(spec.get("exit", 1))
     wt = os.getcwd()
     spec_dir = top["specDirs"][REQ]
     branch = sh("git", "branch", "--show-current")
@@ -435,6 +447,9 @@ def close_out(top, spec, argv, prompt):
         with open(os.path.join(HOME, "closeout-saw-settings"), "w", encoding="utf-8"):
             pass
     if close.get("crash"):
+        raise SystemExit(1)
+    if close.get("refuse_turn") is not None:
+        result(close["refuse_turn"], dict(spec, is_error=True))
         raise SystemExit(1)
     if close.get("sleep"):
         time.sleep(close["sleep"])

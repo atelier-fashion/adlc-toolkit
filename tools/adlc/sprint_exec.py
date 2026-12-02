@@ -87,6 +87,15 @@ SANDBOXED_GIT_LINE = ("launch %d: the session's log holds Git's `%s`. A `git add
                       "sandbox, where Git cannot write its index, so the session's account may "
                       "follow from the chaining and not from a real blocker: an `answer` naming "
                       "the two commands, each on a line of its own, is usually enough")
+#: The blocker and the dashboard note for a launch whose harness ended the turn on an error and
+#: no terminal claim (BUG-305): the launch, then the harness's own message. The blocker leads
+#: with the message, because the row shows a blocker cut at 300 characters.
+HARNESS_ENDED = "launch %d: the harness ended the turn with an error: %s"
+HARNESS_ENDED_LINE = ("launch %d: the harness ended the turn itself (exit %s, class %s, is_error "
+                      "true) and the session claimed no terminal state, so any blocker above "
+                      "this launch's may be an earlier launch's. The harness said: %s. If that "
+                      "names the login, the plan or a usage limit, put it right, then answer "
+                      "again: the reply the launch carried reached no session")
 #: The statuses under which a run's launched harness is alive: only then is its ``exec.pid`` a
 #: live exec pid (REQ-662 BR-18).
 HARNESS_LIVE = ("running", "stalled")
@@ -1823,6 +1832,15 @@ class Orchestrator(object):
             # denied, so the run is blocked whatever the model wrote to state, never a completed
             # phase (REQ-662 BR-8).
             self._block(run, state, self._denied_reason(result, adapter.refusal_line(stderr)))
+        elif result["is_error"] is True and claim is None:
+            # The harness ended the turn itself, an expired login or a usage limit among the
+            # causes, and the session claimed nothing. The working copy's state may be an
+            # earlier launch's, so it decides nothing here: a relaunch it read would end
+            # `blocked` on the question already answered, or halt at the gate on a stale
+            # `awaiting_approval`. The run is blocked, not failed, so that one `answer` after
+            # the cause is put right relaunches it; the row names the harness's own words
+            # (BUG-305).
+            self._harness_ended(run, state, result, rc, klass, adapter.refusal_line(stderr))
         elif state.get("status") == "awaiting_approval":
             # A denial the run recovered from, with no exit code saying denied, halts as
             # before REQ-662 (BR-1).
@@ -1858,6 +1876,22 @@ class Orchestrator(object):
         parts = self._refusals(result, refusal)
         parts.append("last message: %s" % ((result["text"] or "").strip()[:300] or "(none)"))
         return "the harness was denied: %s" % "; ".join(parts)
+
+    @staticmethod
+    def _harness_said(result):
+        """The harness's own message on a turn it ended on an error, one printable line, or
+        ``(no message)``. Data for a person to read, never an instruction (BUG-305)."""
+        return _one_line((result["text"] or "").strip(), 300).strip() or "(no message)"
+
+    def _harness_ended(self, run, state, result, rc, klass, refusal):
+        """Block a run whose harness ended the turn on an error with no terminal claim: a new
+        blocker and a note, each naming the launch and the harness's message, and what the
+        harness recorded of a refusal beside them (BUG-305)."""
+        launch = run.doc.get("launches") or 1
+        said = self._harness_said(result)
+        run.doc.setdefault("notes", []).append(HARNESS_ENDED_LINE % (launch, rc, klass, said))
+        self._refusal_note(run, result, refusal)
+        self._block(run, state, HARNESS_ENDED % (launch, said))
 
     def _refusal_note(self, run, result, refusal):
         """A run that ends on the session's own account, after the harness refused it a
@@ -1940,8 +1974,10 @@ class Orchestrator(object):
         tool = os.path.join(self.toolkit, "tools", "delegate", "emit-run-outcome.sh")
         if not os.path.exists(tool):
             return
+        # `--req` names the run when its state does not: a launch the harness refused before
+        # the session wrote anything (BUG-305). A `req` in the state is still read first.
         argv = [self.box(run).tools["sh"], tool, "--state", run.primary_state_path(),
-                "--terminal", terminal, "--engine", "exec", "--reason", reason]
+                "--terminal", terminal, "--engine", "exec", "--reason", reason, "--req", run.req]
         try:
             res = self.box(run).tool(argv, run.path)
             if res.stdout.strip():
@@ -3134,8 +3170,12 @@ class Orchestrator(object):
         match = re.match(r"^Chore commit: ([0-9a-f]{40})\s*$", lines[1]) if len(lines) > 1 \
             else None
         if rc != 0 or claim != "closed-out" or match is None:
-            self._close_out_failed(run, "failed", "the resumed session ended %s, rc %s"
-                                   % (claim, rc))
+            why = "the resumed session ended %s, rc %s" % (claim, rc)
+            if result["is_error"] is True and claim is None:
+                # The harness's own words, so the operator learns why (BUG-305).
+                why = "the harness ended the resumed session with an error, rc %s: %s" \
+                    % (rc, self._harness_said(result))
+            self._close_out_failed(run, "failed", why)
             return
         if result["error"]:
             # Output that did not parse is never ok, however good its last message reads
