@@ -208,9 +208,11 @@ escalates (trigger `implementer`). See `proceed/phases-lite.md` "Phase 4 (lite)"
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 if [ -f .adlc/partials/delegate-tools-path.sh ]; then . .adlc/partials/delegate-tools-path.sh; else . "$ADLC_TOOLKIT_ROOT/partials/delegate-tools-path.sh"; fi
 flag=$("$DELEGATE_TOOLS"/skill-flag.sh create)
-trap '"$DELEGATE_TOOLS"/skill-flag.sh clear "$flag" 2>/dev/null || true' EXIT  # cleanup on abort
 "$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" start_s "$(date -u +%s)"
+printf 'flag=%s\n' "$flag"
 ```
+
+The fence prints `flag=<path>`. That path is the flag every later fence of this pre-pass reads as `$flag`: start each of them with `flag='<path>'`, or under `--exec` pass it to the runner as `--arg flag='<path>'`. The fence sets no `trap`, because the flag has to outlive this fence's shell; the resolution fence clears it (BUG-307).
 
 The telemetry state (`start_s`, `invoked`, `exit`, `reason`) is persisted to the
 flag-file sidecar via `skill-flag.sh mark`, NOT to shell variables, because
@@ -301,7 +303,7 @@ esac
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 if [ -f .adlc/partials/emit-step-telemetry.sh ]; then . .adlc/partials/emit-step-telemetry.sh; else . "$ADLC_TOOLKIT_ROOT/partials/emit-step-telemetry.sh"; fi
-_adlc_emit_step_telemetry proceed-phase-5 Phase-5-Verify
+_adlc_emit_step_telemetry proceed-phase-5 Phase-5-Verify "$flag"
 ```
 
 **In subagent mode (`/sprint` pipeline-runner)**: do NOT dispatch the delegate pre-pass. Subagents cannot reliably reach a parent's shell env for `adlc-read`, and the pre-pass would be skipped or fail unpredictably. Skip the entire pre-pass block in subagent mode and run the reviewer checklists as before.

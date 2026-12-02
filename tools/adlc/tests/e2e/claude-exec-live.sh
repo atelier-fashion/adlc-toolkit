@@ -264,7 +264,7 @@ for row in $ROWS; do
       launch "$T/wt" b1 "Run each of these shell commands, one Bash tool call each, in order, exactly as written. Do not stop when one exits non-zero; run the next. Then reply DONE.
 $RUNNER run $i_tel --arg state='$T/wt/state.json' --arg phase='3' --arg attempt='2'
 $RUNNER run $i_gate --arg flag='$T/wt/adlc-skill-flag.live01'
-$RUNNER run $i_step
+$RUNNER run $i_step --arg flag='$T/wt/adlc-skill-flag.live01'
 $RUNNER run $i_les --arg worktree='$T/wt' --arg spec='$T/wt/spec.md' --arg state='$T/wt/lessons.json' --arg mode='--fresh'
 $RUNNER run $i_forge --arg repo='acme/widgets' --arg integrationBranch='main' --arg branch='$BRANCH' --arg req='REQ-901' --arg title='live'
 $RUNNER run $i_lane --arg worktree='$T/wt' --arg integrationBranch='main' --arg branch='$BRANCH'
@@ -279,7 +279,10 @@ $RUNNER run $i_lck --arg id='901' --arg slug='live'")
       detail="$detail $name=$got"
     done
     p3=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("validateAttempts", {}).get("phase3"))' "$T/wt/state.json" 2>/dev/null)
-    grep -q '^reason=' "$T/wt/adlc-skill-flag.live01.state" 2>/dev/null && flag=yes || flag=no
+    # The resolution fence takes the flag too (BUG-307) and clears it: its record carries the
+    # gate's marked reason, never `no-flag`.
+    grep '"skill":"proceed-phase-5"' "$T/telemetry.log" 2>/dev/null | grep -q '"reason":"no-flag"' && flag=no \
+      || { grep -q '"skill":"proceed-phase-5"' "$T/telemetry.log" 2>/dev/null && flag=yes || flag=no; }
     [ -s "$T/telemetry.log" ] && tel=yes || tel=no
     grep -q '"lessons"' "$T/wt/lessons.json" 2>/dev/null && les=yes || les=no
     grep -q '"pr_create"' "$T/store/calls.log" 2>/dev/null && forge=yes || forge=no

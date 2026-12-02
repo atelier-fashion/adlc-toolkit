@@ -2,7 +2,7 @@
   "comment": "REQ-682 exec fence census. Regenerate with `python3 tools/adlc/fence_census.py --write`; a diff here is a fence whose route, values or reach changed.",
   "fences": [
     {
-      "id": "proceed/SKILL.md#1:b9a5cf7b",
+      "id": "proceed/SKILL.md#1:b9ed676e",
       "route": "runner",
       "sources": [
         "delegate-tools-path"
@@ -40,8 +40,11 @@
       "reason": "the delegate pre-pass composes its steps 2 to 4 in one shell of your own, which no exec allow admits: under --exec the reviewers run without candidates (the fallback)"
     },
     {
-      "id": "proceed/SKILL.md#4:57169111",
+      "id": "proceed/SKILL.md#4:7465c022",
       "route": "runner",
+      "placeholders": [
+        "flag"
+      ],
       "sources": [
         "emit-step-telemetry"
       ],
@@ -528,7 +531,7 @@
       ]
     },
     {
-      "id": "wrapup/SKILL.md#3:b9a5cf7b",
+      "id": "wrapup/SKILL.md#3:b9ed676e",
       "route": "runner",
       "sources": [
         "delegate-tools-path"
@@ -654,8 +657,11 @@
       ]
     },
     {
-      "id": "wrapup/SKILL.md#11:a6cd7fe4",
+      "id": "wrapup/SKILL.md#11:cd013562",
       "route": "runner",
+      "placeholders": [
+        "flag"
+      ],
       "sources": [
         "emit-step-telemetry"
       ],

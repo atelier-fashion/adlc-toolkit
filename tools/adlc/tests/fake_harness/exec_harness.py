@@ -44,8 +44,9 @@ copy or absolute, whose content this launch records as it finds them on starting
 (path to text, written whole after the last state write: a model editing a config surface, a
 rule file, a hook file or the user policy folder mid-run, after its commit) and ``add`` (the
 paths the commit stages, in place of ``git add -A``: a model that stages only its own files).
-Under ``closeout`` the same ``saw``, ``add`` and ``surface_writes`` keys apply to the resumed
-session, ``surface_writes`` after its state write.
+Under ``closeout`` the same ``saw``, ``add``, ``commands`` and ``surface_writes`` keys apply to
+the resumed session, ``commands`` before its files and commit (BUG-307), ``surface_writes`` after
+its state write.
 
 The nested-launch key (REQ-662 BR-18, both profiles): ``nested`` (argv lists, each run after
 ``sprint-exec`` through the engine's own entry point under the scenario's toolkit, from the
@@ -453,6 +454,7 @@ def close_out(top, spec, argv, prompt):
         raise SystemExit(1)
     if close.get("sleep"):
         time.sleep(close["sleep"])
+    run_commands(close, wt)
     files = close.get("files")
     if files is None:
         lesson = os.path.join(".adlc", "knowledge", "lessons", "LESSON-9001-thing.md")

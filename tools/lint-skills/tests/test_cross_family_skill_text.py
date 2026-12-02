@@ -46,9 +46,10 @@ CROSS_WORDS = ("cross-family", "cross_family", "crossfamily")
 PREPASS_START = "**Optional verify candidate-list pre-pass via `adlc-read`**"
 PREPASS_END = ("**In subagent mode (`/sprint` pipeline-runner)**: do NOT dispatch the "
                "delegate pre-pass.")
-# The pre-pass as main holds it after BUG-299 (a413c38), which fixed it; REQ-722 changes none of it.
-PREPASS_SHA256 = "e280381720d01431a6383b756c48c631621081b21614cc41b543fe275bef03cc"
-PREPASS_LINES = 105
+# The pre-pass as main holds it after BUG-299 (a413c38), which fixed it, and BUG-307, whose
+# telemetry create fence prints the flag and keeps no trap; REQ-722 changes none of it.
+PREPASS_SHA256 = "038f77c7eea4605ed036eeeb976acba2ad35b56aebb7d28b1233773509990532"
+PREPASS_LINES = 107
 
 PANEL_AGENTS = ("reflector", "correctness-reviewer", "quality-reviewer",
                 "architecture-reviewer", "test-auditor", "security-auditor")
