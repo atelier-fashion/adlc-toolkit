@@ -1,7 +1,7 @@
 ---
 id: BUG-303
 title: "An exec close-out is told to mark a skill flag it was never given, so it runs skill-flag.sh outside a fence"
-status: open
+status: resolved
 severity: low
 created: 2026-12-01
 updated: 2026-12-01
@@ -103,3 +103,17 @@ The guard follows LESSON-921: it lists prose code spans by the route the session
 - `tools/adlc/exec_prompt.py`: `CLOSEOUT_FLAG_PAIR`, joined to `_CLOSEOUT_PAIRS`
 - `tools/adlc/tests/test_bug303_closeout_skill_flag_step.py`: new; the fake harness and the mock forge, per exec adapter, plus the census premise
 - `tools/adlc/README.md`: "What BUG-303 changes"
+
+## Deployment
+
+Merged as `5202631` (PR #367, squash, pinned to the tested head `e52725f`) on 2026-12-01. Before
+the merge the branch was rebased onto `14e7bb5`, after BUG-304 and BUG-305 landed. The only
+conflict was `tools/adlc/README.md`, where both sections were kept. On the rebased tree, 379
+tests in the affected files passed, and `fence_census.py --check` exited 0. The toolkit has no
+deploy target. The regression gate read `off` (no `.adlc/config.yml` on `origin/main`). No real
+exec launch has run against the fix.
+
+## Lessons
+
+- LESSON-925: before giving an unroutable prose step a route, find what reads its result in
+  that mode; when the reader is excised, drop the step and pin that premise in a test.
