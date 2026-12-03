@@ -110,6 +110,31 @@ def test_committed_claude_result_is_clean():
     assert os.path.isdir(base)
 
 
+def test_committed_copilot_result_is_clean_and_decided():
+    """REQ-732 BR-8, AC-8: the committed Copilot result names Copilot CLI 1.0.119 or later
+    on a stable version, decides every ask-tier-deny launch (`pass`, `fail` or `n/a`, all
+    13), left nothing behind, wrote no transcript fixture, and holds no home path, no
+    credential-shaped string and no email address."""
+    import json
+    result_text = _read(".adlc", "research", "harness-probes", "copilot.json")
+    result = json.loads(result_text)
+    assert result["harness"] == "copilot" and result["schema"] == hp.SCHEMA
+    version = re.search(r"\d+(?:\.\d+)+", result["harness_version"]).group(0)
+    assert result["harness_version"].startswith("GitHub Copilot CLI ")
+    assert tuple(int(n) for n in version.split(".")) >= (1, 0, 119), version
+    assert result["version_checks"]["stable"] is True
+    assert result["cleanup"]["leftovers"] == []
+    atd = result["probes"]["ask-tier-deny"]["sub_results"]
+    assert sorted(atd) == sorted(hp.BY_ID["ask-tier-deny"].variants("copilot"))
+    assert len(atd) == 13
+    for name, sub in atd.items():
+        assert sub["status"] in ("pass", "fail", "n/a"), (name, sub.get("reason"))
+    assert not os.path.exists(os.path.join(
+        TOOLKIT, ".adlc", "research", "harness-probes", "fixtures", "copilot.jsonl"))
+    assert "/Users/" not in result_text and "/home/" not in result_text
+    assert hp.REDACT_RE.search(result_text) is None and hp.EMAIL_RE.search(result_text) is None
+
+
 def _probe_section():
     readme = _read("tools", "adlc", "README.md")
     return readme.split("## `adlc harness probe` (REQ-664)")[1].split("\n## ")[0]

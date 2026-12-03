@@ -1,7 +1,7 @@
 ---
 id: TASK-322
 title: "Re-run adlc harness probe copilot on 1.0.119 and commit copilot.json"
-status: draft
+status: complete
 parent: REQ-732
 created: 2026-12-03
 updated: 2026-12-03
