@@ -47,6 +47,11 @@ def test_kinds_map(path, expected):
     ".adlc/specs/REQ-1-x/adversary-report.md",
     ".adlc/specs/REQ-1-x/oq1-spike-result.md",
     ".adlc/specs/REQ-1-x/pipeline-state.json",
+    ".adlc/specs/REQ-1-x/dogfood.md",
+    ".adlc/specs/REQ-1-x/dogfood-copilot-REQ-9/requirement.md",
+    ".adlc/specs/REQ-1-x/dogfood-copilot-REQ-9/pipeline-state.json",
+    ".adlc/specs/REQ-1-x/copilot-alias.sh",
+    ".adlc/specs/REQ-1-x/cursor-render-2026-12-02.txt",
     ".adlc/.next-assume",
     ".adlc/config.yml",
 ])
@@ -66,6 +71,8 @@ def test_context_architecture_is_never_an_architecture_record():
     ".adlc/knowledge/lessons/README.md",
     ".adlc/bugs/bug-205.md",
     ".adlc/specs/REQ-1-x/requirement.md.bak",
+    ".adlc/specs/REQ-1-x/notes.sh",
+    ".adlc/specs/REQ-1-x/copilot-render.txt",
 ])
 def test_unknown_path_is_unmapped(path):
     assert classify.classify(path) is None
