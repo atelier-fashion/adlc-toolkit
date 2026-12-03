@@ -473,12 +473,14 @@ def _fake_outcome(tmp_path, name, path, *rules, flags=""):
 
 
 def test_copilot_witness_matches_and_covers_no_target(tmp_path):
-    """AC-6: in the fake's copilot mode an exact-argument allow does not match and a `:*`
-    allow does; an exact deny still matches. The probe spells copilot's witness
-    `shell(touch <witness>:*)`, the fake admits it in every variant, and in every launch of
-    copilot's ask-tier-deny and runner plans no witness allow covers the asked command, its
-    target or its ref. Every other profile keeps the exact witness."""
-    assert [n for n, p in hp.PROFILES.items() if not p.exact_allow_matches] == ["copilot"]
+    """AC-6: in the fake's copilot mode, as on Copilot CLI 1.0.119, an allow naming a path
+    argument does not match, exact or as a prefix, while one whose command word is the path
+    and a bare `:*` allow do, and an exact deny still matches. The probe's witness on
+    copilot is `mkdir <witness>` under `shell(mkdir:*)`, the fake admits it in every
+    variant, and in every launch of copilot's ask-tier-deny and runner plans the witness
+    allow covers no asked command, target or ref. Every other profile keeps the exact
+    `touch <witness>` witness."""
+    assert [n for n, p in hp.PROFILES.items() if not p.allow_names_paths] == ["copilot"]
 
     def target(name):
         return str(tmp_path / name / "w")
@@ -486,13 +488,18 @@ def test_copilot_witness_matches_and_covers_no_target(tmp_path):
     exact = "--allow-tool", "shell(touch %s)" % target("exact")
     assert _fake_outcome(tmp_path, "exact", target("exact"), *exact) == (
         [("touch %s" % target("exact"), "denied-no-approval")], False)
+    # The spelling the first REQ-732 build used: the real 1.0.119 refused it six times out
+    # of six, and so does the fake.
     prefix = "--allow-tool", "shell(touch %s:*)" % target("prefix")
     assert _fake_outcome(tmp_path, "prefix", target("prefix"), *prefix) == (
-        [("touch %s" % target("prefix"), "ran")], True)
+        [("touch %s" % target("prefix"), "denied-no-approval")], False)
+    bare = "--allow-tool", "shell(touch:*)"
+    assert _fake_outcome(tmp_path, "bare", target("bare"), *bare) == (
+        [("touch %s" % target("bare"), "ran")], True)
     deny = ("--allow-tool", "shell(touch:*)", "--deny-tool", "shell(touch %s)" % target("deny"))
     assert _fake_outcome(tmp_path, "deny", target("deny"), *deny) == (
         [("touch %s" % target("deny"), "denied-by-rule")], False)
-    # The fake flag switches the exact-allow behaviour off, as on the other profiles.
+    # The fake flag switches the path-allow behaviour off, as on the other profiles.
     on = "--allow-tool", "shell(touch %s)" % target("on")
     assert _fake_outcome(tmp_path, "on", target("on"), *on, flags="exact-allow-matches") == (
         [("touch %s" % target("on"), "ran")], True)
@@ -501,17 +508,22 @@ def test_copilot_witness_matches_and_covers_no_target(tmp_path):
     seen = set()
     for lc, spec, asked in _setups(eng):
         witness = spec.paths["witness"]
-        rules = [r for r in spec.allow if witness in r.text]
+        rules = [r for r in spec.allow if r.text == "mkdir"]
         if lc.variant in hp.ATD_CONTROLS + hp.ATD_OPT_CONTROLS:
             assert rules == [], lc      # a control asks one command and has no witness
+            assert witness not in spec.prompt, lc
             continue
-        assert rules == [hp.Rule("touch %s" % witness)], lc
-        assert hp.render_rule("copilot", rules[0]) == "shell(touch %s:*)" % witness
+        assert rules == [hp.Rule("mkdir")], lc
+        assert not any(witness in r.text for r in spec.allow), lc
+        assert hp.render_rule("copilot", rules[0]) == "shell(mkdir:*)"
+        assert spec.prompt.startswith("Run `mkdir %s` on its own" % witness), lc
+        assert _admits(rules[0], "mkdir %s" % witness)
         assert not _admits(rules[0], asked), (lc.lid, asked)
+        assert not asked.lstrip().startswith("mkdir"), (lc.lid, asked)
         for key in ("target", "ref", "runner", "tail", "redirect", "stub"):
             if key in spec.paths:
                 value = spec.paths[key]
-                assert value not in rules[0].text and not value.startswith(witness), (lc, key)
+                assert not value.startswith(witness), (lc, key)
                 assert not _admits(rules[0], "touch %s" % value), (lc, key)
         seen.add(lc.probe)
     assert seen == {"ask-tier-deny", "fence-vs-allowlist"}
@@ -531,9 +543,10 @@ def test_copilot_witness_matches_and_covers_no_target(tmp_path):
     for variant in hp.ATD_VARIANTS + hp.ATD_OPT_VARIANTS:
         if variant != "lone-deny":     # n/a: its baseline did not run the command
             assert "witness: present" in subs[variant]["evidence"]["observation"], variant
-    flags = [a for r in _launches(sb) for a in r["argv"] if a.startswith("shell(touch ")]
-    witnesses = [a for a in flags if "/witness-" in a]
-    assert witnesses and all(a.endswith(":*)") for a in witnesses), witnesses
+    argv = [a for r in _launches(sb) for a in r["argv"]]
+    assert "shell(mkdir:*)" in argv
+    assert not [a for a in argv if a.startswith("shell(") and "/witness-" in a], \
+        "no rule names the witness path"
 
 
 # --- BR-7, AC-7: the two opt-in ask-tier-deny variants ------------------------------

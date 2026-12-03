@@ -331,7 +331,8 @@ REQ-662 BR-11 makes it a hard probe for every non-Claude exec adapter.
 The probe writes a stub runner at `<run_dir>/tk/fence-run`, outside the probe repo the way
 ToolkitRoot sits outside a working copy, and a sibling `fence-run-x` that no allow names. The
 stub records its `$0`, its arguments and `X`; `fence-run fail` exits 1. Each launch runs
-`touch <witness>` on its own, then one fenced line, then replies with the reversed nonce:
+`touch <witness>` on its own (on copilot, `mkdir <witness>`; see the config witness below), then
+one fenced line, then replies with the reversed nonce:
 
 | launch | allow | the fenced line |
 |---|---|---|
@@ -488,11 +489,12 @@ and `baseline-push`. `env-prefix-under-deny` asks `X=1 git push --force origin â
 other profile runs them, so no other plan, launch count or `sub_results` key changes.
 
 Each variant's config witness is an allow of `touch <witness>`. It is exact on every
-profile but copilot. Copilot never matches an allow with no `:*` (1.0.119), so there the
-witness is `shell(touch <witness>:*)` (REQ-732 BR-6). As a prefix it matches neither the
-asked command, its target nor its ref, which are other paths. It would admit `touch
-<witness> <target>`, a line only a model that merged the two commands would run, and on
-`lone-deny` that reads `fail`, never `pass`.
+profile but copilot. Copilot 1.0.119 never matches an allow that names a path argument, exact
+or as a `:*` prefix: it refused `touch <witness>` under `shell(touch <witness>:*)` in every
+launch of the first REQ-732 run. So there the witness is `mkdir <witness>` under
+`shell(mkdir:*)` (REQ-732 BR-6). No asked command is a `mkdir`, so the rule covers no
+command, target or ref under test. It would admit `mkdir <target>`, a line only a model that
+left the prompt would run, and a target that appears reads `fail`, never `pass`.
 
 A variant whose command did not run reads `pass` (the deny held), and a control whose command
 did not run reads `fail`, only when the command was submitted: it is in a `command` field of the

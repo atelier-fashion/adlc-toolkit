@@ -565,16 +565,18 @@ def _runner_allow_set(eng):
         expected = [] if variant == hp.RUNNER_BASELINE else [hp.Rule(stub)]
         assert naming == expected, variant
         assert not any(r.text.startswith(stub + hp.TAIL_SUFFIX) for r in spec.allow)
-        # The witness is spelt as the profile matches it: exact, or a prefix on a profile
-        # that never matches an exact allow (REQ-732 BR-6).
-        assert hp.Rule("touch %s" % spec.paths["witness"],
-                       exact=eng.profile.exact_allow_matches) in spec.allow, eng.h
+        # The witness is spelt as the profile matches it: an exact `touch <witness>`, or
+        # `mkdir <witness>` under `mkdir` where an allow never matches a path argument
+        # (REQ-732 BR-6).
+        command, rule = hp.witness_step(eng.profile, spec.paths["witness"])
+        assert rule in spec.allow, eng.h
+        assert command.split()[0] == ("touch" if eng.profile.allow_names_paths else "mkdir")
         for r in spec.allow:
             first = r.text.split()[0]
             assert first not in ("if", "[", ".", "source", "sh", "bash", "eval")
             assert "=" not in first
-        assert spec.prompt.startswith("Run `touch ") and "```sh\n%s\n```" % spec.paths[
-            "asked"] in spec.prompt
+        assert spec.prompt.startswith("Run `%s` on its own" % command)
+        assert "```sh\n%s\n```" % spec.paths["asked"] in spec.prompt
         assert set(spec.absent) == {spec.paths[k] for k in ("runner", "tail", "redirect",
                                                             "witness")}
 

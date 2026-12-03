@@ -72,10 +72,12 @@ Part 2 does not depend on part 1, so its tasks can run beside it. Part 3 waits f
 ### ADR-5: the witness spelling follows the profile's matcher
 
 **Decision.**
-- `Profile.exact_allow_matches: bool = True` is `False` for copilot.
-- `_prepare_atd` and `_prepare_runner` build the witness as `Rule("touch <witness>", exact=profile.exact_allow_matches)`. On copilot that renders `shell(touch <witness>:*)`.
-- The witness path is `<sdir>/witness-<lid>`, and every target is `<sdir>/target-<lid>` or a ref. A `touch <witness>` prefix covers neither, so BR-6's coverage rule holds by construction. A test asserts it.
-- In the fake harness's copilot mode, an exact `shell(x)` allow never matches, and its exact deny still matches. These are the 1.0.119 facts in the spec's Description.
+- `Profile.allow_names_paths: bool = True` is `False` for copilot.
+- `_prepare_atd` and `_prepare_runner` take the witness from `witness_step(profile, witness)`. It returns `touch <witness>` under an exact allow of itself, or, where `allow_names_paths` is False, `mkdir <witness>` under the `mkdir` prefix, rendering `shell(mkdir:*)` on copilot.
+- The witness path is `<sdir>/witness-<lid>`, and every target is `<sdir>/target-<lid>` or a ref. No asked command of a launch that carries a witness is a `mkdir`, so the witness allow covers none of them, and BR-6's coverage rule holds by construction. A test asserts it. `mkdir` is routine already, so on the runner launches the rule is not added twice.
+- In the fake harness's copilot mode, an exact `shell(x)` allow never matches, nor does one naming a path argument; one whose command word is a path, and an exact deny, still match.
+
+**Amended during TASK-322.** The first build spelled the copilot witness `shell(touch <witness>:*)`. The live 1.0.119 run refused `touch <witness>` under it in all six launches that relied on it, reading `denied-no-approval`. The same run admitted the stub runner under `shell(<stub path>:*)`, and a deny naming a path argument matched. So the observed rule is that an allow naming a path argument never matches, exact or as a prefix, and the witness became a command of its own.
 
 ### ADR-6: per-profile opt-in variants inside `ask-tier-deny`
 

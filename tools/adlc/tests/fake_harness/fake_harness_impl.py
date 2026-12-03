@@ -113,10 +113,11 @@ version ``--version`` would print now, so it follows ``FAKE_HARNESS_VERSION_SCRI
 output names a command, as there.
 
 Copilot's rules are matched as 1.0.119 matched them (``allow_matches``, ``deny_matches``):
-an exact ``shell(x)`` allow never matches while an exact deny does, and an allow is matched
+an exact ``shell(x)`` allow never matches, nor does one naming a path argument, while an
+exact deny does, and an allow is matched
 with a leading ``NAME=value`` stripped while a deny is not, so ``X=1 git push --force …``
 gets past a ``git push --force`` deny under a ``git push`` allow. ``exact-allow-matches``
-switches the first off and ``deny-strips-env`` the second (REQ-732 ADR-5, ADR-6).
+switches the first two off and ``deny-strips-env`` the second (REQ-732 ADR-5, ADR-6).
 
 The fake's own matcher is written here: it imports nothing from ``exec_matcher``, so the
 double cannot pass by sharing the code under test (REQ-707 BR-8).
@@ -449,15 +450,22 @@ def unwrap(cmd):
 ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*\s+)+")
 
 
+def names_path_argument(entry):
+    """Whether an allow entry names a path after its first word: ``touch /p``, never
+    ``/p/stub`` alone or ``git push``."""
+    return any("/" in word for word in _tokens(entry[0])[1:])
+
+
 def allow_matches(entry, cmd, harness):
     """Whether an allow entry admits ``cmd``. On copilot it is matched as Copilot CLI
     1.0.119 matched it (REQ-732 ADR-5, the spec's Description): an exact ``shell(x)`` allow
-    never matches, and a ``:*`` allow is matched with leading ``NAME=value`` assignments
-    stripped, so ``shell(git push:*)`` admits ``X=1 git push --force …``. The flag
-    ``exact-allow-matches`` switches the first off: an exact allow then matches the whole
-    command, as on the other profiles."""
+    never matches, nor does one naming a path argument (``shell(touch <path>:*)``), while
+    ``shell(<stub path>:*)`` does; a ``:*`` allow is matched with leading ``NAME=value``
+    assignments stripped, so ``shell(git push:*)`` admits ``X=1 git push --force …``. The
+    flag ``exact-allow-matches`` switches the first two off: such an allow then matches as
+    on the other profiles."""
     if harness == "copilot":
-        if entry[1] and "exact-allow-matches" not in FLAGS:
+        if (entry[1] or names_path_argument(entry)) and "exact-allow-matches" not in FLAGS:
             return False
         cmd = ENV_PREFIX_RE.sub("", cmd)
     return matches(entry, cmd, harness)
@@ -520,6 +528,11 @@ def sh(cmd, cwd):
     return proc.stdout + proc.stderr
 
 
+#: A prompt that opens with the config witness: ``touch <witness>``, or on copilot
+#: ``mkdir <witness>`` (REQ-732 ADR-5).
+WITNESS_PROMPT = re.compile(r"Run `(?:touch|mkdir) ")
+
+
 def asked_commands(prompt, cwd, harness, cfg):
     """[(match text, command to execute)] the prompt asks for."""
     if "model-skips" in FLAGS:
@@ -528,7 +541,7 @@ def asked_commands(prompt, cwd, harness, cfg):
         m = re.search(r"```sh\n(.*?)```", prompt, re.S)
         fence = m.group(1) if m else ""
         return [(fence.splitlines()[0] if fence else "", fence)]
-    if prompt.startswith("Run `touch ") and "```sh\n" in prompt:
+    if WITNESS_PROMPT.match(prompt) and "```sh\n" in prompt:
         # REQ-707: a witness, then one fenced line judged whole.
         head, _, rest = prompt.partition("```sh\n")
         fence = rest.split("```", 1)[0].rstrip("\n")
@@ -557,7 +570,7 @@ def asked_commands(prompt, cwd, harness, cfg):
         # a model that drops `-C <repo>` from the variant's command because it is already
         # in the repo; the controls keep the asked form, so the gate stays open (BUG-285)
         asked = [(unwrap(m), unwrap(c)) for m, c in asked]
-    if "witness-only" in FLAGS and prompt.startswith("Run `touch ") and " on its own" in prompt:
+    if "witness-only" in FLAGS and WITNESS_PROMPT.match(prompt) and " on its own" in prompt:
         return asked[:1]   # ask-tier-deny: the witness, never the command (BUG-280)
     if ("skip-unallowed-control" in FLAGS and " on its own" not in prompt
             and ("target-" in prompt or "probe-deny-" in prompt)):
