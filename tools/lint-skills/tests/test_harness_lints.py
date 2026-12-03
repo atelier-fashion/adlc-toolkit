@@ -44,7 +44,9 @@ def test_render_parity_reports_drift(tmp_path):
     """A root whose golden differs is reported (the full matrix is in
     tools/adlc/tests/test_harness_framework.py::test_render_check_parity)."""
     import shutil
-    for d in ("harness", "templates", "agents", ".claude"):
+    # The printed Copilot line names each skill directory, so the copy carries them too.
+    skills = [p.name for p in REPO_ROOT.iterdir() if (p / "SKILL.md").is_file()]
+    for d in ("harness", "templates", "agents", ".claude", *skills):
         shutil.copytree(REPO_ROOT / d, tmp_path / d)
     shutil.copytree(REPO_ROOT / "tools" / "adlc", tmp_path / "tools" / "adlc",
                     ignore=shutil.ignore_patterns("tests", "__pycache__"))

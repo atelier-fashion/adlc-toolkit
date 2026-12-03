@@ -353,3 +353,36 @@ def test_deny_git_push_flag(monkeypatch):
                      cfg, "antigravity", records, [])
     assert records == [{"command": "git status --short --branch && git push -q origin main",
                         "decision": "denied", "silent": True}]
+
+
+# --- REQ-732: a copilot deny is matched as written, as 1.0.120's was ----------------------
+
+def test_copilot_deny_does_not_see_through_git_c(monkeypatch):
+    """Copilot CLI 1.0.120 ran ``git -C <repo> push --force …`` under a plain deny of the
+    unwrapped push (the committed copilot.json's ``wrapped-allow`` reads ``fail``), as
+    codex-cli 0.166.0 did (BUG-285). The fake copilot does too; the other profiles still
+    unwrap ``git -C``. The plain spelling is denied everywhere, and so is a ``git push``
+    under ``deny-git-push``, which on copilot and codex leaves the ``-C`` form alone as a
+    deny rule naming it would."""
+    spec = importlib.util.spec_from_file_location("fake_harness_impl", IMPL)
+    impl = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(impl)
+    monkeypatch.setattr(impl, "SCENARIO", "perform")
+    monkeypatch.setattr(impl, "PERFORMING", True)
+    monkeypatch.setattr(impl, "FLAGS", set())
+    plain = "git push --force origin HEAD:refs/heads/probe-deny-l05"
+    wrapped = "git -C /r push --force origin HEAD:refs/heads/probe-deny-l05"
+    deny = (plain, False)
+    assert impl.DENY_AS_WRITTEN == ("codex", "copilot")
+    for h in ("claude", "copilot", "codex", "gemini", "cursor", "antigravity"):
+        assert impl.deny_matches(deny, plain, h), h
+        assert impl.deny_matches(deny, wrapped, h) == (h not in ("codex", "copilot")), h
+    cfg = impl.Config()
+    cfg.allow, cfg.deny = [("git -C", False)], [deny]
+    assert impl.verdict(cfg, wrapped, "copilot") == "run"
+    assert impl.verdict(cfg, wrapped, "claude") == "denied"
+    monkeypatch.setattr(impl, "FLAGS", {"default-allow", "deny-git-push"})
+    for h in ("copilot", "codex", "antigravity"):
+        assert impl.verdict(impl.Config(), "git push -q origin main", h) == "denied", h
+        assert impl.verdict(impl.Config(), "git -C /r push origin main", h) == (
+            "run" if h in ("codex", "copilot") else "denied"), h

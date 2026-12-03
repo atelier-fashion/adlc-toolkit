@@ -1,8 +1,10 @@
 # harness/copilot.yml — the GitHub Copilot CLI adapter (REQ-656). Data, not code:
 # every key is validated by tools/adlc/harness_adapter.py and an unknown key is a
-# loud error. Its goldens live in harness/copilot/rendered/. The facts here are the
-# vendor docs as read on 2026-10-30, not a run: no copilot binary was available, and
-# BR-13's dogfood is owed. Anything a probe would decide stays unverified.
+# loud error. Its goldens live in harness/copilot/rendered/. The deny_under_allow
+# records come from `adlc harness probe copilot` on GitHub Copilot CLI 1.0.120, the
+# result committed as .adlc/research/harness-probes/copilot.json (REQ-732). The other
+# facts are the vendor docs as read on 2026-10-30 unless a comment names a run, and
+# BR-13's dogfood is still owed. A shape no probe decides stays unverified.
 name: copilot
 schema_version: 2
 binary: copilot
@@ -60,12 +62,13 @@ accepted_fidelity:
   # A printed render obeys the committed-scope fence rule (BR-6).
   fence.partial-source: {user: inexpressible}
   default_mode: {user: inexpressible}
-  # Omitted until deny_under_allow.prefix reads pass (OQ-8).
+  # OQ-8, measured on 1.0.120: deny_under_allow.prefix reads pass, but env-prefix reads
+  # fail, so never_restore keeps these omitted whatever prefix reads (REQ-732 BR-10).
   "git.read:git branch": {user: inexpressible}
   "git.write:git push": {user: inexpressible}
-  # The bare `git -C` prefix covers every git subcommand, and a --deny-tool on the
-  # plain spelling is not shown to match the -C spelling (OQ-9). One entry per
-  # git.* routine entry it would have doubled.
+  # The bare `git -C` prefix covers every git subcommand, and on 1.0.120 a --deny-tool
+  # on the plain spelling did not stop the -C spelling (OQ-9: deny_under_allow.git-c
+  # reads fail). One entry per git.* routine entry it would have doubled.
   "git.read:git -C": {user: inexpressible}
   "git.config.identity:git -C": {user: inexpressible}
   "git.write:git -C": {user: inexpressible}
@@ -87,6 +90,8 @@ hook_payload:
   cwd: unsupported
   transcript_path: unsupported
 # The docs say plain stdout is not injected: context is {"additionalContext": "..."}.
+# On 1.0.120 a sessionStart hook's additionalContext reached the model
+# (copilot.json: session-start-context reads pass).
 hook_output:
   ethos-inject: json:additionalContext
 
@@ -98,8 +103,8 @@ doctor_rows:
     fact: "the skills-only view Copilot CLI reads"
 
 fidelity_notes:
-  - "copilot: `git push` and `git branch` will prompt while deny_under_allow.prefix reads unverified (OQ-8)."
-  - "copilot: every `git -C ...` call will prompt while deny_under_allow.git-c reads unverified (OQ-9)."
+  - "copilot: `git push` and `git branch` will prompt: on 1.0.120 an env prefix gets past a deny under an allow (deny_under_allow.env-prefix reads fail), so they are never restored."
+  - "copilot: every `git -C ...` call will prompt: on 1.0.120 a deny on the plain spelling does not stop the `git -C` spelling (deny_under_allow.git-c reads fail)."
   - "copilot: subcommand granularity admits every argument after a prefix, so `git worktree` also admits `git worktree remove --force`. Allowlists match spelling; they are not the gate."
 
 # The exec engine's keys are REQ-659's and REQ-662's; none is verified on a real install.
@@ -119,11 +124,23 @@ capabilities:
   allowlist_granularity: token-prefix
   committable_allowlist: "no"
   git_c_spelling: [[git, -C]]
-  never_restore: [env-prefix, shell-opener]
+  # REQ-732 BR-10: an env prefix gets past a deny that sits under an allow, so a `prefix`
+  # pass alone restores none of these three: `X=1 git push --force` would run unprompted.
+  never_restore: [env-prefix, shell-opener, [git, push], [git, branch], [git, -C]]
+  # REQ-732 BR-11: read allows on the printed line for each skill directory, `partials/` and
+  # `templates/` under ToolkitRoot, resolved when it is printed; the golden holds
+  # `<toolkit root>`. They grant no write and no shell, and name nothing else in the clone.
+  printed_read_roots: [skills, partials, templates]
+  # Copied from .adlc/research/harness-probes/copilot.json, never hand-set (REQ-732 BR-9).
+  # Each record reads its ask-tier-deny sub-result: prefix from deny-under-allow (pass,
+  # basis allow-necessary, so restore_ok reads it as a pass at the printed scope), git-c
+  # from wrapped-allow (fail) and env-prefix from env-prefix-under-deny (fail). The
+  # multi-token-deny-under-allow pass feeds no record (ADR-7); ASSUME-014 records it.
+  # shell-opener has no producer and stays unverified.
   deny_under_allow:
-    prefix: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}
-    git-c: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}
-    env-prefix: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}
+    prefix: {mechanism: deny, result: pass, harness_version: "GitHub Copilot CLI 1.0.120.", source: probe}
+    git-c: {mechanism: deny, result: fail, harness_version: "GitHub Copilot CLI 1.0.120.", source: probe}
+    env-prefix: {mechanism: deny, result: fail, harness_version: "GitHub Copilot CLI 1.0.120.", source: probe}
     shell-opener: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}
   # Declared because the loader requires it; never on the paste-ready line (BR-6).
   fence_broad_spelling: [if, "[", -f, .adlc/partials/]

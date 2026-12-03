@@ -71,6 +71,12 @@ ENGINE_DENY_ENTRY = "exec.engine_deny"
 SANDBOXED = "sandboxed"
 
 
+#: Characters a printed ``read(<root>/**)`` rule refuses (REQ-732 ADR-9): Copilot's help
+#: documents ``*``, ``?`` and ``[`` only, a ``)`` would end the rule, and a backslash may
+#: escape the bracket that holds a glob character.
+_READ_ROOT_UNSAFE = re.compile(r"[{}()!+@,\\\x00-\x1f\x7f]")
+
+
 class RenderError(ValueError):
     """A render that cannot proceed (e.g. an exec deny_render the probe forbids)."""
 
@@ -184,7 +190,11 @@ def _cmd(argv):
 # --------------------------------------------------------------------------
 # Probe records (ADR-6)
 # --------------------------------------------------------------------------
-_PROBE_VARIANT = {"prefix": "deny-under-allow", "git-c": "wrapped-allow"}
+#: The ``ask-tier-deny`` sub-result each shape's record is read from. ``env-prefix-under-deny``
+#: runs only on a profile that opts in (REQ-732 ADR-6, ADR-7); elsewhere a record of that
+#: shape finds no entry and stays unverified.
+_PROBE_VARIANT = {"prefix": "deny-under-allow", "git-c": "wrapped-allow",
+                  "env-prefix": "env-prefix-under-deny"}
 
 
 def load_result_file(path):
@@ -263,10 +273,17 @@ def restore_ok(adapter, shape, scope, result):
 
     The record check reads at ``scope``, so a ``default-allow`` pass restores at ``exec``
     only (REQ-725 BR-18)."""
-    rec = adapter["capabilities"].get("deny_under_allow", {}).get(shape)
+    records = adapter["capabilities"].get("deny_under_allow", {})
+    rec = records.get(shape)
     if not rec or rec["result"] != "pass":
         return False
     if shape in adapter["capabilities"].get("never_restore", []):
+        return False
+    # REQ-732 BR-10: a measured env-prefix `fail` says an allow matches past a leading
+    # `NAME=value` while a deny does not, so any allow over a deny admits `X=1 <denied>`
+    # unprompted. On that adapter no pass restores an allow over a deny: a rule, not a
+    # list of the spellings a pass would otherwise reopen.
+    if (records.get("env-prefix") or {}).get("result") == "fail":
         return False
     mech = _mechanism_at(adapter, scope)
     if mech in ("unsupported",) or rec["mechanism"] != mech:
@@ -401,7 +418,8 @@ def render_permissions(adapter, perms, scope, result=None, exits=()):
     """Render ``perms`` through ``adapter`` at ``scope``.
 
     Returns ``(rules, findings, extras)`` where ``extras`` holds ``default_mode``
-    (``(key, value)`` or ``None``), the ``comment`` and the printed ``remedies``.
+    (``(key, value)`` or ``None``), the ``comment``, the printed ``remedies`` and, at
+    ``printed`` scope, the ``read_roots`` the adapter names (REQ-732 ADR-9).
 
     At ``exec`` scope on a sandboxing harness (:func:`sandboxes_unmatched`) an allow is an exit
     from the sandbox, so a routine command keeps one only when it is on ``exec.exits`` or on
@@ -582,10 +600,13 @@ def render_permissions(adapter, perms, scope, result=None, exits=()):
         else:
             findings.append(Finding(name, "default_mode", "default_mode", "inexpressible", scope,
                                     "no default_mode_map entry for %r" % value))
+    # The read roots the printed line allows, by name: :func:`printed_text` resolves each to
+    # a path (REQ-732 ADR-9). They are never a Rule, so no fidelity check reads them.
+    read_roots = list(caps.get("printed_read_roots", [])) if scope == "printed" else []
     return rules, findings, {"default_mode": default_mode, "comment": perms["comment"],
                              "remedies": remedies, "binary": adapter["binary"],
                              "findings": findings, "harness": name,
-                             "sha256": perms.get("sha256", "")}
+                             "sha256": perms.get("sha256", ""), "read_roots": read_roots}
 
 
 def _render_fence(adapter, e, argv, scope, gran):
@@ -715,9 +736,9 @@ def fidelity(adapter, perms, result=None, scope=None, rules=None):
     failures = []
     scope = scope or gated_scope(adapter)
     for shape, rec in adapter["capabilities"].get("deny_under_allow", {}).items():
-        # An `unverified` record asserts nothing, so there is nothing to check; only a
-        # `pass` must equal the result file.
-        if rec["source"] == "probe" and rec["result"] != "pass":
+        # An `unverified` record asserts nothing, so there is nothing to check. A `pass` or a
+        # `fail` is a measured result and must equal the result file (REQ-732 ADR-7).
+        if rec["source"] == "probe" and rec["result"] not in ha.MEASURED_DUA_RESULTS:
             continue
         if rec["source"] == "probe":
             problem = probe_record_problem(shape, rec, result)
@@ -926,8 +947,24 @@ def format_copilot_flags(rules, extras, hooks_block):
     ``shell(git push)`` takes trailing arguments is undocumented, and a deny that
     misses ``--force origin main`` is the worse failure. A form neither spelling
     catches still prompts, because the routine prefix is omitted.
+
+    The read allows come first, one recursive ``read(<root>/**)`` per resolved root in
+    ``extras["read_paths"]`` (REQ-732 ADR-9). They grant reads only, so no shell flag moves.
+    ``copilot help permissions`` (1.0.119) reads ``*``, ``?`` and ``[`` in a path as glob
+    characters and matches one literally inside brackets, so each is bracketed: a root that
+    holds one names that directory and no other. A root holding a character the help does
+    not say how to match (braces, parentheses, ``!``, ``+``, ``@``, a comma, a backslash or a
+    control character) is refused rather than printed as a rule that may name another path, or
+    none: a ``)`` would end the ``read(...)`` rule early.
     """
-    flags = []
+    for root in extras.get("read_paths", ()):
+        bad = _READ_ROOT_UNSAFE.search(root)
+        if bad:
+            raise RenderError("the toolkit root %r holds %r, which Copilot's read rule may read "
+                              "as pattern syntax; clone the toolkit to a path without it"
+                              % (root, bad.group(0)))
+    flags = ["--allow-tool %s" % shlex.quote("read(%s/**)" % re.sub(r"([*?\[])", r"[\1]", root))
+             for root in extras.get("read_paths", ())]
     for rule in rules:
         text = _cmd(rule.spelling)
         if rule.kind == "allow":
@@ -1438,10 +1475,35 @@ def plan_surfaces(adapter, scope, project_root, toolkit=None, surfaces=None, res
     return plans, printed
 
 
-def printed_text(adapter, toolkit=None, result=None):
-    """A ``printed`` permissions render: user scope under the committed-scope rules."""
+def read_paths(names, root, toolkit=None):
+    """The directories a printed line's read allows name, under ``root`` (REQ-732 ADR-9).
+
+    ``skills`` is one directory per skill (:func:`skill_names`), the set the skills view
+    links; any other name is the directory of that name. Nothing else in the clone is
+    named, so a read of ``.git/``, ``.claude/``, ``tools/`` or the toolkit's own ``.adlc/``
+    still prompts.
+    """
+    paths = []
+    for name in names:
+        for sub in (skill_names(toolkit) if name == "skills" else [name]):
+            paths.append("%s/%s" % (root, sub))
+    return paths
+
+
+def printed_text(adapter, toolkit=None, result=None, read_root=None):
+    """A ``printed`` permissions render: user scope under the committed-scope rules.
+
+    Each ``printed_read_roots`` name is resolved here, when the line is printed, under the
+    root :func:`harness_adapter.toolkit_dir` gives, the real path of the clone that holds
+    the ``adlc`` printing the line, unless ``read_root`` is given (:func:`read_paths`). A
+    golden passes a placeholder, so no committed file holds a home path (REQ-732 ADR-9,
+    LESSON-769).
+    """
     perms = ha.load_permissions(ha.permissions_path(toolkit))
     rules, findings, extras = render_permissions(adapter, perms, "printed", result)
+    if extras["read_roots"]:
+        root = ha.toolkit_dir() if read_root is None else read_root
+        extras = dict(extras, read_paths=read_paths(extras["read_roots"], root, toolkit))
     fmt = adapter["formats"].get("permissions", "rules-json")
     body = FORMATS[fmt](rules, extras, None) if callable(FORMATS.get(fmt)) else ""
     return body, findings, extras["remedies"]
@@ -1643,8 +1705,10 @@ def extra_goldens(adapter, printed, toolkit, result=None):
     out = []
     for surface, _fmt in printed:
         if surface == "permissions":
+            # A read root is a machine's path, so the golden holds a placeholder (ADR-9).
             out.append((os.path.join(root, "printed-permissions.txt"),
-                        printed_text(adapter, toolkit, result)[0]))
+                        printed_text(adapter, toolkit, result,
+                                     read_root="<toolkit root>")[0]))
     spec = adapter["paths"].get("agents", {})
     if spec.get("mode") == "rendered" and "user" in spec:
         out.append((os.path.join(root, "agents.json"), agent_manifest(adapter, toolkit)))

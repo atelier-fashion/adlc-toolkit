@@ -91,7 +91,7 @@ def fake_bin(bindir, name):
 def toolkit_copy(tmp_path):
     """A self-contained toolkit copy: the CLI, the adapter data, templates, agents."""
     root = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(root / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     shutil.copytree(os.path.join(TOOLKIT, "tools", "adlc"), str(root / "tools" / "adlc"),

@@ -64,8 +64,10 @@ def test_the_real_check_runs_in_the_lint():
      "unverified"),
     ("cursor", "| Headless deny status | unverified:", "| Headless deny status | yes:",
      "unverified"),
-    ("copilot", "| Headless deny status | unverified", "| Headless deny status | verified",
-     "unverified"),
+    # Copilot's headless deny row reads its committed probe result (REQ-732), so the row
+    # held to "unverified" is Cursor's above; Copilot's granularity is held instead.
+    ("copilot", "subcommand prefix (`token-prefix` in the adapter)", "token prefix",
+     "subcommand prefix"),
     ("cursor", "all `rm` and all `terraform` subcommands", "all `rm` subcommands", "terraform"),
     ("cursor", "which admits `npm publish`", "narrowly", "npm publish"),
 ])
@@ -104,8 +106,9 @@ def test_omitting_the_residuals_block_fails(tmp_path, name):
     ("copilot", "Matching is spelling-level."),
     ("cursor", "`git rebase --exec`, "),
     ("copilot", "- The dogfood notes record the prompt count (REQ-656 BR-13).\n"),
-    ("cursor", "- The `env-prefix` and `shell-opener` wrapper shapes are `unverified`, and no "
-               "REQ-664 result lifts an omission resting on them.\n"),
+    ("cursor", "- On Cursor the `env-prefix` and `shell-opener` wrapper shapes are `unverified`, "
+               "and no REQ-664 result lifts an omission resting on them. Copilot's `env-prefix` "
+               "reads `fail` (the Copilot section's residuals).\n"),
 ])
 def test_a_missing_residual_statement_fails(tmp_path, name, old):
     messages = lint(tmp_path, in_section(name, old, ""))
@@ -121,10 +124,10 @@ def test_claiming_the_allowlist_is_the_gate_fails(tmp_path):
 
 def test_claiming_chained_matching_is_verified_fails(tmp_path):
     text = in_section("copilot",
-                      "Copilot's matching of chained commands (`;`, `&&`, `$()`) is unverified, "
-                      "and every Copilot allow is untrustworthy against deny-tier commands until "
-                      "REQ-664 shows it.",
-                      "Chained-command matching is verified (`;`, `&&`, `$()`).")
+                      "On Copilot CLI 1.0.120 a chain (`;`, `&&`, `||`, `|`, `&` or a newline), "
+                      "a `$()` substitution or a `>` redirect prompts even when its first "
+                      "command is allowed",
+                      "Chained-command matching is verified (`;`, `&&`, `$()`)")
     messages = lint(tmp_path, text)
     assert any("chained-command matching is verified" in m for m in messages), messages
 
