@@ -1,7 +1,7 @@
 ---
 id: REQ-732
 title: "Copilot CLI adapter on probe evidence: prove submission from Copilot's JSON stdout, record the deny results, allow reads of the toolkit"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-03
 updated: 2026-12-03
@@ -136,7 +136,7 @@ The most important result is the env prefix. No deny on today's printed line sit
 
 ## External Dependencies
 
-- **REQ-725 (PR #384) merged first.** This REQ builds on its submission-proof sources (BR-5 to BR-7), its version checks (BR-1), its baseline rule (BR-9), its between-launch cleanup (BR-11) and its `basis`-aware record check (BR-18). Both change `tools/adlc/harness_probe.py`.
+- **REQ-725 (PR #384) merged first.** Met: merged in `024318d`. This REQ builds on its submission-proof sources (BR-5 to BR-7), its version checks (BR-1), its baseline rule (BR-9), its between-launch cleanup (BR-11) and its `basis`-aware record check (BR-18). Both change `tools/adlc/harness_probe.py`.
 - GitHub Copilot CLI 1.0.119 (Homebrew cask `copilot-cli`) on the machine that runs BR-8's probe. Each launch is a model session on the operator's Copilot plan, and the run's launch ceiling (REQ-725 BR-14) is shown before it starts.
 
 ## Assumptions
