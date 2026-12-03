@@ -33,6 +33,11 @@ EXCLUSIONS = (
     ("adversary report", re.compile(_SPEC + r"adversary-report\.md$")),
     ("spike result", re.compile(_SPEC + r"[^/]+-spike-result\.md$")),
     ("pipeline state (machine-local)", re.compile(_SPEC + r"pipeline-state\.json$")),
+    ("dogfood record (an operator's run log)", re.compile(_SPEC + r"dogfood\.md$")),
+    ("dogfood capture (another project's artifacts, kept as evidence)",
+     re.compile(_SPEC + r"dogfood-[^/]+/")),
+    ("dogfood launch evidence (a harness alias or render output)",
+     re.compile(_SPEC + r"[a-z]+-(?:alias\.sh|render-[0-9]{4}-[0-9]{2}-[0-9]{2}\.txt)$")),
     ("id counter", re.compile(r"^\.adlc/\.next-[a-z]+$")),
     ("project config", re.compile(r"^\.adlc/config\.yml$")),
 )

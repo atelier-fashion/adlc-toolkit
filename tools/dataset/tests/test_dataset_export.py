@@ -672,6 +672,7 @@ def test_current_tree_exclusions_listed(current):
     assert any(p.startswith(".adlc/research/") for p in reasons)
     assert any(p.startswith(".adlc/.next-") for p in reasons)
     assert any(p.endswith("/verification.md") for p in reasons)
+    assert any(p.endswith("/dogfood.md") for p in reasons)
 
 
 @needs_toolkit_git
