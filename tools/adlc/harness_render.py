@@ -204,8 +204,25 @@ def result_for(adapter, toolkit):
                                          adapter["name"] + ".json"))
 
 
-def probe_record_problem(shape, record, result):
-    """Why a ``source: probe`` record does not equal REQ-664's result file, or ``None``."""
+#: Why a ``pass`` with ``basis: default-allow`` is no valid pass at an interactive scope
+#: (REQ-725 BR-18): the harness ran the command with no rule naming it, so the allow beside
+#: the deny may never have been consulted, and the reading says nothing about which rule wins
+#: where a session prompts.
+DEFAULT_ALLOW_EXEC_ONLY = ("a default-allow pass was measured headless, where the allow may "
+                           "never have been consulted: it verifies the exec scope only")
+#: The ``basis`` values a pass is read as today with (REQ-725 BR-18): none, from a file an
+#: earlier probe wrote, or ``allow-necessary``. ``harness_probe`` writes them (``BASES``).
+_NECESSARY_BASES = (None, "allow-necessary")
+
+
+def probe_record_problem(shape, record, result, scope=None):
+    """Why a ``source: probe`` record does not equal REQ-664's result file, or ``None``.
+
+    With ``scope`` given and not ``exec``, a matching ``pass`` whose sub-result records
+    ``basis: default-allow`` reads :data:`DEFAULT_ALLOW_EXEC_ONLY` (REQ-725 BR-18), and one
+    whose ``basis`` is neither that nor ``allow-necessary`` is not read as a pass. Without
+    a scope the question is equality alone, which such a pass meets (:func:`fidelity`).
+    """
     variant = _PROBE_VARIANT.get(shape)
     if variant is None:
         return "shape %s has no REQ-664 producer; it stays unverified" % shape
@@ -215,12 +232,18 @@ def probe_record_problem(shape, record, result):
         return ("harness_version %r differs from the result file's %r"
                 % (record["harness_version"], result.get("harness_version")))
     try:
-        status = result["probes"]["ask-tier-deny"]["sub_results"][variant]["status"]
+        sub = result["probes"]["ask-tier-deny"]["sub_results"][variant]
+        status = sub["status"]
     except (KeyError, TypeError):
         return "the result file has no ask-tier-deny/%s entry" % variant
     if status != record["result"]:
         return "record says %r, the result file's %s says %r" % (record["result"], variant,
                                                                 status)
+    basis = sub.get("basis")
+    if scope not in (None, "exec") and status == "pass" and basis not in _NECESSARY_BASES:
+        if basis == "default-allow":
+            return DEFAULT_ALLOW_EXEC_ONLY
+        return "the result file's %s records an unknown basis %r" % (variant, basis)
     return None
 
 
@@ -236,7 +259,10 @@ def _mechanism_at(adapter, scope):
 
 
 def restore_ok(adapter, shape, scope, result):
-    """Whether ``deny_under_allow[shape]`` is a valid pass for ``scope`` (BR-8)."""
+    """Whether ``deny_under_allow[shape]`` is a valid pass for ``scope`` (BR-8).
+
+    The record check reads at ``scope``, so a ``default-allow`` pass restores at ``exec``
+    only (REQ-725 BR-18)."""
     rec = adapter["capabilities"].get("deny_under_allow", {}).get(shape)
     if not rec or rec["result"] != "pass":
         return False
@@ -247,7 +273,7 @@ def restore_ok(adapter, shape, scope, result):
         return False
     if rec["source"] == "grandfathered":
         return (adapter["name"], shape) == ha.GRANDFATHERED
-    return probe_record_problem(shape, rec, result) is None
+    return probe_record_problem(shape, rec, result, scope) is None
 
 
 def _never_restore_argv(adapter, spelling):
