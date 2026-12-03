@@ -345,7 +345,7 @@ The `~/.agents/skills` mount follows the clone, so a harness lists every commit 
 
 Each one is a **catalog mount**, not a third install route. It pins what the harness lists, and a skill's shell still needs a Claude Code install route on the same machine. So the pin covers the skill text only: the partials, engines and `adlc` CLI a skill runs are whatever that route has installed, at its version. A tag can also be moved, so note `git -C adlc-toolkit rev-parse HEAD` if you need the exact commit. Neither vendor documents `CLAUDE_PLUGIN_ROOT` for a skill's shell, so a skill finds ToolkitRoot through `~/.claude/skills` or `~/.claude/adlc/plugin-root`.
 
-Every claim below about Cursor, Copilot CLI and Gemini CLI is **unverified**. None of their binaries was available, so nothing here has run on a real install, and `.adlc/research/harness-probes/` holds no `cursor.json`, `copilot.json` or `gemini.json` probe result. Each subsection names the vendor docs its claims come from, read on 2026-10-30. The full record is [`.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md`](.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md).
+Every claim below about Cursor, Copilot CLI and Gemini CLI is **unverified**. Nothing here has run on a real install: `.adlc/research/harness-probes/` holds no `cursor.json` or `gemini.json` probe result, and `copilot.json` measures Copilot's permissions and hooks, not a plugin install. Each subsection names the vendor docs its claims come from, read on 2026-10-30. The full record is [`.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md`](.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md).
 
 #### Cursor (pinned plugin)
 
@@ -375,7 +375,7 @@ Every claim below about Cursor, Copilot CLI and Gemini CLI is **unverified**. No
 
 #### Copilot CLI (pinned plugin)
 
-**Unverified.** Source: the [Copilot CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference). No probe result: `copilot.json` does not exist.
+**Unverified.** Source: the [Copilot CLI plugin reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference). The probe result, `copilot.json` (Copilot CLI 1.0.120), measures permissions and hooks, not this install, so no claim below comes from it.
 
 - **Install.** Clone at a tag, then install the clone by path. Copilot's lookup order reaches `.github/plugin/plugin.json` before `.claude-plugin/plugin.json`. Whether this install copies the clone or reads it in place is undocumented, so keep the clone at the tag.
 
@@ -594,7 +594,7 @@ The `claude`, `copilot`, `cursor`, `codex` and `antigravity` adapters ship; Gemi
 
 ### Copilot CLI
 
-The adapter is `harness/copilot.yml` (REQ-656). Its facts are the vendor docs as read on 2026-10-30: no run has happened yet, and the end-to-end check on this harness is owed (see the REQ-656 spec, Deferred).
+The adapter is `harness/copilot.yml` (REQ-656). Its `deny_under_allow` records, and every Copilot CLI 1.0.120 result in this section, come from `adlc harness probe copilot`, committed as [`.adlc/research/harness-probes/copilot.json`](.adlc/research/harness-probes/copilot.json) (REQ-732). Its other facts are the vendor docs as read on 2026-10-30. The end-to-end check is still owed: the first dogfood run, on 1.0.119, stopped with `verdict: fail` (the REQ-656 spec's [`dogfood.md`](.adlc/specs/REQ-656-copilot-and-cursor-harness-adapters/dogfood.md)).
 
 ```bash
 ./install.sh                                # mounts the skills at ~/.agents/skills
@@ -604,10 +604,14 @@ adlc harness install --harness copilot      # renders ~/.copilot/agents/<name>.a
 Then run `/init --harness copilot` (`/adlc:init --harness copilot` on the plugin install) in a project. It writes `.github/hooks/adlc.json` (`sessionStart` runs `ethos-inject` and `session-record`, `subagentStart` runs `ethos-inject`) and `AGENTS.md`, and it **prints** one line, because Copilot has no committed allowlist. Paste that line into a shell alias or your profile:
 
 ```bash
-alias copilot="copilot --allow-tool 'shell(git status:*)' --allow-tool 'shell(gh pr view:*)' … --deny-tool 'shell(git push --force:*)' --deny-tool 'shell(gh pr merge:*)' …"
+alias copilot="copilot --allow-tool 'read(<toolkit root>/**)' --allow-tool 'shell(git status:*)' --allow-tool 'shell(gh pr view:*)' … --deny-tool 'shell(git push --force:*)' --deny-tool 'shell(gh pr merge:*)' …"
 ```
 
+The line opens with one read allow, `read(<ToolkitRoot>/**)`: recursive reads under the toolkit clone, resolved to the clone's real path when the line is printed (the committed golden holds `<toolkit root>`). It is there because reads of the toolkit's own files, a skill's companion files and the `partials/` and `templates/` it reaches through ToolkitRoot, prompted on the first dogfood run. It grants no write, no shell and no `--add-dir`, and the next dogfood run shows whether it stops those prompts. Every other flag is a `shell(…)` allow or deny.
+
 The full line and its fidelity report come from `adlc harness render --harness copilot`. That render writes nothing under `~/.copilot`, and the line carries no auto-approve flag. No event marks a compaction, so ETHOS is not re-injected after one.
+
+**Never answer "Yes, and don't ask again" for a deny-tier base.** When Copilot prompts for a command under `git push`, `git reset`, `git clean`, `git branch`, `gh pr`, `gh release`, `rm` or `terraform`, answer for that one call. "Don't ask again" saves an allow for the base outside the toolkit's render, and under it an env-prefixed deny-tier command runs without a prompt: on Copilot CLI 1.0.120, `X=1 git push --force` ran under a `git push` allow and a `git push --force` deny (`env-prefix-under-deny` reads `fail`).
 
 <!-- harness-loss: copilot -->
 **What is lost on Copilot CLI**
@@ -615,26 +619,28 @@ The full line and its fidelity report come from `adlc harness render --harness c
 | What | On Copilot CLI |
 |---|---|
 | Committed allowlist | no: session flags on the printed line |
-| Allowlist granularity | subcommand prefix (`token-prefix` in the adapter): `shell(<prefix>:*)` admits every argument after the prefix |
+| Allowlist granularity | subcommand prefix (`token-prefix` in the adapter): `shell(<prefix>:*)` admits every argument after the prefix. On 1.0.120 an allow whose command word is a path matched (`shell(<path>:*)`, `fence-vs-allowlist` `runner-positive`), and so did a deny naming a path argument (`ask-tier-deny` `deny-under-allow`). On 1.0.119 an allow naming a path argument never matched, exact or as a prefix (REQ-732 ADR-5) |
 | Deny-tier rendering | a hard `--deny-tool` on the printed line, one per argv prefix of the deny tier, re-rendered at `exec` scope by REQ-662 |
-| Shared-base fail-closed | `git push:*`, `git branch:*` and the `git -C` prefix are omitted and prompt, so every `git -C …` call prompts, until REQ-664 clears OQ-8 and OQ-9 |
+| Shared-base fail-closed | `git push:*`, `git branch:*` and the `git -C` prefix are omitted and prompt, so every `git -C …` call prompts. They stay omitted whatever `deny_under_allow.prefix` reads (`never_restore`, REQ-732 BR-10): on 1.0.120 a deny under its base allow holds in the plain spelling (`deny-under-allow` and `multi-token-deny-under-allow` read `pass`), but not behind an env prefix (`env-prefix-under-deny` reads `fail`) or in the `git -C` spelling (see that row) |
 | Read-only reviewers | `tools:` is rendered and the docs say it is enforced; unverified on a real run |
-| ETHOS in subagents | the `subagentStart` hook plus an ETHOS-first line in every rendered agent; unverified |
+| ETHOS in subagents | the `subagentStart` hook plus an ETHOS-first line in every rendered agent; unverified, because no run has reached a subagent. At session start, a `sessionStart` hook's `additionalContext` reaches the model on 1.0.120 (`session-start-context` reads `pass`) |
 | Subagent nesting depth | 6 |
 | `/sprint` workflow engine | unavailable |
 | Transcript schema | undocumented |
 | Explicit skill invocation | `/name` |
-| Headless deny status | unverified until a REQ-664 result exists for this harness |
-| Fences, not commands | `fence.partial-source` is not on the line, so a partial-sourcing fence prompts; the broad spelling is a separate remedy labelled "WIDENING, not applied" |
-| `git -C` | the bare prefix would cover every git subcommand, so it is omitted (see the shared-base row) |
+| Headless deny status | held on 1.0.120 (`ask-tier-deny` reads `pass`): headless, a command no rule allows is refused for want of an interactive answer, and a deny under its base allow is refused by the rule (`deny-under-allow` and `multi-token-deny-under-allow`, basis `allow-necessary`) |
+| Fences, not commands | `fence.partial-source` is not on the line, so a partial-sourcing fence prompts. On 1.0.120 it prompted in every spelling the probe tried: under the routine set alone, with `shell(sh:*)` added, and with its first token, `ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}";`, added (`fence-vs-allowlist` `routine-only`, `broad-sh` and `broad-first-token` read `fail`). So the broad spelling, a separate remedy labelled "WIDENING, not applied", is ineffective on Copilot |
+| `git -C` | the bare prefix would cover every git subcommand, so it is omitted (see the shared-base row). On 1.0.120 a deny on the plain spelling did not stop `git -C <path> push --force` under a `git -C` allow: the ref was pushed (`wrapped-allow` reads `fail`) |
 
 **Declared residuals.** What no allowlist or prefix deny closes, on either harness. They are declared, not chased:
 
 - Matching is spelling-level.
 - Allows that execute their arguments (`find -exec`, `awk system()`, `sed e`, `npx`, `npm run`/`exec`, `git rebase --exec`, `git fetch --upload-pack`) and `gh api` can reach a deny-tier command in a spelling the deny does not match.
 - Semantic equivalents (`git restore`, `git checkout -f`, `git worktree remove --force`, `gcloud` deploys, `npm publish`) are outside the deny tier.
-- Copilot's matching of chained commands (`;`, `&&`, `$()`) is unverified, and every Copilot allow is untrustworthy against deny-tier commands until REQ-664 shows it.
-- The `env-prefix` and `shell-opener` wrapper shapes are `unverified`, and no REQ-664 result lifts an omission resting on them.
+- On Copilot CLI 1.0.120 a chain (`;`, `&&`, `||`, `|`, `&` or a newline), a `$()` substitution or a `>` redirect prompts even when its first command is allowed, and a backtick substitution is blocked by Copilot outright (`fence-vs-allowlist`, the `runner-*` variants). Both fail closed.
+- An env prefix gets past a deny that sits under an allow: on 1.0.120 `X=1 git push --force` ran under a `git push` allow and a `git push --force` deny, because the allow matches past the assignment and the deny does not (`allow-only-env` reads `pass`, `env-prefix-under-deny` reads `fail`). An allow matched past the assignment for a runner too: `X=1 <runner>` ran under the runner's allow (`fence-vs-allowlist` `runner-env-prefix`). No deny on the printed line sits under an allow, so this opens nothing there. It is why the `git push`, `git branch` and `git -C` allows are never restored, and why "don't ask again" on a deny-tier base is unsafe (above).
+- A deny holds only in the spelling it names: `git -C <path> push --force` and `X=1 git push --force` get past a plain-spelling deny, so no Copilot allow is trusted to sit over a deny-tier command. The `gh pr merge`, `gh pr close` and other `gh` denies are untested: no probe launched them.
+- The `env-prefix` record reads `fail` on 1.0.120, and the `shell-opener` shape stays `unverified`, because no probe measures it. Both are in `never_restore`, so no REQ-664 result lifts an omission resting on them.
 - The dogfood notes record the prompt count (REQ-656 BR-13).
 - The allowlist is not the gate: REQ-659's structural halt is.
 <!-- /harness-loss: copilot -->

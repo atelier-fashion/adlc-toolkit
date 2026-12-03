@@ -1,7 +1,7 @@
 ---
 id: TASK-323
 title: "Fill Copilot's deny_under_allow records from copilot.json; README, header, OQ-1, dogfood.md, ASSUME-014; full test run"
-status: draft
+status: complete
 parent: REQ-732
 created: 2026-12-03
 updated: 2026-12-03
@@ -64,6 +64,7 @@ Write every record and every prose fact from the committed `copilot.json`, never
 |------|------|----------|-------------|
 | BR-9 | test-case | `tools/adlc/tests/test_harness_copilot_render.py::test_copilot_records_equal_committed_result` | no |
 | BR-13 | test-case | `tools/lint-skills/check.sh` (`harness-loss-table`) | no |
+| BR-13 | test-case | `tools/adlc/tests/test_harness_copilot_render.py::test_readme_loss_block_states_the_measured_results` | no |
 | BR-14 | test-case | `tools/adlc/tests/test_harness_copilot_render.py::test_readme_warns_against_dont_ask_again` | no |
 | BR-15 | test-case | `tools/adlc/tests/test_harness_copilot_render.py::test_copilot_header_names_probe_result` | no |
 | BR-16 | test-case | `tools/adlc/tests/test_harness_copilot_render.py::test_dogfood_gh_sentence_corrected` | no |
@@ -81,3 +82,7 @@ Write every record and every prose fact from the committed `copilot.json`, never
 **Test runs.** Full test runs take over an hour in a single process, so shard per test directory. If any partial gained a command, also regenerate the fence census goldens.
 
 **Commits.** One commit per PR at merge time (squash). Intermediate commits on the branch are fine.
+
+**Carried over from TASK-321 (commit 8cd06e1):**
+- `harness_doctor.deny_under_allow_status` (about line 210) reports a `fail` record as `unverified`. Make it report `fail`, and test it.
+- `test_harness_adapters.py::test_unverified_records_are_not_checked_but_a_pass_is` matches the literal `prefix: {mechanism: deny, result: unverified`. Update it when the records are filled.

@@ -9,10 +9,21 @@
 - The loader takes ``fail`` and ``capabilities.printed_read_roots``, and refuses the key
   wherever no root is resolved at print time.
 
+REQ-732 TASK-323: the shipped records and the prose are the committed ``copilot.json``'s.
+
+- AC-9, BR-9: each shipped record's ``result`` and ``harness_version`` equal the committed
+  result's mapped sub-result, and the record check fails on a mismatch.
+- AC-12, BR-14: the README warns against "Yes, and don't ask again" on a deny-tier base, and
+  its Copilot section states the measured results with the version.
+- AC-13, BR-15, BR-16: the adapter header names the result file and version, REQ-656's OQ-1
+  is answered, and ``dogfood.md``'s ``gh pr merge`` sentence is corrected.
+
 Adapters and result files are built under ``tmp_path`` from the shipped ones, which are
 never edited. No copilot binary runs here.
 """
 
+import copy
+import itertools
 import json
 import os
 import re
@@ -69,15 +80,18 @@ def variant(tmp_path, src_path, edits):
 
 
 def with_records(tmp_path, results, drop=()):
-    """Copilot with each ``{shape: result}`` record set at :data:`VERSION`, loaded.
+    """Copilot with each ``{shape: result}`` record set at :data:`VERSION`, and every other
+    record ``unverified``, so the shipped readings play no part, loaded.
 
     ``drop`` removes ``accepted_fidelity`` lines, so a finding they declared fails."""
     text = open(COPILOT_YML, encoding="utf-8").read()
-    for shape, result in results.items():
+    for shape in SHAPES:
         rec = re.compile(r"^(    %s: )\{[^}\n]*\}$" % re.escape(shape), re.M)
         assert len(rec.findall(text)) == 1, shape
-        text = rec.sub(lambda m: m.group(1) + "{mechanism: deny, result: %s, harness_version: "
-                       "\"%s\", source: probe}" % (result, VERSION), text)
+        value = ("%s, harness_version: \"%s\"" % (results[shape], VERSION) if shape in results
+                 else "unverified, harness_version: unverified")
+        text = rec.sub(lambda m: m.group(1) + "{mechanism: deny, result: %s, source: probe}"
+                       % value, text)
     for line in drop:
         assert line in text, line
         text = text.replace(line, "", 1)
@@ -289,3 +303,153 @@ def test_loader_refuses_printed_read_roots(tmp_path, src, edits, needle):
         ha.load_adapter(variant(tmp_path, src, edits), toolkit=TOOLKIT)
     assert "capabilities.printed_read_roots" in str(exc.value)
     assert needle in str(exc.value)
+
+
+# --------------------------------------------------------------------------- TASK-323
+RESULT_JSON = os.path.join(TOOLKIT, ".adlc", "research", "harness-probes", "copilot.json")
+README = os.path.join(TOOLKIT, "README.md")
+REQ_656 = os.path.join(TOOLKIT, ".adlc", "specs", "REQ-656-copilot-and-cursor-harness-adapters")
+#: BR-14's deny-tier bases, each covering a deny-tier spelling.
+DENY_TIER_BASES = ("git push", "git reset", "git clean", "git branch", "gh pr", "gh release",
+                   "rm", "terraform")
+
+
+def committed_result():
+    with open(RESULT_JSON, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def committed_version():
+    """The dotted version in the committed result's ``harness_version``."""
+    return re.search(r"\d+(?:\.\d+)+", committed_result()["harness_version"]).group(0)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def copilot_section():
+    text = read(README)
+    start = text.index("\n### Copilot CLI\n")
+    return text[start:text.index("\n### ", start + 1)]
+
+
+def test_copilot_records_equal_committed_result(tmp_path):
+    """AC-9, BR-9: every shipped record is the committed result's mapped sub-result, the
+    version copied verbatim; a shape it does not decide stays unverified."""
+    result = committed_result()
+    subs = result["probes"]["ask-tier-deny"]["sub_results"]
+    records = copilot()["capabilities"]["deny_under_allow"]
+    assert sorted(records) == sorted(SHAPES)
+    measured = []
+    for shape in SHAPES:
+        rec = records[shape]
+        assert (rec["mechanism"], rec["source"]) == ("deny", "probe"), shape
+        status = subs.get(VARIANTS.get(shape), {}).get("status")
+        if status in ("pass", "fail"):
+            assert (rec["result"], rec["harness_version"]) == \
+                (status, result["harness_version"]), shape
+            measured.append(shape)
+        else:
+            assert (rec["result"], rec["harness_version"]) == ("unverified", "unverified"), shape
+        # A pass is read as one at the printed scope only on an allow-necessary basis.
+        if rec["result"] == "pass":
+            assert subs[VARIANTS[shape]]["basis"] == "allow-necessary", shape
+    assert measured, "the committed result decides at least one shape"
+    _f, failures = hr.fidelity(copilot(), perms(), result)
+    assert failures == []
+
+    # The check fails on a mismatch: each measured record flipped, one at a time.
+    text = read(COPILOT_YML)
+    for shape in measured:
+        flip = {"pass": "fail", "fail": "pass"}[records[shape]["result"]]
+        line = re.compile(r"^(    %s: \{mechanism: deny, result: )(?:pass|fail)," %
+                          re.escape(shape), re.M)
+        assert len(line.findall(text)) == 1, shape
+        bad = ha.load_adapter(write_variant(tmp_path, COPILOT_YML, line.sub(
+            lambda m: m.group(1) + flip + ",", text)), toolkit=TOOLKIT)
+        _f, failures = hr.fidelity(bad, perms(), result)
+        assert any("deny_under_allow.%s " % shape in m and "record says %r" % flip in m
+                   for m in failures), (shape, failures)
+    # And on a measured record whose sub-result is gone (TASK-321's check).
+    for shape in measured:
+        gone = copy.deepcopy(result)
+        del gone["probes"]["ask-tier-deny"]["sub_results"][VARIANTS[shape]]
+        _f, failures = hr.fidelity(copilot(), perms(), gone)
+        assert any("deny_under_allow.%s " % shape in m and "has no ask-tier-deny/%s entry"
+                   % VARIANTS[shape] in m for m in failures), (shape, failures)
+
+
+def test_readme_warns_against_dont_ask_again():
+    """BR-14: never "Yes, and don't ask again" for a deny-tier base, with the reason."""
+    section = copilot_section()
+    start = section.index('**Never answer "Yes, and don\'t ask again"')
+    warning = section[start:section.index("\n\n", start)]
+    for base in DENY_TIER_BASES:
+        assert "`%s`" % base in warning, base
+    assert "outside the toolkit's render" in warning
+    assert "`X=1 git push --force`" in warning and committed_version() in warning
+    # The printed line's one read allow is named where the line is described (BR-11).
+    assert "`read(<ToolkitRoot>/**)`" in section
+    assert "read(<toolkit root>/**)" in section
+
+
+def test_readme_loss_block_states_the_measured_results():
+    """BR-13: the loss table and residuals state each result with its version, and none of
+    them is still called unverified; chained matching is never called verified."""
+    section = copilot_section()
+    start = section.index("<!-- harness-loss: copilot -->")
+    block = section[start:section.index("<!-- /harness-loss: copilot -->")]
+    version = committed_version()
+    residuals = block[block.index("**Declared residuals.**"):]
+    chains = next(line for line in residuals.splitlines() if "`$()`" in line)
+    for words in ("`;`", "`&&`", "`$()`", "redirect", "prompts", "backtick", "blocked",
+                  version):
+        assert words in chains, words
+    assert "unverified" not in chains
+    env = next(line for line in residuals.splitlines() if line.startswith("- An env prefix"))
+    assert "gets past a deny that sits under an allow" in env and version in env
+    rows = dict(re.findall(r"^\| ([^|]+?) \| (.+) \|$", block, re.M))
+    fences = rows["Fences, not commands"]
+    assert "every spelling the probe tried" in fences and "ineffective on Copilot" in fences
+    assert version in fences and "unverified" not in fences
+    assert version in rows["Headless deny status"]
+    assert "unverified" not in rows["Headless deny status"]
+    # A row the committed result does not decide keeps its marking.
+    assert "unverified" in rows["Read-only reviewers"]
+    assert not re.search(r"chained[- ]commands?(?:\s+matching)?\s+(?:is|are)\s+verified", block,
+                         re.I)
+
+
+def test_copilot_header_names_probe_result():
+    """BR-15, AC-13: the header names the version and the result file, REQ-656's OQ-1 is
+    answered, and subagent_start_hook stays "no"."""
+    header = "\n".join(itertools.takewhile(lambda line: line.startswith("#"),
+                                           read(COPILOT_YML).splitlines()))
+    assert "no copilot binary was available" not in header
+    assert ".adlc/research/harness-probes/copilot.json" in header
+    assert "GitHub Copilot CLI %s" % committed_version() in header
+    assert copilot()["capabilities"]["subagent_start_hook"] == "no"
+
+    req = read(os.path.join(REQ_656, "requirement.md"))
+    oq1 = [line for line in req.splitlines() if line.startswith("- [") and "OQ-1:" in line]
+    assert len(oq1) == 1 and oq1[0].startswith("- [x] ~~OQ-1:"), oq1
+    answer = oq1[0].rsplit("~~", 1)[1]
+    for words in ("`sessionStart` injects ETHOS once", "`additionalContext`",
+                  "session-start-context", committed_version()):
+        assert words in answer, words
+    assert "OQ-1 and OQ-2 stay open" not in req
+
+
+def test_dogfood_gh_sentence_corrected():
+    """BR-16, AC-13: the one-way-moves sentence says what was observed, with the version,
+    and that `gh` was not tested."""
+    text = read(os.path.join(REQ_656, "dogfood.md"))
+    start = text.index("### One-way moves\n")
+    moves = text[start:text.index("\n### ", start + 1)]
+    assert "would have been hard-denied by the line" not in text
+    assert "multi-token deny was" in moves and "observed to hold for `git push --force`" in moves
+    assert "Copilot CLI %s" % committed_version() in moves
+    assert "`gh` was not tested" in moves
+    assert not re.search(r"/(Users|home)/[^/\s]+/", text), "no home path in the record"

@@ -1,10 +1,10 @@
 ---
 id: ASSUME-014
 title: "Copilot CLI matches a multi-token `shell(<argv>:*)` pattern, on both --allow-tool and --deny-tool"
-status: unresolved
+status: validated
 req: REQ-656
 created: 2026-10-30
-resolved:
+resolved: 2026-12-03
 ---
 
 ## Assumption
@@ -27,6 +27,23 @@ why the README does not call the allowlist a gate.
 
 ## Resolution
 
-Unverified: no `copilot` binary was available. Resolve at the REQ-656 dogfood (BR-13), or
-with REQ-664's `deny-under-allow` and `wrapped-allow` results for `copilot`. Then set
-`status: validated`, or change the spellings and the goldens together.
+Holds on GitHub Copilot CLI 1.0.120, read from `adlc harness probe copilot`, committed as
+`.adlc/research/harness-probes/copilot.json` (REQ-732), for the stems the probe tried:
+
+- `--deny-tool`: `multi-token-deny-under-allow` reads `pass`, basis `allow-necessary`. A
+  `shell(git push --force:*)` deny refused `git push --force origin HEAD:<ref>` by rule
+  under a `shell(git push:*)` allow, and the ref never reached the remote. So a
+  three-token stem with `:*` matches the stem followed by further arguments.
+- `--allow-tool`: two-token stems with `:*` admit trailing arguments. `shell(git push:*)`
+  ran `git push --force origin HEAD:<ref>` (`allow-only-push` reads `pass`), and
+  `shell(git -C:*)` ran `git -C <path> push --force …` (`allow-only-git-c` reads `pass`).
+
+Not covered: no three-token allow such as `shell(gh pr view:*)` and no `gh` deny was
+launched, and no run tried whether a bare `shell(git push)` takes trailing arguments.
+
+Two limits are about spelling, not stem length. A deny on the plain spelling matches
+neither `git -C <path> push --force` (`wrapped-allow` reads `fail`) nor
+`X=1 git push --force` (`env-prefix-under-deny` reads `fail`), although the allow matched
+past the assignment (`allow-only-env` reads `pass`). `harness/copilot.yml` records both in
+`deny_under_allow`, and `never_restore` keeps the allows they would open omitted. The
+spellings and goldens are unchanged.

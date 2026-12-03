@@ -1062,6 +1062,8 @@ README_SECTION = "### Install as a plugin on other harnesses (alternative)"
 README_HEADINGS = {"cursor": "#### Cursor (pinned plugin)",
                    "copilot": "#### Copilot CLI (pinned plugin)"}
 GEMINI_HEADING = "#### Gemini CLI"
+#: How a subsection names its harness beside a probe result's version.
+MANIFEST_NAMES = {"cursor": "Cursor", "copilot": "Copilot CLI"}
 VENDOR_DOCS = {
     "cursor": "https://cursor.com/docs/plugins",
     "copilot": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/"
@@ -1188,12 +1190,18 @@ def test_readme_alternative_section_parts():
         for label in SET_PARTS:
             assert _missing_parts(body.replace(f"- {label}", "")) == [label]
 
-        # BR-13: marked, with its source, and the absent probe is really absent.
+        # BR-13: marked, with its source. An absent probe is really absent; a present one
+        # is named with its version, and the install stays unverified, because no probe
+        # measures a plugin install (REQ-732 committed copilot.json).
         assert "**Unverified.** Source:" in body
         assert VENDOR_DOCS[harness] in body
-        assert f"`{harness}.json` does not exist" in body
-        assert not _probe_result(harness).exists(), (
-            f"{harness}.json now exists: replace the README's unverified marking with it (BR-13)")
+        if _probe_result(harness).exists():
+            version = re.search(r"\d+(?:\.\d+)+", json.loads(
+                _probe_result(harness).read_text(encoding="utf-8"))["harness_version"]).group(0)
+            assert f"`{harness}.json` ({MANIFEST_NAMES[harness]} {version})" in body
+            assert "not this install" in body
+        else:
+            assert f"`{harness}.json` does not exist" in body
 
         assert f"git clone --branch <tag> {repository}" in _part(body, "**Install.**")
         assert "The skills" in _part(body, "**What loads.**")
