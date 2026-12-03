@@ -1,7 +1,7 @@
 ---
 id: REQ-732
 title: "Copilot CLI adapter on probe evidence: prove submission from Copilot's JSON stdout, record the deny results, allow reads of the toolkit"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-03
 updated: 2026-12-03
