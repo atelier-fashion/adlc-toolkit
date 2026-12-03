@@ -1,0 +1,102 @@
+{
+  "req": "REQ-731",
+  "lessons": {
+    "step0": {
+      "query": {
+        "components": [
+          "API/pagination"
+        ],
+        "domain": "pagination",
+        "stack": [
+          "javascript",
+          "express"
+        ],
+        "concerns": [
+          "reliability",
+          "validation",
+          "testing"
+        ],
+        "tags": [
+          "parsePageParams",
+          "negative-limit",
+          "pagination",
+          "query-validation"
+        ]
+      },
+      "lessons": [
+        {
+          "id": "LESSON-323",
+          "title": "Validate LLM/embedding model ids against the live provider — a mocked SDK can't catch an invalid model",
+          "path": ".adlc/knowledge/lessons/LESSON-323-validate-model-ids-against-live-provider.md",
+          "component": "API/rating",
+          "score": 5
+        },
+        {
+          "id": "LESSON-326",
+          "title": "Incremental xcodebuild can serve a stale app binary — snapshot regen needs a clean build",
+          "path": ".adlc/knowledge/lessons/LESSON-326-incremental-xcodebuild-stale-binary-snapshot-regen.md",
+          "component": "iOS/SwiftUI",
+          "score": 4
+        },
+        {
+          "id": "LESSON-108",
+          "title": "Extract `@State`-gated branches as parameter-injected subviews to make them reachable from snapshot tests",
+          "path": ".adlc/knowledge/lessons/LESSON-108-extract-state-gated-subviews-for-snapshot-coverage.md",
+          "component": "iOS/SwiftUI/snapshot-tests",
+          "score": 4
+        },
+        {
+          "id": "LESSON-095",
+          "title": "Vacuous snapshot tests — CI-enforced MD5 uniqueness + compliant-path ratchet",
+          "path": ".adlc/knowledge/lessons/LESSON-095-vacuous-snapshot-tests-ci-enforced.md",
+          "component": "iOS/testing",
+          "score": 4
+        },
+        {
+          "id": "LESSON-423",
+          "title": "A blindly-read global single-slot lock wedges silently — prefer a queue + per-item serialization",
+          "path": ".adlc/knowledge/lessons/LESSON-423-global-single-slot-lock-wedges-silently.md",
+          "component": "api/knowledge-proposals",
+          "score": 3
+        },
+        {
+          "id": "LESSON-410",
+          "title": "Cascade-reconcile on the side effect that actually happened, and prefer one server call over a client fan-out for multi-delete cascades",
+          "path": ".adlc/knowledge/lessons/LESSON-410-cascade-delete-reconcile-on-cloud-delete-not-full-success.md",
+          "component": "API/wardrobe",
+          "score": 3
+        },
+        {
+          "id": "LESSON-385",
+          "title": "Latency work under request-scoped CPU: overlap inside the LLM call, scope budgets per call-chain, re-cover the orphan window",
+          "path": ".adlc/knowledge/lessons/LESSON-385-latency-work-under-request-scoped-cpu.md",
+          "component": "API/rating",
+          "score": 3
+        },
+        {
+          "id": "LESSON-388",
+          "title": "AsyncBytes.lines silently drops SSE event terminators; unpinned manual deploys silently ship stale builds",
+          "path": ".adlc/knowledge/lessons/LESSON-388-sse-asyncbytes-lines-and-unpinned-deploys.md",
+          "component": "iOS/Rating",
+          "score": 3
+        },
+        {
+          "id": "LESSON-367",
+          "title": "Firestore merge:true status sentinels are sticky — success writes must explicitly clear them",
+          "path": ".adlc/knowledge/lessons/LESSON-367-firestore-merge-status-sentinels-sticky.md",
+          "component": "API/recommendations",
+          "score": 3
+        },
+        {
+          "id": "LESSON-371",
+          "title": "Apply per-user signals at an authenticated server chokepoint, not per-call-site client prefixes",
+          "path": ".adlc/knowledge/lessons/LESSON-371-server-chokepoint-for-per-user-search-signals.md",
+          "component": "API/capsules-search",
+          "score": 3
+        }
+      ],
+      "cap": 10,
+      "retrievedAt": "2026-12-03T01:47:48Z"
+    }
+  }
+}

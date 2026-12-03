@@ -100,3 +100,69 @@ def test_committed_claude_result_is_clean():
     assert 0 < len(fixture_text.splitlines()) <= hp.FIXTURE_RECORDS
     assert len(fixture_text.encode("utf-8")) <= hp.FIXTURE_CAP
     assert os.path.isdir(base)
+
+
+def _probe_section():
+    readme = _read("tools", "adlc", "README.md")
+    return readme.split("## `adlc harness probe` (REQ-664)")[1].split("\n## ")[0]
+
+
+def _table_names(section, heading):
+    """The first-column backticked names of the table after ``heading``."""
+    part = section.split(heading, 1)[1]
+    names = []
+    for line in part.splitlines()[1:]:
+        if line.startswith("|"):
+            m = re.match(r"^\| `([^`]+)` \|", line)
+            if m:
+                names.append(m.group(1))
+        elif names:
+            break
+    return names
+
+
+def test_readme_states_the_baseline_rule_once():
+    """REQ-725 BR-10: the baseline rule is written out once, with both bases and what a
+    default-allow pass does not claim; the refusal and proof names are the code's."""
+    section = _probe_section()
+    assert "### Run integrity (REQ-725)" in section
+    integrity = section.split("### Run integrity (REQ-725)")[1].split("\n### ")[0]
+    assert section.count("**The baseline rule**") == 1
+    for basis in hp.BASES:
+        assert "`basis: %s`" % basis in integrity, basis
+    assert "It does not say the allow was what would have let the command run." in integrity
+    assert sorted(_table_names(integrity, "| refusal | when |")) == sorted(hp.VERSION_REFUSALS)
+    assert tuple(_table_names(integrity, "| `submission_proof` | the source |")) == \
+        hp.SUBMISSION_PROOFS
+    for word in ("allow not required",):
+        assert word not in section
+
+
+def test_req725_docs_and_amendments():
+    """REQ-725 BR-17, AC-17: the README items, the CHANGELOG entry and the amendments."""
+    integrity = _probe_section().split("### Run integrity (REQ-725)")[1].split("\n### ")[0]
+    for item in ("version_checks", "(not recorded)", "submission_transcript",
+                 "transcript_full", "unreachable git object", "transcript-recorder hook",
+                 "deny policy", "`outside_reads`", "cannot be raised by a harness that records no command",
+                 "launches.ceiling", "at most M with retries", "exec` scope only"):
+        assert item in integrity, item
+    assert "(REQ-725)" in _read("CHANGELOG.md").split("\n## [")[1]
+    req664 = _read(".adlc", "specs", "REQ-664-harness-capability-probes", "requirement.md")
+    amendments = req664.split("\n## Amendments\n")[1].split("\n## ")[0]
+    hits = [line for line in req664.splitlines() if "allow not required" in line]
+    assert hits and all(line in amendments for line in hits)
+    assert "**2026-12-02, the baseline rule moves to REQ-725 BR-9.**" in amendments
+    assert req664.count("REQ-725 BR-9") >= 5
+    req662 = _read(".adlc", "specs", "REQ-662-exec-adapters-copilot-codex-gemini-cursor",
+                   "requirement.md")
+    br11 = next(line for line in req662.splitlines() if line.startswith("- [ ] BR-11:"))
+    assert "REQ-725 BR-9's baseline rule" in br11
+    req658 = _read(".adlc", "specs", "REQ-658-gemini-cli-adapter", "requirement.md")
+    deferred = req658.split("\n## Deferred\n")[1].split("\n## ")[0]
+    assert "four of five delivered by REQ-725" in deferred
+    assert "Still owed: whether `agy`'s self-update can be held off" in deferred
+    note = _read(".adlc", "research", "antigravity-compatibility.md")
+    owed = note.split("\n## Owed\n")[1].split("\n## ")[0]
+    items = dict(re.findall(r"(?m)^(\d)\. (.*)$", owed))
+    assert "Delivered by REQ-725" in items["2"] and "Delivered by REQ-725" in items["3"]
+    assert "Delivered" not in items["1"] and "Delivered" not in items["4"]

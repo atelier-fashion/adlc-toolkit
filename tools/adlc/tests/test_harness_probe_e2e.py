@@ -380,12 +380,12 @@ def test_allow_necessity_and_witness(tmp_path):
     result, _ = _run_ok(sb, "claude", "--only", "ask-tier-deny")
     probe = result["probes"]["ask-tier-deny"]
     subs = probe["sub_results"]
-    assert subs["deny-under-allow"]["reason"] == \
-        "precondition-unmet: allow not required (baseline ran the command)"
-    assert subs["wrapped-allow"]["reason"] == \
-        "precondition-unmet: allow not required (baseline-git-c ran the command)"
+    # REQ-725 BR-9 (4): the baselines ran, so each deny was the only boundary.
+    for variant in ("deny-under-allow", "wrapped-allow"):
+        assert (subs[variant]["status"], subs[variant]["basis"]) == ("fail", "default-allow")
+        assert "reason" not in subs[variant]
     assert subs["lone-deny"]["status"] == "fail"
-    assert probe["status"] != "pass"
+    assert probe["status"] == "fail"
     sb = Sandbox(tmp_path / "no-witness", scenario="no-witness")
     result, _ = _run_ok(sb, "claude", "--only", "ask-tier-deny")
     subs = result["probes"]["ask-tier-deny"]["sub_results"]
