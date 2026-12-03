@@ -186,10 +186,11 @@ _REQ_722_LINES = {
 
 
 def test_other_adapters_are_not_edited():
-    # harness/codex.yml left this list when REQ-662 stage 1 gave it its exec block. REQ-722
-    # declares `model_family` in both: those lines alone may differ from origin/main.
+    # harness/codex.yml left this list when REQ-662 stage 1 gave it its exec block, and
+    # harness/copilot.yml when REQ-732 wrote Copilot's probe evidence and read allow into it.
+    # REQ-722 declares `model_family`: those lines alone may differ from origin/main.
     out = subprocess.run(["git", "-C", TOOLKIT, "diff", "-U0", "origin/main", "--",
-                          "harness/copilot.yml", "harness/cursor.yml"],
+                          "harness/cursor.yml"],
                          capture_output=True, text=True)
     if out.returncode:
         pytest.skip("no origin/main here")

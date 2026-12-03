@@ -110,14 +110,29 @@ def printed(adapter=None):
     return hr.printed_text(adapter or copilot(), TOOLKIT)
 
 
+#: A printed read allow: one recursive read under one root (REQ-732 ADR-9).
+READ_RE = re.compile(r"read\([^()]+/\*\*\)")
+
+
 def flags(line):
-    """``(allow, deny)`` lists of the printed line's ``shell(...)`` patterns."""
+    """``(allow, deny)`` lists of the printed line's ``shell(...)`` patterns.
+
+    A ``read(<root>/**)`` allow is no shell pattern, so it is left out here and
+    :func:`reads` returns it. Any other allow stays, and :func:`inner` refuses it.
+    """
     tokens = shlex.split(line)
     assert tokens[0] == "copilot"
     allow = [tokens[i + 1] for i, t in enumerate(tokens) if t == "--allow-tool"]
     deny = [tokens[i + 1] for i, t in enumerate(tokens) if t == "--deny-tool"]
     assert len(allow) + len(deny) == (len(tokens) - 1) / 2, line
-    return allow, deny
+    return [p for p in allow if not READ_RE.fullmatch(p)], deny
+
+
+def reads(line):
+    """The printed line's ``read(<root>/**)`` allows."""
+    tokens = shlex.split(line)
+    return [tokens[i + 1] for i, t in enumerate(tokens)
+            if t == "--allow-tool" and READ_RE.fullmatch(tokens[i + 1])]
 
 
 def inner(pattern):
@@ -224,6 +239,8 @@ def test_rule_b_over_every_render(sandbox):
     assert set(shlex.split(body)[1::2]) == {"--allow-tool", "--deny-tool"}
     allow, deny = flags(body)
     assert not [p for p in allow if inner(p) in ("", "*") or "*" in inner(p)], allow
+    # The one non-shell allow: reads under the toolkit clone, resolved when printed.
+    assert reads(body) == ["read(%s/**)" % ha.toolkit_dir()]
     gran = copilot()["capabilities"]["allowlist_granularity"]
     allow_spellings = [(tuple(inner(p).split()), not p.endswith(":*)")) for p in allow]
 
@@ -742,27 +759,45 @@ def test_a_local_cursor_dir_does_not_fail_parity(tmp_path):
 
 
 def test_goldens_read_the_result_a_real_render_reads(tmp_path):
+    """REQ-732 BR-10, AC-10: a valid `prefix` pass (`basis: allow-necessary`) restores none
+    of Copilot's `git push`, `git branch` or `git -C` allows, because each is in
+    never_restore: an env prefix gets past a deny under an allow. The golden a real render
+    writes from that result does not move, and allowlist-fidelity still reports all three."""
     tk = tmp_path / "tk"
     for d in ("harness", "templates", "agents", ".claude", "partials"):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     yml = tk / "harness" / "copilot.yml"
-    rec = "prefix: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}"
+    rec = re.compile(r"^(    prefix: )\{[^}\n]*\}$", re.M)
     text = yml.read_text(encoding="utf-8")
-    assert rec in text
-    yml.write_text(text.replace(rec, rec.replace("result: unverified", "result: pass").replace(
-        "harness_version: unverified", "harness_version: 1.2.3")).replace(
-            '  "git.read:git branch": {user: inexpressible}\n', "").replace(
-            '  "git.write:git push": {user: inexpressible}\n', ""), encoding="utf-8")
+    assert len(rec.findall(text)) == 1
+    yml.write_text(rec.sub(r"\1{mechanism: deny, result: pass, harness_version: 1.2.3, "
+                           r"source: probe}", text), encoding="utf-8")
     probes = tk / ".adlc" / "research" / "harness-probes"
     probes.mkdir(parents=True)
     (probes / "copilot.json").write_text(json.dumps({
         "harness_version": "1.2.3", "probes": {"ask-tier-deny": {"sub_results": {
-            "deny-under-allow": {"status": "pass"}}}}}))
+            "deny-under-allow": {"status": "pass", "basis": "allow-necessary"}}}}}))
+    adapter = ha.load_adapter(str(yml), toolkit=str(tk))
+    result = hr.result_for(adapter, str(tk))
+    assert hr.restore_ok(adapter, "prefix", "printed", result), "the record is a valid pass"
+
     hr.write_goldens(str(tk))
-    line = (tk / "harness" / "copilot" / "rendered" / "printed-permissions.txt").read_text()
-    assert "--allow-tool 'shell(git push:*)'" in line, "a lift reaches the golden"
+    golden = os.path.join("harness", "copilot", "rendered", "printed-permissions.txt")
+    line = (tk / golden).read_text(encoding="utf-8")
+    assert line == open(os.path.join(TOOLKIT, golden), encoding="utf-8").read(), \
+        "a prefix pass moves no Copilot golden"
+    allow, _deny = flags(line)
+    for absent in ("git push", "git branch", "git -C"):
+        assert not [p for p in allow if inner(p) == absent], absent
     assert all(r[3] == "in-parity" for r in hr.parity(str(tk)))
+
+    findings, failures = hr.fidelity(adapter, perms(), result)
+    assert failures == []
+    reported = {(f.entry, f.command) for f in findings if f.verdict == "inexpressible"}
+    for key in (("git.read", "git branch"), ("git.write", "git push"), ("git.read", "git -C"),
+                ("git.write", "git -C"), ("git.config.identity", "git -C")):
+        assert key in reported, key
 
 
 def test_opted_in_needs_the_main_file(tmp_path, sandbox):

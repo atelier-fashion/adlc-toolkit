@@ -1,7 +1,7 @@
 ---
 id: TASK-321
 title: "Adapter schema and render: fail records, env-prefix producer, Copilot never_restore, printed ToolkitRoot read allow"
-status: draft
+status: complete
 parent: REQ-732
 created: 2026-12-03
 updated: 2026-12-03

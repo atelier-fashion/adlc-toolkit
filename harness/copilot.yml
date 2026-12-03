@@ -119,7 +119,12 @@ capabilities:
   allowlist_granularity: token-prefix
   committable_allowlist: "no"
   git_c_spelling: [[git, -C]]
-  never_restore: [env-prefix, shell-opener]
+  # REQ-732 BR-10: an env prefix gets past a deny that sits under an allow, so a `prefix`
+  # pass alone restores none of these three: `X=1 git push --force` would run unprompted.
+  never_restore: [env-prefix, shell-opener, [git, push], [git, branch], [git, -C]]
+  # REQ-732 BR-11: one `read(<ToolkitRoot>/**)` allow on the printed line, resolved when it
+  # is printed; the golden holds `<toolkit root>`. It grants no write and no shell.
+  printed_read_roots: [toolkit]
   deny_under_allow:
     prefix: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}
     git-c: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}
