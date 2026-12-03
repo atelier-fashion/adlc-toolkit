@@ -344,7 +344,7 @@ def test_parity_fails_on_one_changed_byte(tmp_path):
     """AC-13: each golden this adapter owns is held, to the byte, skills.json included,
     whose real render differs per machine."""
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     assert all(r[3] == "in-parity" for r in hr.parity(str(tk)))

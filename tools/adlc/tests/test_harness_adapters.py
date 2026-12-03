@@ -243,8 +243,12 @@ def test_rule_b_over_every_render(sandbox):
     assert set(shlex.split(body)[1::2]) == {"--allow-tool", "--deny-tool"}
     allow, deny = flags(body)
     assert not [p for p in allow if inner(p) in ("", "*") or "*" in inner(p)], allow
-    # The one non-shell allow: reads under the toolkit clone, resolved when printed.
-    assert reads(body) == ["read(%s/**)" % ha.toolkit_dir()]
+    # The non-shell allows: reads under each skill, partials and templates of the toolkit
+    # clone, resolved when printed, and never the whole clone.
+    root = ha.toolkit_dir()
+    assert reads(body) == ["read(%s/**)" % p for p in hr.read_paths(
+        ["skills", "partials", "templates"], root)]
+    assert "read(%s/**)" % root not in reads(body)
     gran = copilot()["capabilities"]["allowlist_granularity"]
     allow_spellings = [(tuple(inner(p).split()), not p.endswith(":*)")) for p in allow]
 
@@ -786,7 +790,7 @@ def _lint():
 def test_a_local_cursor_dir_does_not_fail_parity(tmp_path):
     """A contributor's own `.cursor/` or `.github/hooks/` is theirs, not a render."""
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     (tk / ".cursor").mkdir()
@@ -803,7 +807,7 @@ def test_goldens_read_the_result_a_real_render_reads(tmp_path):
     never_restore: an env prefix gets past a deny under an allow. The golden a real render
     writes from that result does not move, and allowlist-fidelity still reports all three."""
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     yml = tk / "harness" / "copilot.yml"
@@ -917,7 +921,7 @@ def test_failing_currency_still_reports_deny_under_allow(tmp_path, sandbox):
 # --------------------------------------------------------------------------- goldens
 def test_goldens_round_trip(tmp_path):
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     assert hr.write_goldens(str(tk)) == []

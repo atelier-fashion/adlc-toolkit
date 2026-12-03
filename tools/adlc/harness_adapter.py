@@ -71,9 +71,11 @@ SHAPES = ("prefix", "git-c", "env-prefix", "shell-opener")
 DUA_RESULTS = ("pass", "fail", "unverified")
 #: The results a probe measured, each of which must equal the committed result file.
 MEASURED_DUA_RESULTS = ("pass", "fail")
-#: What ``capabilities.printed_read_roots`` may name. Each is resolved to a path only when
-#: the line is printed, so no committed file carries a home path (REQ-732 ADR-9).
-PRINTED_READ_ROOTS = ("toolkit",)
+#: What ``capabilities.printed_read_roots`` may name: directories of the toolkit clone, never
+#: the whole clone. ``skills`` is one directory per skill, the set the skills view links; the
+#: others are the directory of that name. Each is resolved to a path only when the line is
+#: printed, so no committed file carries a home path (REQ-732 ADR-9).
+PRINTED_READ_ROOTS = ("skills", "partials", "templates")
 #: The permissions formats whose printed line carries a read allow. A root on any other
 #: format would load, render and pass every check while granting nothing (LESSON-757).
 READ_ROOT_FORMATS = ("copilot-tool-flags",)

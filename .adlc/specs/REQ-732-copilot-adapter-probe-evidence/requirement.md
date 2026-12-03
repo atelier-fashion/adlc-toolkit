@@ -67,7 +67,7 @@ The most important result is the env prefix. No deny on today's printed line sit
 | DenyUnderAllowRecord | harness_version | string | as `copilot.json` records it |
 | DenyUnderAllowRecord | source | enum | `probe` |
 | NeverRestoreEntry | argv | token list | `[git, push]`, `[git, branch]`, `[git, -C]` added to Copilot's `capabilities.never_restore` |
-| ToolkitReadAllow | spelling | string | one `read(…)` rule on the printed line, rooted at the resolved ToolkitRoot; read-only |
+| ToolkitReadAllow | spelling | string | `read(…)` rules on the printed line, one per skill directory plus `partials/` and `templates/` under the resolved ToolkitRoot; read-only |
 
 ### Events
 
@@ -104,7 +104,7 @@ The most important result is the env prefix. No deny on today's printed line sit
 
   (informed by REQ-725, REQ-662)
 - [ ] BR-10: Copilot's `capabilities.never_restore` gains `[git, push]`, `[git, branch]` and `[git, -C]`, the same entries the Codex and Antigravity adapters carry. Those allows then stay omitted at every scope whatever `deny_under_allow.prefix` reads, because `env-prefix` does not read `pass`. The shared restore rule in `tools/adlc/harness_render.py` is not changed, so no other adapter's render moves. (informed by REQ-657, REQ-656, LESSON-779)
-- [ ] BR-11: The printed Copilot line gains exactly one read allow: recursive reads under the resolved ToolkitRoot. It grants no write, no shell and no `--add-dir`. Committed renders and goldens carry no literal home path; the path is resolved when the line is printed. (informed by LESSON-769, REQ-657)
+- [ ] BR-11: The printed Copilot line gains read allows for recursive reads under each skill directory, `partials/` and `templates/` of the resolved ToolkitRoot, and under nothing else in the clone. They grant no write, no shell and no `--add-dir`. Committed renders and goldens carry no literal home path; the path is resolved when the line is printed. (informed by LESSON-769, REQ-657)
 - [ ] BR-12: The read allow admits no shell command, so `allowlist-fidelity` reports no widening for it. `render --check`, `render-parity` and `allowlist-fidelity` pass with the new goldens.
 - [ ] BR-13: The README's "What is lost on Copilot CLI" table and its Declared residuals state the observed results with the Copilot version they were observed on:
   - Chains, `$(…)` and redirects prompt.
@@ -129,7 +129,7 @@ The most important result is the env prefix. No deny on today's printed line sit
 - [ ] AC-8: The committed `copilot.json` names Copilot CLI 1.0.119 or later. Its `ask-tier-deny` controls and variants read `pass`, `fail` or `n/a`, never `unknown` for lack of submission proof. `cleanup.leftovers` is empty. (BR-8)
 - [ ] AC-9: `harness/copilot.yml` loads. Each `deny_under_allow` record's `result` and `harness_version` equal the committed `copilot.json`. A test fails if a record says `pass` or `fail` with no matching probe sub-result. (BR-9)
 - [ ] AC-10: With the committed records, the Copilot render still omits `git push`, `git branch` and every `git -C` entry, and `allowlist-fidelity` still reports them. A unit test sets `prefix` to `pass` and shows they stay omitted. The Claude, Codex, Cursor and Antigravity renders and goldens are unchanged. (BR-10)
-- [ ] AC-11: `adlc harness render --harness copilot` prints exactly one `read(…)` allow, rooted at the resolved ToolkitRoot. The committed golden carries a placeholder, not a home path. `render --check`, `render-parity` and `allowlist-fidelity` pass. (BR-11, BR-12)
+- [ ] AC-11: `adlc harness render --harness copilot` prints one `read(…)` allow per skill directory, then one for `partials/` and one for `templates/`, each under the resolved ToolkitRoot, and none for the clone as a whole. The committed golden carries a placeholder, not a home path. `render --check`, `render-parity` and `allowlist-fidelity` pass. (BR-11, BR-12)
 - [ ] AC-12: The README's Copilot loss table and residuals hold each observed result from BR-13 with its version. The warning in BR-14 is present. The `harness-loss-table` lint passes. (BR-13, BR-14)
 - [ ] AC-13: `harness/copilot.yml`'s header, REQ-656's OQ-1 and `dogfood.md` read as BR-15 and BR-16 state. (BR-15, BR-16)
 - [ ] AC-14: `pytest tools/adlc/tests tools/lint-skills/tests` passes, sharded per test directory, and `sh tools/lint-skills/check.sh` is clean.
@@ -148,7 +148,9 @@ The most important result is the env prefix. No deny on today's printed line sit
 
 ## Open Questions
 
-- [x] ~~Should the read allow cover the whole ToolkitRoot, or only the skill directories `~/.agents/skills` exposes?~~ Resolved (2026-12-03, at validation, by the operator): the whole ToolkitRoot. Skills reach `partials/` and `templates/` through ToolkitRoot as well as their own directories, so a narrower rule would leave those reads prompting. The wider reach also covers `tools/` and the toolkit's own `.adlc/`. Those are read-only and public in the repo, and the skills-only view (REQ-654) governs what Copilot discovers as skills, not what it may read.
+- [x] ~~Should the read allow cover the whole ToolkitRoot, or only the skill directories `~/.agents/skills` exposes?~~ Resolved at validation (2026-12-03, by the operator) as the whole ToolkitRoot, then narrowed at verify (2026-12-03, by the operator, after the reflector and security auditor named what the whole clone holds: `.git/config`, `.claude/settings.local.json` and `.claude/worktrees/*`). The read allows now name each skill directory, `partials/` and `templates/`, the reads the first dogfood run prompted on. A read anywhere else in the clone, `agents/` and `tools/` included, still prompts.
+- [x] ~~Should the read root be the realpath `~/.agents/skills` resolves through, or the clone of the `adlc` that printed the line?~~ Resolved at verify (2026-12-03, by the operator): the clone of the `adlc` that printed the line, as `ha.toolkit_dir()` gives it. The README tells the operator to run the render from the clone `~/.agents/skills` links into.
+- [x] ~~ASSUME-014 is `validated` on two-token allows only; should it go back to `unresolved`?~~ Resolved at verify (2026-12-03, by the operator): it stays `validated`. The README already says the `gh` denies are untested (Assumption 3).
 
 ## Out of Scope
 

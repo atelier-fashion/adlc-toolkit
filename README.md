@@ -604,10 +604,12 @@ adlc harness install --harness copilot      # renders ~/.copilot/agents/<name>.a
 Then run `/init --harness copilot` (`/adlc:init --harness copilot` on the plugin install) in a project. It writes `.github/hooks/adlc.json` (`sessionStart` runs `ethos-inject` and `session-record`, `subagentStart` runs `ethos-inject`) and `AGENTS.md`, and it **prints** one line, because Copilot has no committed allowlist. Paste that line into a shell alias or your profile:
 
 ```bash
-alias copilot="copilot --allow-tool 'read(<toolkit root>/**)' --allow-tool 'shell(git status:*)' --allow-tool 'shell(gh pr view:*)' … --deny-tool 'shell(git push --force:*)' --deny-tool 'shell(gh pr merge:*)' …"
+alias copilot="copilot --allow-tool 'read(<toolkit root>/adversary/**)' … --allow-tool 'read(<toolkit root>/templates/**)' --allow-tool 'shell(git status:*)' --allow-tool 'shell(gh pr view:*)' … --deny-tool 'shell(git push --force:*)' --deny-tool 'shell(gh pr merge:*)' …"
 ```
 
-The line opens with one read allow, `read(<ToolkitRoot>/**)`: recursive reads under the toolkit clone, resolved to the clone's real path when the line is printed (the committed golden holds `<toolkit root>`). It is there because reads of the toolkit's own files, a skill's companion files and the `partials/` and `templates/` it reaches through ToolkitRoot, prompted on the first dogfood run. It grants no write, no shell and no `--add-dir`, and the next dogfood run shows whether it stops those prompts. Every other flag is a `shell(…)` allow or deny.
+The line opens with its read allows, `read(<ToolkitRoot>/<skill>/**)` for each skill directory, then `read(<ToolkitRoot>/partials/**)` and `read(<ToolkitRoot>/templates/**)`. They are there because reads of a skill's companion files, and of the `partials/` and `templates/` a skill reaches through ToolkitRoot, prompted on the first dogfood run. They name nothing else in the clone, so a read of `.git/`, `.claude/`, `tools/`, `agents/` or the toolkit's own `.adlc/` still prompts. They grant no write, no shell and no `--add-dir`, and the next dogfood run shows whether they stop those prompts. Every other flag is a `shell(…)` allow or deny.
+
+ToolkitRoot here is the real path of the clone that holds the `adlc` printing the line; the committed golden holds `<toolkit root>`. Run `adlc harness render --harness copilot` from the clone `~/.agents/skills` links into: run from another clone, the read allows name that clone, and reads of the linked one keep prompting.
 
 The full line and its fidelity report come from `adlc harness render --harness copilot`. That render writes nothing under `~/.copilot`, and the line carries no auto-approve flag. No event marks a compaction, so ETHOS is not re-injected after one.
 

@@ -17,7 +17,7 @@ There are three independent parts.
    - A `deny_under_allow` record may now read `fail`.
    - The `env-prefix` shape gains a producer.
    - Copilot's `never_restore` gains three argv entries.
-   - An optional `capabilities.printed_read_roots` key puts one `read(<ToolkitRoot>/**)` allow on the printed line. The goldens carry a placeholder in place of the path.
+   - An optional `capabilities.printed_read_roots` key puts `read(<ToolkitRoot>/<dir>/**)` allows on the printed line, one per skill directory plus `partials/` and `templates/`. The goldens carry a placeholder in place of the path.
 3. **Evidence and prose** (BR-8, BR-13 to BR-16).
    - A live re-run of `adlc harness probe copilot` is committed.
    - The adapter records, README tables, adapter header, REQ-656 OQ-1, `dogfood.md` and ASSUME-014 are written from that committed result.
@@ -138,23 +138,25 @@ Part 2 does not depend on part 1, so its tasks can run beside it. Part 3 waits f
 ### ADR-9: the read allow is adapter data, resolved when printed
 
 **Decision.**
-- Optional key `capabilities.printed_read_roots`: a list from the closed enum `("toolkit",)`. It needs `schema_version >= 2` and the `printed` permissions mode, and is refused anywhere else.
-- `render_permissions` passes `extras["read_roots"]`. `printed_text(adapter, toolkit, result, read_root=None)` resolves `toolkit` to `ha.toolkit_dir()`, which is the realpath of the clone, unless `read_root` is given.
+- Optional key `capabilities.printed_read_roots`: a list from the closed enum `("skills", "partials", "templates")`. It needs `schema_version >= 2`, the `printed` permissions mode and a format that prints a read allow (`READ_ROOT_FORMATS`), and is refused anywhere else. No name covers the whole clone.
+- `render_permissions` passes `extras["read_roots"]`. `printed_text(adapter, toolkit, result, read_root=None)` resolves each name under `ha.toolkit_dir()`, the realpath of the clone holding the printing `adlc`, unless `read_root` is given: `read_paths` gives one directory per skill (`skill_names`, the set the skills view links) for `skills`, and `<root>/<name>` for the others.
 - `format_copilot_flags` emits one `--allow-tool 'read(<root>/**)'` per root, before the shell flags.
 - `extra_goldens` passes `read_root="<toolkit root>"`, the same placeholder pattern as `<skills root>`.
 - `harness_cli.py` passes nothing, so the live line carries the real path.
 - The read rule is never a `Rule`, so `fidelity()` never judges it as a shell entry.
 
 A test asserts that the line holds:
-- exactly one `read(` allow;
+- one `read(` allow per skill directory, then `partials/` and `templates/`, and none for the whole clone;
 - no `write`;
 - no `--add-dir`;
 - no unscoped `read`;
-- the same `shell(` allows as before, apart from the one new flag.
+- the same `shell(` allows as before, apart from the read flags.
 
-`test_harness_adapters.py`'s helpers that assert `shell(...)` on every allow learn the one read entry.
+`test_harness_adapters.py`'s helpers that assert `shell(...)` on every allow learn the read entries.
 
-**Why the realpath.** The dogfood run's prompts named paths under the clone, not under the `~/.agents/skills` link. Whether Copilot also checks the link path is the spec's Assumption 2, and it is verified by the next dogfood run.
+**Why not the whole clone (amended at verify, 2026-12-03).** The whole clone holds `.git/config`, `.claude/settings.local.json` and `.claude/worktrees/*`. The first dogfood run prompted only on skill companion files, and skills also read `partials/` and `templates/` through ToolkitRoot, so those three kinds of directory are named and nothing else.
+
+**Why the realpath.** The dogfood run's prompts named paths under the clone, not under the `~/.agents/skills` link. Whether Copilot also checks the link path is the spec's Assumption 2, and it is verified by the next dogfood run. The root is the clone of the `adlc` that printed the line, not whatever `~/.agents/skills` resolves through; the README says to print it from the linked clone.
 
 **Why resolve it at print time.** It keeps every committed file free of a home path, which the `harness/` home-path guard and LESSON-769 require.
 
@@ -162,7 +164,7 @@ A test asserts that the line holds:
 
 - `harness/copilot.yml`:
   - `never_restore` gains three argv entries;
-  - `printed_read_roots: [toolkit]`;
+  - `printed_read_roots: [skills, partials, templates]`;
   - `deny_under_allow` records from the committed result;
   - the header comment changes.
 - `tools/adlc/harness_adapter.py`:

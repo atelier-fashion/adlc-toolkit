@@ -4,8 +4,9 @@
   the REQ-664 result file's sub-result. Only ``unverified`` is skipped (ADR-7).
 - AC-10: with every record Copilot could pass reading ``pass``, ``git push``, ``git branch``
   and every ``git -C`` allow stay omitted, and the fidelity report still names them (ADR-8).
-- AC-11: the printed line carries exactly one ``read(<ToolkitRoot>/**)`` allow, resolved
-  when it is printed, and the golden holds ``<toolkit root>`` (ADR-9).
+- AC-11: the printed line's read allows name each skill directory, ``partials/`` and
+  ``templates/`` under ToolkitRoot and nothing else, resolved when it is printed, and the
+  golden holds ``<toolkit root>`` (ADR-9).
 - The loader takes ``fail`` and ``capabilities.printed_read_roots``, and refuses the key
   wherever no root is resolved at print time.
 
@@ -207,7 +208,16 @@ def test_no_pass_restores_git_push_branch_or_git_c(tmp_path):
 
 
 # --------------------------------------------------------------------------- AC-11
-def test_printed_line_has_one_toolkit_read_allow(tmp_path):
+def expected_reads(root):
+    """The read allows the printed line carries under ``root``: each skill, then partials
+    and templates. Derived here from the directories, not from ``hr.read_paths``."""
+    names = sorted(e for e in os.listdir(TOOLKIT)
+                   if os.path.isfile(os.path.join(TOOLKIT, e, "SKILL.md")))
+    assert "proceed" in names and "spec" in names
+    return ["read(%s/%s/**)" % (root, n) for n in names + ["partials", "templates"]]
+
+
+def test_printed_line_reads_skills_partials_and_templates_only(tmp_path):
     live = live_line(tmp_path)
     golden = open(GOLDEN, encoding="utf-8").read()
     assert golden.endswith("\n") and golden.count("\n") == 1
@@ -220,8 +230,14 @@ def test_printed_line_has_one_toolkit_read_allow(tmp_path):
         assert set(tokens[1::2]) == {"--allow-tool", "--deny-tool"}, line
         values = tokens[2::2]
         assert {v.split("(", 1)[0] for v in values} == {"read", "shell"}, "no write, no url"
-        assert [v for v in values if v.startswith("read")] == ["read(%s/**)" % where]
-        assert tokens[1:3] == ["--allow-tool", "read(%s/**)" % where], "the read flag is first"
+        reads = expected_reads(where)
+        assert [v for v in values if v.startswith("read")] == reads
+        assert tokens[1:1 + 2 * len(reads)] == [t for r in reads for t in ("--allow-tool", r)], \
+            "the read flags come first"
+        # Never the whole clone, so .git/, .claude/, tools/ and .adlc/ still prompt.
+        assert "read(%s/**)" % where not in values
+        for private in (".git", ".claude", "tools", ".adlc"):
+            assert not [v for v in values if v.startswith("read(%s/%s" % (where, private))]
 
     # The golden holds the placeholder and no machine's path.
     assert root not in golden
@@ -229,7 +245,7 @@ def test_printed_line_has_one_toolkit_read_allow(tmp_path):
     # The shell flags are what they were: the same line with the read allow removed is the
     # render of an adapter that declares no read root.
     no_root = ha.load_adapter(variant(tmp_path, COPILOT_YML, [
-        ("  printed_read_roots: [toolkit]\n", "")]), toolkit=TOOLKIT)
+        ("  printed_read_roots: [skills, partials, templates]\n", "")]), toolkit=TOOLKIT)
     plain = hr.printed_text(no_root, TOOLKIT, read_root="<toolkit root>")[0]
     assert "read(" not in plain
     assert tokens_without_reads(golden) == shlex.split(plain)
@@ -247,21 +263,23 @@ def test_printed_line_has_one_toolkit_read_allow(tmp_path):
 
 def test_the_read_root_is_resolved_only_when_printed():
     adapter = copilot()
-    assert hr.printed_text(adapter, TOOLKIT, read_root="/r")[0].startswith(
-        "copilot --allow-tool 'read(/r/**)' --allow-tool 'shell(")
+    first = expected_reads("")[0][len("read(/"):-len("/**)")]
+    assert shlex.split(hr.printed_text(adapter, TOOLKIT, read_root="/r")[0])[1:3] == [
+        "--allow-tool", "read(/r/%s/**)" % first]
     assert hr.printed_text(adapter, TOOLKIT)[0].startswith(
-        "copilot --allow-tool %s " % shlex.quote("read(%s/**)" % ha.toolkit_dir()))
+        "copilot --allow-tool %s " % shlex.quote("read(%s/%s/**)" % (ha.toolkit_dir(), first)))
     rules, _findings, extras = hr.render_permissions(adapter, perms(), "printed")
-    assert extras["read_roots"] == ["toolkit"] and "read_paths" not in extras
+    assert extras["read_roots"] == ["skills", "partials", "templates"]
+    assert "read_paths" not in extras
     # No rule carries it, so the fidelity judge never reads it as a shell entry.
     assert not [r for r in rules if "read(" in hr._cmd(r.spelling) or
                 r.spelling[:1] == ("read",)]
     # A shell-quoted path stays one token.
     spaced = hr.printed_text(adapter, TOOLKIT, read_root="/a b/it's")[0]
-    assert shlex.split(spaced)[2] == "read(/a b/it's/**)"
+    assert shlex.split(spaced)[2] == "read(/a b/it's/%s/**)" % first
     # Copilot reads `*`, `?` and `[` in a path as globs; bracketed, each names itself only.
     globbed = hr.printed_text(adapter, TOOLKIT, read_root="/x*/y?/[z]")[0]
-    assert shlex.split(globbed)[2] == "read(/x[*]/y[?]/[[]z]/**)"
+    assert shlex.split(globbed)[2] == "read(/x[*]/y[?]/[[]z]/%s/**)" % first
     # A character the help does not say how to match is refused, not printed.
     for root in ("/x/{a,b}/tk", "/x/code (old)/tk", "/x/a!b", "/x/a+b", "/x/a@b",
                  "/x/a\\b", "/x/a\\*b"):
@@ -271,7 +289,8 @@ def test_the_read_root_is_resolved_only_when_printed():
 
 # --------------------------------------------------------------------------- loader
 def test_loader_takes_printed_read_roots_and_fail():
-    assert copilot()["capabilities"]["printed_read_roots"] == ["toolkit"]
+    assert copilot()["capabilities"]["printed_read_roots"] == ["skills", "partials", "templates"]
+    assert ha.PRINTED_READ_ROOTS == ("skills", "partials", "templates")
     assert ha.DUA_RESULTS == ("pass", "fail", "unverified")
 
 
@@ -289,26 +308,33 @@ def test_loader_takes_a_fail_record(tmp_path):
     # Cursor's permissions surface is rendered, so no root is resolved at print time.
     (CURSOR_YML, [("  never_restore: [env-prefix, shell-opener]\n",
                    "  never_restore: [env-prefix, shell-opener]\n"
-                   "  printed_read_roots: [toolkit]\n")],
+                   "  printed_read_roots: [skills]\n")],
      "needs paths.permissions.mode: printed"),
     # Antigravity prints its line too, but its format carries no read allow: the key would
     # load, render and pass every check while granting nothing (LESSON-757).
     (ANTIGRAVITY_YML, [("  never_restore: [[git, push], [git, branch], [git, -C], git-c, "
                         "env-prefix, shell-opener]\n",
                         "  never_restore: [[git, push], [git, branch], [git, -C], git-c, "
-                        "env-prefix, shell-opener]\n  printed_read_roots: [toolkit]\n")],
+                        "env-prefix, shell-opener]\n  printed_read_roots: [skills]\n")],
      "prints no read allow"),
-    (COPILOT_YML, [("printed_read_roots: [toolkit]", "printed_read_roots: [home]")],
-     "'home' is not one of toolkit"),
-    (COPILOT_YML, [("printed_read_roots: [toolkit]", "printed_read_roots: [toolkit, toolkit]")],
+    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
+                    "printed_read_roots: [home]")],
+     "'home' is not one of skills, partials, templates"),
+    # The whole clone holds .git/config and .claude/settings.local.json: not nameable.
+    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
+                    "printed_read_roots: [toolkit]")],
+     "'toolkit' is not one of skills, partials, templates"),
+    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
+                    "printed_read_roots: [skills, skills]")],
      "is given twice"),
-    (COPILOT_YML, [("printed_read_roots: [toolkit]", "printed_read_roots: toolkit")],
+    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
+                    "printed_read_roots: skills")],
      "must be a list"),
     # A schema 1 adapter with a printed surface is refused on the version first.
     (FAKE_PREFIX_YML, [("    project: .fake-prefix/permissions.json\n    mode: rendered",
                         "    mode: printed"),
                        ("deny_under_allow: {}",
-                        "deny_under_allow: {}\n  printed_read_roots: [toolkit]")],
+                        "deny_under_allow: {}\n  printed_read_roots: [skills]")],
      "needs schema_version 2"),
 ])
 def test_loader_refuses_printed_read_roots(tmp_path, src, edits, needle):
@@ -403,9 +429,14 @@ def test_readme_warns_against_dont_ask_again():
         assert "`%s`" % base in warning, base
     assert "outside the toolkit's render" in warning
     assert "`X=1 git push --force`" in warning and committed_version() in warning
-    # The printed line's one read allow is named where the line is described (BR-11).
-    assert "`read(<ToolkitRoot>/**)`" in section
-    assert "read(<toolkit root>/**)" in section
+    # The printed line's read allows are named where the line is described (BR-11), with
+    # what they leave out and the clone they name.
+    assert "`read(<ToolkitRoot>/<skill>/**)`" in section
+    assert "`read(<ToolkitRoot>/partials/**)`" in section
+    assert "`read(<ToolkitRoot>/templates/**)`" in section
+    assert "read(<toolkit root>/**)" not in section and "`read(<ToolkitRoot>/**)`" not in section
+    assert "a read of `.git/`, `.claude/`, `tools/`" in section
+    assert "the clone `~/.agents/skills` links into" in section
 
 
 def test_readme_loss_block_states_the_measured_results():
@@ -511,6 +542,6 @@ def test_read_roots_reach_the_printed_line_only():
         rules, _findings, extras = hr.render_permissions(adapter, perms(), scope, result)
         assert not any("read(" in " ".join(r.spelling) for r in rules), scope
         if scope == "printed":
-            assert extras["read_roots"] == ["toolkit"]
+            assert extras["read_roots"] == ["skills", "partials", "templates"]
         else:
             assert extras["read_roots"] == [], scope

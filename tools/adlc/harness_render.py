@@ -1475,19 +1475,35 @@ def plan_surfaces(adapter, scope, project_root, toolkit=None, surfaces=None, res
     return plans, printed
 
 
+def read_paths(names, root, toolkit=None):
+    """The directories a printed line's read allows name, under ``root`` (REQ-732 ADR-9).
+
+    ``skills`` is one directory per skill (:func:`skill_names`), the set the skills view
+    links; any other name is the directory of that name. Nothing else in the clone is
+    named, so a read of ``.git/``, ``.claude/``, ``tools/`` or the toolkit's own ``.adlc/``
+    still prompts.
+    """
+    paths = []
+    for name in names:
+        for sub in (skill_names(toolkit) if name == "skills" else [name]):
+            paths.append("%s/%s" % (root, sub))
+    return paths
+
+
 def printed_text(adapter, toolkit=None, result=None, read_root=None):
     """A ``printed`` permissions render: user scope under the committed-scope rules.
 
-    Each ``printed_read_roots`` name is resolved here, when the line is printed: ``toolkit``
-    is :func:`harness_adapter.toolkit_dir`, the clone's real path, unless ``read_root`` is
-    given. A golden passes a placeholder, so no committed file holds a home path
-    (REQ-732 ADR-9, LESSON-769).
+    Each ``printed_read_roots`` name is resolved here, when the line is printed, under the
+    root :func:`harness_adapter.toolkit_dir` gives, the real path of the clone that holds
+    the ``adlc`` printing the line, unless ``read_root`` is given (:func:`read_paths`). A
+    golden passes a placeholder, so no committed file holds a home path (REQ-732 ADR-9,
+    LESSON-769).
     """
     perms = ha.load_permissions(ha.permissions_path(toolkit))
     rules, findings, extras = render_permissions(adapter, perms, "printed", result)
     if extras["read_roots"]:
-        where = {"toolkit": ha.toolkit_dir() if read_root is None else read_root}
-        extras = dict(extras, read_paths=[where[name] for name in extras["read_roots"]])
+        root = ha.toolkit_dir() if read_root is None else read_root
+        extras = dict(extras, read_paths=read_paths(extras["read_roots"], root, toolkit))
     fmt = adapter["formats"].get("permissions", "rules-json")
     body = FORMATS[fmt](rules, extras, None) if callable(FORMATS.get(fmt)) else ""
     return body, findings, extras["remedies"]
