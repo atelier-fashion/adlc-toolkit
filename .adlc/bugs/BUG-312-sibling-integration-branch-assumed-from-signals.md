@@ -1,7 +1,7 @@
 ---
 id: BUG-312
 title: "/proceed Step 0 cuts a sibling's worktree from an integration branch the sibling does not have"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-03
 updated: 2026-12-03
@@ -215,3 +215,13 @@ written first and run against the unfixed tree:
   is a separate design change.
 - infrastructure's `.adlc/config.yml` could declare `branches.integration: main` to state
   its model outright. After this fix it no longer needs to.
+
+## Deployment
+
+n/a: the toolkit has no deploy target. The fix merged to `main` as 8fcf059 (PR #383, 2026-12-03).
+
+## Lessons Captured
+
+LESSON-934: a per-repo value inferred from config signals may be a sibling's echo of the
+primary's mirrored config, so confirm it against that repo's own remote. An inferred value
+falls back with a note; a declared one halts.
