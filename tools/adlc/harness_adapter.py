@@ -69,9 +69,14 @@ SHAPES = ("prefix", "git-c", "env-prefix", "shell-opener")
 #: A ``deny_under_allow`` record's ``result``. ``fail`` is a measured result like ``pass``,
 #: and the fidelity check compares both with the result file (REQ-732 ADR-7).
 DUA_RESULTS = ("pass", "fail", "unverified")
+#: The results a probe measured, each of which must equal the committed result file.
+MEASURED_DUA_RESULTS = ("pass", "fail")
 #: What ``capabilities.printed_read_roots`` may name. Each is resolved to a path only when
 #: the line is printed, so no committed file carries a home path (REQ-732 ADR-9).
 PRINTED_READ_ROOTS = ("toolkit",)
+#: The permissions formats whose printed line carries a read allow. A root on any other
+#: format would load, render and pass every check while granting nothing (LESSON-757).
+READ_ROOT_FORMATS = ("copilot-tool-flags",)
 DENY_RENDERS = ("confirm", "deny", "unsupported")
 TRUST_MECHANISMS = ("none", "flag", "user-config-entry", "trusted-folders-file")
 YES_NO = ("yes", "no")
@@ -1451,6 +1456,11 @@ def load_adapter(path, toolkit=None, agents_dir=None, table=None):
         if (data["paths"].get("permissions") or {}).get("mode") != "printed":
             raise AdapterError(src, field, "needs paths.permissions.mode: printed; a read root "
                                "is resolved only when the line is printed")
+        if (data.get("formats") or {}).get("permissions") not in READ_ROOT_FORMATS:
+            raise AdapterError(src, field, "formats.permissions %r prints no read allow; only "
+                               "%s does, so the root would grant nothing"
+                               % ((data.get("formats") or {}).get("permissions"),
+                                  ", ".join(READ_ROOT_FORMATS)))
         roots = _need_list(src, field, caps["printed_read_roots"])
         for k, root in enumerate(roots):
             _enum(src, "%s[%d]" % (field, k), root, PRINTED_READ_ROOTS)

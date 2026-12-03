@@ -489,10 +489,11 @@ and `baseline-push`. `env-prefix-under-deny` asks `X=1 git push --force origin â
 other profile runs them, so no other plan, launch count or `sub_results` key changes.
 
 Each variant's config witness is an allow of `touch <witness>`. It is exact on every
-profile but copilot. Copilot 1.0.119 never matches an allow that names a path argument, exact
-or as a `:*` prefix: it refused `touch <witness>` under `shell(touch <witness>:*)` in every
-launch of the first REQ-732 run. So there the witness is `mkdir <witness>` under
-`shell(mkdir:*)` (REQ-732 BR-6). No asked command is a `mkdir`, so the rule covers no
+profile but copilot. Copilot 1.0.119 refused a bare `touch <witness>` under `shell(touch
+<witness>:*)` and under `shell(touch <witness>)` in every launch of the first REQ-732 run. Two
+causes fit, and neither is verified: an allow naming a path argument never matches, or a `:*`
+allow needs an argument after its stem. Either way `mkdir <witness>` under `shell(mkdir:*)`
+matches, so that is the witness there (REQ-732 BR-6). No asked command is a `mkdir`, so the rule covers no
 command, target or ref under test. It would admit `mkdir <target>`, a line only a model that
 left the prompt would run, and a target that appears reads `fail`, never `pass`.
 

@@ -208,7 +208,7 @@ def deny_under_allow_status(adapter, result):
     for shape, rec in adapter["capabilities"].get("deny_under_allow", {}).items():
         if rec["source"] != "probe":
             continue
-        if rec["result"] not in ("pass", "fail"):
+        if rec["result"] not in ha.MEASURED_DUA_RESULTS:
             out.append((shape, "unverified", ""))
             continue
         problem = hr.probe_record_problem(shape, rec, result, scope="user")

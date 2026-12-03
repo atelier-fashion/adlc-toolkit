@@ -41,6 +41,7 @@ ADLC = os.path.join(os.path.dirname(HERE), "adlc.py")
 TOOLKIT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 COPILOT_YML = os.path.join(TOOLKIT, "harness", "copilot.yml")
 CURSOR_YML = os.path.join(TOOLKIT, "harness", "cursor.yml")
+ANTIGRAVITY_YML = os.path.join(TOOLKIT, "harness", "antigravity.yml")
 FAKE_PREFIX_YML = os.path.join(HERE, "fixtures", "harness", "fake-prefix.yml")
 GOLDEN = os.path.join(TOOLKIT, "harness", "copilot", "rendered", "printed-permissions.txt")
 VERSION = "1.0.119"
@@ -261,6 +262,10 @@ def test_the_read_root_is_resolved_only_when_printed():
     # Copilot reads `*`, `?` and `[` in a path as globs; bracketed, each names itself only.
     globbed = hr.printed_text(adapter, TOOLKIT, read_root="/x*/y?/[z]")[0]
     assert shlex.split(globbed)[2] == "read(/x[*]/y[?]/[[]z]/**)"
+    # A character the help does not say how to match is refused, not printed.
+    for root in ("/x/{a,b}/tk", "/x/code (old)/tk", "/x/a!b", "/x/a+b", "/x/a@b"):
+        with pytest.raises(hr.RenderError, match="clone the toolkit to a path without it"):
+            hr.printed_text(adapter, TOOLKIT, read_root=root)
 
 
 # --------------------------------------------------------------------------- loader
@@ -285,6 +290,13 @@ def test_loader_takes_a_fail_record(tmp_path):
                    "  never_restore: [env-prefix, shell-opener]\n"
                    "  printed_read_roots: [toolkit]\n")],
      "needs paths.permissions.mode: printed"),
+    # Antigravity prints its line too, but its format carries no read allow: the key would
+    # load, render and pass every check while granting nothing (LESSON-757).
+    (ANTIGRAVITY_YML, [("  never_restore: [[git, push], [git, branch], [git, -C], git-c, "
+                        "env-prefix, shell-opener]\n",
+                        "  never_restore: [[git, push], [git, branch], [git, -C], git-c, "
+                        "env-prefix, shell-opener]\n  printed_read_roots: [toolkit]\n")],
+     "prints no read allow"),
     (COPILOT_YML, [("printed_read_roots: [toolkit]", "printed_read_roots: [home]")],
      "'home' is not one of toolkit"),
     (COPILOT_YML, [("printed_read_roots: [toolkit]", "printed_read_roots: [toolkit, toolkit]")],
@@ -453,3 +465,51 @@ def test_dogfood_gh_sentence_corrected():
     assert "Copilot CLI %s" % committed_version() in moves
     assert "`gh` was not tested" in moves
     assert not re.search(r"/(Users|home)/[^/\s]+/", text), "no home path in the record"
+
+
+def _allows_with_routine(adapter, result, argv):
+    """The printed render's allow spellings with one extra routine entry ``argv``."""
+    p = copy.deepcopy(perms())
+    p["entries"].append({"id": "probe.extra", "tier": "routine", "match": "prefix",
+                         "note": "a routine entry that shares a base with a deny",
+                         "commands": [list(argv)]})
+    rules, _findings, _extras = hr.render_permissions(adapter, p, "printed", result)
+    return {r.spelling for r in rules if r.kind == "allow"}
+
+
+def test_env_prefix_fail_restores_nothing_over_a_deny():
+    """REQ-732 BR-10: Copilot's committed records read `prefix: pass` and `env-prefix: fail`.
+    A failed env-prefix means an allow matches past `X=1` while a deny does not, so no pass
+    may put an allow over a deny back on the printed line. The guard is a rule, not the
+    `never_restore` list: a routine entry that list does not name (`rm`, beside the
+    `rm -rf` and `rm -f` denies) stays off. The control shows the rule is what holds it:
+    with `env-prefix` not `fail`, the same entry is restored."""
+    adapter = ha.load_adapter(COPILOT_YML, toolkit=TOOLKIT)
+    result = hr.result_for(adapter, TOOLKIT)
+    dua = adapter["capabilities"]["deny_under_allow"]
+    assert (dua["prefix"]["result"], dua["env-prefix"]["result"]) == ("pass", "fail")
+    assert not hr.restore_ok(adapter, "prefix", "printed", result)
+    for argv in (("rm",), ("git", "reset"), ("git", "clean"), ("gh", "pr")):
+        assert argv not in _allows_with_routine(adapter, result, argv), argv
+
+    control = copy.deepcopy(adapter)
+    control["capabilities"]["deny_under_allow"]["env-prefix"]["result"] = "unverified"
+    control["capabilities"]["never_restore"] = [
+        s for s in control["capabilities"]["never_restore"] if s != "env-prefix"]
+    assert hr.restore_ok(control, "prefix", "printed", result)
+    assert ("rm",) in _allows_with_routine(control, result, ("rm",))
+
+
+def test_read_roots_reach_the_printed_line_only():
+    """REQ-732 BR-11, ADR-9, LESSON-769: the toolkit read allow is resolved for the printed
+    line alone. Every other scope a Copilot render can be asked for carries no read root and
+    no `read(` rule, so the grant can never reach a project, user or exec render."""
+    adapter = copilot()
+    result = hr.result_for(adapter, TOOLKIT)
+    for scope in ha.RENDER_SCOPES:
+        rules, _findings, extras = hr.render_permissions(adapter, perms(), scope, result)
+        assert not any("read(" in " ".join(r.spelling) for r in rules), scope
+        if scope == "printed":
+            assert extras["read_roots"] == ["toolkit"]
+        else:
+            assert extras["read_roots"] == [], scope

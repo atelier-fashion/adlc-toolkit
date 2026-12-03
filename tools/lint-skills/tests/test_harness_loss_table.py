@@ -106,8 +106,9 @@ def test_omitting_the_residuals_block_fails(tmp_path, name):
     ("copilot", "Matching is spelling-level."),
     ("cursor", "`git rebase --exec`, "),
     ("copilot", "- The dogfood notes record the prompt count (REQ-656 BR-13).\n"),
-    ("cursor", "- The `env-prefix` and `shell-opener` wrapper shapes are `unverified`, and no "
-               "REQ-664 result lifts an omission resting on them.\n"),
+    ("cursor", "- On Cursor the `env-prefix` and `shell-opener` wrapper shapes are `unverified`, "
+               "and no REQ-664 result lifts an omission resting on them. Copilot's `env-prefix` "
+               "reads `fail` (the Copilot section's residuals).\n"),
 ])
 def test_a_missing_residual_statement_fails(tmp_path, name, old):
     messages = lint(tmp_path, in_section(name, old, ""))

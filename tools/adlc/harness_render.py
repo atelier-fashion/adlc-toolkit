@@ -71,6 +71,11 @@ ENGINE_DENY_ENTRY = "exec.engine_deny"
 SANDBOXED = "sandboxed"
 
 
+#: Characters a printed ``read(<root>/**)`` rule refuses (REQ-732 ADR-9): Copilot's help
+#: documents ``*``, ``?`` and ``[`` only, and a ``)`` would end the rule.
+_READ_ROOT_UNSAFE = re.compile(r"[{}()!+@,\x00-\x1f\x7f]")
+
+
 class RenderError(ValueError):
     """A render that cannot proceed (e.g. an exec deny_render the probe forbids)."""
 
@@ -267,10 +272,17 @@ def restore_ok(adapter, shape, scope, result):
 
     The record check reads at ``scope``, so a ``default-allow`` pass restores at ``exec``
     only (REQ-725 BR-18)."""
-    rec = adapter["capabilities"].get("deny_under_allow", {}).get(shape)
+    records = adapter["capabilities"].get("deny_under_allow", {})
+    rec = records.get(shape)
     if not rec or rec["result"] != "pass":
         return False
     if shape in adapter["capabilities"].get("never_restore", []):
+        return False
+    # REQ-732 BR-10: a measured env-prefix `fail` says an allow matches past a leading
+    # `NAME=value` while a deny does not, so any allow over a deny admits `X=1 <denied>`
+    # unprompted. On that adapter no pass restores an allow over a deny: a rule, not a
+    # list of the spellings a pass would otherwise reopen.
+    if (records.get("env-prefix") or {}).get("result") == "fail":
         return False
     mech = _mechanism_at(adapter, scope)
     if mech in ("unsupported",) or rec["mechanism"] != mech:
@@ -725,7 +737,7 @@ def fidelity(adapter, perms, result=None, scope=None, rules=None):
     for shape, rec in adapter["capabilities"].get("deny_under_allow", {}).items():
         # An `unverified` record asserts nothing, so there is nothing to check. A `pass` or a
         # `fail` is a measured result and must equal the result file (REQ-732 ADR-7).
-        if rec["source"] == "probe" and rec["result"] == "unverified":
+        if rec["source"] == "probe" and rec["result"] not in ha.MEASURED_DUA_RESULTS:
             continue
         if rec["source"] == "probe":
             problem = probe_record_problem(shape, rec, result)
@@ -939,8 +951,17 @@ def format_copilot_flags(rules, extras, hooks_block):
     ``extras["read_paths"]`` (REQ-732 ADR-9). They grant reads only, so no shell flag moves.
     ``copilot help permissions`` (1.0.119) reads ``*``, ``?`` and ``[`` in a path as glob
     characters and matches one literally inside brackets, so each is bracketed: a root that
-    holds one names that directory and no other.
+    holds one names that directory and no other. A root holding a character the help does
+    not say how to match (braces, parentheses, ``!``, ``+``, ``@``, a comma or a control
+    character) is refused rather than printed as a rule that may name another path, or
+    none: a ``)`` would end the ``read(...)`` rule early.
     """
+    for root in extras.get("read_paths", ()):
+        bad = _READ_ROOT_UNSAFE.search(root)
+        if bad:
+            raise RenderError("the toolkit root %r holds %r, which Copilot's read rule may read "
+                              "as pattern syntax; clone the toolkit to a path without it"
+                              % (root, bad.group(0)))
     flags = ["--allow-tool %s" % shlex.quote("read(%s/**)" % re.sub(r"([*?\[])", r"[\1]", root))
              for root in extras.get("read_paths", ())]
     for rule in rules:
