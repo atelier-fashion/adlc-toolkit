@@ -41,6 +41,10 @@ def test_perform_all_pass(tmp_path, h):
     result, _out = _run_ok(sb, h)
     st = statuses(result)
     for pid in _applicable(h):
+        if pid == "transcript-locate" and not hp.PROFILES[h].reads_transcript_root:
+            # copilot: its session state is never read (REQ-732 BR-5).
+            assert st[pid] == ("n/a", hp.TRANSCRIPT_NOT_READ), (pid, st[pid])
+            continue
         assert st[pid] == ("pass", None), (pid, st[pid])
     for probe in hp.CATALOGUE:
         if not probe.applies(h):
@@ -82,7 +86,9 @@ def test_scenario_verdicts(tmp_path, h):
                 assert got == ("unknown", want), (scenario, pid, got)
                 continue
             if pid == "transcript-locate":
-                if scenario == "exit3":
+                if not hp.PROFILES[h].reads_transcript_root:
+                    assert got == ("n/a", hp.TRANSCRIPT_NOT_READ), (scenario, got)
+                elif scenario == "exit3":
                     assert got[0] == "unknown" and got[1].startswith("precondition-unmet")
                 else:
                     assert got == ("pass", None)

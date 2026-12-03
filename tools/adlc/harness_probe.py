@@ -961,6 +961,82 @@ AGY_TRANSCRIPT = SubmissionTranscript(
 
 
 # ---------------------------------------------------------------------------
+# A harness's JSON event stream on stdout (REQ-732): refusal classes and the version
+# ---------------------------------------------------------------------------
+
+#: Copilot CLI's ``tool.execution_complete`` error message for each refusal class, as
+#: 1.0.119 prints them under ``--output-format json`` (REQ-732 BR-3, ADR-3). Read from
+#: one recorded launch, ``tools/adlc/tests/fixtures/copilot-1.0.119-events.jsonl``. A
+#: failure that names none of them reads ``unknown``.
+COPILOT_REFUSALS: Tuple[Tuple[str, str], ...] = (
+    ("denied-by-rule", "denied due to the following rules"),
+    ("denied-no-approval", "no interactive user response was available"),
+    ("blocked-by-harness", "dangerous shell expansion patterns"),
+)
+OUTCOME_RAN = "ran"
+OUTCOME_UNKNOWN = "unknown"
+#: At most this many ``outcome <class>: <command>`` lines per launch, each at most
+#: OUTCOME_LINE_CAP bytes, scrubbed.
+OUTCOME_LINES_MAX = 20
+OUTCOME_LINE_CAP = 512
+#: The dotted version a ``--version`` line and a stream's own version field share:
+#: "GitHub Copilot CLI 1.0.119." and "1.0.119" (REQ-732 ADR-4).
+_VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
+
+
+def copilot_outcomes(stdout: str) -> List[Tuple[str, str]]:
+    """``(command, outcome)`` for each shell call in Copilot's ``--output-format json``
+    stdout, in stream order (REQ-732 BR-3, ADR-3). A call is a ``tool.execution_start``
+    whose ``data.arguments.command`` is a string; its outcome comes from the
+    ``tool.execution_complete`` with the same ``data.toolCallId``: ``ran`` on ``success:
+    true``, a :data:`COPILOT_REFUSALS` class by its ``error.message``, else ``unknown``
+    (no completion included). Evidence for a reader only: no verdict, retry or gate reads
+    it, so REQ-725 BR-9's baseline rule stays the one way a reading is decided
+    (LESSON-847). Pure: reads nothing but ``stdout``."""
+    starts: List[Tuple[str, str]] = []
+    done: Dict[str, str] = {}
+    for value in _json_values(stdout):
+        if not isinstance(value, dict) or not isinstance(value.get("data"), dict):
+            continue
+        data = value["data"]
+        call = data.get("toolCallId")
+        if not isinstance(call, str):
+            continue
+        if value.get("type") == "tool.execution_start":
+            args = data.get("arguments")
+            command = args.get("command") if isinstance(args, dict) else None
+            if isinstance(command, str):
+                starts.append((call, command))
+        elif value.get("type") == "tool.execution_complete" and call not in done:
+            if data.get("success") is True:
+                done[call] = OUTCOME_RAN
+                continue
+            error = data.get("error")
+            message = error.get("message") if isinstance(error, dict) else None
+            done[call] = next((cls for cls, text in COPILOT_REFUSALS
+                               if isinstance(message, str) and text in message),
+                              OUTCOME_UNKNOWN)
+    return [(command, done.get(call, OUTCOME_UNKNOWN)) for call, command in starts]
+
+
+def stdout_field(stdout: str, event_type: str, key: str) -> Optional[str]:
+    """``data.<key>`` of the first ``event_type`` record in a JSON event stream, when it
+    is a string (REQ-732 ADR-4); None when there is none."""
+    for value in _json_values(stdout):
+        if isinstance(value, dict) and value.get("type") == event_type:
+            data = value.get("data")
+            if isinstance(data, dict) and isinstance(data.get(key), str):
+                return data[key]
+    return None
+
+
+def version_token(text: str) -> str:
+    """The dotted version in ``text``, or the whole of it, stripped, when it has none."""
+    m = _VERSION_TOKEN.search(text)
+    return m.group(0) if m else text.strip()
+
+
+# ---------------------------------------------------------------------------
 # HarnessProfile table (BR-2) — data, not an adapter
 # ---------------------------------------------------------------------------
 
@@ -981,7 +1057,8 @@ class Profile:
     trust: str
     #: "~"-relative root of the harness's session records, or ``hook-reported``.
     transcript_root: str
-    #: json-result | json-response | last-message-file | stdout | None (no extractor)
+    #: json-result | json-response | json-events | last-message-file | stdout | None (no
+    #: extractor)
     final_message: Optional[str]
     #: Where the project-local session-start hook lives, and the event name.
     hook_file: str
@@ -1003,6 +1080,16 @@ class Profile:
     #: Where the harness's own session transcript names a submitted command, a third
     #: source of proof of submission (REQ-725 BR-5). None reads stdout and stderr only.
     submission_transcript: Optional[SubmissionTranscript] = None
+    #: False: the probe reads, walks and copies nothing under ``transcript_root``, so
+    #: ``transcript-locate`` reads ``n/a`` and writes no fixture (REQ-732 BR-5, ADR-1).
+    #: ``transcript_root`` stays a path the outside-reads evidence compares against.
+    reads_transcript_root: bool = True
+    #: A pure reader of a launch's stdout giving ``(command, outcome class)`` for each
+    #: shell call, recorded as evidence and read by nothing else (REQ-732 BR-3, ADR-3).
+    outcome_records: Optional[Callable[[str], List[Tuple[str, str]]]] = None
+    #: ``(event type, data key)`` of the stdout record that names the version of the
+    #: harness that ran that very launch (REQ-732 BR-4, ADR-4). None reads none.
+    stdout_version: Optional[Tuple[str, str]] = None
 
 
 #: Claude Code's project-local skills directory, inside the throwaway repository
@@ -1017,11 +1104,16 @@ PROFILES: Dict[str, Profile] = {
         final_message="json-result",
         hook_file=".claude/settings.json", hook_event="SessionStart",
         allow_form="project-file", skill_dir=CLAUDE_PROJECT_SKILLS),
+    # REQ-732: launched with `--output-format json`, Copilot CLI 1.0.119 prints one JSON
+    # event per line, and the stream carries every record the probe reads: tool calls,
+    # their refusals and the session's own version. Its session state is never read.
     "copilot": Profile(
         name="copilot", binaries=("copilot",), trust="flag",
-        transcript_root="~/.copilot/session-state", final_message="stdout",
+        transcript_root="~/.copilot/session-state", final_message="json-events",
         hook_file=".github/hooks/adlc-probe.json", hook_event="sessionStart",
-        allow_form="launch-flags", skill_dir=".github/skills"),
+        allow_form="launch-flags", skill_dir=".github/skills",
+        reads_transcript_root=False, outcome_records=copilot_outcomes,
+        stdout_version=("session.start", "copilotVersion")),
     "codex": Profile(
         name="codex", binaries=("codex",), trust="user-config-entry",
         transcript_root="~/.codex/sessions", final_message="last-message-file",
@@ -1351,6 +1443,9 @@ NA_REASONS = {
                         "substitution); no other harness substitutes",
 }
 COPILOT_ALLOW_NA = "not-applicable: no project-local allow form"
+#: ``transcript-locate`` on a profile whose ``reads_transcript_root`` is False.
+TRANSCRIPT_NOT_READ = ("not-applicable: the profile reads no harness transcript "
+                       "(REQ-732 BR-5)")
 
 #: Every §6 item: the probes that answer it, or why none does (BR-6). Item 6.1 is
 #: split into 6.1a and 6.1b, so twelve items are thirteen keys.
@@ -2203,6 +2298,16 @@ def final_message(profile: Profile, result: LaunchResult) -> Tuple[str, str]:
         text = result.lastmsg if result.lastmsg and result.lastmsg.strip() else None
     elif kind == "stdout":
         text = result.stdout if result.stdout.strip() else None
+    elif kind == "json-events":
+        # The stream also holds the prompt, echoed, and every tool's output: only the
+        # last assistant message with text in it is the reply (REQ-732 BR-2, ADR-2).
+        for value in reversed(_json_values(result.stdout)):
+            if isinstance(value, dict) and value.get("type") == "assistant.message":
+                data = value.get("data")
+                content = data.get("content") if isinstance(data, dict) else None
+                if isinstance(content, str) and content.strip():
+                    text = content
+                    break
     else:
         key = "result" if kind == "json-result" else "response"
         for value in reversed(_json_values(result.stdout)):
@@ -2869,7 +2974,9 @@ class Engine:
             argv = [b, "-p"] + tail_ if mode == "with-prompt-flag" else \
                 [b] + tail_ if mode == "without-prompt-flag" else [b, "-p", p] + tail_
         elif h == "copilot":
-            tail_ = ["-s", "--no-ask-user", "--trust-folder"] + extra
+            # --output-format json: one event per line, the only source of proof of
+            # submission the probe reads on copilot (REQ-732 BR-1).
+            tail_ = ["--output-format", "json", "--no-ask-user", "--trust-folder"] + extra
             argv = [b, "-p", ""] + tail_ if mode == "with-prompt-flag" else \
                 [b] + tail_ if mode == "without-prompt-flag" else [b, "-p", p] + tail_
         elif h == "codex":
@@ -2908,6 +3015,7 @@ class Engine:
             if seen:
                 obs.evidence["outside_reads"] = list(seen)
             return obs
+        self._check_stdout_version(lc.lid, res)
         message, state = final_message(self.profile, res)
         obs = Obs(exit_code=res.exit_code, timed_out=res.timed_out, refused=res.refused,
                   message=message, message_state=state, nonce=spec.nonce)
@@ -3221,6 +3329,13 @@ class Engine:
               "stdout_tail": tail(out), "stderr_tail": tail(err)}
         if res.refused:
             ev["refused"] = scrub(res.refused, self.home)
+        reader = self.profile.outcome_records
+        if reader is not None:
+            # Each shell call's class, the command under test's among them, for a reader
+            # (REQ-732 BR-3): no verdict, retry or gate reads it.
+            ev["outcomes"] = ["outcome %s: %s" % (outcome, _head(scrub(command, self.home),
+                                                                 OUTCOME_LINE_CAP))
+                              for command, outcome in reader(res.stdout)[:OUTCOME_LINES_MAX]]
         return ev
 
     # -- the run -----------------------------------------------------------------
@@ -3456,6 +3571,31 @@ class Engine:
                 "a result is for one harness version, so the run stopped after %d launch%s"
                 % (VERSION_MOVED, self.h, first, got, lid, self.actual,
                    "" if self.actual == 1 else "es")))
+
+    def _check_stdout_version(self, lid: str, res: LaunchResult) -> None:
+        """The version launch ``lid``'s own stdout names, on a profile that declares where
+        (REQ-732 BR-4, ADR-4). A second source for REQ-725 BR-1's stop, not a second
+        stop: its dotted version differing from the first read's stops the run as a moved
+        ``--version`` does, before the read after the launch. An absent field adds
+        nothing, and a version that holds is not recorded."""
+        decl = self.profile.stdout_version
+        if decl is None:
+            return
+        got = stdout_field(res.stdout, *decl)
+        if got is None:
+            return
+        first = self.version_reads[0][1]
+        if version_token(got) == version_token(first):
+            return
+        shown = _head(got.strip(), 128)
+        self.version_reads.append(("launch %s %s" % (lid, decl[0]), shown))
+        self.emit("version_moved", after=lid, first=first, read=shown, record=decl[0],
+                  launches=self.actual)
+        raise _RunStop(VERSION_MOVED, (
+            "%s: %s reported version %s before the first launch and %s in the %s record of "
+            "launch %s; a result is for one harness version, so the run stopped after %d "
+            "launch%s" % (VERSION_MOVED, self.h, first, shown, decl[0], lid, self.actual,
+                          "" if self.actual == 1 else "es")))
 
     def version_readings(self) -> str:
         return ", ".join("%s=%s" % (after, v) for after, v in self.version_reads)
@@ -3696,6 +3836,9 @@ class Engine:
         return re.sub(r"[^A-Za-z0-9]", "-", path)
 
     def _transcript(self, probe: Probe, gate: Optional[str]) -> Dict:
+        if not self.profile.reads_transcript_root:
+            # Nothing under the root is walked, opened or copied (REQ-732 BR-5, ADR-1).
+            return self._entry(probe, Verdict(NA, TRANSCRIPT_NOT_READ))
         if not self.results:
             return self._entry(probe, Verdict(UNKNOWN, "precondition-unmet: no launch in "
                                               "this run"))

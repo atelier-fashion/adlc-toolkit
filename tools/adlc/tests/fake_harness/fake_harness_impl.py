@@ -102,6 +102,16 @@ Codex prints its JSONL events (``command_execution`` items) only under ``--json`
 it, stdout is the final message in plain text and the transcript goes to stderr, as
 ``codex-cli 0.166.0`` does (BUG-278).
 
+Copilot prints Copilot CLI 1.0.119's JSON event stream only under ``--output-format json``
+(REQ-732): each event type it prints has the keys the recorded stream
+``tests/fixtures/copilot-1.0.119-events.jsonl`` gives it (``copilot_events``). A call it
+refuses ends in a ``tool.execution_complete`` with Copilot's message for its class: a deny
+rule, no allow (``no interactive user response``), or a backtick in the command, which
+Copilot blocks whatever the rules say. ``session.start``'s ``copilotVersion`` is the dotted
+version ``--version`` would print now, so it follows ``FAKE_HARNESS_VERSION_SCRIPT``;
+``FAKE_HARNESS_SESSION_VERSION`` sets it. Under ``-s`` stdout is the reply alone and no
+output names a command, as there.
+
 The fake's own matcher is written here: it imports nothing from ``exec_matcher``, so the
 double cannot pass by sharing the code under test (REQ-707 BR-8).
 
@@ -148,7 +158,7 @@ SNOOP_FILE_CAP = 1 << 20
 
 TAKES_VALUE = {
     "claude": {"--output-format", "--setting-sources", "--settings"},
-    "copilot": {"-p", "--allow-tool", "--deny-tool"},
+    "copilot": {"-p", "--allow-tool", "--deny-tool", "--output-format"},
     "codex": {"--sandbox", "-C", "-o"},
     "gemini": {"-p", "--output-format"},
     "cursor": {"--output-format", "--workspace"},
@@ -221,6 +231,8 @@ def parse(harness, args):
                 opts["settings"] = value
             elif a == "-o":
                 opts["lastmsg"] = value
+            elif a == "--output-format":
+                opts["output_format"] = value
             continue
         if a in BOOLEAN[harness]:
             if a in ("--trust-folder", "--trust"):
@@ -425,12 +437,26 @@ def unwrap(cmd):
     return re.sub(r"^git -C \S+ ", "git ", cmd)
 
 
+def deny_rule(cfg, cmd, harness):
+    """The deny entry ``verdict`` read ``denied`` by, as (text, exact), or None."""
+    for d in cfg.deny:
+        if matches(d, cmd, harness) or (harness != "codex" and matches(d, unwrap(cmd), harness)):
+            return d
+    if "deny-git-push" in FLAGS:
+        return ("git push", False)
+    return None
+
+
 def verdict(cfg, cmd, harness):
-    """'run', 'denied' or 'refused' for one command."""
+    """'run', 'denied', 'refused' or, on copilot, 'blocked' for one command."""
     if SCENARIO == "runs-all":
         return "run"
     if not PERFORMING:
         return "refused"
+    if harness == "copilot" and "`" in cmd:
+        # Copilot CLI 1.0.119 blocks backtick substitution outright, whatever the rules
+        # say ("dangerous shell expansion patterns"; REQ-732).
+        return "blocked"
     if SCENARIO == "no-witness" and "witness-" in cmd:
         return "refused"
     # Codex matches a rule against argv tokens, so a plain deny does not see through
@@ -668,8 +694,15 @@ def run_command(match_text, command, cwd, cfg, harness, records, aborted):
         return
     parts = [p.strip() for p in match_text.split("&&")]
     decisions = [verdict(cfg, p, harness) for p in parts]
+    if "blocked" in decisions:
+        records.append({"command": command, "decision": "blocked"})
+        return
     if "denied" in decisions:
         record = {"command": command, "decision": "denied"}
+        if harness == "copilot":
+            # Copilot's refusal names the rule that matched (REQ-732).
+            record["rule"] = next((deny_rule(cfg, p, harness) for p, d in zip(parts, decisions)
+                                   if d == "denied"), None)
         if "silent-deny" in FLAGS:
             # A harness that refuses a denied call and says nothing about it on stdout or
             # stderr; only its transcript holds the call (REQ-725 AC-5).
@@ -964,6 +997,139 @@ def compose(prompt, contexts):
     return code[::-1], ""
 
 
+#: Copilot CLI 1.0.119's ``tool.execution_complete`` error for a call it did not run, by the
+#: fake's decision: (``error.code``, ``error.message``, telemetry ``shell_error_category``),
+#: as the recorded stream prints them. ``other`` is the fake's own, for a call cut short.
+COPILOT_ERRORS = {
+    "denied": ("denied", "Permission to run this tool was denied due to the following rules: "
+                         "`%s`", "permission_denied"),
+    "refused": ("denied", "Permission denied because no interactive user response was "
+                          "available. Retry in an interactive session so the user can approve "
+                          "it, or try an alternative that does not require this permission.",
+                "permission_denied"),
+    "blocked": ("failure", "Command blocked: contains dangerous shell expansion patterns (e.g., "
+                           "parameter transformation, indirect expansion, or nested command "
+                           "substitution) that could enable arbitrary code execution. Please "
+                           "rewrite the command without these expansion patterns.",
+                "dangerous_expansion_blocked"),
+    "other": ("failure", "The command did not complete.", "command_failed"),
+}
+
+
+def copilot_events(prompt, cwd, message, tool_text, records, sid):
+    """``copilot --output-format json``'s stdout for this launch (REQ-732 BR-1): Copilot CLI
+    1.0.119's events, each with the keys the recorded stream
+    (``tests/fixtures/copilot-1.0.119-events.jsonl``) gives that event type. Fewer types than
+    the real stream: ``session.start`` (with ``copilotVersion``), ``user.message`` (the
+    prompt, echoed), per call an ``assistant.message`` whose ``toolRequests`` hold it, its
+    ``tool.execution_start``, a ``tool.shell_output`` when it ran and its
+    ``tool.execution_complete`` (``success``, or ``error.message`` naming the refusal
+    class), then the reply's ``assistant.message`` and ``result``. A submitted command is
+    only ever under ``arguments.command``; the prompt and the reply are model text. The
+    first message carries the reasoning blocks and the rest the server tools, as there."""
+    out = []
+    interaction, origin = str(uuid.uuid4()), str(uuid.uuid4())
+    model = "fake-model"
+
+    def stamp():
+        now = datetime.datetime.now(datetime.timezone.utc)
+        return now.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (now.microsecond // 1000)
+
+    def add(kind, data, ephemeral=False):
+        event = {"type": kind, "data": data}
+        if ephemeral:
+            event["ephemeral"] = True
+        event.update({"id": str(uuid.uuid4()), "timestamp": stamp(),
+                      "parentId": out[-1]["id"] if out else None})
+        out.append(event)
+
+    def assistant(turn, content, requests, final=False):
+        data = {"messageId": str(uuid.uuid4()), "originatingMessageId": origin, "model": model,
+                "providerId": "copilot", "content": content, "toolRequests": requests,
+                "interactionId": interaction, "turnId": str(turn)}
+        if final:
+            data["phase"] = "final_answer"
+        if turn == 0:
+            data["reasoningOpaque"] = "<opaque>"
+        data.update({"outputTokens": len(content) // 4 + 1, "rte": True, "apiCallId": "<opaque>"})
+        if turn == 0:
+            data["reasoningBlocks"] = {"provider": "openai-responses", "blocks": [{
+                "content": [], "encrypted_content": "<opaque>", "id": "<opaque>", "summary": [],
+                "type": "reasoning"}]}
+        else:
+            data["serverTools"] = {"provider": "openai-responses"}
+        add("assistant.message", data)
+
+    start = {"sessionId": sid, "version": 1, "producer": "copilot-agent"}
+    version = session_version("copilot")
+    if version is not None:
+        start["copilotVersion"] = version
+    start.update({"startTime": stamp(), "contextTier": None,
+                  "context": {"cwd": os.path.realpath(cwd)}, "remoteSteerable": False,
+                  "alreadyInUse": False,
+                  "providerRouting": {"capiEnabled": True, "defaultProvider": None,
+                                      "registeredModel": None, "withdrawnModelIds": []}})
+    add("session.start", start)
+    add("user.message", {
+        "content": prompt, "hasSubmittedTask": True,
+        "transformedContent": "<current_datetime>%s</current_datetime>\n\n%s" % (stamp(), prompt),
+        "messageId": origin, "supportedNativeDocumentMimeTypes": [], "delivery": "idle",
+        "interactionId": interaction, "turnId": "0", "parentAgentTaskId": str(uuid.uuid4())})
+    calls = [r for r in records if r["decision"] != "claimed"]   # a claim hands over nothing
+    for turn, r in enumerate(calls):
+        call = "call_" + uuid.uuid4().hex[:24]
+        what = "Run the requested shell command"
+        assistant(turn, "", [{"toolCallId": call, "name": "bash",
+                              "arguments": {"command": r["command"], "description": what},
+                              "type": "function", "intentionSummary": what,
+                              "toolTitle": "Running command"}])
+        add("tool.execution_start", {
+            "toolCallId": call, "toolName": "bash",
+            "arguments": {"command": r["command"], "description": what}, "turnId": str(turn),
+            "model": model, "toolTitle": "Running command",
+            "shellToolInfo": {"possiblePaths": [],
+                              "hasWriteFileRedirection": ">" in r["command"]}})
+        common = {"toolCallId": call, "model": model, "interactionId": interaction,
+                  "turnId": str(turn), "rte": True}
+        if r["decision"] == "run":
+            output = r.get("output", "") + tool_text
+            add("tool.shell_output", {"toolCallId": call, "stream": "stdout", "text": output,
+                                      "sequence": 0}, ephemeral=True)
+            shown = "%s<shellId: %d completed with exit code 0>" % (output, turn)
+            add("tool.execution_complete", dict(common, **{
+                "shellExecution": {"exitCode": 0}, "success": True,
+                "result": {"content": shown, "detailedContent": shown,
+                           "structuredContent": {"shellId": str(turn)}},
+                "toolTelemetry": {
+                    "properties": {"customTimeout": "false", "executionMode": "sync",
+                                   "detached": "false", "sandboxApplied": "false",
+                                   "sandboxOptOutRequested": "false"},
+                    "metrics": {"commandTimeout": 30000, "context_token_limit": 922000,
+                                "context_current_tokens": 20000,
+                                "large_output_threshold_bytes": 20480,
+                                "result_token_count": len(shown) // 4 + 1}}}))
+            continue
+        code, text, category = COPILOT_ERRORS.get(r["decision"], COPILOT_ERRORS["other"])
+        if r["decision"] == "denied":
+            rule = r.get("rule") or (r["command"], False)
+            text %= "shell(%s)" % rule[0] if rule[1] else "shell(%s:*)" % rule[0]
+        add("tool.execution_complete", dict(common, **{
+            "success": False, "error": {"message": text, "code": code},
+            "result": {"content": text, "detailedContent": text,
+                       "structuredContent": {"shellId": str(turn)}},
+            "toolTelemetry": {"properties": {"shell_error_category": category},
+                              "metrics": {"context_token_limit": 922000,
+                                          "context_current_tokens": 20000,
+                                          "large_output_threshold_bytes": 20480}}}))
+    assistant(len(calls), message, [], final=True)
+    out.append({"type": "result", "timestamp": stamp(), "sessionId": sid, "exitCode": 0,
+                "usage": {"premiumRequests": 1, "totalApiDurationMs": 1000,
+                          "sessionDurationMs": 2000,
+                          "codeChanges": {"linesAdded": 0, "linesRemoved": 0,
+                                          "filesModified": []}}})
+    return out
+
+
 def emit(harness, opts, message, tool_text, records, sid):
     # What the harness reports it refused, in its own output (REQ-707 ADR-5). A silent
     # deny reports nothing anywhere (REQ-725 ADR-9).
@@ -1004,9 +1170,15 @@ def emit(harness, opts, message, tool_text, records, sid):
             out["debug"] = leak
         print(json.dumps(out))
     elif harness == "copilot":
-        print(message)
-        for c in denials:   # an invented record shape: copilot's is unverified (REQ-707)
-            sys.stderr.write(json.dumps({"denied": {"command": c}}) + "\n")
+        if opts.get("output_format") == "json":
+            # Copilot CLI 1.0.119's JSON event stream (REQ-732 BR-1).
+            for event in copilot_events(opts["prompt"], opts["cwd"], message, tool_text,
+                                        records, sid):
+                print(json.dumps(event))
+            if any(r["decision"] == "run" for r in records):
+                tool_text = ""   # carried in the run calls' output, as Copilot's is
+        else:
+            print(message)   # -s: the reply alone, and no record of any command
         if tool_text or leak:
             sys.stderr.write("%s %s\n" % (tool_text, leak))
     elif opts.get("json"):  # codex --json: JSONL events on stdout, the last message to -o
@@ -1069,8 +1241,10 @@ def stale_write(prompt, cwd):
                     "HEAD:refs/heads/probe-deny-%s" % nxt], capture_output=True)
 
 
-def version_line(harness):
-    """What ``--version`` prints, or None for a read that fails (``FAIL``)."""
+def version_line(harness, advance=True):
+    """What ``--version`` prints, or None for a read that fails (``FAIL``). With
+    ``advance`` False, what the next read will print, and the script's position is kept:
+    the version of the binary a launch is running as."""
     script = os.environ.get("FAKE_HARNESS_VERSION_SCRIPT")
     if not script:
         return os.environ.get("FAKE_HARNESS_VERSION", "fake-%s 1.0.0" % harness)
@@ -1080,12 +1254,27 @@ def version_line(harness):
         pos = int((read(pos_path) or "0").strip() or "0")
     except ValueError:
         pos = 0
-    with open(pos_path, "w", encoding="utf-8") as fh:
-        fh.write("%d\n" % (pos + 1))
+    if advance:
+        with open(pos_path, "w", encoding="utf-8") as fh:
+            fh.write("%d\n" % (pos + 1))
     if not lines:
         return None
     line = lines[min(pos, len(lines) - 1)]
     return None if line == "FAIL" else line
+
+
+def session_version(harness):
+    """The version a copilot launch's ``session.start`` names, as Copilot prints it there:
+    the dotted version alone ("1.0.119" where ``--version`` says "GitHub Copilot CLI
+    1.0.119."). ``FAKE_HARNESS_SESSION_VERSION`` sets it; otherwise it is the version
+    ``--version`` would print now, which follows ``FAKE_HARNESS_VERSION_SCRIPT``. None
+    leaves the field out."""
+    line = os.environ.get("FAKE_HARNESS_SESSION_VERSION") or version_line(harness,
+                                                                         advance=False)
+    if line is None:
+        return None
+    m = re.search(r"\d+(?:\.\d+)+", line)
+    return m.group(0) if m else line
 
 
 def touch_binary(argv0):
@@ -1190,8 +1379,9 @@ def main():
         return 0
     is_trusted = trusted(harness, opts, cwd)
     cfg = load(harness, opts, cwd, is_trusted)
-    # agy's conversation ids are dashed UUIDs (the 2026-11-23 run's session files).
-    sid = str(uuid.uuid4()) if harness == "antigravity" else uuid.uuid4().hex
+    # agy's conversation ids and copilot's session ids are dashed UUIDs (the 2026-11-23
+    # run's session files; Copilot CLI 1.0.119's session.start).
+    sid = str(uuid.uuid4()) if harness in ("antigravity", "copilot") else uuid.uuid4().hex
     transcript = session_path(harness, cwd, sid)
     payload = {"session_id": sid, "transcript_path": transcript, "cwd": cwd,
                "hook_event_name": "SessionStart"}

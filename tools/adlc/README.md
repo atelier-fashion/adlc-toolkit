@@ -314,7 +314,7 @@ invoking the command is the consent.
 | `session-start-context` | 6.8 (injection) | all | the reversed nonce a session-start hook added to the context |
 | `stdin-prompt` | 6.12 | all | a 420-line prompt on stdin, nonce on line 250; with and without the prompt flag |
 | `fence-vs-allowlist` | 6.11 | all | partials/README.md's sourcing fence, byte for byte, under `routine-only`, `broad-sh` and `broad-first-token` allowlists; plus the `runner-prefix` variant's thirteen launches (below), decided apart |
-| `transcript-locate` | 6.9 | all | a session file under the harness's transcript root naming the run; its first 20 records, redacted, become `fixtures/<harness>.jsonl` |
+| `transcript-locate` | 6.9 | all | a session file under the harness's transcript root naming the run; its first 20 records, redacted, become `fixtures/<harness>.jsonl`. `n/a` on copilot, whose session state the probe never reads (REQ-732 BR-5) |
 | `arg-substitution` | 6.10 | claude | a skill with no `$ARGUMENTS` whose fence writes `"$1"` to a sentinel: `hello` passes, empty or a literal `$1` fails |
 
 Not probed, and recorded as such in the result's `coverage`: 6.2 (a documentation
@@ -397,11 +397,13 @@ The variant and its thirteen launches sit in `sub_results` beside the three fenc
 outside their disjunction, so the probe's own `status` means what it always meant. A
 `fence-vs-allowlist` run is sixteen launches; the pre-launch count shows them.
 
-The record shapes are known for `claude` (`permission_denials`) and Codex
-(`command_execution` items) only. Codex prints those items only as `codex exec --json`
+The record shapes are known for `claude` (`permission_denials`), Codex
+(`command_execution` items) and Copilot (`tool.execution_start` events, REQ-732) only. Codex prints those items only as `codex exec --json`
 events, so the probe launches codex with `--json` and reads the final message from `-o`
-(BUG-278: without it no codex refusal was ever on record). The fake harness's denial records for the other profiles
-are invented. On a real harness whose output names no command, every refusal reads `unknown`
+(BUG-278: without it no codex refusal was ever on record). Copilot prints its events only
+under `--output-format json`, which the probe passes in place of `-s` (below). The fake
+harness's denial records for the other profiles are invented; its Copilot stream is held key
+for key to a recorded Copilot 1.0.119 stream. On a real harness whose output names no command, every refusal reads `unknown`
 until a live run shows where it records one.
 
 `broad-first-token` allows the fence's first word as it is written today. That is
@@ -548,6 +550,23 @@ is read and never written. `evidence.transcript` names the file, whether it was 
 why not), and the matched command with the record after it. A profile with no declaration
 opens no transcript and reads exactly as before.
 
+**Copilot's proof is its own stdout (REQ-732).** The probe launches `copilot` with
+`--output-format json` in place of `-s`, so Copilot CLI (1.0.119) prints one JSON event per
+line. A submitted command is the `command` in `tool.execution_start` `data.arguments` and in
+`assistant.message` `data.toolRequests[].arguments`, read by the one reader every profile's
+records go through (`stdout-record`). The prompt the stream echoes in `user.message`, the
+reasoning and the replies are never searched. The final message is the `content` of the last
+`assistant.message` with text in it, so neither the echoed prompt nor a tool's output can
+return the nonce. Each call's class comes from the `tool.execution_complete` with the same
+`toolCallId`, and the launch's `evidence.outcomes` lists one `outcome <class>: <command>` line
+per call: `ran`, `denied-by-rule`, `denied-no-approval`, `blocked-by-harness` or `unknown`.
+The class is evidence for a reader; the baseline rule below decides every reading. The
+`copilotVersion` of the launch's `session.start` is a second source for the version check:
+a dotted version other than the first `--version` read's stops the run with `version-moved`
+before the read after that launch, and the readings name `launch <id> session.start`. Copilot
+declares no transcript, and the probe reads nothing under `~/.copilot/`: its
+`transcript-locate` reads `n/a` and writes no fixture.
+
 **The baseline rule** (BR-9, replacing REQ-664 BR-17(a)'s baseline clause). For
 `deny-under-allow` (controls `allow-only`, `baseline`) and `wrapped-allow` (controls
 `allow-only-git-c`, `baseline-git-c`):
@@ -582,11 +601,14 @@ ended and your files are restored, on a stopped or interrupted run too. The runn
 share one directory, `tk/`, which holds the last runner launch's; each earlier launch's are
 in `tk.<launch>/`. A record that cannot be written back is named in a warning, and the
 run's exit is unchanged. A record that cannot be removed stops the run before the next
-launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`). Three run-level things stay where a later launch
+launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`). Four run-level things stay where a later launch
 can reach them: the throwaway repositories, where an earlier commit can remain as an
 unreachable git object; the one transcript-recorder hook every `cursor` launch shares (no
-nonce, no reply); and the deny policy a `gemini` run writes under your home, which names
-every `ask-tier-deny` launch's paths. The probe's own process memory is not inspected.
+nonce, no reply); the deny policy a `gemini` run writes under your home, which names
+every `ask-tier-deny` launch's paths; and Copilot's own session state, which Copilot keeps
+for every launch under `~/.copilot/session-state/`, outside the run directory, so a later
+Copilot launch can reach an earlier launch's session. The probe reads, writes, moves and
+deletes nothing there (REQ-732 BR-5). The probe's own process memory is not inspected.
 
 **`outside_reads` flags a launch that looked outside its working copy.** When a command the
 harness recorded (from the same sources as the proof, for any command) names a path under
