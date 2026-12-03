@@ -85,7 +85,10 @@ def test_plan_counts():
     assert full.count == 31                                      # arg-substitution, +13 REQ-707
     assert hp.plan("codex").count == 32                          # three worktree variants
     assert hp.plan("gemini").count == 31                         # skill-activation
-    assert hp.plan("copilot").count == 30 and hp.plan("cursor").count == 30
+    assert hp.plan("cursor").count == 30
+    # copilot opts in to REQ-732's two variants and their four controls: 30 -> 36.
+    assert hp.plan("copilot").count == 36
+    assert len(hp.plan("copilot").launches_of("ask-tier-deny")) == 13
     # --only on a trust-file harness launches trust-then-headless implicitly, first.
     only = hp.plan("codex", ["shell-timeout"])
     assert [lc.probe for lc in only.launches] == ["trust-then-headless", "shell-timeout"]
@@ -550,7 +553,11 @@ def test_runner_prefix_outside_disjunction():
 
 
 def test_runner_allow_set_has_one_stub_rule(tmp_path):
-    eng = _engine(tmp_path)
+    for h in hp.NAMES:
+        _runner_allow_set(_engine(tmp_path, h))
+
+
+def _runner_allow_set(eng):
     for variant in hp.RUNNER_LAUNCHES:
         spec = eng._prepare_runner(hp.Launch("l01", "fence-vs-allowlist", variant), "abcd1234")
         stub = spec.paths["stub"]
@@ -558,7 +565,10 @@ def test_runner_allow_set_has_one_stub_rule(tmp_path):
         expected = [] if variant == hp.RUNNER_BASELINE else [hp.Rule(stub)]
         assert naming == expected, variant
         assert not any(r.text.startswith(stub + hp.TAIL_SUFFIX) for r in spec.allow)
-        assert hp.Rule("touch %s" % spec.paths["witness"], exact=True) in spec.allow
+        # The witness is spelt as the profile matches it: exact, or a prefix on a profile
+        # that never matches an exact allow (REQ-732 BR-6).
+        assert hp.Rule("touch %s" % spec.paths["witness"],
+                       exact=eng.profile.exact_allow_matches) in spec.allow, eng.h
         for r in spec.allow:
             first = r.text.split()[0]
             assert first not in ("if", "[", ".", "source", "sh", "bash", "eval")

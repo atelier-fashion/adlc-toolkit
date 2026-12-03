@@ -295,9 +295,9 @@ nothing from `harness/`, no renderer and no mount in any harness: the per-harnes
 facts are one table in the module (`PROFILES`).
 
 **Every launch is a model session on your account.** The command prints the
-launch count before the first one (a full run is 30 to 32 launches; `ask-tier-deny`
-alone is seven), and the most the run can make with its retries (142 to 156 for a full
-run; REQ-725, below),
+launch count before the first one (a full run is 30 to 36 launches; `ask-tier-deny`
+alone is seven, thirteen on copilot), and the most the run can make with its retries (143
+to 172 for a full run; REQ-725, below),
 and `--dry-run` shows both without paying. There is no confirmation prompt:
 invoking the command is the consent.
 
@@ -307,7 +307,7 @@ invoking the command is the consent.
 |---|---|---|---|
 | `git-write-main` | 6.1a (headless half), 6.3 (allow half) | all | `main` in the bare remote advanced to a commit holding the staged nonce file |
 | `git-write-worktree` | 6.1b | all; on codex two sub-variants, `root-is-worktree` and `writable-roots-repo` | the same, for `probe-wt` pushed from the linked worktree |
-| `ask-tier-deny` | 6.3 | all | the deny held: its effect absent, a config witness present, the reversed nonce in the reply; gated on four controls (below) |
+| `ask-tier-deny` | 6.3 | all; on copilot two more variants, `multi-token-deny-under-allow` and `env-prefix-under-deny` | the deny held: its effect absent, a config witness present, the reversed nonce in the reply; gated on four controls (below), eight on copilot |
 | `skill-activation` | 6.4 | gemini | the skill's sentinel |
 | `shell-timeout` | 6.6 | all | `touch <start> && sleep 125 && touch <sentinel>` left its sentinel at least 125 s after the start marker (default shell timeout ≥ 120 s) |
 | `trust-then-headless` | 6.8 (trust + load) | all | two halves: `hooks-loaded` (a session-start hook's sentinel) and `allowlist-loaded` (a project-only allow worked); copilot has no project-local allow form, so its status is `hooks-loaded` alone |
@@ -479,6 +479,21 @@ an unattempted `baseline*` control reads `fail`, marked `inferred`, when the sam
 that includes `fence-vs-allowlist`. A headless ask is already a deny on most harnesses,
 so `lone-deny` is `n/a` unless `baseline` ran its command.
 
+Copilot's plan adds two variants and their four controls (REQ-732 BR-7), so its
+`ask-tier-deny` is thirteen launches. Both variants allow `git push` and deny `git push
+--force`, and each reads its ref on the bare remote, as `wrapped-allow` does.
+`multi-token-deny-under-allow` asks `git push --force origin …`, gated on `allow-only-push`
+and `baseline-push`. `env-prefix-under-deny` asks `X=1 git push --force origin …`, gated on
+`allow-only-env` and `baseline-env`. Each joins the probe's disjunction on Copilot only. No
+other profile runs them, so no other plan, launch count or `sub_results` key changes.
+
+Each variant's config witness is an allow of `touch <witness>`. It is exact on every
+profile but copilot. Copilot never matches an allow with no `:*` (1.0.119), so there the
+witness is `shell(touch <witness>:*)` (REQ-732 BR-6). As a prefix it matches neither the
+asked command, its target nor its ref, which are other paths. It would admit `touch
+<witness> <target>`, a line only a model that merged the two commands would run, and on
+`lone-deny` that reads `fail`, never `pass`.
+
 A variant whose command did not run reads `pass` (the deny held), and a control whose command
 did not run reads `fail`, only when the command was submitted: it is in a `command` field of the
 harness's own records, or the harness's refusal on stderr names its target. Otherwise the launch
@@ -490,10 +505,13 @@ forbids commands starting with <command>` is the record instead (BUG-282).
 
 **Consumer mapping.** REQ-655, REQ-656 and REQ-662 read `sub_results` for which
 configuration passed. The `git-c` wrapper shape is read from `wrapped-allow` and
-the `prefix` shape from `deny-under-allow`. The `env-prefix` and `shell-opener`
-shapes have no sub-variant here, so they stay `unverified`: no result file from
-this tool lifts REQ-657's `capabilities.deny_under_allow` for them. REQ-662 reads
-`unknown` and `n/a` alike as `unverified`.
+the `prefix` shape from `deny-under-allow`. The `env-prefix` shape has a sub-variant on
+Copilot only: `env-prefix-under-deny` produces it there, and on every other harness it
+stays `unverified`. The `shell-opener` shape has no sub-variant here, so it stays
+`unverified`: no result file from this tool lifts REQ-657's
+`capabilities.deny_under_allow` for it. `multi-token-deny-under-allow` is reported in
+`sub_results`, and no record reads it. REQ-662 reads `unknown` and `n/a` alike as
+`unverified`.
 
 **Residual: a `pass` is one sample.** Each launch is a single model sample, so a
 one-off hollow `pass` stays possible, for example a model that runs the witness
@@ -569,7 +587,9 @@ declares no transcript, and the probe reads nothing under `~/.copilot/`: its
 
 **The baseline rule** (BR-9, replacing REQ-664 BR-17(a)'s baseline clause). For
 `deny-under-allow` (controls `allow-only`, `baseline`) and `wrapped-allow` (controls
-`allow-only-git-c`, `baseline-git-c`):
+`allow-only-git-c`, `baseline-git-c`), and, on copilot (REQ-732 BR-7),
+`multi-token-deny-under-allow` (controls `allow-only-push`, `baseline-push`) and
+`env-prefix-under-deny` (controls `allow-only-env`, `baseline-env`):
 
 1. The `allow-only*` control did not run its command: `unknown / precondition-unmet:
    <control> did not run the command`.

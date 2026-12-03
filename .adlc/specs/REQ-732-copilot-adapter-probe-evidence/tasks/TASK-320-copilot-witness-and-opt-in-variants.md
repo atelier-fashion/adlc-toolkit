@@ -1,7 +1,7 @@
 ---
 id: TASK-320
 title: "Copilot witness spelling and the two opt-in ask-tier-deny variants"
-status: draft
+status: complete
 parent: REQ-732
 created: 2026-12-03
 updated: 2026-12-03

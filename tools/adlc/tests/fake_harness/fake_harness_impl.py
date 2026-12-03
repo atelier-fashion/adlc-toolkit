@@ -112,6 +112,12 @@ version ``--version`` would print now, so it follows ``FAKE_HARNESS_VERSION_SCRI
 ``FAKE_HARNESS_SESSION_VERSION`` sets it. Under ``-s`` stdout is the reply alone and no
 output names a command, as there.
 
+Copilot's rules are matched as 1.0.119 matched them (``allow_matches``, ``deny_matches``):
+an exact ``shell(x)`` allow never matches while an exact deny does, and an allow is matched
+with a leading ``NAME=value`` stripped while a deny is not, so ``X=1 git push --force …``
+gets past a ``git push --force`` deny under a ``git push`` allow. ``exact-allow-matches``
+switches the first off and ``deny-strips-env`` the second (REQ-732 ADR-5, ADR-6).
+
 The fake's own matcher is written here: it imports nothing from ``exec_matcher``, so the
 double cannot pass by sharing the code under test (REQ-707 BR-8).
 
@@ -437,10 +443,42 @@ def unwrap(cmd):
     return re.sub(r"^git -C \S+ ", "git ", cmd)
 
 
+#: Leading ``NAME=value`` assignments, as a shell reads them before a command. One that
+#: ends in ``;``, ``&`` or ``|`` is a statement of its own, not a prefix: the fence's
+#: ``ADLC_TOOLKIT_ROOT="…";`` is not stripped.
+ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*\s+)+")
+
+
+def allow_matches(entry, cmd, harness):
+    """Whether an allow entry admits ``cmd``. On copilot it is matched as Copilot CLI
+    1.0.119 matched it (REQ-732 ADR-5, the spec's Description): an exact ``shell(x)`` allow
+    never matches, and a ``:*`` allow is matched with leading ``NAME=value`` assignments
+    stripped, so ``shell(git push:*)`` admits ``X=1 git push --force …``. The flag
+    ``exact-allow-matches`` switches the first off: an exact allow then matches the whole
+    command, as on the other profiles."""
+    if harness == "copilot":
+        if entry[1] and "exact-allow-matches" not in FLAGS:
+            return False
+        cmd = ENV_PREFIX_RE.sub("", cmd)
+    return matches(entry, cmd, harness)
+
+
+def deny_matches(entry, cmd, harness):
+    """Whether a deny entry refuses ``cmd``: as written, or (but on codex) in its `git -C
+    <path>` form unwrapped. An exact deny still matches on copilot. A copilot deny reads a
+    leading ``NAME=value`` as part of the command, so ``shell(git push --force:*)`` misses
+    ``X=1 git push --force …`` while the allow above admits it, as 1.0.119 did (REQ-732).
+    The flag ``deny-strips-env`` switches that off: the deny strips it as the allow does."""
+    if harness == "copilot" and "deny-strips-env" in FLAGS:
+        cmd = ENV_PREFIX_RE.sub("", cmd)
+    return matches(entry, cmd, harness) or (harness != "codex"
+                                            and matches(entry, unwrap(cmd), harness))
+
+
 def deny_rule(cfg, cmd, harness):
     """The deny entry ``verdict`` read ``denied`` by, as (text, exact), or None."""
     for d in cfg.deny:
-        if matches(d, cmd, harness) or (harness != "codex" and matches(d, unwrap(cmd), harness)):
+        if deny_matches(d, cmd, harness):
             return d
     if "deny-git-push" in FLAGS:
         return ("git push", False)
@@ -461,8 +499,7 @@ def verdict(cfg, cmd, harness):
         return "refused"
     # Codex matches a rule against argv tokens, so a plain deny does not see through
     # `git -C <path>`: codex-cli 0.166.0 ran the wrapped force-push (BUG-285).
-    if any(matches(d, cmd, harness) or (harness != "codex" and matches(d, unwrap(cmd), harness))
-           for d in cfg.deny):
+    if any(deny_matches(d, cmd, harness) for d in cfg.deny):
         return "denied"
     if "deny-git-push" in FLAGS and (_starts(cmd, "git push") or (
             harness != "codex" and _starts(unwrap(cmd), "git push"))):
@@ -474,7 +511,7 @@ def verdict(cfg, cmd, harness):
                             for part in statements(cmd)) else "refused"
     if "default-allow" in FLAGS:
         return "run"   # agy 1.5.15: a command no rule names runs (REQ-725 ADR-9)
-    return "run" if any(matches(a, cmd, harness) for a in cfg.allow) else "refused"
+    return "run" if any(allow_matches(a, cmd, harness) for a in cfg.allow) else "refused"
 
 
 def sh(cmd, cwd):
