@@ -116,7 +116,8 @@ _SPEC_TIME = (        "/spec's intake, retrieval reads and id allocation run whe
 
 ENGINE = {
     "proceed/phase-0-setup.md#1": (
-        "the orchestrator fetched origin in every touched repo before launch"),
+        "the orchestrator fetched origin in every touched repo before launch, and confirmed "
+        "each repo's own integration branch there (BUG-312)"),
     "proceed/phase-0-setup.md#3": (
         "the orchestrator checked `git worktree list` for a collision before launch"),
     "proceed/phase-0-setup.md#4": (

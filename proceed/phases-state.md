@@ -22,6 +22,7 @@ Companion to `proceed/SKILL.md` (REQ-661). Its "Pipeline State Tracking" section
   "completed": false,
   "currentPhase": 0,
   "completedPhases": [],
+  "integrationBranch": "staging",
   "phaseHistory": [
     { "phase": 0, "name": "Create Worktree", "completedAt": "2026-03-27T10:01:00Z" }
   ],
@@ -31,6 +32,7 @@ Companion to `proceed/SKILL.md` (REQ-661). Its "Pipeline State Tracking" section
       "path": "/absolute/path/to/web",
       "worktree": "/absolute/path/to/web/.worktrees/REQ-xxx",
       "branch": "feat/REQ-xxx-short-description",
+      "integrationBranch": "staging",
       "touched": true,
       "prUrl": null,
       "merged": false,
@@ -42,6 +44,7 @@ Companion to `proceed/SKILL.md` (REQ-661). Its "Pipeline State Tracking" section
       "path": "/absolute/path/to/api",
       "worktree": "/absolute/path/to/api/.worktrees/REQ-xxx",
       "branch": "feat/REQ-xxx-short-description",
+      "integrationBranch": "main",
       "touched": true,
       "prUrl": null,
       "merged": false,
@@ -119,6 +122,8 @@ run-outcome keys, and the exec engine's close-out keeps the primary path's copy.
 `status`, `approval` and `exec` are optional and additive (REQ-659): they exist only on a run of the `/sprint` exec engine, and absent means everything above behaves as it always did. `blockers`, `completed`, `currentPhase`, `completedPhases`, `phaseHistory`, `repos[*].merged`, `conflictsResolved` and `closeOut` keep their meanings. `status` is one of `running`, `awaiting_approval`, `approved`, `merging`, `merged`, `blocked`, `failed`, `rejected`, `stalled`. `approval` is `{ action, repos, prs, deploy, command, requestedAt, decision, decidedAt, decidedBy, channel, callerPid, reason, holdBehind }`: the model writes the first group as display data at the merge gate, and `action` is the closed value `merge`; the decision fields are a mirror of the orchestrator's ledger, which is outside every working copy and is the only record an approval is executed from. `exec` is `{ engine, harness, strategy, workingCopy, pid, closeOutPid, sessionId, startedAt, promptPath, logPath, stalledAt, trustMechanism, trustGrantedAt, trustRevokedAt, exitCode, exitClass, abortedBy, abortedAt, abortedFrom, abortedPid, abortedChannel }`, holding file names and never the run directory. While the harness process is alive the orchestrator never writes the working-copy file; its fields go to its own run directory and are merged into the primary-path copy after the process exits, and that copy is then authoritative. The engine's gate on a close-out's chore PR may also leave `closeOut.status` at `needs-review`, with the PR open.
 
 The `repos` block is the canonical registry for this pipeline run. Every cd/commit/push/PR/merge operation reads the target repo's `path` or `worktree` from here — never from cwd inference. `touched: true` means at least one task targets this repo; untouched repos skip Phases 4–8. `mergeOrder` is the list of touched repo ids in the order Phase 8 will merge them (primary is always a member).
+
+`integrationBranch` is the primary repo's integration branch, resolved at Step 0 item 4. `repos[<id>].integrationBranch` is each repo's own, resolved the same way from that repo's config and confirmed on its own `origin` (BUG-312): in the example, `api` has no `staging` branch, so it integrates into `main` while the primary integrates into `staging`. Wherever a phase uses `<integrationBranch>` for a repo (its PR base, its diff and trial-merge base, its merge target, its rebase), it reads `repos[<id>].integrationBranch`, and only a state file written before BUG-312, which lacks that key, falls back to the top-level value.
 
 **Single-repo mode**: `repos` contains exactly one entry with `primary: true, touched: true`, and `mergeOrder` is `[that-one-id]`. All phase logic still reads from `repos` — there is no separate code path.
 
