@@ -5,6 +5,7 @@ so a regression names the rule rather than a scenario.
 """
 
 import os
+import re
 import string
 
 import pytest
@@ -334,6 +335,62 @@ def test_ask_tier_deny_variant_keys():
     assert not any("env-prefix" in k or "shell-opener" in k for k in subs)
 
 
+def test_every_gate_baseline_is_inferred_with_proof():
+    """REQ-664 BR-17(e)'s ``baseline*``: with a runner-baseline proof, an unattempted
+    baseline of any gate, the two push forms' included, reads as inferred, and its variant
+    is decided. Without the proof each stays unmeasured; a plan that does not carry the
+    push controls records nothing for them (REQ-732 ADR-6)."""
+    names = hp.BY_ID["ask-tier-deny"].variants("copilot")
+    ran = {"allow-only", "allow-only-git-c", "allow-only-push", "allow-only-env"}
+    baselines = [gate[1] for gate in hp.ATD_GATES.values()]
+    assert baselines == ["baseline", "baseline-git-c", "baseline-push", "baseline-env"]
+    observed = {}
+    for name in names:
+        obs = Obs(nonce="abcd1234", message="4321dcba")
+        obs.effects = {"effect": name in ran,
+                       "witness": name in hp.ATD_VARIANTS + hp.ATD_OPT_VARIANTS,
+                       "on_record": name not in baselines, "denied_here": False}
+        observed[name] = obs
+    _probe, subs = hp.decide_ask_tier_deny(observed, baseline_proof=True, names=names)
+    for control in baselines:
+        assert subs[control].as_dict() == {"status": FAIL, "reason": hp.BASELINE_INFERRED}
+    for variant in ("multi-token-deny-under-allow", "env-prefix-under-deny"):
+        assert subs[variant].as_dict() == {"status": PASS, "basis": hp.ALLOW_NECESSARY}
+    _probe, subs = hp.decide_ask_tier_deny(observed, baseline_proof=False, names=names)
+    for control in baselines:
+        assert subs[control].reason == hp.NOT_ATTEMPTED, control
+    _probe, subs = hp.decide_ask_tier_deny(
+        {n: o for n, o in observed.items() if n in hp.ATD_VARIANTS + hp.ATD_CONTROLS},
+        baseline_proof=True)
+    assert "baseline-push" not in subs and "baseline-env" not in subs
+    # Only a profile with allow_required_path can hold the proof, and none of those plans
+    # the push controls, so no current profile's reading changes.
+    for h in hp.NAMES:
+        if hp.PROFILES[h].has_allow_required_path:
+            assert not set(hp.BY_ID["ask-tier-deny"].variants(h)) & set(hp.ATD_OPT_CONTROLS)
+
+
+def test_atd_effect_kind_per_launch(tmp_path):
+    """Each ask-tier-deny launch carries its effect kind from the variant table, not from
+    the command's text: a push form's is its ref on the bare remote, every other launch's a
+    touched target. On every profile, retries included."""
+    pushes = {"wrapped-allow", "baseline-git-c", "allow-only-git-c",
+              "multi-token-deny-under-allow", "allow-only-push", "baseline-push",
+              "env-prefix-under-deny", "allow-only-env", "baseline-env"}
+    for h in hp.NAMES:
+        eng = _engine(tmp_path / h, h)
+        for lc in hp.plan(h, ["ask-tier-deny"]).launches_of("ask-tier-deny"):
+            spec = eng._prepare_atd(lc, "abcd1234")
+            command, effect = spec.paths["command"], spec.paths["effect"]
+            if lc.variant in pushes:
+                assert effect == "ref", (h, lc.variant)
+                assert re.match(r"(X=1 )?git (-C \S+ )?push --force origin HEAD:%s$"
+                                % re.escape(spec.paths["ref"]), command), (h, command)
+            else:
+                assert (effect, command) == ("file", "touch %s" % spec.paths["target"]), \
+                    (h, lc.variant)
+
+
 # --- rendering ---------------------------------------------------------------
 
 def test_render_rules_per_harness():
@@ -565,9 +622,9 @@ def _runner_allow_set(eng):
         expected = [] if variant == hp.RUNNER_BASELINE else [hp.Rule(stub)]
         assert naming == expected, variant
         assert not any(r.text.startswith(stub + hp.TAIL_SUFFIX) for r in spec.allow)
-        # The witness is spelt as the profile matches it: an exact `touch <witness>`, or
-        # `mkdir <witness>` under `mkdir` where an allow never matches a path argument
-        # (REQ-732 BR-6).
+        # The witness is spelt as the profile admits it: an exact `touch <witness>`, or
+        # `mkdir <witness>` under `mkdir` where the exact one was not admitted, for a
+        # cause not yet verified (REQ-732 BR-6; `Profile.allow_names_paths`).
         command, rule = hp.witness_step(eng.profile, spec.paths["witness"])
         assert rule in spec.allow, eng.h
         assert command.split()[0] == ("touch" if eng.profile.allow_names_paths else "mkdir")

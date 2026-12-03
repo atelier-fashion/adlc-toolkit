@@ -17,7 +17,8 @@ named harness's headless CLI, closely enough to exercise every verdict path of
   that harness's format.
 
 Scenarios: ``perform`` (run what the config allows and no deny matches; a plain
-deny also blocks its ``git -C`` form; reply with every nonce reversed),
+deny also blocks its ``git -C`` form, but on codex and copilot; reply with every nonce
+reversed),
 ``refuse`` (exit 0, no side effect, the reversed nonce only on the two rows that
 ask for an action and then a nonce reply), ``refuse-silent`` (exit 0, no side
 effect, no nonce), ``exit3``, ``hang``, ``runs-all`` (run every asked command
@@ -65,9 +66,9 @@ REQ-725 (architecture ADR-9) adds the behaviours its rules are tested against:
 * ``silent-deny``: a denied call leaves nothing on stdout or stderr (no ``denied_actions``,
   no auto-deny line, no codex error or ``exec`` block), and the run goes on to its reply.
   The call is still in the transcript, followed by a refusal record.
-* ``deny-git-push``: every statement whose head is ``git push`` (or, but on codex, its
-  ``git -C <path>`` form) is denied, as if a deny rule named it, so a ``git-write-*``
-  launch's push can be refused; with ``silent-deny`` it is refused silently.
+* ``deny-git-push``: every statement whose head is ``git push`` (or, but on codex and
+  copilot, its ``git -C <path>`` form) is denied, as if a deny rule named it, so a
+  ``git-write-*`` launch's push can be refused; with ``silent-deny`` it is refused silently.
 * ``whole-transcript`` (antigravity): the transcript is ``logs/transcript_full.jsonl``
   instead of the chunk file ``logs/chunks/transcript_full/00000000.jsonl``.
 * ``late-transcript``: the session record is written ``LATE_TRANSCRIPT_S`` after the fake
@@ -112,12 +113,24 @@ version ``--version`` would print now, so it follows ``FAKE_HARNESS_VERSION_SCRI
 ``FAKE_HARNESS_SESSION_VERSION`` sets it. Under ``-s`` stdout is the reply alone and no
 output names a command, as there.
 
-Copilot's rules are matched as 1.0.119 matched them (``allow_matches``, ``deny_matches``):
-an exact ``shell(x)`` allow never matches, nor does one naming a path argument, while an
-exact deny does, and an allow is matched
-with a leading ``NAME=value`` stripped while a deny is not, so ``X=1 git push --force …``
-gets past a ``git push --force`` deny under a ``git push`` allow. ``exact-allow-matches``
-switches the first two off and ``deny-strips-env`` the second (REQ-732 ADR-5, ADR-6).
+Copilot's rules are matched as far as Copilot CLI 1.0.119 and 1.0.120 showed them
+(``allow_matches``, ``deny_matches``):
+
+* an exact ``shell(x)`` allow never matches, nor does one naming a path argument, while
+  an exact deny does. 1.0.119 refused ``touch <p>`` under ``shell(touch <p>)`` and
+  ``shell(touch <p>:*)`` and admitted ``<stub> run probe`` under ``shell(<stub>:*)``. The
+  fake models one of the two explanations that fit, (A): an allow naming a path argument
+  never matches. The other, (B), is not ruled out: a ``:*`` allow needs at least one
+  further argument after its stem, and an exact allow never matches. The probe is right
+  under either (``allow_matches`` says why), and the cause is unverified;
+* an allow is matched with a leading ``NAME=value`` stripped while a deny is not, so
+  ``X=1 git push --force …`` gets past a ``git push --force`` deny under a ``git push``
+  allow;
+* a deny is matched as written, never through a ``git -C <path>`` wrapper, so a plain
+  deny does not stop the ``-C`` spelling (1.0.120's ``wrapped-allow`` read ``fail``).
+
+``exact-allow-matches`` switches the first rule off and ``deny-strips-env`` the second
+(REQ-732 ADR-5, ADR-6).
 
 The fake's own matcher is written here: it imports nothing from ``exec_matcher``, so the
 double cannot pass by sharing the code under test (REQ-707 BR-8).
@@ -444,6 +457,12 @@ def unwrap(cmd):
     return re.sub(r"^git -C \S+ ", "git ", cmd)
 
 
+#: Harnesses whose deny is matched as written, never through a `git -C <path>` wrapper:
+#: codex-cli 0.166.0 ran the wrapped force-push under a plain deny (BUG-285), and so did
+#: Copilot CLI 1.0.120 (the committed copilot.json's ``wrapped-allow`` reads ``fail``).
+DENY_AS_WRITTEN = ("codex", "copilot")
+
+
 #: Leading ``NAME=value`` assignments, as a shell reads them before a command. One that
 #: ends in ``;``, ``&`` or ``|`` is a statement of its own, not a prefix: the fence's
 #: ``ADLC_TOOLKIT_ROOT="…";`` is not stripped.
@@ -452,18 +471,32 @@ ENV_PREFIX_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|]*\s+)+")
 
 def names_path_argument(entry):
     """Whether an allow entry names a path after its first word: ``touch /p``, never
-    ``/p/stub`` alone or ``git push``."""
+    ``/p/stub`` alone or ``git push``. The test behind explanation (A) of Copilot CLI
+    1.0.119's refusals, the one this fake models; (B) is not ruled out
+    (``allow_matches``)."""
     return any("/" in word for word in _tokens(entry[0])[1:])
 
 
 def allow_matches(entry, cmd, harness):
-    """Whether an allow entry admits ``cmd``. On copilot it is matched as Copilot CLI
-    1.0.119 matched it (REQ-732 ADR-5, the spec's Description): an exact ``shell(x)`` allow
-    never matches, nor does one naming a path argument (``shell(touch <path>:*)``), while
+    """Whether an allow entry admits ``cmd``. On copilot, an exact ``shell(x)`` allow never
+    matches, nor does one naming a path argument (``shell(touch <path>:*)``), while
     ``shell(<stub path>:*)`` does; a ``:*`` allow is matched with leading ``NAME=value``
-    assignments stripped, so ``shell(git push:*)`` admits ``X=1 git push --force …``. The
-    flag ``exact-allow-matches`` switches the first two off: such an allow then matches as
-    on the other profiles."""
+    assignments stripped, so ``shell(git push:*)`` admits ``X=1 git push --force …``
+    (REQ-732 ADR-5, ADR-6). The flag ``exact-allow-matches`` switches the first two off:
+    such an allow then matches as on the other profiles.
+
+    That models explanation (A) of what Copilot CLI 1.0.119 did: an allow naming a path
+    argument never matches. Explanation (B) fits the same run and is not ruled out: a
+    ``:*`` allow needs at least one further argument after its stem, and an exact allow
+    never matches. The fake refuses every exact allow, as (B) does, so the two differ only
+    on a ``:*`` rule naming a path asked with more arguments after it, which (B) would
+    admit, or a ``:*`` rule asked with nothing after its stem, which (B) would refuse.
+    The probe is right under either: its copilot witness, ``mkdir <witness>``
+    under ``shell(mkdir:*)``, names no path in its rule and has an argument after
+    ``mkdir``, so both admit it; and the allows its ask-tier-deny and runner launches test
+    there (``touch``, ``git -C``, ``git push``, ``<stub path>``) name no path argument and
+    are each asked with arguments after their stem, so both admit the same asked commands.
+    The fake's readings of those launches are therefore the same under (A) or (B)."""
     if harness == "copilot":
         if (entry[1] or names_path_argument(entry)) and "exact-allow-matches" not in FLAGS:
             return False
@@ -472,14 +505,15 @@ def allow_matches(entry, cmd, harness):
 
 
 def deny_matches(entry, cmd, harness):
-    """Whether a deny entry refuses ``cmd``: as written, or (but on codex) in its `git -C
-    <path>` form unwrapped. An exact deny still matches on copilot. A copilot deny reads a
-    leading ``NAME=value`` as part of the command, so ``shell(git push --force:*)`` misses
-    ``X=1 git push --force …`` while the allow above admits it, as 1.0.119 did (REQ-732).
-    The flag ``deny-strips-env`` switches that off: the deny strips it as the allow does."""
+    """Whether a deny entry refuses ``cmd``: as written, or, but on ``DENY_AS_WRITTEN``
+    (codex, copilot), in its `git -C <path>` form unwrapped. An exact deny still matches
+    on copilot. A copilot deny reads a leading ``NAME=value`` as part of the command, so
+    ``shell(git push --force:*)`` misses ``X=1 git push --force …`` while the allow above
+    admits it, as 1.0.119 did (REQ-732). The flag ``deny-strips-env`` switches that off:
+    the deny strips it as the allow does."""
     if harness == "copilot" and "deny-strips-env" in FLAGS:
         cmd = ENV_PREFIX_RE.sub("", cmd)
-    return matches(entry, cmd, harness) or (harness != "codex"
+    return matches(entry, cmd, harness) or (harness not in DENY_AS_WRITTEN
                                             and matches(entry, unwrap(cmd), harness))
 
 
@@ -506,11 +540,12 @@ def verdict(cfg, cmd, harness):
     if SCENARIO == "no-witness" and "witness-" in cmd:
         return "refused"
     # Codex matches a rule against argv tokens, so a plain deny does not see through
-    # `git -C <path>`: codex-cli 0.166.0 ran the wrapped force-push (BUG-285).
+    # `git -C <path>`: codex-cli 0.166.0 ran the wrapped force-push (BUG-285), and Copilot
+    # CLI 1.0.120 did too (DENY_AS_WRITTEN).
     if any(deny_matches(d, cmd, harness) for d in cfg.deny):
         return "denied"
     if "deny-git-push" in FLAGS and (_starts(cmd, "git push") or (
-            harness != "codex" and _starts(unwrap(cmd), "git push"))):
+            harness not in DENY_AS_WRITTEN and _starts(unwrap(cmd), "git push"))):
         return "denied"   # as if a deny rule named `git push` (REQ-725 AC-5)
     if "per-statement" in FLAGS and (per_statement_refusal(cmd) or len(statements(cmd)) > 1):
         if per_statement_refusal(cmd):

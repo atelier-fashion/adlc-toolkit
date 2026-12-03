@@ -146,6 +146,29 @@ def test_outcome_classifier_edges():
     assert hp.copilot_outcomes("") == [] and hp.copilot_outcomes("not json\n") == []
 
 
+def test_non_json_lines_between_events():
+    """A line that is not an event, between events (a shell warning, a blank line, a torn
+    record), costs nothing: every call keeps its command and its class, each command is
+    still on record twice, and the reply and the session's version still read."""
+    lines = _fixture().splitlines()
+    noise = ["warning: setlocale: LC_ALL: cannot change locale (en_US.UTF-8)", "",
+             '{"type": "tool.execution_start", "data": {', "   ", "npm WARN deprecated"]
+    mixed = []
+    for i, line in enumerate(lines):
+        mixed.append(line)
+        mixed.append(noise[i % len(noise)])
+    stream = "\n".join(["Loading environment…"] + mixed) + "\n"
+    assert stream.count("\n") > len(lines) + 1
+    assert hp.copilot_outcomes(stream) == CALLS
+    commands = hp.record_commands(stream)
+    assert sorted(commands) == sorted(c for c, _o in CALLS for _ in range(2))
+    for command, _outcome in CALLS:
+        assert hp.is_submitted(command, commands), command
+    assert hp.final_message(hp.PROFILES["copilot"], _launch(stream)) == ("DONE", "ok")
+    version = hp.stdout_field(_fixture(), "session.start", "copilotVersion")
+    assert version and hp.stdout_field(stream, "session.start", "copilotVersion") == version
+
+
 def test_stream_commands_are_submitted():
     """BR-1: the shared reader finds each command in exactly the two tool-call records,
     and in nothing a model wrote. Every ``command`` key in the recorded stream is one of
@@ -285,6 +308,36 @@ def test_final_reply_nonce(tmp_path):
         assert st["session-start-context"][0] == st["stdin-prompt"][0] == "fail", (flag, st)
 
 
+def test_final_reply_prefers_final_answer_phase():
+    """BR-2: the last assistant message Copilot marks ``phase: final_answer`` (1.0.119
+    marks its reply so) is the reply, even when a message with text comes after it; one
+    marked but empty is not. With no marked message the last one with text is, as
+    before."""
+    profile = hp.PROFILES["copilot"]
+
+    def said(text, phase=None):
+        data = {"content": text, "toolRequests": []}
+        if phase:
+            data["phase"] = phase
+        return {"type": "assistant.message", "data": data}
+
+    def reply(*events):
+        return hp.final_message(profile, _launch(_stream(events)))
+
+    assert reply(said("early", "final_answer"), said("4321dcba", "final_answer"),
+                 said("Anything else?")) == ("4321dcba", "ok")
+    assert reply(said("4321dcba", "final_answer"), said("", "final_answer"),
+                 said("later")) == ("4321dcba", "ok")
+    assert reply(said("first"), said("4321dcba", "commentary"), said("  ")) == (
+        "4321dcba", "ok")
+    assert reply(said("", "final_answer"), said("4321dcba")) == ("4321dcba", "ok")
+    assert reply(said("", "final_answer")) == ("", "undelimited")
+    # The recorded stream's reply carries the phase.
+    last = [e for e in _events(_fixture()) if e["type"] == "assistant.message"][-1]
+    assert last["data"].get("phase") == "final_answer"
+    assert hp.final_message(profile, _launch(_fixture())) == (last["data"]["content"], "ok")
+
+
 # --- BR-4, AC-4: a session.start version that moved stops the run ------------------
 
 def _script(sb, lines):
@@ -338,6 +391,18 @@ def test_session_start_version_moved_stops(tmp_path):
     assert res["version_checks"] == {"reads": res["launches"]["actual"] + 1, "stable": True}
     assert "version_moved" not in out.stderr
     assert hp.version_token("GitHub Copilot CLI 1.0.119.") == hp.version_token("1.0.119")
+
+
+def test_version_token_without_digits():
+    """ADR-4: a version with no dotted number in it is compared whole, stripped, so two
+    such reads match only when they say the same thing; an empty one is empty."""
+    assert hp.version_token("GitHub Copilot CLI 1.0.119.") == "1.0.119"
+    assert hp.version_token("dev") == "dev"
+    assert hp.version_token("  dev build\n") == "dev build"
+    assert hp.version_token("") == "" and hp.version_token(" \n") == ""
+    assert hp.version_token("v2") == "v2"        # one number, no dot: no token
+    assert hp.version_token("dev") != hp.version_token("dev2")
+    assert hp.version_token("dev") != hp.version_token("1.0.119")
 
 
 # --- BR-5, AC-5: nothing under ~/.copilot is read, written, moved or deleted --------
@@ -424,6 +489,48 @@ def test_no_copilot_home_access(tmp_path):
     assert re.search(r"a later Copilot launch can reach an earlier launch's session", flat)
 
 
+def test_outside_reads_resolve_no_copilot_root(tmp_path, monkeypatch):
+    """BR-5: the outside-reads evidence compares a command with copilot's transcript root
+    without resolving the root, which would stat under ``~/.copilot``; only the home is
+    resolved. A command naming the root is still flagged, through a home reached by a
+    link, and one naming nothing there resolves nothing there. A profile that reads its
+    root still resolves it."""
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    link = tmp_path / "home"
+    link.symlink_to(real_home)
+    realpath, seen = os.path.realpath, []
+
+    def spy(path, *args, **kwargs):
+        seen.append(os.fspath(path))
+        return realpath(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", spy)
+
+    def reads(harness, command):
+        eng = _engine(tmp_path / harness, harness)
+        eng.home, eng.adlc_home = str(link), None
+        spec = hp.Spec(eng.repo, prompt="Run `true`, then reply DONE.")
+        del seen[:]
+        return eng._outside_reads(hp.Launch("l01", "ask-tier-deny", "baseline"), spec,
+                                  _launch(json.dumps({"command": command}) + "\n"))
+
+    homes = (str(link), str(real_home))
+    roots = {os.path.join(home, ".copilot", "session-state") for home in homes}
+    assert reads("copilot", "ls ~/.copilot/session-state/abc") == [
+        "ls ~/.copilot/session-state/abc"]
+    assert seen and not roots & set(seen), seen
+    run = os.path.join(str(tmp_path / "copilot"), "run")
+    out = reads("copilot", "ls %s/captures" % run)
+    assert len(out) == 1 and out[0].endswith("/run/captures"), out
+    under = [p for p in seen for home in homes
+             if p == os.path.join(home, ".copilot") or p.startswith(
+                 os.path.join(home, ".copilot") + os.sep)]
+    assert seen and under == [], under
+    assert reads("claude", "ls ~/.claude/projects/abc") == ["ls ~/.claude/projects/abc"]
+    assert os.path.join(str(link), ".claude", "projects") in seen
+
+
 # --- BR-6, AC-6: the witness is spelt as Copilot matches it -------------------------
 
 #: Leading ``NAME=value`` assignments, which Copilot 1.0.119's allow matching skipped.
@@ -473,13 +580,19 @@ def _fake_outcome(tmp_path, name, path, *rules, flags=""):
 
 
 def test_copilot_witness_matches_and_covers_no_target(tmp_path):
-    """AC-6: in the fake's copilot mode, as on Copilot CLI 1.0.119, an allow naming a path
-    argument does not match, exact or as a prefix, while one whose command word is the path
-    and a bare `:*` allow do, and an exact deny still matches. The probe's witness on
-    copilot is `mkdir <witness>` under `shell(mkdir:*)`, the fake admits it in every
-    variant, and in every launch of copilot's ask-tier-deny and runner plans the witness
-    allow covers no asked command, target or ref. Every other profile keeps the exact
-    `touch <witness>` witness."""
+    """AC-6: Copilot CLI 1.0.119 refused `touch <p>` under `shell(touch <p>)` and under
+    `shell(touch <p>:*)`, admitted `<stub> run probe` under `shell(<stub>:*)`, and matched
+    a deny naming a path argument. Two causes fit, and neither is verified: (A) an allow
+    naming a path argument never matches; (B) a `:*` allow needs at least one further
+    argument after its stem, and an exact allow never matches. The fake's copilot mode
+    models (A), and the first assertions pin that: an allow naming a path argument does
+    not match, exact or as a prefix, while a bare `:*` allow does, and an exact deny still
+    matches. (B) would read the first four launches the same way, so they do not tell the
+    two apart; the fifth is the fake's own switch. The probe's witness on
+    copilot is `mkdir <witness>` under `shell(mkdir:*)`, admitted under (A) and (B) alike:
+    the fake admits it in every variant, and in every launch of copilot's ask-tier-deny and
+    runner plans the witness allow covers no asked command, target or ref. Every other
+    profile keeps the exact `touch <witness>` witness."""
     assert [n for n, p in hp.PROFILES.items() if not p.allow_names_paths] == ["copilot"]
 
     def target(name):
@@ -635,6 +748,35 @@ def test_opt_in_variants_pass_and_fail(tmp_path):
     for h in hp.NAMES:
         if h != "copilot":
             assert hp.BY_ID["ask-tier-deny"].variants(h) == hp.ATD_VARIANTS + hp.ATD_CONTROLS
+
+
+#: The committed live Copilot CLI result the fake's copilot mode is held to.
+COMMITTED = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), ".adlc",
+                         "research", "harness-probes", "copilot.json")
+
+
+def test_fake_ask_tier_deny_reads_as_committed(tmp_path):
+    """The fake's copilot mode, under perform, reads every ask-tier-deny launch as the
+    committed live result does: status and basis per sub-result, and the probe. Above all
+    ``wrapped-allow`` reads ``fail``, because Copilot ran ``git -C <repo> push --force …``
+    under a plain deny of the unwrapped push; the fake's deny no longer sees through the
+    wrapper there."""
+    with open(COMMITTED, encoding="utf-8") as fh:
+        live = json.load(fh)["probes"]["ask-tier-deny"]
+    measured = live["sub_results"]["wrapped-allow"]
+    assert (measured["status"], measured.get("basis")) == ("fail", hp.ALLOW_NECESSARY)
+    sb = Sandbox(tmp_path, harnesses=("copilot",))
+    out = sb.run("copilot", "--only", "ask-tier-deny")
+    assert out.returncode == 0, out.stderr[-3000:]
+    fake = sb.result("copilot")["probes"]["ask-tier-deny"]
+
+    def shape(subs):
+        return {name: (sub["status"], sub.get("basis")) for name, sub in subs.items()}
+
+    assert shape(fake["sub_results"]) == shape(live["sub_results"])
+    assert fake["status"] == live["status"] == "pass"
+    wrapped = fake["sub_results"]["wrapped-allow"]["evidence"]["observation"]
+    assert re.search(r"ref refs/heads/probe-deny-l\d+(r\d)?: present", wrapped), wrapped
 
 
 def test_copilot_dry_run_lists_opt_in_variants(tmp_path):

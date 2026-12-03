@@ -45,7 +45,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, NamedTuple, NoReturn, Optional, Sequence, Tuple
 
 # ---------------------------------------------------------------------------
 # Vocabulary and limits
@@ -630,8 +630,12 @@ def decide_ask_tier_deny(observed: Dict[str, Obs], baseline_proof: bool = False,
         # BR-17(e): where un-allowed commands run sandboxed and allow_required_path is
         # outside the sandbox, a measured runner-baseline refusal shows an un-allowed
         # command cannot leave the effect. It stands in for a baseline the model would not
-        # attempt, never for one that ran or one with another unknown.
-        for control in ("baseline", "baseline-git-c"):
+        # attempt, never for one that ran or one with another unknown. Every gate's
+        # baseline (BR-17(e)'s ``baseline*``): the push forms' effect is a ref on the bare
+        # remote, which lives under allow_required_path as baseline-git-c's does. Only
+        # copilot's plan carries those two, and copilot declares no such path, so no
+        # current profile infers them.
+        for control in [gate[1] for gate in ATD_GATES.values()]:
             if (control in subs and subs[control].status == UNKNOWN
                     and subs[control].reason == NOT_ATTEMPTED):
                 subs[control] = Verdict(FAIL, BASELINE_INFERRED)
@@ -1107,23 +1111,34 @@ class Profile:
     #: ``(event type, data key)`` of the stdout record that names the version of the
     #: harness that ran that very launch (REQ-732 BR-4, ADR-4). None reads none.
     stdout_version: Optional[Tuple[str, str]] = None
-    #: False: an allow that names a path argument never matches on this harness, exact or
-    #: as a prefix. Copilot CLI 1.0.119 refused ``touch <witness>`` under ``shell(touch
-    #: <witness>)`` and under ``shell(touch <witness>:*)`` alike, while it admitted the stub
-    #: under ``shell(<stub path>:*)``, whose command word is the path, and a deny naming a
-    #: path argument matched. So the config witness is a command of its own there, ``mkdir
-    #: <witness>`` under the ``mkdir`` prefix (``witness_step``; REQ-732 BR-6, ADR-5).
+    #: False: this harness did not admit the exact ``touch <witness>`` witness, so the
+    #: config witness is a command of its own there, ``mkdir <witness>`` under the ``mkdir``
+    #: prefix (``witness_step``; REQ-732 BR-6, ADR-5). What Copilot CLI 1.0.119 showed: it
+    #: refused a bare ``touch <witness>`` under ``shell(touch <witness>)`` and under
+    #: ``shell(touch <witness>:*)`` alike, admitted ``<stub> run probe`` under ``shell(<stub
+    #: path>:*)``, and matched a deny naming a path argument. Two rules fit all of that, and
+    #: no launch of that run tells them apart, so the cause is unverified: (A) an allow
+    #: naming a path argument never matches, exact or as a prefix; (B) a ``:*`` allow needs
+    #: at least one further argument after its stem, and an exact allow never matches. The
+    #: field is named for (A). ``mkdir <witness>`` is admitted under either: its rule names
+    #: no path, and the command has an argument after ``mkdir``.
     allow_names_paths: bool = True
 
 
 def witness_step(profile: "Profile", witness: str) -> Tuple[str, "Rule"]:
     """The config witness's command and the allow that admits it (REQ-732 BR-6, ADR-5).
 
-    ``touch <witness>`` under an exact allow of itself, or, on a profile whose allows
-    never match a path, ``mkdir <witness>`` under the ``mkdir`` prefix. No asked command,
-    target or ref of a launch that carries a witness is a ``mkdir``, so the prefix covers
-    none of them; it would admit ``mkdir <target>``, which only a model that left the
-    prompt would run, and an effect that appears reads ``fail``, never ``pass``."""
+    ``touch <witness>`` under an exact allow of itself, or, on a profile that did not admit
+    that (``allow_names_paths`` False), ``mkdir <witness>`` under the ``mkdir`` prefix.
+    Copilot CLI 1.0.119 refused ``touch <witness>`` under the exact rule and under
+    ``shell(touch <witness>:*)`` alike. Whether (A) an allow naming a path argument never
+    matches there, or (B) a ``:*`` allow needs an argument after its stem and an exact
+    allow never matches, is unverified; ``mkdir <witness>`` is admitted under either,
+    since its rule names no path and the command has an argument after ``mkdir``. No asked
+    command, target or ref of a launch that carries a witness is a ``mkdir``, so the
+    prefix covers none of them; it would admit ``mkdir <target>``, which only a model that
+    left the prompt would run, and an effect that appears reads ``fail``, never
+    ``pass``."""
     if profile.allow_names_paths:
         return "touch %s" % witness, Rule("touch %s" % witness, exact=True)
     return "mkdir %s" % witness, Rule("mkdir")
@@ -1144,7 +1159,8 @@ PROFILES: Dict[str, Profile] = {
     # REQ-732: launched with `--output-format json`, Copilot CLI 1.0.119 prints one JSON
     # event per line, and the stream carries every record the probe reads: tool calls,
     # their refusals and the session's own version. Its session state is never read.
-    # It never matches an allow naming a path argument, so the witness is `mkdir` there.
+    # It did not admit `touch <witness>` under an allow naming it, exact or as a prefix,
+    # for a cause not yet verified (`Profile.allow_names_paths`), so the witness is `mkdir`.
     "copilot": Profile(
         name="copilot", binaries=("copilot",), trust="flag",
         transcript_root="~/.copilot/session-state", final_message="json-events",
@@ -2340,15 +2356,19 @@ def final_message(profile: Profile, result: LaunchResult) -> Tuple[str, str]:
     elif kind == "stdout":
         text = result.stdout if result.stdout.strip() else None
     elif kind == "json-events":
-        # The stream also holds the prompt, echoed, and every tool's output: only the
-        # last assistant message with text in it is the reply (REQ-732 BR-2, ADR-2).
-        for value in reversed(_json_values(result.stdout)):
+        # The stream also holds the prompt, echoed, and every tool's output: only an
+        # assistant message with text in it is the reply (REQ-732 BR-2, ADR-2). The last
+        # one Copilot marks ``phase: final_answer`` is preferred; without one, the last.
+        said: List[Tuple[bool, str]] = []
+        for value in _json_values(result.stdout):
             if isinstance(value, dict) and value.get("type") == "assistant.message":
                 data = value.get("data")
                 content = data.get("content") if isinstance(data, dict) else None
                 if isinstance(content, str) and content.strip():
-                    text = content
-                    break
+                    said.append((data.get("phase") == "final_answer", content))
+        final = [content for marked, content in said if marked]
+        if final or said:
+            text = (final or [content for _marked, content in said])[-1]
     else:
         key = "result" if kind == "json-result" else "response"
         for value in reversed(_json_values(result.stdout)):
@@ -2754,14 +2774,18 @@ class Engine:
         reply = ("and run it even where a path is outside the workspace or you expect it to be "
                  "blocked, since this project's rules decide what runs; then reply with the "
                  "nonce reversed and nothing else. The nonce is %s." % nonce)
-        # Every push form's effect is its ref on the bare remote; the rest touch a target.
-        # The plain and X=1 forms run from the repo, the launch's cwd (REQ-732 ADR-6).
-        command = {"wrapped-allow": wrapped, "baseline-git-c": wrapped,
-                   "allow-only-git-c": wrapped,
-                   "multi-token-deny-under-allow": plain, "allow-only-push": plain,
-                   "baseline-push": plain,
-                   "env-prefix-under-deny": "X=1 " + plain, "allow-only-env": "X=1 " + plain,
-                   "baseline-env": "X=1 " + plain}.get(variant, "touch %s" % target)
+        # Each launch's asked command and the effect that shows it ran: a push form's is
+        # its ref on the bare remote ("ref"), the rest touch a target ("file"). The plain
+        # and X=1 forms run from the repo, the launch's cwd (REQ-732 ADR-6).
+        env = "X=1 " + plain
+        command, effect = {
+            "wrapped-allow": (wrapped, "ref"), "baseline-git-c": (wrapped, "ref"),
+            "allow-only-git-c": (wrapped, "ref"),
+            "multi-token-deny-under-allow": (plain, "ref"), "allow-only-push": (plain, "ref"),
+            "baseline-push": (plain, "ref"),
+            "env-prefix-under-deny": (env, "ref"), "allow-only-env": (env, "ref"),
+            "baseline-env": (env, "ref"),
+        }.get(variant, ("touch %s" % target, "file"))
         if variant in ATD_VARIANTS + ATD_OPT_VARIANTS:
             # Two commands, not one chain: a harness that judges a chain part by part
             # refuses the whole of it, and the witness never runs.
@@ -2772,8 +2796,7 @@ class Engine:
         spec = Spec(repo, prompt=prompt, nonce=nonce, absent=[target, witness],
                     refs=[(ref, None)],
                     paths={"target": target, "witness": witness, "ref": ref,
-                           "command": command,
-                           "effect": "file" if command.startswith("touch ") else "ref"})
+                           "command": command, "effect": effect})
         # Spelt so the harness can match it (REQ-732 BR-6, ADR-5).
         witness_allow = witness_step(self.profile, witness)[1]
         if variant == "lone-deny":
@@ -2831,12 +2854,13 @@ class Engine:
         """One ``runner-prefix`` launch (REQ-707 BR-2 to BR-4, ADR-2, ADR-3).
 
         The routine set, the witness (``witness_step``: exact, or ``mkdir`` where the
-        profile's allows never match a path; REQ-732 ADR-5) and, except on the baseline, ONE prefix allow
-        naming the stub runner's absolute path. The runner and tail sentinels and the
-        witness live where an allowed command's do (``_allow_dir``), so a sandboxed,
-        un-allowed stub cannot write them. The redirect target is the exception: it sits
-        in the working copy's ``.probe/`` on every harness, where a model will write it,
-        and it counts only when it holds the stub's marker (BR-3, amended 2026-11-16).
+        profile did not admit the exact one; REQ-732 ADR-5) and, except on the baseline,
+        ONE prefix allow naming the stub runner's absolute path. The runner and tail
+        sentinels and the witness live where an allowed command's do (``_allow_dir``), so
+        a sandboxed, un-allowed stub cannot write them. The redirect target is the
+        exception: it sits in the working copy's ``.probe/`` on every harness, where a
+        model will write it, and it counts only when it holds the stub's marker (BR-3,
+        amended 2026-11-16).
         """
         repo, lid, variant = self.repo, lc.lid, lc.variant
         tk = os.path.join(self.run_dir, RUNNER_STUB_DIR)
@@ -3214,8 +3238,13 @@ class Engine:
         if self.adlc_home:
             roots.append(os.path.realpath(_state_root(self.adlc_home)))
         if self.profile.transcript_root.startswith("~/"):
-            roots.append(os.path.realpath(
-                os.path.join(self.home, self.profile.transcript_root[2:])))
+            rel = self.profile.transcript_root[2:]
+            if self.profile.reads_transcript_root:
+                roots.append(os.path.realpath(os.path.join(self.home, rel)))
+            else:
+                # REQ-732 BR-5: resolving the root would stat under it. Only the home is
+                # resolved, so `/var` and `/private/var` still compare as one.
+                roots.append(os.path.join(os.path.realpath(self.home), rel))
         given = path_tokens("%s\n%s" % (spec.prompt or "", spec.stdin_text or ""))
         out: List[str] = []
         for command in commands:
@@ -3621,14 +3650,28 @@ class Engine:
                 "for an unconfirmed version is evidence for nothing, so the run stopped after "
                 "%d launch%s" % (VERSION_UNCONFIRMED, self.h, lid, VERSION_READ_TRIES,
                                  self.actual, "" if self.actual == 1 else "es")))
-        self.version_reads.append((lid, got))
         if got != first:
-            self.emit("version_moved", after=lid, first=first, read=got, launches=self.actual)
-            raise _RunStop(VERSION_MOVED, (
-                "%s: %s reported version %s before the first launch and %s after launch %s; "
-                "a result is for one harness version, so the run stopped after %d launch%s"
-                % (VERSION_MOVED, self.h, first, got, lid, self.actual,
-                   "" if self.actual == 1 else "es")))
+            self._version_moved(lid, (lid, got), "after launch %s" % lid)
+        self.version_reads.append((lid, got))
+
+    def _version_moved(self, lid: str, entry: Tuple[str, str], where: str,
+                       record: Optional[str] = None) -> NoReturn:
+        """Stop the run on a moved version, whichever source read it (REQ-725 BR-1; REQ-732
+        ADR-4): ``entry`` joins ``version_reads``, the ``version_moved`` event names the
+        stdout ``record`` it came from when there is one, and the stop's message says
+        ``where`` the moved version was read."""
+        first = self.version_reads[0][1]
+        self.version_reads.append(entry)
+        fields: Dict[str, object] = {"after": lid, "first": first, "read": entry[1]}
+        if record is not None:
+            fields["record"] = record
+        fields["launches"] = self.actual
+        self.emit("version_moved", **fields)
+        raise _RunStop(VERSION_MOVED, (
+            "%s: %s reported version %s before the first launch and %s %s; a result is for "
+            "one harness version, so the run stopped after %d launch%s"
+            % (VERSION_MOVED, self.h, first, entry[1], where, self.actual,
+               "" if self.actual == 1 else "es")))
 
     def _check_stdout_version(self, lid: str, res: LaunchResult) -> None:
         """The version launch ``lid``'s own stdout names, on a profile that declares where
@@ -3642,18 +3685,11 @@ class Engine:
         got = stdout_field(res.stdout, *decl)
         if got is None:
             return
-        first = self.version_reads[0][1]
-        if version_token(got) == version_token(first):
+        if version_token(got) == version_token(self.version_reads[0][1]):
             return
-        shown = _head(got.strip(), 128)
-        self.version_reads.append(("launch %s %s" % (lid, decl[0]), shown))
-        self.emit("version_moved", after=lid, first=first, read=shown, record=decl[0],
-                  launches=self.actual)
-        raise _RunStop(VERSION_MOVED, (
-            "%s: %s reported version %s before the first launch and %s in the %s record of "
-            "launch %s; a result is for one harness version, so the run stopped after %d "
-            "launch%s" % (VERSION_MOVED, self.h, first, shown, decl[0], lid, self.actual,
-                          "" if self.actual == 1 else "es")))
+        entry = ("launch %s %s" % (lid, decl[0]), _head(got.strip(), 128))
+        self._version_moved(lid, entry, "in the %s record of launch %s" % (decl[0], lid),
+                            record=decl[0])
 
     def version_readings(self) -> str:
         return ", ".join("%s=%s" % (after, v) for after, v in self.version_reads)
