@@ -72,8 +72,9 @@ SANDBOXED = "sandboxed"
 
 
 #: Characters a printed ``read(<root>/**)`` rule refuses (REQ-732 ADR-9): Copilot's help
-#: documents ``*``, ``?`` and ``[`` only, and a ``)`` would end the rule.
-_READ_ROOT_UNSAFE = re.compile(r"[{}()!+@,\x00-\x1f\x7f]")
+#: documents ``*``, ``?`` and ``[`` only, a ``)`` would end the rule, and a backslash may
+#: escape the bracket that holds a glob character.
+_READ_ROOT_UNSAFE = re.compile(r"[{}()!+@,\\\x00-\x1f\x7f]")
 
 
 class RenderError(ValueError):
@@ -952,8 +953,8 @@ def format_copilot_flags(rules, extras, hooks_block):
     ``copilot help permissions`` (1.0.119) reads ``*``, ``?`` and ``[`` in a path as glob
     characters and matches one literally inside brackets, so each is bracketed: a root that
     holds one names that directory and no other. A root holding a character the help does
-    not say how to match (braces, parentheses, ``!``, ``+``, ``@``, a comma or a control
-    character) is refused rather than printed as a rule that may name another path, or
+    not say how to match (braces, parentheses, ``!``, ``+``, ``@``, a comma, a backslash or a
+    control character) is refused rather than printed as a rule that may name another path, or
     none: a ``)`` would end the ``read(...)`` rule early.
     """
     for root in extras.get("read_paths", ()):

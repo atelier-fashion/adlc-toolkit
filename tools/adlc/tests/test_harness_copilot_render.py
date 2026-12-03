@@ -263,7 +263,8 @@ def test_the_read_root_is_resolved_only_when_printed():
     globbed = hr.printed_text(adapter, TOOLKIT, read_root="/x*/y?/[z]")[0]
     assert shlex.split(globbed)[2] == "read(/x[*]/y[?]/[[]z]/**)"
     # A character the help does not say how to match is refused, not printed.
-    for root in ("/x/{a,b}/tk", "/x/code (old)/tk", "/x/a!b", "/x/a+b", "/x/a@b"):
+    for root in ("/x/{a,b}/tk", "/x/code (old)/tk", "/x/a!b", "/x/a+b", "/x/a@b",
+                 "/x/a\\b", "/x/a\\*b"):
         with pytest.raises(hr.RenderError, match="clone the toolkit to a path without it"):
             hr.printed_text(adapter, TOOLKIT, read_root=root)
 
