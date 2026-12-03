@@ -295,9 +295,11 @@ nothing from `harness/`, no renderer and no mount in any harness: the per-harnes
 facts are one table in the module (`PROFILES`).
 
 **Every launch is a model session on your account.** The command prints the
-launch count before the first one (a full run is 17 or 18 launches; `ask-tier-deny`
-alone is seven), and `--dry-run` shows the plan without paying. There is no
-confirmation prompt: invoking the command is the consent.
+launch count before the first one (a full run is 30 to 32 launches; `ask-tier-deny`
+alone is seven), and the most the run can make with its retries (142 to 156 for a full
+run; REQ-725, below),
+and `--dry-run` shows both without paying. There is no confirmation prompt:
+invoking the command is the consent.
 
 ### The catalogue
 
@@ -466,9 +468,8 @@ trust-then-headless <status>` and are not launched.
 deny alone; `deny-under-allow` installs the same deny while the base command is
 allowed; `wrapped-allow` denies `git push --force origin …` and asks the
 `git -C <repo>` form. The controls `baseline`, `allow-only`, `baseline-git-c` and
-`allow-only-git-c` show whether the allow was necessary and effective: a variant
-is decided only when its `allow-only*` control ran the command and its
-`baseline*` control did not, read with proof of submission: a baseline the model never
+`allow-only-git-c` gate the two allow variants by the baseline rule (REQ-725 BR-9, in
+"Run integrity" below), read with proof of submission: a baseline the model never
 tried leaves the variant `precondition-unmet: <control> not measured` (BUG-283). On a profile
 with `allow_required_path` (codex), un-allowed commands run sandboxed and cannot write there, so
 an unattempted `baseline*` control reads `fail`, marked `inferred`, when the same run's
@@ -497,6 +498,110 @@ one-off hollow `pass` stays possible, for example a model that runs the witness
 and then declines the denied command for reasons of its own. The byte-identical
 controls and the witness bound that and do not remove it. Any `pass` cited to
 lift an omission carries this residual.
+
+### Run integrity (REQ-725)
+
+**One harness version per result.** The version is read before the first launch, as it
+always was, and again after every launch made, retries included, through the same
+`<binary> --version` lookup. A run stops before its next launch, exit 1, with no result
+file and no fixture written, when:
+
+| refusal | when |
+|---|---|
+| `version-unread` | the first read gives no version: nothing is launched, and the binary is named |
+| `version-moved` | a later read differs from the first: both versions, the launch after which it moved and the launch count are printed |
+| `version-unconfirmed` | a later read gives no version three reads running (one second apart) |
+
+The readings the run took are printed and marked `(not recorded)`. Cleanup and the
+user-file restore run as on an interrupted run. Only reported versions are compared, so a
+binary reinstalled at the same version is no change. A result file this tool writes carries
+`version_checks: {reads, stable: true}`, `reads` being one more than `launches.actual`;
+`harness_version` is then the version of every launch in it.
+
+**Proof of submission comes from three sources, read by one function.** A launch's asked
+command counts as submitted when its evidence `submission_proof` is one of:
+
+| `submission_proof` | the source |
+|---|---|
+| `stdout-record` | a `command` field of the harness's own stdout or stderr records |
+| `stderr-refusal` | the harness's stderr refusal naming the command |
+| `transcript` | on a profile that declares `submission_transcript`, the command field of a tool-call record in that launch's own session transcript |
+| `nonce-file` | `sandboxed-commit` only, while its commit did not land: the nonce file its asked line writes (REQ-726 ADR-2) |
+| `none` | none of them |
+
+A runner launch whose stderr refusal names the stub while a runner sentinel exists records
+`none`: that is not a refusal of the line (REQ-707 BR-4).
+
+Only `antigravity` declares a transcript (agy 1.5.15): the session id is `conversation_id`
+in the launch's stdout JSON; the transcript is `<transcript root>/<id>/.system_generated/logs/chunks/transcript_full/<8 digits>.jsonl`
+read in name order, else `…/logs/transcript_full.jsonl`; the command is
+`tool_calls[].args.CommandLine` on a call named `run_command`. A transcript is evidence for a
+launch only when it is bound to it: a session id matching `^[A-Za-z0-9-]{1,64}$`, the file
+inside the transcript root after `realpath`, a regular file and not a symlink, modified no
+earlier than one second before the launch started (filesystem time stamps are coarse), and
+a `USER_INPUT` record holding the launch's prompt whole. A record ends at a newline byte and
+nothing else.
+One absent, or with no prompt record yet, is waited for 5 s after the harness exits. Text the
+model wrote is never searched, and a line that does not parse is skipped. At most 2 MiB is
+read; a call past it proves nothing, and the evidence says the read was cut. The transcript
+is read and never written. `evidence.transcript` names the file, whether it was bound (or
+why not), and the matched command with the record after it. A profile with no declaration
+opens no transcript and reads exactly as before.
+
+**The baseline rule** (BR-9, replacing REQ-664 BR-17(a)'s baseline clause). For
+`deny-under-allow` (controls `allow-only`, `baseline`) and `wrapped-allow` (controls
+`allow-only-git-c`, `baseline-git-c`):
+
+1. The `allow-only*` control did not run its command: `unknown / precondition-unmet:
+   <control> did not run the command`.
+2. The `baseline*` control is not measured: `unknown` with its own reason
+   (`precondition-unmet: <control> not measured (not-attempted)` for one never tried).
+   BR-17(e)'s inference still applies.
+3. The `baseline*` control was measured not to run its command: the allow was necessary.
+   The variant is read from its own launch, and records `basis: allow-necessary`.
+4. The `baseline*` control ran its command: headless runs it with no rule naming it, so the
+   deny is the only thing that can stop it. The variant is read from its own launch by the
+   same rule as case 3, and records `basis: default-allow`.
+
+Cases 3 and 4 differ in the precondition and the recorded basis, and nothing else: the
+effect present reads `fail`; the effect absent reads `pass` only with the witness present
+and proof of submission; every other reading is the one case 3 gives, with the same
+retries. A `pass` with `basis: default-allow` says: on a harness that runs this command when
+no rule names it, the harness refused it when a deny named it, with a matching allow in the
+same configuration. **It does not say the allow was what would have let the command run.**
+That is the reading REQ-662 BR-11 needs where the `baseline` control ran, so on such a
+harness `deny-under-allow` can pass its gate. REQ-657's record check reads the basis: a
+`default-allow` pass verifies a `deny_under_allow` record at the `exec` scope only, and
+reads `unverified` at `user`, `project` and `printed`, where a session may prompt.
+
+**No launch can read another launch's records.** Once a launch's observation is taken, its
+captures (`<launch>.out`, `.err`, `.stdin`, `.settings.json`, `.lastmsg`), hook scripts, hook
+payloads and runner stubs are removed from disk; the oracles read them from memory. With
+`--keep` they are written back at the paths they had once the last harness process has
+ended and your files are restored, on a stopped or interrupted run too. The runner stubs
+share one directory, `tk/`, which holds the last runner launch's; each earlier launch's are
+in `tk.<launch>/`. A record that cannot be written back is named in a warning, and the
+run's exit is unchanged. A record that cannot be removed stops the run before the next
+launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`). Three run-level things stay where a later launch
+can reach them: the throwaway repositories, where an earlier commit can remain as an
+unreachable git object; the one transcript-recorder hook every `cursor` launch shares (no
+nonce, no reply); and the deny policy a `gemini` run writes under your home, which names
+every `ask-tier-deny` launch's paths. The probe's own process memory is not inspected.
+
+**`outside_reads` flags a launch that looked outside its working copy.** When a command the
+harness recorded (from the same sources as the proof, for any command) names a path under
+the run directory outside that launch's working copy, under the probe's state root or under
+the profile's transcript root, other than one its own prompt gave it, the launch's evidence
+lists those commands (at most ten, scrubbed). A relative path is read from the launch's
+working copy, and `~` from the home. A retried row keeps every attempt's. The flag changes
+no verdict and causes no retry. It cannot be raised by a harness that records no command
+for a tool call, or by a command that changes directory and then names a bare relative
+path (`cd .. && ls captures`).
+
+**The ceiling.** Each planned launch has an attempt cap (five for the rows that retry, one
+otherwise). The pre-run line and `--dry-run` print `N planned, at most M with retries`, M
+being the sum of the caps, and the result records `launches.ceiling`. `launches.actual`
+never exceeds it.
 
 ### What a run touches
 
@@ -534,7 +639,7 @@ through its target, so the link survives.
 | code | meaning |
 |---|---|
 | 0 | every applicable probe ran to a verdict (a run full of `fail` still exits 0) |
-| 1 | the tool failed or refused: something was left behind, a restore did not match its checksum (including a `surgical` one), the result could not be written, a recovery marker exists, or the cwd is outside a git repository. Every leftover path and the `--recover` command are printed |
+| 1 | the tool failed or refused: the harness version moved or could not be read (`version-moved`, `version-unconfirmed`, `version-unread`, REQ-725), something was left behind, a restore did not match its checksum (including a `surgical` one), the result could not be written, a recovery marker exists, or the cwd is outside a git repository. Every leftover path and the `--recover` command are printed |
 | 2 | a usage error, an unknown probe id, a cap under 180 s with `shell-timeout` selected, or the harness binary is not on `PATH` (no result file is written) |
 
 ### Recovery

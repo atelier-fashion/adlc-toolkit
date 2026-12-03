@@ -200,7 +200,9 @@ def fact_lines(adapter, project_root=None):
 def deny_under_allow_status(adapter, result):
     """``[(shape, status, why)]`` for the ``source: probe`` records, recomputed against
     the REQ-664 result file: a hand-set ``pass`` with no matching result reads
-    ``unverified`` (REQ-656 BR-10). Report-only."""
+    ``unverified`` (REQ-656 BR-10). Report-only. The reading is the interactive one, at the
+    user scope, so a ``default-allow`` pass reads ``unverified`` with its reason (REQ-725
+    BR-18)."""
     out = []
     for shape, rec in adapter["capabilities"].get("deny_under_allow", {}).items():
         if rec["source"] != "probe":
@@ -208,7 +210,7 @@ def deny_under_allow_status(adapter, result):
         if rec["result"] != "pass":
             out.append((shape, "unverified", ""))
             continue
-        problem = hr.probe_record_problem(shape, rec, result)
+        problem = hr.probe_record_problem(shape, rec, result, scope="user")
         out.append((shape, "unverified", problem) if problem else (shape, "pass", ""))
     return out
 

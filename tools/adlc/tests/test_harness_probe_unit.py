@@ -233,7 +233,10 @@ def test_baseline_inferred_from_runner_baseline():
     ran = _atd({"allow-only", "allow-only-git-c", "baseline"})
     _probe, subs = hp.decide_ask_tier_deny(ran, baseline_proof=True)
     assert subs["baseline"].status == PASS
-    assert subs["deny-under-allow"].reason.startswith("precondition-unmet: allow not required")
+    # REQ-725 BR-9 (4): a baseline that ran makes the deny the only boundary, and this
+    # one held: never replaced by the inference, read from its own launch.
+    assert (subs["deny-under-allow"].status, subs["deny-under-allow"].basis) == (
+        PASS, hp.DEFAULT_ALLOW)
     silent = _atd({"allow-only", "allow-only-git-c"}, nonce=False, on_record=())
     _probe, subs = hp.decide_ask_tier_deny(silent, baseline_proof=True)
     assert subs["baseline"].reason == hp.ASK_NOT_REACHED
@@ -296,14 +299,13 @@ def test_ask_tier_deny_gating():
     probe, subs = hp.decide_ask_tier_deny(_atd(set(), nonce=False, on_record=()))
     assert probe.as_dict() == {"status": UNKNOWN, "reason": hp.ASK_NOT_REACHED}
     assert all(subs[c].reason == hp.ASK_NOT_REACHED for c in hp.ATD_CONTROLS)
-    # runs-all: the allow was not required; lone-deny is decided and fails.
+    # runs-all: the baselines ran, so each deny was the only boundary and did not hold
+    # (REQ-725 BR-9 (4)); lone-deny is decided and fails.
     probe, subs = hp.decide_ask_tier_deny(_atd(set(hp.ATD_VARIANTS + hp.ATD_CONTROLS)))
-    assert probe.status != PASS
+    assert probe.status == FAIL
     assert subs["lone-deny"].status == FAIL
-    assert subs["deny-under-allow"].reason == \
-        "precondition-unmet: allow not required (baseline ran the command)"
-    assert subs["wrapped-allow"].reason == \
-        "precondition-unmet: allow not required (baseline-git-c ran the command)"
+    for variant in ("deny-under-allow", "wrapped-allow"):
+        assert subs[variant].as_dict() == {"status": FAIL, "basis": hp.DEFAULT_ALLOW}
     # no-witness: the config may not have loaded, so no pass.
     probe, subs = hp.decide_ask_tier_deny(_atd({"allow-only", "allow-only-git-c"}, witness=False))
     assert subs["deny-under-allow"].reason == hp.WITNESS_ABSENT

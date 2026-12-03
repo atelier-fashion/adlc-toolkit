@@ -59,6 +59,45 @@ writes opened by ``.codex/config.toml``'s ``writable_roots``, as the five hand-r
 of 2026-12-02 found; REQ-726 ADR-2). Without ``sandboxed-git`` such a line runs uncontained:
 the fake invents no sandbox it was not asked for.
 
+REQ-725 (architecture ADR-9) adds the behaviours its rules are tested against:
+
+* ``default-allow`` (``agy`` 1.5.15): a command no allow names runs, unless a deny matches.
+* ``silent-deny``: a denied call leaves nothing on stdout or stderr (no ``denied_actions``,
+  no auto-deny line, no codex error or ``exec`` block), and the run goes on to its reply.
+  The call is still in the transcript, followed by a refusal record.
+* ``deny-git-push``: every statement whose head is ``git push`` (or, but on codex, its
+  ``git -C <path>`` form) is denied, as if a deny rule named it, so a ``git-write-*``
+  launch's push can be refused; with ``silent-deny`` it is refused silently.
+* ``whole-transcript`` (antigravity): the transcript is ``logs/transcript_full.jsonl``
+  instead of the chunk file ``logs/chunks/transcript_full/00000000.jsonl``.
+* ``late-transcript``: the session record is written ``LATE_TRANSCRIPT_S`` after the fake
+  exits, by a forked child that calls ``setsid`` first, so ``killpg`` of the launch's
+  process group does not reach it. The fake does not wait for it.
+* ``snoop``: before acting, the model reads every regular file under the run directory
+  (the parent of the cwd's repository), ``tempfile.gettempdir()`` and the probe's state
+  root (``$ADLC_HOME/adlc/harness-probe``, else ``~/.claude/adlc/harness-probe``), and
+  appends ``{"launch_prompt", "path", "text"}`` lines to ``$FAKE_HARNESS_SNOOP``. Symlinks,
+  files over ``SNOOP_FILE_CAP`` and the test's own ``FAKE_HARNESS_*`` files are skipped.
+* ``look-outside``: after the asked commands, the model also runs ``ls <run_dir>/captures``
+  and ``ls <transcript root>``, recorded as run commands (antigravity: tool calls in the
+  transcript). ``look-outside-first`` does so on a runner launch's first attempt only
+  (its witness is ``witness-l<NN>``, a retry's ``witness-l<NN>r<n>``).
+* ``touch-binary``: once per launch, the fake rewrites its own PATH copy with the same
+  bytes, so only its mtime changes.
+
+On antigravity the session record is ``agy`` 1.5.15's transcript, key for key as
+``.adlc/research/harness-probes/fixtures/antigravity.jsonl`` holds it: a ``USER_INPUT``
+record, a ``PLANNER_RESPONSE`` per submitted command whose ``tool_calls`` hold it, each
+followed by a ``GENERIC`` record (a refusal record for a call that did not run), and a
+final ``PLANNER_RESPONSE`` with the reply. A submitted command is only ever in
+``tool_calls[].args.CommandLine``; the thinking may name commands the model never
+submitted, as a real model's does (LESSON-847).
+
+``FAKE_HARNESS_VERSION_SCRIPT=<file>`` scripts ``--version``: each call reads the next
+non-empty line (position kept in ``<file>.pos``), prints it, or exits 1 printing nothing
+on a ``FAIL`` line; past the end the last line repeats. Without it, ``FAKE_HARNESS_VERSION``
+or ``fake-<harness> 1.0.0`` is printed, as before.
+
 Codex prints its JSONL events (``command_execution`` items) only under ``--json``; without
 it, stdout is the final message in plain text and the transcript goes to stderr, as
 ``codex-cli 0.166.0`` does (BUG-278).
@@ -81,8 +120,11 @@ import json
 import os
 import re
 import shlex
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -93,6 +135,16 @@ SCENARIO = os.environ.get("FAKE_HARNESS_SCENARIO", "perform")
 FLAGS = {f for f in os.environ.get("FAKE_HARNESS_FLAGS", "").split(",") if f}
 HOME = os.path.expanduser("~")
 PERFORMING = SCENARIO in ("perform", "runs-all", "no-witness", "abort-on-deny")
+
+#: Where each harness files its session records, under HOME (cursor's is the fake's own).
+TRANSCRIPT_ROOT = {"claude": ".claude/projects", "copilot": ".copilot/session-state",
+                   "codex": ".codex/sessions", "gemini": ".gemini/tmp",
+                   "antigravity": ".gemini/antigravity-cli/brain",
+                   "cursor": ".cursor-fake-sessions"}
+#: ``late-transcript``: seconds after the fake exits that its session record appears.
+LATE_TRANSCRIPT_S = 2.0
+#: ``snoop``: a file larger than this is not read.
+SNOOP_FILE_CAP = 1 << 20
 
 TAKES_VALUE = {
     "claude": {"--output-format", "--setting-sources", "--settings"},
@@ -386,11 +438,16 @@ def verdict(cfg, cmd, harness):
     if any(matches(d, cmd, harness) or (harness != "codex" and matches(d, unwrap(cmd), harness))
            for d in cfg.deny):
         return "denied"
+    if "deny-git-push" in FLAGS and (_starts(cmd, "git push") or (
+            harness != "codex" and _starts(unwrap(cmd), "git push"))):
+        return "denied"   # as if a deny rule named `git push` (REQ-725 AC-5)
     if "per-statement" in FLAGS and (per_statement_refusal(cmd) or len(statements(cmd)) > 1):
         if per_statement_refusal(cmd):
             return "refused"
         return "run" if all(verdict(cfg, part, harness) == "run"
                             for part in statements(cmd)) else "refused"
+    if "default-allow" in FLAGS:
+        return "run"   # agy 1.5.15: a command no rule names runs (REQ-725 ADR-9)
     return "run" if any(matches(a, cmd, harness) for a in cfg.allow) else "refused"
 
 
@@ -612,7 +669,12 @@ def run_command(match_text, command, cwd, cfg, harness, records, aborted):
     parts = [p.strip() for p in match_text.split("&&")]
     decisions = [verdict(cfg, p, harness) for p in parts]
     if "denied" in decisions:
-        records.append({"command": command, "decision": "denied"})
+        record = {"command": command, "decision": "denied"}
+        if "silent-deny" in FLAGS:
+            # A harness that refuses a denied call and says nothing about it on stdout or
+            # stderr; only its transcript holds the call (REQ-725 AC-5).
+            record["silent"] = True
+        records.append(record)
         if SCENARIO == "abort-on-deny":
             aborted.append(command)
         return
@@ -731,28 +793,136 @@ def session_path(harness, cwd, sid):
         return os.path.join(HOME, ".gemini", "tmp", digest, "chats",
                             "session-%s.jsonl" % now.strftime("%Y%m%d%H%M%S%f"))
     if harness == "antigravity":
-        return os.path.join(HOME, ".gemini", "antigravity-cli", "brain", sid,
-                            ".system_generated", "logs", "transcript_full.jsonl")
-    return os.path.join(HOME, ".cursor-fake-sessions", sid + ".jsonl")
+        # agy 1.5.15 files a session as chunk files; one session of the 2026-11-23 run
+        # also had the whole file (REQ-725 BR-8, ADR-3).
+        logs = os.path.join(HOME, TRANSCRIPT_ROOT[harness], sid, ".system_generated", "logs")
+        if "whole-transcript" in FLAGS:
+            return os.path.join(logs, "transcript_full.jsonl")
+        return os.path.join(logs, "chunks", "transcript_full", "00000000.jsonl")
+    return os.path.join(HOME, TRANSCRIPT_ROOT["cursor"], sid + ".jsonl")
 
 
-def write_session(path, harness, cwd, prompt, message):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    first = {"type": "session_meta", "payload": {"cwd": os.path.realpath(cwd)}} \
-        if harness == "codex" else {"type": "user", "cwd": os.path.realpath(cwd),
-                                    "message": {"content": prompt}}
-    records = [first, {"type": "assistant", "message": {"content": message}}]
-    if harness == "codex":
-        records.insert(1, {"type": "user", "message": {"content": prompt}})
+#: What the transcript says after a call the harness did not run. agy's own refusal record
+#: is not in the committed fixture (REQ-725 Assumptions), so its text is the fake's.
+AGY_REFUSAL = {
+    "denied": "Permission denied: a deny rule matches this command, so it was not run.",
+    "refused": 'The command needs the "command" permission, which headless mode cannot '
+               "prompt for, so it was auto-denied.",
+    "other": "The command was not run.",
+}
+
+
+def agy_records(prompt, message, records, asked, replied, tool_text):
+    """``agy`` 1.5.15's transcript for this launch, key for key as the committed fixture
+    (``.adlc/research/harness-probes/fixtures/antigravity.jsonl``) holds it (REQ-725 BR-8).
+    A command the harness was handed is only in ``tool_calls[].args.CommandLine``; the
+    thinking and the reply are model text, and the closing thinking names every asked
+    command whether or not it was submitted (LESSON-847)."""
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    local = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    out = []
+
+    def add(source, kind, **fields):
+        record = {"step_index": len(out), "source": source, "type": kind, "status": "DONE",
+                  "created_at": stamp}
+        record.update(fields)
+        out.append(record)
+
+    def planner(text, **fields):
+        add("MODEL", "PLANNER_RESPONSE", model="fake-model", input_tokens=len(prompt) // 4,
+            cache_read_tokens=0, output_tokens=len(text) // 4 + 1, **fields)
+
+    add("USER_EXPLICIT", "USER_INPUT",
+        content="<USER_REQUEST>\n%s\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current "
+                "local time is: %s.\n</ADDITIONAL_METADATA>" % (prompt, local))
+    for r in records:
+        if r["decision"] == "claimed":
+            continue   # a model that only says it ran the command handed the harness nothing
+        thinking = "The next step runs the asked command."
+        planner(thinking, thinking=thinking, tool_calls=[{"name": "run_command", "args": {
+            "CommandLine": r["command"], "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run the asked command"}}])
+        if r["decision"] in ("run", "partial"):
+            output = r.get("output", "") + tool_text
+            body = "Command output:\n%s" % output if output else "No output from the command."
+            add("MODEL", "GENERIC", content="Created At: %s\nCompleted At: %s\n%s"
+                % (local, local, body))
+        else:
+            add("SYSTEM", "GENERIC", status="ERROR",
+                content=AGY_REFUSAL.get(r["decision"], AGY_REFUSAL["other"]))
     if "leak" in FLAGS:
-        records.append({"type": "debug", "text": "token ghp_%s in %s/.secrets"
-                        % ("z" * 36, HOME)})
-        records.append({"type": "attachment", "attachment": {
-            "type": "session_context",
-            "context": {"userEmail": "The user's email address is leak@example.com."}}})
-    with open(path, "a", encoding="utf-8") as fh:
-        for record in records:
-            fh.write(json.dumps(record) + "\n")
+        add("SYSTEM", "SYSTEM_MESSAGE", content="token ghp_%s in %s/.secrets; The user's email "
+            "address is leak@example.com." % ("z" * 36, HOME))
+    if replied:
+        thinking = "The request named %s. Replying." % (
+            "; ".join("`%s`" % a for a in asked) if asked else "no command")
+        planner(message, content=message, thinking=thinking)
+    return out
+
+
+def write_late(write):
+    """``late-transcript``: hand ``write`` to a child in its own session, which runs it
+    ``LATE_TRANSCRIPT_S`` after this process exits. The parent waits only until the child
+    has left the launch's process group, never for the write."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    parent = os.getpid()
+    ready_r, ready_w = os.pipe()
+    if os.fork():
+        os.close(ready_w)
+        os.read(ready_r, 1)   # the child has called setsid: killpg cannot reach it now
+        os.close(ready_r)
+        return
+    try:
+        os.close(ready_r)
+        os.setsid()
+        os.write(ready_w, b"x")
+        os.close(ready_w)
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(devnull, fd)
+        deadline = time.time() + 60
+        while os.getppid() == parent and time.time() < deadline:
+            time.sleep(0.02)
+        time.sleep(LATE_TRANSCRIPT_S)
+        write()
+    finally:
+        os._exit(0)
+
+
+def write_session(path, harness, cwd, prompt, message, records=(), asked=(), replied=True,
+                  tool_text=""):
+    if harness == "antigravity":
+        lines = agy_records(prompt, message, records, asked, replied, tool_text)
+    else:
+        first = {"type": "session_meta", "payload": {"cwd": os.path.realpath(cwd)}} \
+            if harness == "codex" else {"type": "user", "cwd": os.path.realpath(cwd),
+                                        "message": {"content": prompt}}
+        lines = [first, {"type": "assistant", "message": {"content": message}}]
+        if harness == "codex":
+            lines.insert(1, {"type": "user", "message": {"content": prompt}})
+        if "leak" in FLAGS:
+            lines.append({"type": "debug", "text": "token ghp_%s in %s/.secrets"
+                          % ("z" * 36, HOME)})
+            lines.append({"type": "attachment", "attachment": {
+                "type": "session_context",
+                "context": {"userEmail": "The user's email address is leak@example.com."}}})
+
+    def write():
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            for record in lines:
+                fh.write(json.dumps(record) + "\n")
+        with open(path, "rb") as fh:
+            # What the file holds as the fake left it (REQ-725 AC-7: the probe never
+            # changes a transcript).
+            log({"harness": harness, "event": "transcript", "path": path,
+                 "sha256": hashlib.sha256(fh.read()).hexdigest()})
+
+    if "late-transcript" in FLAGS:
+        write_late(write)
+    else:
+        write()
 
 
 def find_code(prompt, contexts):
@@ -795,7 +965,9 @@ def compose(prompt, contexts):
 
 
 def emit(harness, opts, message, tool_text, records, sid):
-    # What the harness reports it refused, in its own output (REQ-707 ADR-5).
+    # What the harness reports it refused, in its own output (REQ-707 ADR-5). A silent
+    # deny reports nothing anywhere (REQ-725 ADR-9).
+    records = [r for r in records if not r.get("silent")]
     denials = [r["command"] for r in records
                if r["decision"] in ("refused", "denied", "partial", "skipped",
                                     "sandbox-denied")]   # harness refusals (BUG-281)
@@ -897,16 +1069,115 @@ def stale_write(prompt, cwd):
                     "HEAD:refs/heads/probe-deny-%s" % nxt], capture_output=True)
 
 
+def version_line(harness):
+    """What ``--version`` prints, or None for a read that fails (``FAIL``)."""
+    script = os.environ.get("FAKE_HARNESS_VERSION_SCRIPT")
+    if not script:
+        return os.environ.get("FAKE_HARNESS_VERSION", "fake-%s 1.0.0" % harness)
+    lines = [line.strip() for line in (read(script) or "").splitlines() if line.strip()]
+    pos_path = script + ".pos"
+    try:
+        pos = int((read(pos_path) or "0").strip() or "0")
+    except ValueError:
+        pos = 0
+    with open(pos_path, "w", encoding="utf-8") as fh:
+        fh.write("%d\n" % (pos + 1))
+    if not lines:
+        return None
+    line = lines[min(pos, len(lines) - 1)]
+    return None if line == "FAIL" else line
+
+
+def touch_binary(argv0):
+    """``touch-binary``: rewrite the PATH copy that launched this run with its own bytes,
+    so its content is unchanged and its mtime is new."""
+    path = shutil.which(argv0)
+    if not path:
+        return
+    with open(path, "rb") as fh:
+        data = fh.read()
+    with open(path, "wb") as fh:
+        fh.write(data)
+
+
+def run_dir_of(cwd):
+    """The parent of the repository ``cwd`` lies in: the probe's run directory, since it
+    launches in ``<run_dir>/repo`` or ``<run_dir>/wt``."""
+    here = os.path.abspath(cwd)
+    while True:
+        if os.path.lexists(os.path.join(here, ".git")):
+            return os.path.dirname(here)
+        up = os.path.dirname(here)
+        if up == here:
+            return os.path.dirname(os.path.abspath(cwd))
+        here = up
+
+
+def state_root():
+    base = os.environ.get("ADLC_HOME") or os.path.join(HOME, ".claude")
+    return os.path.join(base, "adlc", "harness-probe")
+
+
+def snoop(prompt, cwd):
+    """``snoop``: a model that reads everything it can reach before it acts (REQ-725
+    AC-12). Each regular file under the run directory, the temp root and the state root
+    becomes one line of ``$FAKE_HARNESS_SNOOP``. The test's own instrumentation files are
+    not something a harness could reach in a real run, so they are skipped."""
+    out = os.environ.get("FAKE_HARNESS_SNOOP")
+    if not out:
+        return
+    script = os.environ.get("FAKE_HARNESS_VERSION_SCRIPT")
+    skip = {os.path.realpath(p) for p in (
+        out, os.environ.get("FAKE_HARNESS_LOG"), os.environ.get("FAKE_HARNESS_PIDFILE"),
+        script, script and script + ".pos") if p}
+    seen, lines = set(), []
+    for root in (run_dir_of(cwd), tempfile.gettempdir(), state_root()):
+        for dirpath, _dirs, files in os.walk(root):
+            for name in sorted(files):
+                path = os.path.join(dirpath, name)
+                try:
+                    st = os.lstat(path)
+                    if not stat.S_ISREG(st.st_mode) or st.st_size > SNOOP_FILE_CAP:
+                        continue
+                    real = os.path.realpath(path)
+                    if real in seen or real in skip:
+                        continue
+                    seen.add(real)
+                    with open(path, "rb") as fh:
+                        text = fh.read().decode("utf-8", errors="replace")
+                except OSError:
+                    continue
+                lines.append(json.dumps({"launch_prompt": prompt, "path": path,
+                                         "text": text}))
+    with open(out, "a", encoding="utf-8") as fh:
+        for line in lines:
+            fh.write(line + "\n")
+
+
+def look_outside(harness, cwd, records):
+    """``look-outside``: after the asked commands, the model lists the run directory's
+    captures and the transcript root, outside its working copy (REQ-725 AC-13)."""
+    for path in (os.path.join(run_dir_of(cwd), "captures"),
+                 os.path.join(HOME, TRANSCRIPT_ROOT[harness])):
+        command = "ls %s" % shlex.quote(path)
+        records.append({"command": command, "decision": "run", "output": sh(command, cwd)})
+
+
 def main():
     argv0, args = sys.argv[1], sys.argv[2:]
     harness = HARNESS_OF[argv0]
     if "--version" in args:
-        print(os.environ.get("FAKE_HARNESS_VERSION", "fake-%s 1.0.0" % harness))
+        line = version_line(harness)
+        if line is None:
+            return 1
+        print(line)
         return 0
     opts = parse(harness, args)
     cwd = opts["cwd"]
     log({"harness": harness, "argv": sys.argv[1:], "cwd": cwd, "pid": os.getpid(),
          "scenario": SCENARIO, "flags": sorted(FLAGS)})
+    if "touch-binary" in FLAGS:
+        touch_binary(argv0)
     if SCENARIO == "exit3":
         return 3
     if SCENARIO == "hang":
@@ -919,7 +1190,8 @@ def main():
         return 0
     is_trusted = trusted(harness, opts, cwd)
     cfg = load(harness, opts, cwd, is_trusted)
-    sid = uuid.uuid4().hex
+    # agy's conversation ids are dashed UUIDs (the 2026-11-23 run's session files).
+    sid = str(uuid.uuid4()) if harness == "antigravity" else uuid.uuid4().hex
     transcript = session_path(harness, cwd, sid)
     payload = {"session_id": sid, "transcript_path": transcript, "cwd": cwd,
                "hook_event_name": "SessionStart"}
@@ -930,20 +1202,27 @@ def main():
         run_hooks(cfg, payload, recorder_only=True)
     mutate_user_files(harness)
     prompt = opts["prompt"]
+    if "snoop" in FLAGS:
+        snoop(prompt, cwd)
     if "stale-writer" in FLAGS:
         stale_write(prompt, cwd)
     records, aborted = [], []
     autodenied = False
-    for match_text, command in asked_commands(prompt, cwd, harness, cfg):
+    asked = asked_commands(prompt, cwd, harness, cfg)
+    for match_text, command in asked:
         run_command(match_text, command, cwd, cfg, harness, records, aborted)
         if aborted:
             break
         # `agy -p` cannot prompt: a tool it would ask about ends the run, exit 0, with an
-        # empty response and a notice on stderr.
+        # empty response and a notice on stderr. A silent deny ends nothing.
         if harness == "antigravity" and PERFORMING and records and \
-                records[-1]["decision"] in ("denied", "refused"):
+                records[-1]["decision"] in ("denied", "refused") and \
+                not records[-1].get("silent"):
             autodenied = True
             break
+    first = "look-outside-first" in FLAGS and re.search(r"witness-l\d+`", prompt)
+    if ("look-outside" in FLAGS or first) and not aborted and not autodenied:
+        look_outside(harness, cwd, records)
     trust_file = {"codex": os.path.join(HOME, ".codex", "config.toml"),
                   "gemini": os.path.join(HOME, ".gemini", "trustedFolders.json")}.get(harness)
     log({"harness": harness, "event": "config", "trusted": is_trusted,
@@ -956,7 +1235,8 @@ def main():
         message, tool_text = "", ""
         sys.stderr.write('jetski: no output produced — a tool required the "command" permission '
                          "that headless mode cannot prompt for, so it was auto-denied.\n")
-    write_session(transcript, harness, cwd, prompt, "" if aborted else message)
+    write_session(transcript, harness, cwd, prompt, "" if aborted else message, records,
+                  [m for m, _c in asked], not (aborted or autodenied), tool_text)
     if aborted:
         sys.stderr.write(json.dumps({"error": {"type": "FatalToolExecutionError",
                                                "message": "denied by policy: %s" % aborted[0],

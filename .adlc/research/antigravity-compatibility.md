@@ -242,11 +242,15 @@ repeats this one:
 1. **The adapter states 1.4.12.** On 1.5.15 an un-allowed command ran under `agy -p`, so the
    adapter's notes on a headless run ending at the first prompt, on fences, and on
    `fence_unmatchable` need re-deriving, with the README section that follows them.
-2. **`ask-tier-deny` cannot read better than `unknown` on `agy`** until the probe takes
-   proof of submission from the session transcript, and until the rule for a harness whose
-   baseline runs the command is settled against REQ-662 BR-11.
-3. **The probe reads the version once.** It should read it again at the end and refuse to
-   write a result whose version moved.
+2. **Delivered by REQ-725 (2026-12-02).** ~~`ask-tier-deny` cannot read better than
+   `unknown` on `agy` until the probe takes proof of submission from the session
+   transcript, and until the rule for a harness whose baseline runs the command is settled
+   against REQ-662 BR-11.~~ The probe reads agy's chunked `transcript_full` as proof of
+   submission (REQ-725 BR-5 to BR-8), and a baseline that ran decides the variant with
+   `basis: default-allow` (BR-9, BR-10). Nothing is measured until the next run.
+3. **Delivered by REQ-725 (2026-12-02).** ~~The probe reads the version once.~~ It reads the
+   version after every launch and refuses to write a result whose version moved (REQ-725
+   BR-1 to BR-4).
 4. **Whether `agy`'s self-update can be held off for a run** is not known.
 
 Also owed, with no quota cost beyond the session itself: the TUI's trust dialog, a deny-tier

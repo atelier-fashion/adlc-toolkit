@@ -61,6 +61,25 @@ is cut per `RELEASING.md`.
   Codex launch. New: `tools/adlc/tests/test_req720_answer_token.py`,
   `tools/adlc/tests/test_req720_verb_census.py`; changed: `tools/adlc/sprint_exec.py`,
   `sprint/references/exec-engine.md`, the README's exec residuals.
+- **A probe result is for one harness version, and a silent deny can be proven (REQ-725).**
+  `adlc harness probe` reads the harness version after every launch, retries included, and
+  stops before the next launch, exit 1 and nothing written, when it moves
+  (`version-moved`) or cannot be read (`version-unread` before the first launch,
+  `version-unconfirmed` after three tries later). A result carries `version_checks`. Proof
+  that a launch's command was submitted is read by one function from three sources, and the
+  launch's evidence names which one in `submission_proof`. The third source is the
+  harness's own session transcript, which `antigravity` declares (agy 1.5.15's chunked
+  `transcript_full`). It counts only when bound to that launch, and only its tool-call
+  command field is read. A gated `ask-tier-deny` variant whose `baseline*` control ran its
+  command is now read from its own launch, with `basis: default-allow`, instead of
+  `precondition-unmet: allow not required`, so REQ-662 BR-11's gate can pass on a harness
+  that runs un-allowed commands. REQ-657's record check reads such a pass at the `exec`
+  scope only. Each launch's captures, hooks, payloads and stubs leave the disk once it is
+  observed, so no launch can read another's prompt, nonce, reply or rules there (`--keep`
+  writes them back); the README names the three run-level things that stay. A launch whose recorded commands name a path outside its working copy
+  carries `outside_reads`. The pre-run line, `--dry-run` and `launches.ceiling` give the
+  most launches a run can make. Every rule is tested against the fake harness, and no real
+  harness was launched.
 - **A cross-family reviewer on the `/proceed` Phase-5 panel (REQ-722).** One reviewer per
   touched repo, served by the delegate endpoint, whose model family must differ from the
   implementer's. Families are declared (`delegate.family`, harness `model_family`) and
