@@ -1,6 +1,7 @@
 {
   "adversary.toml": "restraint",
   "api-cost-scanner.toml": "restraint",
+  "arbiter.toml": "restraint",
   "architecture-mapper.toml": "restraint",
   "architecture-reviewer.toml": "restraint",
   "code-quality-auditor.toml": "restraint",

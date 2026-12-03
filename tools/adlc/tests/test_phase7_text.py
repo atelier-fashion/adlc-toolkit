@@ -402,13 +402,13 @@ def test_req719_phase_7_states_each_verdict_and_the_wait():
     full = _read("proceed/SKILL.md")
     errors = full[full.index("## Error Handling\n"):]
     [bullet] = [ln for ln in errors.splitlines() if ln.startswith("- **CI not green when")]
-    for word in ("It is not a fifth halt point", "In a solo run it is a question to the user",
+    for word in ("It is not a sixth halt point", "In a solo run it is a question to the user",
                  "In subagent mode (a `/sprint` runner, with no operator present) it ends the "
                  "run: report `blocked`", "`ci-pending`, `ci-failed` or `ci-unread`",
                  "(**Run-outcome telemetry** R5, `blocked`, `other`)"):
         assert word in bullet, word
     assert "the two cases above" not in full and "unattended" not in skill
-    assert "exactly **four** legitimate halt points" in full
+    assert "exactly **five** legitimate halt points" in full
     template = _read("templates/config-template.yml")
     assert template.count(TEMPLATE_BLOCK) == 1
     assert template.index("\n# sprint:\n") < template.index(TEMPLATE_BLOCK)
@@ -457,3 +457,59 @@ def test_req719_the_documents_state_the_bound_the_code_holds():
     assert "(30 by default, %d at most)" % cap in readme
     tools = " ".join(_read("tools/adlc/README.md").split())
     assert "or no answer in %d s is 75" % tie in tools
+
+
+def _contract(text):
+    """The Autonomous Execution Contract of `proceed/SKILL.md`: its heading to `## Ethos`."""
+    start = text.index("## Autonomous Execution Contract\n")
+    return text[start:text.index("\n## Ethos\n", start)]
+
+
+def test_contract_lists_five_halts():
+    """REQ-723 BR-7 / AC-11: the Contract counts five halts and lists the fifth, the fixer's
+    dispute of an `upheld` arbiter verdict, as solo-only with its own R5 token; an unattended
+    run fixes instead. The count is stated once, the list has exactly five items, and the
+    CI-wait rule, which is no halt, says it is not a sixth."""
+    full = _read("proceed/SKILL.md")
+    contract = _contract(full)
+    assert contract.count("exactly **five** legitimate halt points") == 1
+    assert "exactly **four**" not in full
+    items = re.findall(r"^(\d)\. \*\*", contract, re.M)
+    assert items == ["1", "2", "3", "4", "5"], items
+    [fifth] = [ln for ln in contract.splitlines() if ln.startswith("5. **")]
+    for words in ("disputes an `upheld` arbiter verdict in a solo run",
+                  "ask the operator", "R5 token `arbiter-dispute`",
+                  "A `/sprint` runner or an exec run has no operator: it fixes the finding and "
+                  "never halts", '`proceed/phases-arbiter.md` "Step C"'):
+        assert words in fifth, words
+    assert "Before you stop at any of the five, emit the run-outcome line" in contract
+    assert "any of the four" not in contract
+    errors = full[full.index("## Error Handling\n"):]
+    assert "It is not a sixth halt point" in errors and "fifth halt point" not in errors
+
+    # The token is one R5 lists and one the run-outcome line's closed enum accepts.
+    telemetry = " ".join(_read("proceed/phases-telemetry.md").split())
+    assert "`arbiter-dispute` (#5, a disputed arbiter verdict, solo runs only)" in telemetry
+    sys.path.insert(0, os.path.join(TOOLKIT, "tools", "delegate"))
+    try:
+        import run_outcome  # noqa: E402
+    finally:
+        sys.path.pop(0)
+    assert "arbiter-dispute" in run_outcome.BLOCKED_REASONS
+
+    # The companion holds the halt and binds the unattended engines to fix instead.
+    step_c = _read("proceed/phases-arbiter.md")
+    step_c = " ".join(step_c[step_c.index("## Step C"):step_c.index("## Step D")].split())
+    for words in ("In a solo run, if you are convinced an upheld verdict is wrong, stop and ask "
+                  "the operator (legitimate halt #5)",
+                  "(**Run-outcome telemetry** R5 in `proceed/phases-telemetry.md`, `blocked`, "
+                  "`arbiter-dispute`)",
+                  "In subagent mode (a `/sprint` runner) and in an unattended exec run there is "
+                  "no operator and no override: fix the finding and continue."):
+        assert words in step_c, words
+
+    # Must fire: a Contract that still says four, or lists four items, is caught.
+    planted = contract.replace("exactly **five**", "exactly **four**")
+    assert planted != contract and "exactly **five** legitimate halt points" not in planted
+    four = re.sub(r"^5\. \*\*.*\n", "", contract, flags=re.M)
+    assert re.findall(r"^(\d)\. \*\*", four, re.M) == ["1", "2", "3", "4"]

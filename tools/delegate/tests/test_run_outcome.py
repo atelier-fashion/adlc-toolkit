@@ -61,17 +61,23 @@ def _run(*args, stdin=None):
 def assert_structural(line):
     """BR-9: the documented key list, flat scalars, counts quoted, enums closed.
 
-    REQ-722 appends one optional key, `crossFamily`, last: every other key is
-    always present and a flat string; `crossFamily`, when present, is an object
-    whose leaves are all strings (BR-13)."""
+    REQ-722 appends one optional key, `crossFamily`, and REQ-723 another,
+    `arbiter`, after it, both last: every other key is always present and a flat
+    string; each optional one, when present, is an object whose leaves are all
+    strings (REQ-722 BR-13, REQ-723 BR-14)."""
     assert "\n" not in line.strip()
     record = json.loads(line)
-    assert RO.KEYS[-len(RO.OPTIONAL_KEYS):] == RO.OPTIONAL_KEYS == ("crossFamily",)
+    assert RO.KEYS[-len(RO.OPTIONAL_KEYS):] == RO.OPTIONAL_KEYS == ("crossFamily", "arbiter")
     required = [k for k in RO.KEYS if k not in RO.OPTIONAL_KEYS]
-    assert list(record) in (required, list(RO.KEYS)), "every documented key, in order, nothing else"
+    assert list(record)[:len(required)] == required, "every required key, in order"
+    assert list(record)[len(required):] in ([], ["crossFamily"], ["arbiter"], list(RO.OPTIONAL_KEYS)), \
+        "then the optional keys present, in order, nothing else"
     for key, value in record.items():
         if key == "crossFamily":
             assert_cross_family_shape(value)
+            continue
+        if key == "arbiter":
+            assert_arbiter_shape(value)
             continue
         assert isinstance(value, str), f"{key} is {type(value).__name__}, not a string"
     for key in RO.COUNT_KEYS:
@@ -102,6 +108,27 @@ def assert_cross_family_shape(obj):
         assert entry["status"] in cf.REVIEW_STATUSES + ("-",)
         assert entry["reason"] in cf.SKIP_REASONS + ("-",)
         assert entry["reason"] == "-" or entry["status"] == "skipped"
+
+
+ARBITER_SKIPPED = re.compile(r"^(-|[12]:[a-z-]+(,[12]:[a-z-]+)*)\Z")
+
+
+def assert_arbiter_shape(obj):
+    """The `arbiter` object (REQ-723 BR-14): `passes` and the verdict counts as quoted
+    decimals, then `skipped`, `-` or `<pass>:<reason>` items, each reason closed."""
+    vocab = RO._sibling("arbiter")
+    assert isinstance(obj, dict)
+    assert list(obj) == list(RO.ARBITER_KEYS)
+    assert RO.ARBITER_KEYS == ("passes", "upheld", "downgraded", "refuted", "cannotDecide",
+                               "rejected", "skipped", "refutedClasses", "downgradedClasses")
+    for key in RO.ARBITER_KEYS[:-3]:
+        assert isinstance(obj[key], str) and obj[key].isdigit(), (key, obj[key])
+    assert ARBITER_SKIPPED.match(obj["skipped"]), obj["skipped"]
+    for key in ("refutedClasses", "downgradedClasses"):
+        assert obj[key] == "-" or all(RO.CLASS_RE.match(c) for c in obj[key].split(",")), obj[key]
+        assert '"' not in obj[key] and "{" not in obj[key]
+    for item in filter(lambda s: s != "-", obj["skipped"].split(",")):
+        assert item.split(":", 1)[1] in vocab.SKIP_REASONS + ("-",), item
 
 
 # --- BR-9 / BR-1: the line --------------------------------------------------------
@@ -323,6 +350,8 @@ def test_validate_retries_rule():
     ("phase8-no-pr", "no-pr"),
     ("phase8-no-repo", "setup-error"),
     ("close-out-failed", "close-out-failed"),
+    ("arbiter-dispute", "arbiter-dispute"),
+    ("arbiter dispute — F2 is wrong", "arbiter-dispute"),
     ("lane-check", "other"),
     ("", ""),
 ])
@@ -645,18 +674,20 @@ def test_record_harness_fresh_restamps_and_clears_a_prior_run(tmp_path):
     new_sha = _git_repo(new_root, version="2.0.0")
     state = _write(tmp_path, _state(validateAttempts={"phase1": 3}, verify={"findings": [], "loops": 1},
                                     lessonsWritten="NO_ENTRY", lessons={"step0": {}},
-                                    crossFamilyReview={"adlc-toolkit": {"status": "ran"}}))
+                                    crossFamilyReview={"adlc-toolkit": {"status": "ran"}},
+                                    arbiter={"passes": [], "observations": []}))
     _run("record-harness", "--state", str(state), "--toolkit-root", str(old_root))
     assert json.loads(state.read_text())["harness"]["version"] == "1.0.0"
     # a resume keeps everything
     _run("record-harness", "--state", str(state), "--toolkit-root", str(new_root))
     kept = json.loads(state.read_text())
     assert kept["harness"]["version"] == "1.0.0" and kept["validateAttempts"] == {"phase1": 3}
+    assert kept["arbiter"] == {"passes": [], "observations": []}
     # a fresh Step 0 re-stamps and clears the earlier run's records, nothing else
     assert _run("record-harness", "--state", str(state), "--toolkit-root", str(new_root), "--fresh").returncode == 0
     fresh = json.loads(state.read_text())
     assert fresh["harness"] == {"version": "2.0.0", "sha": new_sha}
-    for key in ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview"):
+    for key in ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter"):
         assert key not in fresh, key
     assert fresh["lessons"] == {"step0": {}} and fresh["req"] == "REQ-648"
 
@@ -1042,7 +1073,7 @@ def test_cross_family_counts_from_state(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == list(RO.KEYS)
+    assert list(rec) == [k for k in RO.KEYS if k != "arbiter"], "no arbiter record, no arbiter key"
     assert rec["crossFamily"] == {
         "findings": "4", "cross_only": "3", "fixed": "2", "declined": "1",
         "repos": {
@@ -1119,3 +1150,388 @@ def test_pre_req_state_reports_unchanged(tmp_path, monkeypatch):
     assert after["verify"]["findings"] == prior and "crossFamilyReview" not in after
     assert {k: v for k, v in after.items() if k != "verify"} == {
         k: v for k, v in PRE_REQ722_STATE.items() if k != "verify"}
+
+
+# --- REQ-723: the arbiter's verdicts, their carry-forward and their counts ----------
+
+ARBITER = DELEGATE_DIR / "arbiter.py"
+_AT = "2026-12-02T10:00:00Z"
+_GUARD = "test:tests/test_app.py::test_guard"
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+
+
+def _arb(*args):
+    return subprocess.run([sys.executable, str(ARBITER), *map(str, args)], capture_output=True, text=True)
+
+
+def _arbiter_repo(tmp_path):
+    """A committed checkout the verdict evidence below cites: a ten-line source file,
+    a test file defining ``test_guard``, and a path holding an ``sk-`` run of 20+."""
+    repo = tmp_path / "wt"
+    files = {"src/app.py": "".join("line %d\n" % i for i in range(1, 11)),
+             "tests/test_app.py": "def test_guard():\n    pass\n",
+             _LONG: "x = 1\n" * 20}
+    for rel, body in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(body, encoding="utf-8")
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@e", GIT_COMMITTER_NAME="t",
+               GIT_COMMITTER_EMAIL="t@e")
+    for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
+                ["git", "-c", "commit.gpgsign=false", "commit", "-qm", "c"]):
+        subprocess.run(cmd, cwd=str(repo), env=env, check=True)
+    return str(repo)
+
+
+def _verdict(kind="refuted", severity="Critical", evidence=("src/app.py:3",), n=1, **extra):
+    value = {"verdict": kind, "severity": severity, "evidence": list(evidence),
+             "reason": "judged from the code", "arbiterFamily": "anthropic", "pass": n, "at": _AT}
+    value.update(extra)
+    return value
+
+
+def _pass_record(n, status, counts=None, reason=None, verdicts=()):
+    entry = {"pass": n, "status": status}
+    if reason is not None:
+        entry["reason"] = reason
+    entry.update({"arbiterFamily": "anthropic", "scope": [],
+                  "counts": dict({k: 0 for k in ("upheld", "downgraded", "refuted", "cannotDecide",
+                                                 "rejected", "missing", "discarded")}, **(counts or {})),
+                  "verdicts": list(verdicts), "at": _AT})
+    return entry
+
+
+@needs_git
+def test_rerecord_keeps_verdict(tmp_path):
+    """REQ-723 BR-11: arbiter.py writes each verdict onto its `verify` entry, and an R3
+    re-record that omits `verdict` (Step C's record of what it fixed and declined, Step
+    D's re-verify) keeps it by dedupe key, exactly as written; a finding no pass judged
+    gets none; a verdict given in the input is never taken (only arbiter.py writes one)."""
+    repo = _arbiter_repo(tmp_path)
+    state = _write(tmp_path, _state(repos={"r": {"primary": True, "path": repo, "worktree": repo}}))
+    first = [
+        {"severity": "Critical", "file": "src/app.py", "title": "Null read on retry", "line": 3,
+         "class": "a-b", "source": ["panel"]},
+        {"severity": "Major", "file": "src/app.py", "title": "Loop bound", "line": 5, "mustFix": True},
+        {"severity": "Minor", "file": "src/app.py", "title": "Comment typo", "line": 1},
+    ]
+    assert _verify(state, first).returncode == 0
+    scoped = _arb("scope", "--state", state, "--pass", "1")
+    assert scoped.returncode == 0, scoped.stderr
+    refs = {f["title"]: f["ref"] for f in json.loads(scoped.stdout)["findings"]}
+    assert set(refs) == {"Null read on retry", "Loop bound"}
+    reply = tmp_path / "arbiter-pass-1.json"
+    reply.write_text(json.dumps({"verdicts": [
+        {"ref": refs["Null read on retry"], "verdict": "refuted", "severity": "Critical",
+         "evidence": ["src/app.py:3", _GUARD, _LONG + ":12"], "reason": "the read is guarded"},
+        {"ref": refs["Loop bound"], "verdict": "cannot-decide", "severity": "Major", "evidence": [],
+         "reason": "not enough context"},
+    ]}), encoding="utf-8")
+    recorded_out = _arb("record", "--state", state, "--worktree", repo, "--pass", "1", "--input", reply,
+                        "--arbiter-family", "anthropic")
+    assert recorded_out.returncode == 0, recorded_out.stderr
+    recorded = [f.get("verdict") for f in json.loads(state.read_text())["verify"]["findings"]]
+    assert recorded[0]["verdict"] == "refuted" and recorded[0]["evidence"][2] == _LONG + ":12"
+    assert recorded[1]["verdict"] == "upheld" and recorded[1]["proposed"] == "cannot-decide"
+    assert recorded[2] is None
+
+    # Step C's re-record: reworded, the refuted one declined, no verdict given anywhere.
+    second = [
+        {"severity": "Critical", "file": "src/app.py", "title": "  null READ on retry", "line": 3,
+         "class": "a-b", "disposition": "declined", "declineReason": "src/app.py:3 guards the read"},
+        {"severity": "Major", "file": "src/app.py", "title": "Loop bound", "line": 5, "fixed": True},
+        {"severity": "Minor", "file": "src/app.py", "title": "Comment typo", "line": 1, "fixed": True},
+    ]
+    out = _verify(state, second, "--loops", "1")
+    assert out.returncode == 0, out.stderr
+    a, b, c = json.loads(state.read_text())["verify"]["findings"]
+    assert a["verdict"] == recorded[0], "kept exactly, the citation holding an sk- run included"
+    assert b["verdict"] == recorded[1] and b["mustFix"] is True
+    assert "verdict" not in c, "no pass judged it"
+    assert a["disposition"] == "declined" and a["title"] == "  null READ on retry"
+
+    # A verdict in the input is never taken: a planted refutation of the upheld
+    # Major leaves the arbiter's verdict in place (REQ-723 BR-7, Phase-5 fix).
+    planted = _verdict("refuted", "Major", evidence=("src/app.py:5",), n=1)
+    third = [{"severity": "Critical", "file": "src/app.py", "title": "Null read on retry"},
+             {"severity": "Major", "file": "src/app.py", "title": "Loop bound", "verdict": planted}]
+    assert _verify(state, third).returncode == 0
+    a, b = json.loads(state.read_text())["verify"]["findings"]
+    assert a["verdict"] == recorded[0] and b["verdict"] == recorded[1]
+    assert "verdict" not in RO.normalize_findings([{"file": "x.py", "title": "t", "verdict": planted}])[0]
+
+    # The line's counts come from the pass record arbiter.py wrote.
+    rec = RO.build_record(json.loads(state.read_text()), "merged", "solo", now=NOW)
+    assert rec["arbiter"] == {"passes": "1", "upheld": "1", "downgraded": "0", "refuted": "1",
+                              "cannotDecide": "1", "rejected": "0", "skipped": "-",
+                              "refutedClasses": "title-slug:null-read-on-retry", "downgradedClasses": "-"}
+
+
+def test_normalize_findings_validates_the_verdict():
+    """LESSON-008 / LESSON-744: `verdict`, `severity` and `pass` are what a verdict is,
+    so one outside its vocabulary drops the verdict; the other fields are kept or
+    dropped one by one, and only `reason` and `rejected`, free text, are redacted."""
+    good = _verdict(evidence=("src/app.py:3", "src/app.py:3-5", _GUARD), proposed="cannot-decide",
+                    rejected="no evidence", missing=True)
+    # The state's reading (an earlier entry, carried forward) keeps a valid verdict;
+    # the R3 input's reading never takes one (only arbiter.py writes a verdict).
+    entry = RO.finding_extras({"severity": "Critical", "file": "a.py", "title": "T", "verdict": good})
+    assert entry["verdict"] == good
+    [entry] = RO.normalize_findings([{"severity": "Critical", "file": "a.py", "title": "T", "verdict": good}])
+    assert list(entry) == ["severity", "file", "title", "class", "fixed"]
+    assert list(RO.finding_verdict(good)) == ["verdict", "severity", "evidence", "reason", "arbiterFamily",
+                                              "pass", "at", "proposed", "rejected", "missing"]
+    for bad in ("refuted", None, [], _verdict("cannot-decide"), _verdict("dismissed"),
+                _verdict(severity="Blocker"), _verdict(severity="critical"), _verdict(n=3), _verdict(n=0),
+                _verdict(n=True), _verdict(n="1")):
+        assert "verdict" not in RO.finding_extras({"severity": "Major", "file": "a.py", "verdict": bad}), bad
+    odd = _verdict(evidence=["../x.py:1", "src/app.py:3 and src/app.py:4", 7, "", "src/app.py",
+                             "test:tests/test_app.py::", "x.py:1"] + ["y.py:%d" % i for i in range(1, 12)],
+                   reason="see " + _KEY, arbiterFamily="Anthropic", at="yesterday", proposed="maybe",
+                   rejected="key " + _KEY, missing="true")
+    v = RO.finding_verdict(odd)
+    assert v["evidence"] == ["x.py:1", "y.py:1", "y.py:2", "y.py:3"], "one token each, first ten only"
+    assert v["reason"] == "see " + RO.REDACTED and v["rejected"] == "key " + RO.REDACTED
+    assert v["arbiterFamily"] == "unknown"
+    assert not any(k in v for k in ("at", "proposed", "missing"))
+    assert RO.finding_verdict(_verdict(evidence="src/app.py:3", reason=5))["evidence"] == []
+    assert RO.finding_verdict(_verdict(reason=5))["reason"] == ""
+
+
+@needs_git
+@pytest.mark.parametrize("cite,with_checker,without", [
+    # A real citation whose path holds an sk- run of 20+: kept whole when HEAD has it.
+    (_LONG + ":12", True, False),
+    (_GUARD, True, True),
+    ("src/app.py:3", True, True),
+    # Not credential-shaped: the grammar suffices; whether it checks out is arbiter.py's
+    # question, so a line that moved after a fix is not dropped from the record.
+    ("src/app.py:99", True, True),
+    # Credentials shaped like citations name nothing the repository holds (LESSON-916).
+    (_LONG + ":99", False, False),
+    (_KEY + ":12", False, False),
+    ("AKIA" + "A" * 16 + "/x.py:3", False, False),
+    ("ghp_" + "A" * 36 + "/x:12", False, False),
+    ("test:a/b::" + _KEY, False, False),
+    ("test:tests/test_app.py::" + _KEY, False, False),
+])
+def test_verdict_evidence_is_kept_only_when_it_is_no_credential(tmp_path, cite, with_checker, without):
+    """An evidence entry is kept verbatim or dropped (LESSON-744). Its grammar never
+    exempts it from redaction: one the credential chain matches is kept only when HEAD
+    confirms the citation, and with no checkout to confirm it, it is dropped (LESSON-916)."""
+    checker = RO._sibling("cross_family").DeclineChecker(_arbiter_repo(tmp_path))
+    assert RO.evidence_ok(cite, checker) is with_checker
+    assert RO.evidence_ok(cite) is without
+    assert RO.finding_verdict(_verdict(evidence=[cite]), checker)["evidence"] == ([cite] if with_checker else [])
+
+
+def test_record_verify_reattaches_arbiter_verdicts(tmp_path):
+    """The workflow engine records `verify` after the arbiter: an entry with no
+    verdict takes the full `verdict` object of the latest pass's item with its dedupe
+    key, over any the input gave (an input verdict is never taken); an item whose verdict is not an object
+    gives nothing; a malformed `arbiter` re-attaches nothing and fails nothing."""
+    one = _verdict("upheld", "Critical", evidence=(), n=1)
+    two = _verdict("refuted", "Critical", evidence=("src/app.py:3",), n=2)
+    other = _verdict("downgraded", "Minor", evidence=("src/app.py:4",), n=1)
+    item = lambda title, verdict: {"ref": "F1", "file": "src/app.py", "title": title, "class": "a-b",
+                                   "verdict": verdict}
+    arbiter = {"passes": [
+        _pass_record(1, "ran", verdicts=[item("Null read", one), item("Loop Bound", other),
+                                         item("Typo", "refuted")]),
+        _pass_record(2, "ran", verdicts=[item("null  read", two)]),
+    ], "observations": []}
+    state = _write(tmp_path, _state(arbiter=arbiter))
+    own = _verdict("upheld", "Major", evidence=(), n=1)
+    findings = [{"severity": "Critical", "file": "src/app.py", "title": "Null read"},
+                {"severity": "Major", "file": "src/app.py", "title": "loop bound"},
+                {"severity": "Major", "file": "src/app.py", "title": "Typo"},
+                {"severity": "Major", "file": "src/app.py", "title": "Own", "verdict": own},
+                {"severity": "Major", "file": "src/b.py", "title": "Null read"}]
+    assert _verify(state, findings).returncode == 0
+    a, b, c, d, e = json.loads(state.read_text())["verify"]["findings"]
+    assert a["verdict"] == two, "the latest pass wins"
+    assert b["verdict"] == other
+    assert "verdict" not in c and "verdict" not in d and "verdict" not in e
+    for bad in ({"passes": "x"}, {"passes": [None, {"verdicts": "x"}]}, [], "x"):
+        state = _write(tmp_path, _state(arbiter=bad))
+        assert _verify(state, findings[:1]).returncode == 0, bad
+        assert "verdict" not in json.loads(state.read_text())["verify"]["findings"][0]
+
+
+def test_arbiter_counts_in_line(tmp_path):
+    """REQ-723 BR-14 / AC-14: the line's `arbiter` object is derived from the state's
+    pass records, last, after `crossFamily`: the passes with an outcome, the verdict
+    counts summed over the passes that ran, and each skipped pass as `<pass>:<reason>`.
+    Emit takes no flag for any of it; with no `arbiter` record there is no key."""
+    counts = {"upheld": 3, "downgraded": 1, "refuted": 2, "cannotDecide": 1, "rejected": 1,
+              "missing": 1, "discarded": 2}
+    state = _state(crossFamilyReview={"adlc-toolkit": {"status": "ran"}},
+                   arbiter={"passes": [_pass_record(1, "ran", counts),
+                                       _pass_record(2, "skipped", reason="no-blocking-findings")],
+                            "observations": [{"pass": 1, "file": "a.py", "title": "x"}]})
+    out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
+    assert out.returncode == 0, out.stderr
+    rec = assert_structural(out.stdout)
+    assert list(rec) == list(RO.KEYS), "crossFamily, then arbiter, last"
+    assert rec["arbiter"] == {"passes": "2", "upheld": "3", "downgraded": "1", "refuted": "2",
+                              "cannotDecide": "1", "rejected": "1", "skipped": "2:no-blocking-findings", "refutedClasses": "-", "downgradedClasses": "-"}
+    assert out.stdout.rstrip("\n").endswith(
+        ',"arbiter":{"passes":"2","upheld":"3","downgraded":"1","refuted":"2","cannotDecide":"1",'
+        '"rejected":"1","skipped":"2:no-blocking-findings","refutedClasses":"-","downgradedClasses":"-"}}')
+    assert _run("emit", "--state", str(tmp_path / "pipeline-state.json"), "--terminal", "merged",
+                "--engine", "solo", "--arbiter", "x").returncode == 2
+
+    def summary(passes, **extra):
+        return RO.build_record(_state(arbiter=dict({"passes": passes}, **extra)), "merged", "solo",
+                               now=NOW)["arbiter"]
+
+    both = summary([_pass_record(1, "ran", counts), _pass_record(2, "ran", {"upheld": 1, "refuted": 1})])
+    assert (both["passes"], both["upheld"], both["refuted"], both["skipped"]) == ("2", "4", "3", "-")
+    assert summary([_pass_record(1, "skipped", reason="subagent-mode"),
+                    _pass_record(2, "skipped", reason="subagent-mode")])["skipped"] == \
+        "1:subagent-mode,2:subagent-mode"
+    # a pending pass has no outcome; a reason outside the vocabulary reads `-`; a pass
+    # number outside 1|2, a non-count and a skipped pass's counts add nothing
+    odd = summary([_pass_record(1, "skipped", {"upheld": 9}, reason="too-slow"),
+                   _pass_record(2, "pending", {"upheld": 9}),
+                   _pass_record(3, "ran", {"upheld": 9}),
+                   dict(_pass_record(2, "ran"), counts={"upheld": "x", "refuted": True, "rejected": -1,
+                                                        "downgraded": "2"}),
+                   "junk"])
+    assert odd == {"passes": "2", "upheld": "0", "downgraded": "2", "refuted": "0", "cannotDecide": "0",
+                   "rejected": "0", "skipped": "1:-", "refutedClasses": "-", "downgradedClasses": "-"}
+    assert summary([]) == {"passes": "0", "upheld": "0", "downgraded": "0", "refuted": "0",
+                           "cannotDecide": "0", "rejected": "0", "skipped": "-", "refutedClasses": "-", "downgradedClasses": "-"}
+    assert summary("x")["passes"] == "0"
+    for absent in (_state(), _state(arbiter=None), _state(arbiter=[1])):
+        assert "arbiter" not in RO.build_record(absent, "merged", "solo", now=NOW)
+    # arbiter alone, with no cross-family review, still comes last
+    alone = RO.encode(RO.build_record(_state(arbiter={"passes": []}), "merged", "solo", now=NOW))
+    record = assert_structural(alone)
+    assert list(record)[-2:] == ["elapsed_s", "arbiter"]
+
+
+def test_arbiter_dispute_token(tmp_path):
+    """REQ-723 BR-7 / AC-11: the solo run's fifth halt records its own token in the
+    closed `blocked_reason` enum, so the log can count disputes."""
+    assert "arbiter-dispute" in RO.BLOCKED_REASONS
+    out = _run("emit", "--state", str(_write(tmp_path, _state())), "--terminal", "blocked",
+               "--engine", "solo", "--reason", "arbiter-dispute")
+    assert out.returncode == 0, out.stderr
+    assert assert_structural(out.stdout)["blocked_reason"] == "arbiter-dispute"
+    assert RO.build_record(_state(), "blocked", "solo", reason="ARBITER-DISPUTE", now=NOW)[
+        "blocked_reason"] == "arbiter-dispute"
+    # a non-halt terminal ignores it, as it ignores every reason
+    assert RO.build_record(_state(), "merged", "solo", reason="arbiter-dispute", now=NOW)[
+        "blocked_reason"] == ""
+    assert RO.normalize_blocked_reason("arbiter") == "other", "only the token itself, not a prefix of it"
+
+
+#: The emitted line for PRE_REQ723_STATE (a REQ-722 state: a cross-family review and
+#: findings with source, disposition, declineReason, mustFix and line), captured from
+#: run_outcome.py as it stood before REQ-723 (commit 5f8db4d).
+PRE_REQ723_LINE = (
+    '{"timestamp":"2026-10-29T12:00:00Z","skill":"proceed","step":"run-outcome","req":"REQ-722",'
+    '"repo":"adlc-toolkit","engine":"solo","toolkit_version":"5.6.0","toolkit_sha":"b327ffd",'
+    '"terminal":"merged","blocked_reason":"","validate_retries":"1","verify_loops":"2",'
+    '"findings_critical":"1","findings_major":"1","findings_minor":"1","findings_nit":"0",'
+    '"finding_classes":"a-b,LESSON-390,title-slug:stale-comment","lessons_cited":"LESSON-744,LESSON-916",'
+    '"lessons_written":"NO_ENTRY","elapsed_s":"3600","crossFamily":{"findings":"2","cross_only":"1",'
+    '"fixed":"1","declined":"1","repos":{"adlc-toolkit":{"status":"ran","reason":"-"}}}}'
+)
+PRE_REQ723_STATE = _state(
+    req="REQ-722",
+    repos={"adlc-toolkit": {"primary": True, "path": "/Users/x/GitHub/adlc-toolkit",
+                            "worktree": "/Users/x/GitHub/adlc-toolkit/.worktrees/REQ-722"}},
+    harness={"version": "5.6.0", "sha": "b327ffd"},
+    validateAttempts={"phase1": 1, "phase3": 2},
+    verify={"findings": [
+        {"severity": "Critical", "file": "src/a.py", "title": "Missing bounds check", "class": "a-b",
+         "fixed": False, "line": 12, "source": ["cross-family"], "disposition": "declined",
+         "declineReason": "src/a.py:12 clamps the index", "mustFix": True},
+        {"severity": "Major", "file": "src/b.py", "title": "Unused import", "class": "LESSON-390",
+         "lessonId": "LESSON-390", "fixed": True, "source": ["cross-family", "panel"], "disposition": "fixed"},
+        {"severity": "Minor", "file": "src/c.py", "title": "Stale comment", "class": "title-slug:stale-comment",
+         "fixed": False, "source": ["panel"], "disposition": "deferred"},
+    ], "loops": 2, "consolidatedAt": "2026-10-29T11:30:00Z"},
+    crossFamilyReview={"adlc-toolkit": {"status": "ran", "implementerFamily": "anthropic",
+                                        "reviewerFamily": "moonshot", "findingCount": 2,
+                                        "droppedCount": 0, "declinedCount": 1}},
+    lessons={"acknowledged": {"ids": ["LESSON-744", "LESSON-916"]}},
+    lessonsWritten="NO_ENTRY",
+    closeOut={"status": "ok"},
+)
+
+
+def test_pre_req723_state_line_unchanged(tmp_path, monkeypatch):
+    """REQ-723 AC-17 / BR-11: a state written before REQ-723 (no `arbiter`, no `verdict`)
+    emits the line it always did, byte for byte, re-records to the same entries, and never
+    loads arbiter.py; its absent `arbiter` means no arbiter ran."""
+    real = RO._sibling
+
+    def no_arbiter(name):
+        assert name != "arbiter", "a pre-REQ-723 state loaded arbiter.py"
+        return real(name)
+
+    monkeypatch.setattr(RO, "_sibling", no_arbiter)
+    assert RO.encode(RO.build_record(PRE_REQ723_STATE, "merged", "solo", now=NOW)) == PRE_REQ723_LINE
+    prior = PRE_REQ723_STATE["verify"]["findings"]
+    assert RO.carry_forward(RO.normalize_findings(prior), prior) == prior
+    assert RO.reattach_verdicts(RO.normalize_findings(prior), PRE_REQ723_STATE) == prior
+    monkeypatch.undo()
+    state = _write(tmp_path, PRE_REQ723_STATE)
+    assert _verify(state, prior, "--loops", "2").returncode == 0
+    after = json.loads(state.read_text())
+    assert after["verify"]["findings"] == prior and "arbiter" not in after
+    assert {k: v for k, v in after.items() if k != "verify"} == {
+        k: v for k, v in PRE_REQ723_STATE.items() if k != "verify"}
+
+
+@pytest.mark.parametrize("reason,expected", [
+    ("arbiter-verdicts", "arbiter-verdicts"),
+    ("arbiter verdicts refused", "arbiter-verdicts"),
+    ("arbiter-dispute", "arbiter-dispute"),
+    ("cross-family-dispositions", "cross-family-dispositions"),
+    ("something else", "other"),
+])
+def test_arbiter_verdicts_hold_has_its_own_blocked_reason(reason, expected):
+    """REQ-723 BR-13 (Phase-5 fix): the workflow engine's Phase-6 arbiter hold is
+    counted as itself, as its cross-family sibling is, never as `other`."""
+    assert RO.normalize_blocked_reason(reason) == expected
+
+
+def test_r3_keeps_a_repo_id_and_drops_anything_else():
+    """REQ-723 BR-5: a finding's repo travels to the arbiter's scope, so a sibling
+    repo's finding is never refuted on the primary worktree's files."""
+    [a, b, c] = RO.normalize_findings([{"file": "x.py", "title": "t", "repo": "api"},
+                                       {"file": "x.py", "title": "u", "repo": "../etc"},
+                                       {"file": "x.py", "title": "v"}])
+    assert a["repo"] == "api" and "repo" not in b and "repo" not in c
+
+
+def test_rerecord_keeps_a_finding_repo():
+    """REQ-723 BR-5: a re-record that omits `repo` keeps the earlier record's, so
+    Step D's call cannot move a sibling repo's finding onto the primary worktree,
+    where its refutation would be judged; a repo the new record gives wins."""
+    prior = RO.normalize_findings([{"file": "x.py", "title": "t", "repo": "api"},
+                                   {"file": "y.py", "title": "u", "repo": "api"}])
+    again = RO.normalize_findings([{"file": "x.py", "title": "t"},
+                                   {"file": "y.py", "title": "u", "repo": "web"}])
+    [a, b] = RO.carry_forward(again, prior)
+    assert a["repo"] == "api" and b["repo"] == "web"
+
+
+def test_arbiter_classes_in_line():
+    """REQ-723 BR-14 "per class": the classes of the findings a stood refutation or
+    downgrade retired, never one whose verdict was rejected or missing."""
+    def finding(cls, kind, **extra):
+        return {"severity": "Major", "file": "a.py", "title": cls, "class": cls,
+                "verdict": dict(_verdict(kind, "Minor" if kind == "downgraded" else "Major"), **extra)}
+    state = _state(arbiter={"passes": [_pass_record(1, "ran")]},
+                   verify={"findings": [finding("null-deref", "refuted"), finding("off-by-one", "refuted"),
+                                        finding("null-deref", "refuted"), finding("naming", "downgraded"),
+                                        finding("rejected-one", "refuted", rejected="no evidence"),
+                                        finding("missing-one", "upheld", missing=True),
+                                        {"severity": "Major", "file": "b.py", "title": "t", "class": "plain"}],
+                           "loops": 0})
+    got = RO.build_record(state, "merged", "solo", now=NOW)["arbiter"]
+    assert (got["refutedClasses"], got["downgradedClasses"]) == ("null-deref,off-by-one", "naming")

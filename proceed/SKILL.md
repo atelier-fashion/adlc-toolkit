@@ -19,14 +19,15 @@ You are in subagent mode if you were explicitly told so in your launch prompt.
 
 ## Autonomous Execution Contract
 
-`/proceed` is an **autonomous orchestrator**. It is designed to run end-to-end without human input. The skill has exactly **four** legitimate halt points; every other instruction below is a log step, not a pause:
+`/proceed` is an **autonomous orchestrator**. It is designed to run end-to-end without human input. The skill has exactly **five** legitimate halt points; every other instruction below is a log step, not a pause:
 
 1. **Validation fails 3 times at any gate** (Phase 1 or Phase 3) — surface blockers.
 2. **Reflector surfaces user-facing questions** (Phase 5, Step C item 4), or on the lite lane a non-empty `questions:` section from `lite-reviewer` — surface as a numbered list and wait.
 3. **Merge conflicts during rebase** (Phase 8 / wrapup) — surface conflicts and wait.
 4. **The lane check fails on a forced-lite REQ in a solo run** (lite lane, `proceed/phases-lite.md` "The lane check") — list the failing rules as a numbered question: escalate, or keep lite. In subagent mode (a `/sprint` runner, with no operator present) the same failure escalates instead and never halts (REQ-652 BR-8).
+5. **The fixer disputes an `upheld` arbiter verdict in a solo run** (Phase 5 Step C, `proceed/phases-arbiter.md` "Step C") — name the finding and ask the operator; R5 token `arbiter-dispute`. A `/sprint` runner or an exec run has no operator: it fixes the finding and never halts (REQ-723 BR-7).
 
-Before you stop at any of the four, emit the run-outcome line (**Run-outcome telemetry** R5 in `proceed/phases-telemetry.md`, `blocked`, with that halt's token).
+Before you stop at any of the five, emit the run-outcome line (**Run-outcome telemetry** R5 in `proceed/phases-telemetry.md`, `blocked`, with that halt's token).
 
 For everything else — including every **End-of-phase log** block below, every agent dispatch, every commit, every PR creation, every CI read until the wait ends — you **continue immediately** to the next step without asking the user. Prompt only for tool-level permissions on truly destructive operations (these are governed by `.claude/settings.json`, not this skill).
 
@@ -344,6 +345,7 @@ Every one of the six also receives the **Phase-5 LessonSet's loaded text** compu
 **Subagent mode** — sequential inline review:
 For each touched repo, run the reflector checklist, then correctness, quality, architecture (with cross-repo context), test-auditor, and security-auditor checklists sequentially in your own context. Read each checklist from `.adlc/agents/<name>.md`; when `.adlc/agents/` is absent, say that `/init` (`/adlc:init` on the plugin install) vendors it and read `$ADLC_TOOLKIT_ROOT/agents/<name>.md` instead, never an improvised checklist. Do NOT dispatch sub-agents. The Phase-5 LessonSet above is the lesson input to every checklist, the reflector's included: read its loaded text instead of grepping the lessons directory.
 Before the checklists, run the record-only fence in `proceed/phases-cross-family.md` "Subagent mode" once per touched repo: it records `skipped` / `subagent-mode` and sends nothing.
+Then run the arbiter's record-only fence in `proceed/phases-arbiter.md` "Subagent mode" once: it records the arbiter `skipped` / `subagent-mode`, so Step C declines nothing and fixes every Critical and must-fix Major.
 
 **Step B — Consolidate**: When all agents return (or all checklists complete in subagent mode), dedupe overlapping findings **within each repo** and also flag cross-repo issues (e.g., API contract drift between an api repo and its consumer). Produce a single ranked list by severity, tagging each finding with the repo id it applies to. Add each `<cross-family-findings>` block's findings with `source: ["cross-family"]` and give panel findings `source: ["panel"]`; a dedupe merge unions `source`, and R3 passes it (`proceed/phases-cross-family.md` "Step B").
 
@@ -364,6 +366,8 @@ adlc_lessons ack-check --state "<state>" --root "<primary worktree>" --worktree 
 
 Add each printed `Applicable lesson not acknowledged: LESSON-xxx — <title>` line (at most 5, then a `(+N more applicable lessons not listed)` line) to the consolidated list as an **Info** finding. Info never blocks and is not fixed in Step C; it tells the next reader which lessons the change did not say it applied. A `domain`- or `tags`-only match is never listed.
 
+**Arbiter (REQ-723), full lane.** Read `proceed/phases-arbiter.md` and follow it before you continue. Run its "Step B" now: you state the findings you propose to decline, it scopes them with every blocking finding, one fresh arbiter judges them, and its verdicts are recorded before Step C.
+
 **Step C — Fix in one pass**:
 1. **Critical + must-fix Major** (bugs, security, convention violations, missing tests): fix immediately in the finding's target repo worktree, run that repo's test suite after each related cluster of fixes, commit inside that worktree with `fix(scope): address verify finding [REQ-xxx]`.
 2. **Should-fix Minor** (code quality, naming): fix unless doing so would be a significant refactor — note those as follow-ups.
@@ -372,7 +376,11 @@ Add each printed `Applicable lesson not acknowledged: LESSON-xxx — <title>` li
 
 Every `cross-family` finding ends `fixed`, `deferred` under item 2, or `declined` with a `declineReason` that `cross_family.py check-decline` accepts; R3 records `disposition` and `declineReason` (`proceed/phases-cross-family.md` "Step C").
 
+The arbiter's verdicts bind this step: a finding is declined only on a `refuted` verdict, an `upheld` Critical or must-fix finding is fixed, a dispute is halt #5 in a solo run only, and after a skipped arbiter nothing is declined (`proceed/phases-arbiter.md` "Step C").
+
 **Step D — Re-verify (conditional)**: Re-run ONLY the 5 reviewer agents (not reflector) if Critical or must-fix Major items were fixed — up to 1 confirmation loop. Skip if only minor fixes were applied. Scope re-verify to the (repo, dimension) pairs that had fixes: e.g., if correctness fixes landed only in the api repo, rerun correctness-reviewer for that repo only. In subagent mode, re-run the corresponding reviewer checklists inline. The cross-family reviewer is not re-run: it is no dimension, so no pair names it, and these reviewers confirm its fixes (`proceed/phases-cross-family.md` "Step D").
+
+When Step D re-verified, arbiter pass 2 runs before the fixes are recorded: one more R3, a pass-2 scope over what the re-verify raised or kept, its verdicts, and one fix pass, with no further re-verify and no pass 3 (`proceed/phases-arbiter.md` "Step D").
 
 **Record the fixes (REQ-648 BR-4)**: run R3 again with the same list, `fixed: true` on each finding whose fix commit landed in Step C, and `--loops 1` when Step D re-verified.
 
@@ -386,6 +394,7 @@ Every `cross-family` finding ends `fixed`, `deferred` under item 2, or `declined
 
 **First, on the full lane:** `cross_family.py check-dispositions` must exit 0 (`proceed/phases-cross-family.md`
 "Phase 6"). Exit 1 sends you back to Phase 5 Step C for the findings it lists; it is not a halt point.
+So must the arbiter's binding check, the same way (`proceed/phases-arbiter.md` "Phase 6").
 
 Push each touched repo's accumulated commits, then **flip the draft PR opened at Step 0
 (step 8a) to ready** with `adlc_forge_pr_ready <prNumber>` (read `prNumber`/`prUrl` from
@@ -447,7 +456,7 @@ lane:** re-run the lane check immediately before the pre-merge trial-merge gate.
 
 - **Test failures during implementation**: Stop the current task, diagnose the failure, fix it inside the task's target-repo worktree, and re-run tests before continuing. If you can't fix it after 2 attempts, pause and ask the user.
 - **Validation stuck after 3 loops**: Present the remaining FAIL items and ask the user how to proceed (fix manually, skip validation, or abort).
-- **CI not green when the wait ends** (Phase 7): the reads in `proceed/phases-6-8-ship.md` step 4 ran out with checks still pending or still failing, or a forge error answered twice in a row. It is not a fifth halt point: like a test failure that two attempts did not fix (above), it is something the pipeline cannot clear by itself. Never report CI green, and do not leave Phase 7. In a solo run it is a question to the user: name the checks (or the error class) and ask whether to keep waiting. In subagent mode (a `/sprint` runner, with no operator present) it ends the run: report `blocked` with the blocker step 4 names, `ci-pending`, `ci-failed` or `ci-unread`. Either way, emit the run-outcome line first (**Run-outcome telemetry** R5, `blocked`, `other`).
+- **CI not green when the wait ends** (Phase 7): the reads in `proceed/phases-6-8-ship.md` step 4 ran out with checks still pending or still failing, or a forge error answered twice in a row. It is not a sixth halt point: like a test failure that two attempts did not fix (above), it is something the pipeline cannot clear by itself. Never report CI green, and do not leave Phase 7. In a solo run it is a question to the user: name the checks (or the error class) and ask whether to keep waiting. In subagent mode (a `/sprint` runner, with no operator present) it ends the run: report `blocked` with the blocker step 4 names, `ci-pending`, `ci-failed` or `ci-unread`. Either way, emit the run-outcome line first (**Run-outcome telemetry** R5, `blocked`, `other`).
 - **Missing context files**: If `.adlc/context/` files don't exist in the primary repo, stop and tell the user to run `/init` (`/adlc:init` on the plugin install) first. Do not proceed without context files.
 - **Missing sibling repo**: If `.adlc/config.yml` references a sibling whose path doesn't exist or isn't a git repo, stop at Step 0 and list the missing repos. The user must clone or fix paths before retrying.
 - **Task with unknown `repo:` value**: If a task frontmatter names a repo id not in the registry, stop Phase 4 and surface the mismatch — either the config or the task is wrong.

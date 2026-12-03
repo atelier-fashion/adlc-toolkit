@@ -14,30 +14,35 @@ Subcommands::
         Print one JSON line (every value a string; counts are quoted decimals
         or "-"). ``emit-run-outcome.sh`` appends it to the log.
         ``--terminal rejected`` is a usage error with any engine but ``exec``,
-        and its line has an empty ``blocked_reason`` (REQ-719 BR-18). The one
-        nested value is the optional ``crossFamily`` object, last, present only
-        when the state recorded a cross-family review (REQ-722 BR-13), so a
-        line for a state written before REQ-722 is unchanged.
+        and its line has an empty ``blocked_reason`` (REQ-719 BR-18). The
+        nested values are two optional objects, last: ``crossFamily``, present
+        only when the state recorded a cross-family review (REQ-722 BR-13), then
+        ``arbiter``, present only when the state has an ``arbiter`` record
+        (REQ-723 BR-14). A line for a state written before either is unchanged.
     record-harness --state S --toolkit-root DIR [--fresh]
         Write ``harness: {version, sha}`` once; on a resume an existing one is
         kept (BR-10, never re-read). ``--fresh`` — a fresh Step 0, decided from
         the progress record exactly as ``adlc_lessons --fresh`` is (LESSON-719),
         never from whether the key exists — re-stamps it and clears the
-        ``validateAttempts``, ``verify``, ``lessonsWritten`` and
-        ``crossFamilyReview`` an earlier run of the same REQ left in the
-        primary-path copy.
+        ``validateAttempts``, ``verify``, ``lessonsWritten``,
+        ``crossFamilyReview`` and ``arbiter`` an earlier run of the same REQ
+        left in the primary-path copy.
     record-validate --state S --phase 1|3 --attempt N
         Set ``validateAttempts.phase<N>`` to max(existing, N): absolute and
         monotone, so a replay or a repeated call never double-counts.
     record-verify --state S --findings FILE|- [--loops N]
         Normalise the findings (severity scale, BR-6 class tiers, ``fixed``,
-        an integer ``line``, and REQ-722's ``source``, ``disposition``,
-        ``declineReason`` and a true ``mustFix``) and
+        an integer ``line``, REQ-722's ``source``, ``disposition``,
+        ``declineReason`` and a true ``mustFix``, and REQ-723's ``verdict``) and
         replace ``verify.findings``; stamp ``consolidatedAt``. A finding that
         omits ``disposition`` or ``declineReason`` takes them from the earlier
         entry with the same dedupe key, its ``source`` is the union of both,
         and a ``mustFix: true`` is kept, so a later re-record cannot erase a
-        decline or make a must-fix finding deferrable (REQ-722 BR-8).
+        decline or make a must-fix finding deferrable (REQ-722 BR-8). The
+        arbiter's ``verdict`` (REQ-723 BR-11) is kept the same way: one the
+        input omits comes from the earlier entry, else from the latest
+        ``arbiter.passes[].verdicts`` item with the same dedupe key (the
+        workflow engine records ``verify`` after the arbiter).
     record-cross-family --state S --repo ID --status ran|skipped [--reason R]
                         --implementer F --reviewer F [--findings N] [--dropped N]
         Write ``crossFamilyReview.<repo>`` at the moment the review runs or
@@ -78,10 +83,14 @@ ENGINES = ("solo", "legacy", "workflow", "exec")
 # terminal: the check names the one engine allowed, and any engine added later
 # starts refused.
 REJECTED_ENGINE = "exec"
+# `arbiter-dispute` is the solo run's fifth halt: the fixer disputes an `upheld`
+# verdict and asks the operator (REQ-723 BR-7, ADR-6). `arbiter-verdicts` is the
+# workflow engine's Phase-6 hold when `arbiter.py check` refuses (REQ-723 BR-13).
 BLOCKED_REASONS = (
     "validation-exhausted", "reflector-questions", "merge-conflict",
     "merge-unverified", "close-out-failed", "setup-error", "no-worktree",
-    "no-pr", "aborted", "cross-family-dispositions", "other",
+    "no-pr", "aborted", "cross-family-dispositions", "arbiter-dispute", "arbiter-verdicts",
+    "other",
 )
 # Reasons only the exec engine writes: its `abort` verb ended the run (REQ-719 BR-19).
 EXEC_ONLY_REASONS = ("aborted",)
@@ -93,19 +102,28 @@ SEVERITY_MAP = {
 }
 
 # The documented key list, in emission order. The structural test pins it.
-# `crossFamily` (REQ-722 BR-13) is last, so a reader that finds a flat key by its
-# first occurrence never reads a nested one, and it is optional: emitted only when
-# the state holds something for it (OPTIONAL_KEYS).
+# `crossFamily` (REQ-722 BR-13) and then `arbiter` (REQ-723 BR-14) are last, so a
+# reader that finds a flat key by its first occurrence never reads a nested one,
+# and each is optional: emitted only when the state holds something for it
+# (OPTIONAL_KEYS).
 KEYS = (
     "timestamp", "skill", "step", "req", "repo", "engine", "toolkit_version",
     "toolkit_sha", "terminal", "blocked_reason", "validate_retries",
     "verify_loops", "findings_critical", "findings_major", "findings_minor",
     "findings_nit", "finding_classes", "lessons_cited", "lessons_written",
-    "elapsed_s", "crossFamily",
+    "elapsed_s", "crossFamily", "arbiter",
 )
-OPTIONAL_KEYS = ("crossFamily",)
+OPTIONAL_KEYS = ("crossFamily", "arbiter")
 # The counts inside `crossFamily`, in emission order, before its `repos` map.
 CROSS_FAMILY_COUNTS = ("findings", "cross_only", "fixed", "declined")
+# The keys of the `arbiter` object, in emission order: `passes` (the passes with an
+# outcome, ran or skipped), the verdict counts summed over every pass that ran
+# (ARBITER_COUNTS, read from `arbiter.passes[].counts`), `skipped`, and the classes
+# of the findings whose final verdict refuted or downgraded them (BR-14, per class).
+ARBITER_COUNTS = ("upheld", "downgraded", "refuted", "cannotDecide", "rejected")
+ARBITER_KEYS = ("passes",) + ARBITER_COUNTS + ("skipped", "refutedClasses", "downgradedClasses")
+# A verdict's `at`: the `_iso_now()` stamp arbiter.py writes.
+ISO_Z_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 COUNT_KEYS = (
     "validate_retries", "verify_loops", "findings_critical", "findings_major",
     "findings_minor", "findings_nit",
@@ -169,14 +187,16 @@ def _sibling(name):
     """``tools/delegate/<name>.py``, loaded by path on first use and cached.
 
     ``cross_family`` holds the REQ-722 vocabularies (``SKIP_REASONS``,
-    ``REVIEW_STATUSES``, ``DISPOSITIONS``, ``SOURCE``) and ``model_family`` the
-    one ``ModelFamily`` enum: each is read from its owner, never copied. Loaded
-    lazily, so a state written before REQ-722 never needs either file, and its
-    line is built exactly as before.
+    ``REVIEW_STATUSES``, ``DISPOSITIONS``, ``SOURCE``), ``model_family`` the
+    one ``ModelFamily`` enum and ``arbiter`` the REQ-723 ones (``VERDICTS``,
+    ``SKIP_REASONS``, ``PASSES``): each is read from its owner, never copied.
+    Loaded lazily, so a state written before REQ-722 never needs any of them,
+    and its line is built exactly as before.
     """
-    # One of four by-path loaders, kept alike: cross_family._model_family,
-    # _machine_config._model_family and tools/adlc/harness_adapter.py's
-    # _model_family. A fix to how one loads (or fails to) belongs in all four.
+    # One of five by-path loaders, kept alike: cross_family._load_sibling,
+    # _machine_config._model_family, arbiter._sibling and
+    # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or
+    # fails to) belongs in all five.
     if name not in _SIBLINGS:
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
         try:
@@ -320,6 +340,10 @@ def normalize_blocked_reason(reason):
         return "setup-error"
     if text.startswith("close-out"):
         return "close-out-failed"
+    if text.startswith("arbiter-dispute") or text.startswith("arbiter dispute"):
+        return "arbiter-dispute"
+    if text.startswith("arbiter-verdicts") or text.startswith("arbiter verdicts"):
+        return "arbiter-verdicts"
     return "other"
 
 
@@ -388,6 +412,20 @@ def _ids(values):
     return out
 
 
+def consolidation_recorded(state):
+    """True when R3 has recorded a Phase-5 consolidation: ``verify`` holds a
+    ``consolidatedAt`` stamp. An empty findings list then means the panel found
+    nothing; no ``verify`` at all means nobody recorded what it found (REQ-723)."""
+    verify = state.get("verify")
+    return isinstance(verify, dict) and isinstance(verify.get("consolidatedAt"), str)
+
+
+def finding_repo(finding):
+    """A finding's ``repo`` when it is a repo id, else None (cross-repo mode, REQ-723 BR-5)."""
+    repo = finding.get("repo") if isinstance(finding, dict) else None
+    return repo if isinstance(repo, str) and REPO_ID_RE.match(repo) else None
+
+
 def _findings(state):
     verify = state.get("verify")
     if not isinstance(verify, dict):
@@ -423,43 +461,226 @@ def finding_sources(value):
     return kept or None
 
 
-def finding_extras(finding, checker=None):
-    """The REQ-722 fields of one finding, each kept only when valid: ``source``
-    (closed members), ``disposition`` (``cross_family.DISPOSITIONS``),
+def finding_extras(finding, checker=None, with_verdict=True):
+    """The REQ-722 and REQ-723 fields of one finding, each kept only when valid:
+    ``source`` (closed members), ``disposition`` (``cross_family.DISPOSITIONS``),
     ``declineReason`` (free text, so redacted, its citations kept:
-    :func:`redact_reason`), and ``mustFix`` when it is ``true``, which
-    ``check-dispositions`` reads (a must-fix finding is never ``deferred``). A
-    finding with none of the first three — every finding written before
-    REQ-722 — gets none, and loads nothing."""
+    :func:`redact_reason`), ``mustFix`` when it is ``true``, which
+    ``check-dispositions`` reads (a must-fix finding is never ``deferred``), on
+    any finding, ``repo`` when it is a repo id (:func:`finding_repo`), and the
+    arbiter's ``verdict`` (:func:`finding_verdict`). A
+    finding with none of these — every finding written before REQ-722 — gets
+    none, and loads nothing.
+
+    ``with_verdict=False`` is the R3 input's reading: a verdict there is never
+    taken, because only ``arbiter.py record`` writes one (REQ-723 BR-7, BR-11). A
+    verdict in the input would otherwise replace the arbiter's and decline an
+    upheld Critical; the earlier entry and the arbiter's record supply it instead."""
     extras = {}
-    if not any(k in finding for k in ("source", "disposition", "declineReason")):
-        # mustFix alone is kept too, so a writer that passes it without a REQ-722 key
-        # never loses it (check-dispositions reads it); nothing else loads.
-        if finding.get("mustFix") is True:
-            extras["mustFix"] = True
-        return extras
-    sources = finding_sources(finding.get("source"))
-    if sources:
-        extras["source"] = sources
-    if finding.get("disposition") in _sibling("cross_family").DISPOSITIONS:
-        extras["disposition"] = finding["disposition"]
-    reason = finding.get("declineReason")
-    if isinstance(reason, str) and reason.strip():
-        extras["declineReason"] = redact_reason(reason, checker)
+    if any(k in finding for k in ("source", "disposition", "declineReason")):
+        sources = finding_sources(finding.get("source"))
+        if sources:
+            extras["source"] = sources
+        if finding.get("disposition") in _sibling("cross_family").DISPOSITIONS:
+            extras["disposition"] = finding["disposition"]
+        reason = finding.get("declineReason")
+        if isinstance(reason, str) and reason.strip():
+            extras["declineReason"] = redact_reason(reason, checker)
+    # mustFix and verdict stand alone too: a writer that passes either without a
+    # REQ-722 key never loses it (check-dispositions and arbiter.py check read them).
     if finding.get("mustFix") is True:
         extras["mustFix"] = True
+    repo = finding_repo(finding)
+    if repo is not None:
+        extras["repo"] = repo
+    if with_verdict and "verdict" in finding:
+        verdict = finding_verdict(finding["verdict"], checker)
+        if verdict is not None:
+            extras["verdict"] = verdict
     return extras
 
 
-def carry_forward(findings, prior):
-    """Keep what an earlier record knew about each finding (REQ-722 BR-8).
+# --- REQ-723: the arbiter's verdicts and its pass record -----------------------
+
+def evidence_ok(entry, checker=None):
+    """True when a verdict's evidence entry may be stored as it is.
+
+    An entry is a constrained token, kept verbatim or dropped, never edited
+    (LESSON-744): exactly one citation by ``cross_family``'s grammar
+    (``path:line``, ``path:start-end`` or ``test:<path>::<name>``), no ``..``,
+    its path under the BR-6 rule. The grammar alone is no reason to skip
+    redaction (LESSON-916): an entry the credential chain matches is kept only
+    when every match lies inside a citation ``checker`` confirms at ``HEAD``,
+    exactly :func:`redact_reason`'s rule, so with no ``checker`` it is dropped.
+    """
+    if not isinstance(entry, str) or not entry or ".." in entry:
+        return False
+    cf = _sibling("cross_family")
+    cite = cf._PATH_CITE_RE.fullmatch(entry) or cf._TEST_CITE_RE.fullmatch(entry)
+    if cite is None or not cf.path_ok(cite.group(1)):
+        return False
+    return REDACT_RE.search(entry) is None or redact_reason(entry, checker) == entry
+
+
+def _arbiter_family(value):
+    try:
+        return _sibling("model_family").parse_family(value)
+    except ValueError:
+        return _sibling("model_family").UNKNOWN
+
+
+def finding_verdict(value, checker=None):
+    """A ``verify`` entry's ``verdict`` re-validated, or None when it is not one.
+
+    The state file is data (LESSON-008); the R3 input never supplies one. ``verdict`` (a final
+    one: ``cannot-decide`` is recorded ``upheld``), ``severity`` and ``pass`` are
+    what a verdict is, so any of them outside its vocabulary drops the whole
+    verdict. The rest is kept field by field: ``evidence`` entries by
+    :func:`evidence_ok`, of the first ``arbiter.MAX_EVIDENCE``; ``reason`` and
+    ``rejected`` are free text, redacted as ``declineReason`` is;
+    ``arbiterFamily`` a ``ModelFamily`` member, else ``unknown``; ``at`` the
+    ISO-8601 Z stamp; ``proposed`` one of ``arbiter.VERDICTS``; ``missing`` only
+    when ``true``. The key order is the one ``arbiter.py record`` writes.
+    """
+    if not isinstance(value, dict):
+        return None
+    vocab = _sibling("arbiter")
+    final = tuple(v for v in vocab.VERDICTS if v in vocab.COUNT_KEYS)
+    kind, severity, n = value.get("verdict"), value.get("severity"), value.get("pass")
+    if kind not in final or severity not in SEVERITIES or type(n) is not int or n not in vocab.PASSES:
+        return None
+    evidence = value.get("evidence") if isinstance(value.get("evidence"), list) else []
+    reason = value.get("reason")
+    verdict = {
+        "verdict": kind,
+        "severity": severity,
+        "evidence": [e for e in evidence[:vocab.MAX_EVIDENCE] if evidence_ok(e, checker)],
+        "reason": redact_reason(reason, checker) if isinstance(reason, str) else "",
+        "arbiterFamily": _arbiter_family(value.get("arbiterFamily")),
+        "pass": n,
+    }
+    if isinstance(value.get("at"), str) and ISO_Z_RE.match(value["at"]):
+        verdict["at"] = value["at"]
+    if value.get("proposed") in vocab.VERDICTS:
+        verdict["proposed"] = value["proposed"]
+    rejected = value.get("rejected")
+    if isinstance(rejected, str) and rejected.strip():
+        verdict["rejected"] = redact_reason(rejected, checker)
+    if value.get("missing") is True:
+        verdict["missing"] = True
+    return verdict
+
+
+def _arbiter_passes(state):
+    """``arbiter.passes`` as a list of dicts, or ``[]`` (absent or malformed)."""
+    record = state.get("arbiter")
+    passes = record.get("passes") if isinstance(record, dict) else None
+    return [p for p in passes if isinstance(p, dict)] if isinstance(passes, list) else []
+
+
+def arbiter_verdicts(state, checker=None):
+    """``{dedupe_key: verdict}`` from ``arbiter.passes[].verdicts``, each item's
+    full ``verdict`` object re-validated by :func:`finding_verdict`. Within a pass
+    the first item for a key counts (``arbiter._verdicts_by_key``); across passes
+    the latest pass wins."""
+    found = {}
+    for entry in _arbiter_passes(state):
+        this_pass = {}
+        items = entry.get("verdicts")
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and dedupe_key(item) not in this_pass:
+                verdict = finding_verdict(item.get("verdict"), checker)
+                if verdict is not None:
+                    this_pass[dedupe_key(item)] = verdict
+        found.update(this_pass)
+    return found
+
+
+def reattach_verdicts(findings, state, checker=None):
+    """Give each entry the verdict the arbiter recorded for its dedupe key
+    (:func:`arbiter_verdicts`), over any it carried: the pass record is the
+    arbiter's own, so it wins (REQ-723 BR-11). The workflow engine records
+    ``verify`` after ``arbiter.py record`` has run, so a finding the earlier
+    ``verify`` did not hold has its verdict only there. A state with no
+    ``arbiter`` loads nothing."""
+    if "arbiter" not in state:
+        return findings
+    by_key = arbiter_verdicts(state, checker)
+    for entry in findings:
+        verdict = by_key.get(dedupe_key(entry))
+        if verdict is not None:
+            entry["verdict"] = dict(verdict, evidence=list(verdict["evidence"]))
+    return findings
+
+
+def arbiter_summary(state):
+    """The run-outcome line's ``arbiter`` object (REQ-723 BR-14), or None when the
+    state has no ``arbiter`` record, which is every state written before REQ-723.
+
+    Every value is a string. ``passes`` counts the pass records with an outcome
+    (``ran`` or ``skipped``; a ``pending`` one, a run that ended between ``scope``
+    and ``record``, has none). The verdict counts are summed over every pass that
+    ran from its ``counts`` (``cannotDecide`` and ``rejected`` count how an
+    ``upheld`` came about, so they are inside ``upheld``, not beside it).
+    ``skipped`` lists each skipped pass as ``<pass>:<reason>``, comma-joined in
+    pass order (pass 1 ran and pass 2 found nothing to judge reads
+    ``2:no-blocking-findings``), with ``-`` for a reason outside
+    ``arbiter.SKIP_REASONS``, and is ``-`` when no pass was skipped.
+    """
+    if not isinstance(state.get("arbiter"), dict):
+        return None
+    vocab = _sibling("arbiter")
+    passes = 0
+    totals = dict.fromkeys(ARBITER_COUNTS, 0)
+    skipped = []
+    for entry in _arbiter_passes(state):
+        n, status = entry.get("pass"), entry.get("status")
+        if type(n) is not int or n not in vocab.PASSES or status not in ("ran", "skipped"):
+            continue
+        passes += 1
+        if status == "skipped":
+            reason = entry.get("reason")
+            skipped.append("%d:%s" % (n, reason if reason in vocab.SKIP_REASONS else "-"))
+            continue
+        counts = entry.get("counts") if isinstance(entry.get("counts"), dict) else {}
+        for key in ARBITER_COUNTS:
+            totals[key] += as_int(counts.get(key)) or 0
+    summary = {"passes": str(passes)}
+    summary.update((key, str(totals[key])) for key in ARBITER_COUNTS)
+    summary["skipped"] = ",".join(skipped) or "-"
+    summary["refutedClasses"] = _verdict_classes(state, "refuted")
+    summary["downgradedClasses"] = _verdict_classes(state, "downgraded")
+    return summary
+
+
+def _verdict_classes(state, kind):
+    """BR-14's "per class": the distinct classes of the ``verify`` findings whose
+    final verdict is a stood ``kind`` (never one marked rejected or missing),
+    sorted and comma-joined, or ``-``. A class is a validated token
+    (:func:`finding_class`), so the flat line stays awk-readable."""
+    found = set()
+    for finding in _findings(state):
+        verdict = finding.get("verdict")
+        if (isinstance(verdict, dict) and verdict.get("verdict") == kind
+                and "rejected" not in verdict and "missing" not in verdict):
+            found.add(finding_class(finding))
+    return ",".join(sorted(found)) or "-"
+
+
+def carry_forward(findings, prior, checker=None):
+    """Keep what an earlier record knew about each finding (REQ-722 BR-8, REQ-723 BR-11).
 
     For every new entry, the first earlier entry with the same :func:`dedupe_key`
     supplies ``disposition`` when the new one has none, ``declineReason`` when
     both are ``declined`` and the new one gives no reason, its ``source``
     members, which join the new entry's: who raised a finding never shrinks,
-    and ``mustFix: true``, which never shrinks either.
-    The earlier values are re-validated, since the state file is data.
+    ``mustFix: true``, which never shrinks either, and the arbiter's
+    ``verdict`` when the new one has none, and its ``repo`` when the new one has
+    none, so a re-record cannot move a sibling repo's finding into the primary
+    repo (REQ-723 BR-5). ``unresolved`` (a pass-2 ``upheld``
+    finding left unfixed, REQ-723 ADR-7) is carried as any disposition is.
+    The earlier values are re-validated, since the state file is data, against
+    ``checker`` when there is one, so a citation that checks out is kept whole.
     """
     earlier = {}
     for entry in prior if isinstance(prior, list) else []:
@@ -469,7 +690,7 @@ def carry_forward(findings, prior):
         old = earlier.get(dedupe_key(entry))
         if old is None:
             continue
-        old = finding_extras(old)
+        old = finding_extras(old, checker)
         if "source" in old:
             entry["source"] = sorted(set(entry.get("source", [])) | set(old["source"]))
         if "disposition" not in entry and "disposition" in old:
@@ -479,6 +700,10 @@ def carry_forward(findings, prior):
         if ("declineReason" not in entry and "declineReason" in old
                 and entry.get("disposition") == old.get("disposition") == "declined"):
             entry["declineReason"] = old["declineReason"]
+        if "verdict" not in entry and "verdict" in old:
+            entry["verdict"] = old["verdict"]
+        if "repo" not in entry and "repo" in old:
+            entry["repo"] = old["repo"]
     return findings
 
 
@@ -637,6 +862,9 @@ def build_record(state, terminal, engine, reason="", req=None, now=None):
     cross = cross_family_summary(state)
     if cross is not None:
         record["crossFamily"] = cross
+    arbiter = arbiter_summary(state)
+    if arbiter is not None:
+        record["arbiter"] = arbiter
     return {k: record[k] for k in KEYS if k in record}
 
 
@@ -670,7 +898,7 @@ def normalize_findings(raw, checker=None):
         line = f.get("line")
         if isinstance(line, int) and not isinstance(line, bool) and line >= 1:
             entry["line"] = line
-        entry.update(finding_extras(f, checker))
+        entry.update(finding_extras(f, checker, with_verdict=False))
         out.append(entry)
     return out
 
@@ -760,7 +988,7 @@ def cmd_emit(args):
     return 0
 
 
-RUN_KEYS = ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview")
+RUN_KEYS = ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter")
 
 
 def cmd_record_harness(args):
@@ -810,7 +1038,8 @@ def cmd_record_verify(args):
                 raw = json.load(handle)
     except (OSError, ValueError) as exc:
         raise UsageError(f"--findings is not readable JSON: {exc}") from exc
-    findings = normalize_findings(raw, decline_checker(args.state))
+    checker = decline_checker(args.state)
+    findings = normalize_findings(raw, checker)
     loops = None
     if args.loops is not None:
         loops = as_int(args.loops)
@@ -821,7 +1050,8 @@ def cmd_record_verify(args):
         current = data.get("verify") if isinstance(data.get("verify"), dict) else {}
         kept = as_int(current.get("loops"))
         data["verify"] = {
-            "findings": carry_forward(findings, current.get("findings")),
+            "findings": reattach_verdicts(carry_forward(findings, current.get("findings"), checker),
+                                          data, checker),
             "loops": loops if loops is not None else (kept if kept is not None else 0),
             "consolidatedAt": _iso_now(),
         }

@@ -116,6 +116,27 @@ run), never `ran`; `/status`, resume and the emitter read a file without them
 unchanged. `record-harness --fresh` clears `crossFamilyReview` with the other
 run-outcome keys, and the exec engine's close-out keeps the primary path's copy.
 
+`arbiter`, and a `verify` finding's `verdict`, are optional and additive (REQ-723).
+`arbiter` is `{ passes, observations }`. `passes` holds at most two entries, one per
+pass, each `{ pass, status, reason, arbiterFamily, scope, counts, verdicts, at }`:
+`status` is `pending` (scoped, no verdict yet), `ran` or `skipped`; `reason` is present
+only on a skip and is one of `subagent-mode`, `no-subagents`, `no-blocking-findings`,
+`invalid-output` or `no-consolidation` (no R3 record to scope from); `counts` are the verdicts by kind and how each `upheld` came about.
+`observations` are `{ pass, file, line, title }`: defects the arbiter noticed that no
+finding describes, which never block. A finding's `verdict` is
+`{ verdict, severity, evidence, reason, arbiterFamily, pass, at }`, plus `proposed`,
+`rejected` or `missing` when the arbiter's answer was rewritten to `upheld`. The one
+writer of both is `tools/delegate/arbiter.py`, at the moment a pass is scoped, recorded
+or skipped (`proceed/phases-arbiter.md`). R3 never passes `verdict`: a re-record keeps
+each entry's by the same key as `disposition`, or takes it back from
+`arbiter.passes[].verdicts`. `disposition` gains `unresolved`, for a finding the
+arbiter upheld in pass 2 that its one fix pass did not fix. Absent means no arbiter
+ran (a run before REQ-723, or a lite run); `/status`, resume and the emitter read a
+file without them unchanged, and only Step C and Phase 6 of the run that wrote them
+read them for control flow, a resume deciding from `arbiter.passes` and never from
+whether a reply file exists. `record-harness --fresh` clears `arbiter` with the other
+run-outcome keys, and the exec engine's close-out keeps the primary path's copy.
+
 `status`, `approval` and `exec` are optional and additive (REQ-659): they exist only on a run of the `/sprint` exec engine, and absent means everything above behaves as it always did. `blockers`, `completed`, `currentPhase`, `completedPhases`, `phaseHistory`, `repos[*].merged`, `conflictsResolved` and `closeOut` keep their meanings. `status` is one of `running`, `awaiting_approval`, `approved`, `merging`, `merged`, `blocked`, `failed`, `rejected`, `stalled`. `approval` is `{ action, repos, prs, deploy, command, requestedAt, decision, decidedAt, decidedBy, channel, callerPid, reason, holdBehind }`: the model writes the first group as display data at the merge gate, and `action` is the closed value `merge`; the decision fields are a mirror of the orchestrator's ledger, which is outside every working copy and is the only record an approval is executed from. `exec` is `{ engine, harness, strategy, workingCopy, pid, closeOutPid, sessionId, startedAt, promptPath, logPath, stalledAt, trustMechanism, trustGrantedAt, trustRevokedAt, exitCode, exitClass, abortedBy, abortedAt, abortedFrom, abortedPid, abortedChannel }`, holding file names and never the run directory. While the harness process is alive the orchestrator never writes the working-copy file; its fields go to its own run directory and are merged into the primary-path copy after the process exits, and that copy is then authoritative. The engine's gate on a close-out's chore PR may also leave `closeOut.status` at `needs-review`, with the PR open.
 
 The `repos` block is the canonical registry for this pipeline run. Every cd/commit/push/PR/merge operation reads the target repo's `path` or `worktree` from here — never from cwd inference. `touched: true` means at least one task targets this repo; untouched repos skip Phases 4–8. `mergeOrder` is the list of touched repo ids in the order Phase 8 will merge them (primary is always a member).

@@ -151,6 +151,50 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    REQ-722 is preferred over this copy (see the two-level convention below), so
    it dispatches no cross-family leaf and writes no `crossFamilyReview` record
    until `/init` refreshes it. `/template-drift` reports the copy as stale.
+7. **The arbiter (REQ-723 BR-13).** A read-only `arbiter` leaf judges every finding
+   that would block, after a consolidation and before any fix: pass 1 after the
+   first `dedupeAndRank`, pass 2 after the re-verify's. There is no pass 3.
+   `arbitrate()` runs one pass as three leaves, each null-guarded and try/caught,
+   so a pass never throws and never halts (BR-9):
+   - **Scope.** `arbiterScope(consolidated, prevPass)` picks the findings: in pass
+     1 every Critical or `mustFix` one; in pass 2 only those of the re-verify's
+     consolidation that still block under their pass-1 verdict (new ones, and
+     upheld ones still present), so a refuted, downgraded or fixed finding is not
+     judged again (BR-10). A shell leaf records the consolidation
+     (`run_outcome.py record-verify`) and the scope (`arbiter.py scope`) in one
+     fence joined by `&&`, and relays what `scope` printed and each repo's changed
+     files. The engine dispatches only when that scope is its own, ref for ref
+     (`scopeAgrees`); otherwise the pass is `not-recorded`. An empty scope
+     dispatches nothing (`arbiter.py` records it skipped / `no-blocking-findings`).
+   - **Judge.** `agent(arbiterPrompt(…), {schema: VERDICTS, agentType:
+     agentTypeFor('arbiter', AGENT_NS)})`. `VERDICTS` is closed: exactly one
+     verdict object per ref with `ref` (`^F[0-9]{1,4}$`), `verdict`, `severity`,
+     `evidence` (at most 10) and `reason`, and at most 50 observations.
+     `arbiterReply` re-checks every rule in JS and makes the reply inert; a null
+     result, a throw or a reply it refuses is `invalid-output`.
+   - **Record.** A second shell leaf writes the reply to `arbiter-pass-<n>.json`
+     beside the state with its file tool (ADR-2, never a heredoc; `null` when there
+     is none), runs `arbiter.py check-evidence` over `verdictCitations(scope,
+     reply)` (grammar-checked tokens, spelled `--cite='<token>'`), then `arbiter.py
+     record`, and relays the per-citation results, the exit (`ran`,
+     `invalid-output`, `failed`) and the recorded verdict lines (`ARBITER_EVIDENCE`).
+   - **Bind.** `applyVerdicts(scope, value, evidence)` applies BR-3 to BR-8 as
+     `arbiter.py judge` does. A refutation or downgrade stands only when every
+     citation was confirmed at HEAD, a cross-family-only finding cites a test, and
+     `record` reported the same verdict; a citation the leaf did not confirm fails.
+     `recomputeBlocking(consolidated, applied)` then drops a stood refutation out of
+     `blocking`, moves a downgrade with its new severity, and leaves the rest
+     unchanged. `effectiveFinding` is `arbiter.py effective`, held equal by a parity
+     test over `EFFECTIVE_FIXTURE`.
+   - **Dispositions.** `verifyEntry` records a stood refutation `declined` with a
+     `declineReason` built from its confirmed evidence, and a finding pass 2 held
+     that its one fix pass (`FIX_REPORT`) did not fix `unresolved`; every entry
+     carries `mustFix: true` and its `line` when it has them, so `arbiter.py scope`
+     reads the engine's blocking predicate.
+   - **Phase 6.** The PR leaf runs `arbiter.py check` beside `check-dispositions`
+     and renders `arbiter.py pr-section` right after the cross-family section.
+     `arbiterHold` turns a refused or unreported check into a `blocked` terminal
+     (`arbiter-verdicts`) before CI or merge (LESSON-906).
 
 The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
@@ -220,7 +264,7 @@ copy — the engine degrades gracefully rather than breaking.
 ## The agent namespace (`args.agentNamespace`)
 
 The engine names its specialist agents in code (`feature-tracer`, the six panel
-members, `task-implementer`, `delegate-pre-pass`, `cross-family-reviewer`). Claude Code registers the
+members, `task-implementer`, `delegate-pre-pass`, `cross-family-reviewer`, `arbiter`). Claude Code registers the
 toolkit's agents by bare name on the symlink route and as `adlc:<name>` on the
 plugin route (REQ-669 `verification.md` row 7). A wrong spelling does not fail
 loudly: on the fork path an unresolved name silently became a generic agent with

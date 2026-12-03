@@ -36,6 +36,19 @@
 #       panel member), and `skip_reasons` as reason=count, most first, or `-`.
 #       With no such line nothing is added, so the output for a log written
 #       before REQ-722 is byte-identical (AC-15). The table never changes.
+#       When any of those latest lines carries REQ-723's `arbiter` object, an
+#       `Arbiter:` block follows (after the cross-family block when there is
+#       one), after one blank line:
+#           Arbiter:
+#           runs passes upheld downgraded refuted cannot_decide rejected skipped skip_reasons
+#       one row over every such line: `runs` lines, the summed `passes` (ran or
+#       skipped), the summed verdict counts (`cannot_decide` and `rejected` say
+#       how an `upheld` came about, so they are inside `upheld`), `skipped`
+#       passes, and `skip_reasons` as reason=count, most first, or `-`. With no
+#       such line nothing is added, so the output for a log written before
+#       REQ-723 is byte-identical.
+#       The object's `refutedClasses` and `downgradedClasses` (BR-14's "per
+#       class") are not summed here: read them on the raw line.
 #       Exit contract — distinct signals for distinct empties (LESSON-571):
 #         log absent                                   -> rc 0, no output
 #         no parsed line inside the window             -> rc 0, `no runs in <N>d window`
@@ -242,11 +255,63 @@ if [ "$rc" -ne 0 ]; then
     exit 1
 fi
 
+# The REQ-723 arbiter block: one more pass over the same latest lines. The object is
+# the line's last key, flat, and every value in it is a quoted string with no `"`, so
+# it is read with val(). arbiter() takes the LAST `"arbiter":{` and only when the
+# object opens with `"passes":"` and holds no `{`, so a crossFamily repo named
+# `arbiter` is never read as one.
+arb=$(LC_ALL=C awk -v cutoff="$cutoff" "$PARSE"'
+    function arbiter(line,    at, p, rest) {
+        at = 0
+        while ((p = index(substr(line, at + 1), "\"arbiter\":{")) > 0) at += p
+        if (at == 0) return ""
+        rest = substr(line, at + 11)
+        if (index(rest, "\"passes\":\"") != 1 || index(rest, "{") > 0) return ""
+        return rest
+    }
+    { if (!parsed($0)) next
+      ts = val($0, "timestamp"); if (cutoff != "" && ts < cutoff) next
+      line[val($0, "req")] = $0 }
+    END {
+        for (r in line) {
+            A = arbiter(line[r]); if (A == "") continue
+            runs++; n += num(val(A, "passes"))
+            u += num(val(A, "upheld")); g += num(val(A, "downgraded")); f += num(val(A, "refuted"))
+            c += num(val(A, "cannotDecide")); j += num(val(A, "rejected"))
+            m = split(val(A, "skipped"), sk, ",")
+            for (i = 1; i <= m; i++) {
+                if (sk[i] !~ /^[0-9]+:/) continue
+                skipped++; why = substr(sk[i], index(sk[i], ":") + 1)
+                if (why != "" && why != "-") rk[why]++
+            }
+        }
+        if (runs == 0) exit
+        top = ""
+        while (1) {
+            best = ""; bk = 0
+            for (k in rk) if (!(k in used) && (rk[k] > bk || (rk[k] == bk && k < best))) { best = k; bk = rk[k] }
+            if (best == "") break
+            used[best] = 1; top = top (top == "" ? "" : ",") best "=" bk
+        }
+        printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", runs, n, u, g, f, c, j, skipped,
+            (top == "" ? "-" : top)
+    }' "$LOG")
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "check-run-outcomes: awk failed reading $LOG (rc $rc)" >&2
+    exit 1
+fi
+
 printf 'toolkit_version\truns\tmerged\tpr_ready\tblocked\tfailed\tmean_validate_retries\tverify_loop_rate\tcritical\tmajor\tminor\tnit\ttop_classes\trejected\n'
 printf '%s\n' "$out" | LC_ALL=C sort -t "$TAB" -k1,1
 if [ -n "$cross" ]; then
     printf '\nCross-family:\n'
     printf 'runs\treviews\tran\tskipped\tfindings\tcross_only\tfixed\tdeclined\tskip_reasons\n'
     printf '%s\n' "$cross"
+fi
+if [ -n "$arb" ]; then
+    printf '\nArbiter:\n'
+    printf 'runs\tpasses\tupheld\tdowngraded\trefuted\tcannot_decide\trejected\tskipped\tskip_reasons\n'
+    printf '%s\n' "$arb"
 fi
 exit 0

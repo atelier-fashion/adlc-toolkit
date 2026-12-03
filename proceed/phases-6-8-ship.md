@@ -30,6 +30,9 @@ forced-lite REQ in a solo run, is legitimate halt #4).
 `proceed/phases-cross-family.md` "Phase 6". `cross_family.py check-dispositions` must exit 0
 before any PR is readied. Exit 1 sends you back to Phase 5 Step C for the `cross-family`
 findings it lists, then to this check again; it is not a halt point (ADR-5).
+The arbiter's binding check in `proceed/phases-arbiter.md` "Phase 6" (REQ-723 BR-7) must
+exit 0 beside it, before any PR is readied; its exit 1 sends you back to Phase 5 Step C
+the same way, and is not a halt point either.
 
 1. For each touched repo:
    - Inside that repo's worktree, ensure all changes are committed and push the feature branch: `git -C <worktree> push -u origin feat/REQ-xxx-short-description`
@@ -86,6 +89,13 @@ findings it lists, then to this check again; it is not a halt point (ADR-5).
       --state <state>` prints, verbatim; it starts with this heading (fence:
       `proceed/phases-cross-family.md` "Phase 6"). Never written by hand: it says per
       repo whether the review ran or why it was skipped, and lists declined findings.]
+
+     ## Arbiter
+     [On the full lane, replace this heading and line with what the arbiter's PR-section
+      fence prints, verbatim; it starts with this heading (fence: `proceed/phases-arbiter.md`
+      "Phase 6"). Never written by hand: it gives the verdict counts per pass, every
+      refuted finding with its evidence, rejected verdicts, unresolved findings and the
+      skip reason when the arbiter did not run.]
 
      ## Reflection Notes
      [Key observations from the reflect phase — risks, assumptions, follow-ups]

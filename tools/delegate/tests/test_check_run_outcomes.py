@@ -374,3 +374,120 @@ def test_cross_family_block_reports_counts(tmp_path):
     # a ran review with nothing found still shows the block; no skip reason reads `-`
     one = run(tmp_path, [_xfam_line("REQ-306", {"api": {"status": "ran"}})])
     assert one.stdout.split("\n\n")[1].splitlines()[2] == "1\t1\t1\t0\t0\t0\t0\t0\t-"
+
+
+# --- REQ-723 BR-14 / AC-14 / AC-17: the arbiter block --------------------------------
+
+def _xf(f, **kw):
+    return dict({"severity": "Major", "file": f, "title": f, "class": "a-b"}, **kw)
+
+
+#: A REQ-722 log: every pre-REQ-722 line above, and REQ-722 lines with cross-family
+#: reviews and findings, one of them a repo named `arbiter`, none with an `arbiter` object.
+PRE_REQ723_LOG = PRE_REQ722_LOG + [
+    _xfam_line("REQ-311", {"api": {"status": "ran"}, "web": {"status": "skipped", "reason": "same-family"}},
+               [_xf("a", source=["cross-family"], fixed=True),
+                _xf("b", source=["cross-family", "panel"], disposition="declined", declineReason="b:1")]),
+    _xfam_line("REQ-312", {"api": {"status": "skipped", "reason": "subagent-mode"}}),
+    _xfam_line("REQ-313", {"alpha": {"status": "ran"}, "arbiter": {"status": "skipped", "reason": "no-binary"}},
+               [_xf("c", source=["cross-family"], disposition="deferred")]),
+]
+
+#: check-run-outcomes.sh's output for PRE_REQ723_LOG, captured from the script as it stood
+#: before REQ-723 (commit 5f8db4d). The script must print it byte for byte still (AC-17).
+PRE_REQ723_SUMMARY = PRE_REQ722_SUMMARY + (
+    "5.6.0\t3\t3\t0\t0\t0\t0.00\t0.00\t0\t3\t0\t0\ta-b=2\t0\n"
+    "\nCross-family:\n"
+    "runs\treviews\tran\tskipped\tfindings\tcross_only\tfixed\tdeclined\tskip_reasons\n"
+    "3\t5\t2\t3\t3\t2\t1\t1\tno-binary=1,same-family=1,subagent-mode=1\n"
+)
+
+
+def test_pre_req723_log_output_unchanged(tmp_path):
+    """REQ-723 AC-17: a log with no `arbiter` object, a repo named `arbiter` included,
+    prints exactly what the script printed before REQ-723, under every shell."""
+    assert not any('"arbiter":{"passes"' in entry for entry in PRE_REQ723_LOG)
+    out = run(tmp_path, PRE_REQ723_LOG)
+    assert (out.returncode, out.stdout, out.stderr) == (0, PRE_REQ723_SUMMARY, "")
+    assert "Arbiter:" not in out.stdout
+    for shell in ("sh", "dash", "bash", "zsh"):
+        if shutil.which(shell) is not None:
+            assert run(tmp_path, PRE_REQ723_LOG, shell=shell).stdout == PRE_REQ723_SUMMARY, shell
+
+
+def _arb_line(req, passes, reviews=None, version="5.7.0", when=None):
+    """A line built by the emitter from a REQ-723 state: its `arbiter` pass records."""
+    state = {"req": req, "harness": {"version": version, "sha": "c013262"},
+             "verify": {"findings": [], "loops": 0}, "arbiter": {"passes": passes, "observations": []}}
+    if reviews is not None:
+        state["crossFamilyReview"] = reviews
+    rec = RO.build_record(state, "merged", "solo", now=when or NOW)
+    rec["req"] = req
+    return RO.encode(rec)
+
+
+def _ran(n, **counts):
+    full = dict({k: 0 for k in ("upheld", "downgraded", "refuted", "cannotDecide", "rejected", "missing",
+                                "discarded")}, **counts)
+    return {"pass": n, "status": "ran", "arbiterFamily": "anthropic", "scope": [], "counts": full,
+            "verdicts": [], "at": "2026-12-02T10:00:00Z"}
+
+
+def _skip(n, reason):
+    return dict(_ran(n), status="skipped", reason=reason)
+
+
+ARBITER_HEADER = "runs\tpasses\tupheld\tdowngraded\trefuted\tcannot_decide\trejected\tskipped\tskip_reasons"
+
+
+def test_arbiter_block_reports_counts(tmp_path):
+    """REQ-723 BR-14 / AC-14: with REQ-723 lines in the window, an `Arbiter:` block
+    follows the unchanged table and the cross-family block: the passes, the verdict
+    counts and the skip reasons, from each REQ's latest line only."""
+    new = [
+        # an earlier line for REQ-401 that the later one replaces
+        _arb_line("REQ-401", [_skip(1, "invalid-output")]),
+        _arb_line("REQ-401", [_ran(1, upheld=2, refuted=1, cannotDecide=1, missing=1, discarded=3),
+                              _skip(2, "no-blocking-findings")], reviews={"api": {"status": "ran"}}),
+        _arb_line("REQ-402", [_skip(1, "subagent-mode"), _skip(2, "subagent-mode")]),
+        _arb_line("REQ-403", [_ran(1, upheld=1, downgraded=1, rejected=1), _ran(2, refuted=2)]),
+        _arb_line("REQ-404", [dict(_ran(1, upheld=5), status="pending")]),
+        # outside the window: not counted
+        _arb_line("REQ-405", [_ran(1, refuted=9)], when=NOW - datetime.timedelta(days=30)),
+    ]
+    out = run(tmp_path, PRE_REQ723_LOG + new)
+    assert out.returncode == 0, out.stderr
+    table, cross, arbiter = out.stdout.split("\n\n")
+    assert out.stdout.startswith(PRE_REQ722_SUMMARY), "the table's old rows are unchanged"
+    assert all(len(r.split("\t")) == 14 for r in table.splitlines())
+    assert table.splitlines()[-1].split("\t")[:3] == ["5.7.0", "4", "4"]
+    assert cross.splitlines()[0] == "Cross-family:" and cross.splitlines()[2].startswith("4\t6\t3\t3\t")
+    assert arbiter.splitlines() == [
+        "Arbiter:",
+        ARBITER_HEADER,
+        "4\t6\t3\t1\t3\t1\t1\t3\tsubagent-mode=2,no-blocking-findings=1",
+    ]
+    for shell in ("sh", "dash", "bash", "zsh"):
+        if shutil.which(shell) is not None:
+            assert run(tmp_path, PRE_REQ723_LOG + new, shell=shell).stdout == out.stdout, shell
+    # the recurrence report is the class report it always was
+    rec = run(tmp_path, PRE_REQ723_LOG + new, "--recurrence", "--reqs", "REQ-311,REQ-401")
+    assert rec.stdout == "a-b\t1\t2\treviewer\n"
+
+
+def test_arbiter_block_alone_and_never_from_a_repo_named_arbiter(tmp_path):
+    """With no cross-family line the block follows the table directly; nothing ran reads
+    zeros and `-`. A cross-family repo named `arbiter` is never read as the object
+    (must-not-fire), and beside a real object the real one is read."""
+    one = run(tmp_path, [_arb_line("REQ-501", [_skip(1, "no-blocking-findings")])])
+    table, block = one.stdout.split("\n\n")
+    assert table.splitlines()[0].startswith("toolkit_version\t")
+    assert block.splitlines() == ["Arbiter:", ARBITER_HEADER, "1\t1\t0\t0\t0\t0\t0\t1\tno-blocking-findings=1"]
+    empty = run(tmp_path, [_arb_line("REQ-502", [])])
+    assert empty.stdout.split("\n\n")[1].splitlines()[2] == "1\t0\t0\t0\t0\t0\t0\t0\t-"
+    named = {"arbiter": {"status": "ran"}, "zeta": {"status": "skipped", "reason": "same-family"}}
+    only_repo = run(tmp_path, [_xfam_line("REQ-503", named),
+                               _xfam_line("REQ-504", {"alpha": {"status": "ran"}, "arbiter": {"status": "ran"}})])
+    assert "Arbiter:" not in only_repo.stdout and "Cross-family:" in only_repo.stdout
+    both = run(tmp_path, [_arb_line("REQ-505", [_ran(1, refuted=1)], reviews=named)])
+    assert both.stdout.split("\n\n")[2].splitlines()[2] == "1\t1\t0\t0\t1\t0\t0\t0\t-"

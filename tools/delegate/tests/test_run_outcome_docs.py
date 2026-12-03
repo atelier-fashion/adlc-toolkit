@@ -20,6 +20,8 @@ REVIEWERS = (
     "agents/security-auditor.md",
     "agents/reflector.md",
     "agents/lite-reviewer.md",
+    # REQ-723 BR-17: the arbiter words its observations by the same block.
+    "agents/arbiter.md",
 )
 BLOCK_RE = re.compile(r"^<!-- finding-class -->\n.*?^<!-- /finding-class -->$", re.M | re.S)
 

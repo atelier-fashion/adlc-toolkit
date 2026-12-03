@@ -85,7 +85,7 @@ _CLOSE_RE = re.compile(r"^\s*```\s*$")
 PIPELINE_FILES = ("proceed/SKILL.md",) + tuple(ep.PIPELINE_SOURCES)
 CLOSEOUT_FILE = "wrapup/SKILL.md"
 #: Every agent the delivered text, or a skill it sends the model to, dispatches by name.
-EXEC_AGENTS = ("architecture-mapper", "architecture-reviewer", "correctness-reviewer",
+EXEC_AGENTS = ("arbiter", "architecture-mapper", "architecture-reviewer", "correctness-reviewer",
                "feature-tracer", "integration-explorer", "lite-reviewer", "pipeline-runner",
                "quality-reviewer", "reflector", "security-auditor", "task-implementer",
                "test-auditor")
@@ -177,6 +177,9 @@ SCOPES = {
     "state": re.compile(_SPEC_FILE % r"pipeline-state\.json"),
     "spec": re.compile(_SPEC_FILE % r"requirement\.md"),
     "tasks": re.compile(_SPEC_FILE % r"tasks"),
+    # REQ-723 (proceed/phases-arbiter.md): the arbiter's two files, beside the state file.
+    "arbiter-declines": re.compile(_SPEC_FILE % r"arbiter-declines-pass-1\.json"),
+    "arbiter-reply": re.compile(_SPEC_FILE % r"arbiter-pass-[12]\.json"),
 }
 
 
@@ -275,6 +278,13 @@ PLACEHOLDERS = dict([
     # decline gives, one line of data that check-decline validates and never executes.
     _ph("repo-id", "repo_id", r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}"),
     _ph("declineReason", "declineReason", _LINE),
+    # REQ-723 Phase 5 (proceed/phases-arbiter.md): the arbiter's pass, which has no third, and
+    # its two files, each a path to the one name it may have beside the state file (or under
+    # the working directory). The scope and record fences read them; nothing writes through
+    # them.
+    _ph("pass", "pass", r"[12]"),
+    _ph("declines-file", "declines", _PATH, path=True, scope="arbiter-declines"),
+    _ph("reply-file", "reply", _PATH, path=True, scope="arbiter-reply"),
 ])
 #: Literal tokens the text tells the model to replace, treated as placeholders.
 LITERAL_PLACEHOLDERS = dict([

@@ -22,13 +22,15 @@ def _read(rel: str) -> str:
     return (REPO_ROOT / rel).read_text(encoding="utf-8")
 
 
-def test_halt_count_is_four_everywhere_it_is_stated():
+def test_halt_count_is_five_everywhere_it_is_stated():
+    """REQ-723 BR-7 made the arbiter dispute the fifth halt; the lite lane's lane-check
+    halt stays #4, and no file still counts three or four."""
     text = _read("proceed/SKILL.md")
-    assert "exactly **four** legitimate halt points" in text
+    assert "exactly **five** legitimate halt points" in text
     assert "4. **The lane check fails on a forced-lite REQ in a solo run**" in text
     for rel in ("proceed/SKILL.md", "proceed/phases-lite.md", "proceed/phases-6-8-ship.md",
-                "agents/pipeline-runner.md"):
-        assert not re.search(r"\bthree(-halt| legitimate)", _read(rel)), rel
+                "proceed/phase-0-setup.md", "agents/pipeline-runner.md"):
+        assert not re.search(r"\b(three|four)(-halt| legitimate)", _read(rel)), rel
 
 
 def test_lane_check_runs_at_every_call_point():
