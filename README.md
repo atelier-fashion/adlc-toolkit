@@ -685,7 +685,7 @@ Then run `/init --harness claude,cursor` (`/adlc:init --harness claude,cursor` o
 - Matching is spelling-level.
 - Allows that execute their arguments (`find -exec`, `awk system()`, `sed e`, `npx`, `npm run`/`exec`, `git rebase --exec`, `git fetch --upload-pack`) and `gh api` can reach a deny-tier command in a spelling the deny does not match.
 - Semantic equivalents (`git restore`, `git checkout -f`, `git worktree remove --force`, `gcloud` deploys, `npm publish`) are outside the deny tier.
-- Copilot's matching of chained commands (`;`, `&&`, `$()`) is unverified, and every Copilot allow is untrustworthy against deny-tier commands until REQ-664 shows it.
+- Copilot CLI 1.0.120 prompts for a chain (`;`, `&&`) or a `$()` substitution even when its first command is allowed, and no Copilot allow is trusted over a deny-tier command (the Copilot section's residuals).
 - The `env-prefix` and `shell-opener` wrapper shapes are `unverified`, and no REQ-664 result lifts an omission resting on them.
 - The dogfood notes record the prompt count (REQ-656 BR-13).
 - The allowlist is not the gate: REQ-659's structural halt is.

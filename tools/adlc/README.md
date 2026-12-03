@@ -779,8 +779,10 @@ naming the line (LESSON-716).
 Each row an adapter declares without a `fact` is a check of its own in `adlc doctor`, by the row's id, and SKIPs without the binary. Schema 3 adds `paths.config`, `capabilities.unmatched_shapes` and `unmatched_default`, `deny_under_allow.<shape>.by_hand`, `doctor_rows[].requires` and a marker row's `legacy_marker`, each refused under an older `schema_version`.
 
 **The Copilot CLI and Cursor adapters (REQ-656).** Their facts are the vendor docs as read
-on 2026-10-30; no run has happened, and the end-to-end check is owed (the spec's
-Deferred section). Every value a probe would decide is unverified.
+on 2026-10-30. Copilot's `deny_under_allow` records come from the committed probe result,
+`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.120, REQ-732), and its
+dogfood is recorded in REQ-656's `dogfood.md`. Cursor has had no run, and its end-to-end
+check is owed (the spec's Deferred section). Every value no probe has decided is unverified.
 
 | | `copilot` | `cursor` |
 |---|---|---|
