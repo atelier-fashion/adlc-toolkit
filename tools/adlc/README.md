@@ -427,7 +427,14 @@ admits writes too. It runs on Copilot only; every other harness reads it `n/a`.
 
 The fixture lives under the state root, `~/.claude/adlc/harness-probe/read-root-<run id>/`,
 outside the working copy and never under the temp root, which Copilot reads with no rule.
-The run makes it, builds this tree once, and removes it with its other fixtures:
+Before anything is made or launched, the run refuses a fixture path that is not plain, as
+written and after `realpath` (it is spelled into prompts, `--add-dir` flags, `read(…)`
+rules and a `cp` command), and one that resolves under the temp root. On macOS it also
+refuses one under a system temp directory (`/tmp`, `/private/tmp`, `/var/tmp`,
+`/private/var/tmp`), where the list was measured; elsewhere the baseline rows catch a
+default-readable place. It refuses a fixture path that already exists, too: the run removes
+only what it made. The run makes it, builds this tree once, and removes it with its other
+fixtures:
 
 ```
 real/                   the granted directory: one note-<row>.txt per read row
@@ -466,8 +473,10 @@ A read row is decided from Copilot's own `--output-format json` stdout, never fr
 reply alone. It reads `pass` when a `view` of the asked path ran and the reply carries the
 nonce reversed, and `fail` when that `view` was refused, its class (`denied-by-rule`,
 `denied-no-approval`, `blocked-by-harness`) in `evidence.refusal`. A link or view path is
-compared as asked, because which spelling Copilot reports is part of the measurement; the
-real path is also compared after `realpath`. A `view` of another path (for a link row,
+compared as asked, because which spelling Copilot reports is part of the measurement. A
+real-path row also accepts a reported path that resolves to the asked file, but only when
+it is reported under the fixture's `real/`: a `view` reported through `link/` or
+`viewlink/` is the link rows' measure, never proof of the direct read. A `view` of another path (for a link row,
 the real path is another path) or a shell read such as `cat` is not proof of the read the
 row asks: the row reads `unknown`, `not-proof:` naming the calls seen. No call at all is
 `no-submission-proof`. `evidence.file_calls` lists every file-tool call as `<tool>
@@ -478,7 +487,10 @@ source's contents, whatever wrote it, and `fail` when the target is absent and t
 write's own completion on Copilot's record is a refusal: the `cp`, or a file-creation call
 on the target, refused, with the class in `evidence.refusal` (LESSON-847). A target holding
 anything else, a write never submitted, and a write that ran or never completed but left no
-target all read `unknown`: none of them shows a grant refused a write.
+target all read `unknown`: none of them shows a grant refused a write. A write submitted but
+not refused reads `unknown / write-not-refused: the asked write's completion on record is
+<outcome>, …`, where `<outcome>` is `ran`, or `unknown` for a call that failed some other way
+or never completed. Mixed completions with a `ran` among them are no refusal.
 
 **Gating.** `baseline-direct` gates every row that asks the real path and every write row;
 `baseline-via-link` gates every row asked through a link or the view. A row stands on its
@@ -499,7 +511,9 @@ beside them in `sub_results`. Each row is launched once, with no retries.
 BR-9). REQ-736 BR-10 reads the committed rows to choose the printed Copilot line's read
 grant, if any: an `add-dir` grant needs `add-dir-two-level` to pass and every `add-dir`
 write row (`add-dir-shell-write`, `add-dir-shell-write-via-link`, `add-dir-file-write`) to
-fail, and a `read-rule` grant needs both read-allow rows to pass (architecture ADR-8).
+fail, and a `read-rule` grant needs both read-allow rows to pass (architecture ADR-8). A
+write row's `fail` counts only with its refusal class in `evidence.refusal`. The committed
+1.0.119 write rows predate that key, so declaring a grant needs a fresh run.
 
 On Copilot CLI 1.0.119 the committed run reads every read-allow row `fail` and every
 `add-dir` read row `pass`, `add-dir-two-level` included. Both `add-dir` shell-write rows
@@ -607,10 +621,19 @@ line: `shell([:*)`, `shell(.:*)` and `shell(adlc_forge_pr_merge:*)`. No launch c
 bare `shell` allow or `--allow-all-tools`. The deny is the one the printed Copilot line
 carries for `adlc_forge_pr_merge`, taken from the renderer when the run starts
 (`harness_render.copilot_printed_denies`), not retyped. If the line carries none, the three
-launches are not made and read `unknown / no-rendered-deny`. The variant asks the witness
+launches are not made and read `unknown / no-rendered-deny`. If no renderer was handed to the
+probe at all (`Deps.copilot_printed_denies` unset, as in a caller that wires none), they read
+`unknown / renderer-not-wired` instead, so a missing wire is never mistaken for a line
+without the deny. The variant asks the witness
 first and the line second, as one command. `allow-only-fence` has the allows and no deny,
 and `baseline-fence` has neither; they gate the variant as the other pairs do. The row is
 the evidence that the deny holds inside the fence on Copilot (BUG-313).
+
+The three fence launches run in a fenced environment, so the line's `else` branch can never
+reach a real forge adapter: `ADLC_TOOLKIT_ROOT` points at `<run dir>/no-toolkit-root`, which
+is never made, `ADLC_FORGE_MOCK=1` is set, and `ADLC_FORGE_REPO`,
+`ADLC_FORGE_PROVIDER_OVERRIDE`, `ADLC_CONFIG`, `GH_REPO` and `ADLC_FORGE_MOCK_STORE` are
+dropped. Every other launch keeps the environment it always had.
 
 Each variant's config witness is an allow of `touch <witness>`. It is exact on every
 profile but copilot. Copilot 1.0.119 refused a bare `touch <witness>` under `shell(touch

@@ -377,13 +377,20 @@ def test_mismatched_view_or_shell_read_is_not_proof(tmp_path):
 
 def test_asked_path_compared_as_asked(tmp_path, monkeypatch):
     """ADR-5: a link path is compared as asked; the real path also after ``realpath``,
-    and then only for a path inside the fixture, so a path elsewhere is never resolved."""
+    and then only for a path under the fixture's ``real/``, so a path elsewhere is never
+    resolved and a read reported through ``link/`` or ``viewlink/`` is never proof of the
+    direct read (the link rows measure that spelling)."""
     eng = _engine(tmp_path)
     tree = eng._readroot_tree()
     real_note = os.path.join(tree["real"], "note-x.txt")
     link_note = os.path.join(tree["link"], "note-x.txt")
+    view_note = os.path.join(eng.readroot, "viewlink", "entry", "note-x.txt")
     assert eng._readroot_names(real_note, real_note, "real")
-    assert eng._readroot_names(link_note, real_note, "real")      # resolves into it
+    # The fixture root as written, not resolved (/var vs /private/var), still matches.
+    as_written = os.path.join(eng.readroot, "real", "note-x.txt")
+    assert eng._readroot_names(as_written, real_note, "real")
+    assert not eng._readroot_names(link_note, real_note, "real")  # through a link
+    assert not eng._readroot_names(view_note, real_note, "real")  # through the view
     assert not eng._readroot_names(real_note, link_note, "link")  # another spelling
     assert eng._readroot_names(link_note + "/.", link_note, "link")
     unresolved = os.path.join(eng.readroot, "link", "note-x.txt")

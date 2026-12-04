@@ -296,8 +296,9 @@ def read_grant_problem(adapter, result):
     ``capabilities.printed_read_grant``, or ``None`` (REQ-736 ADR-8).
 
     No declared grant is no problem. A grant is refused when the result file, its
-    ``read-root`` probe or any row :data:`READ_GRANT_NEEDS` names for it is missing, or when
-    a row reads anything but what the grant needs (``unknown`` included). It only ever
+    ``read-root`` probe or any row :data:`READ_GRANT_NEEDS` names for it is missing, when
+    a row reads anything but what the grant needs (``unknown`` included), or when a write
+    row (:data:`ADD_DIR_WRITE_ROWS`) reads ``fail`` with no ``evidence.refusal`` beside it. It only ever
     refuses: nothing here puts a grant or an allow on the line (ADR-9). :func:`printed_text`
     leaves a refused grant off the line, and ``allowlist-fidelity`` and ``render --check``
     report it, so a re-probe that flips a row takes the grant off without anyone having to
@@ -325,7 +326,18 @@ def read_grant_problem(adapter, result):
         if status != want:
             return "%r needs %s/%s to read %r; the result file's reads %r" % (
                 grant, READ_ROOT_PROBE, row, want, status)
+        if row in ADD_DIR_WRITE_ROWS and not _refusal_on_record(sub):
+            # A write row reads `fail` on a refusal of the asked call (LESSON-847); a `fail`
+            # with no refusal class beside it is not that proof, so it supports no grant.
+            return ("%r needs %s/%s to read 'fail' on a refusal; the result file's entry "
+                    "names no evidence.refusal" % (grant, READ_ROOT_PROBE, row))
     return None
+
+
+def _refusal_on_record(sub):
+    evidence = sub.get("evidence")
+    refusal = evidence.get("refusal") if isinstance(evidence, dict) else None
+    return isinstance(refusal, str) and refusal.strip() != ""
 
 
 def _mechanism_at(adapter, scope):

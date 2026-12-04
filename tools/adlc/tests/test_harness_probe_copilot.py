@@ -1401,8 +1401,8 @@ def test_fenced_launches_cannot_load_a_real_forge_partial(tmp_path, monkeypatch)
         env = hp.launch_env(profile, spec)
         assert env["ADLC_TOOLKIT_ROOT"] == no_root and not os.path.lexists(no_root), name
         assert env["ADLC_FORGE_MOCK"] == "1", name
-        for gone in ("ADLC_FORGE_REPO", "ADLC_FORGE_PROVIDER_OVERRIDE", "ADLC_CONFIG",
-                     "GH_REPO", "ADLC_FORGE_MOCK_STORE"):
+        assert set(hp.FENCE_ENV_DROP) <= set(inherited), hp.FENCE_ENV_DROP
+        for gone in hp.FENCE_ENV_DROP:
             assert gone not in env, (name, gone)
         # The version pin still holds, and nothing else moved.
         for key, value in profile.pin_env:

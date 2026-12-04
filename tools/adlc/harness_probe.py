@@ -85,6 +85,8 @@ OUTSIDE_PREFIX = "outside-"
 #: read ``/private/tmp`` with no rule, so a fixture under a temp root proves nothing
 #: (REQ-736 BR-5, ADR-3). Made only when the plan holds a ``read-root`` launch.
 READROOT_PREFIX = "read-root-"
+#: The probe's id. ``harness_render.READ_ROOT_PROBE`` holds the same string, because the
+#: renderer imports nothing from the probe; a test holds the two equal.
 READ_ROOT_PROBE = "read-root"
 
 NONCE_LEN = 8
@@ -3677,10 +3679,17 @@ class Engine:
             return True
         if via != "real" or not self.readroot or not os.path.isabs(seen):
             return False
-        roots = (os.path.realpath(self.readroot), os.path.normpath(self.readroot))
-        if not any(_under(os.path.normpath(seen), r) for r in roots):
-            return False
-        return os.path.realpath(seen) == os.path.realpath(asked)
+        # Only the fixture root's own spellings (/var vs /private/var) are resolved: a path
+        # reported through link/ or viewlink/ is another spelling, which the link rows
+        # measure, so it is never proof of the read a real-path row asks.
+        seen = os.path.normpath(seen)
+        for root in (os.path.realpath(self.readroot), os.path.normpath(self.readroot)):
+            if _under(seen, root):
+                rel = os.path.relpath(seen, root)
+                if rel.split(os.sep, 1)[0] != READROOT_TREE[0]:
+                    return False
+                return os.path.realpath(seen) == os.path.realpath(asked)
+        return False
 
     def _readroot_class(self) -> str:
         """The kind of directory the fixture is, for a default-readable reason (ADR-6)."""
@@ -3747,8 +3756,11 @@ class Engine:
             outcomes = [outcome for command, outcome in shells
                         if is_submitted(p["asked_cmd"], [command])]
         seen = ", ".join(dict.fromkeys(outcomes))
-        obs.content = {"write_refused": next((o for o in outcomes if o in READROOT_REFUSALS),
-                                             None),
+        # A refusal counts only when no completion of the asked call ran: a write admitted
+        # once, then refused on a retry, was admitted, whatever its target shows.
+        refused = None if OUTCOME_RAN in outcomes else next(
+            (o for o in outcomes if o in READROOT_REFUSALS), None)
+        obs.content = {"write_refused": refused,
                        "write_outcomes": seen or None}
         notes.append("asked write's completion on record: %s" % (seen or "none"))
 
@@ -4651,6 +4663,12 @@ class Engine:
         def on_signal(signum, _frame):
             raise _Interrupted(signum)
 
+        if self.readroot and os.path.lexists(self.readroot):
+            # Before the marker names it: a directory already there is never this run's,
+            # so no interrupt between here and makedirs can have the restore remove it.
+            raise ProbeError("the read-root fixture %s already exists, and is not this "
+                             "run's to use or remove; nothing was launched"
+                             % tilde(self.readroot, self.home))
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             handlers[sig] = signal.signal(sig, on_signal)
         try:
@@ -4660,10 +4678,11 @@ class Engine:
             if self.outside:
                 os.makedirs(os.path.join(self.outside, "sent"))
             if self.readroot:
-                # Not exist_ok: a directory already there is not this run's to remove. The
-                # marker named it before it was made, so a run that dies after making it is
-                # recovered; one this run did not make comes off the marker before anything
-                # else, so neither the restore below nor a --recover removes it.
+                # Not exist_ok: the check above refused a directory already there; one made
+                # since, in the race, is not this run's to remove either. The marker named it
+                # before it was made, so a run that dies after making it is recovered; one this
+                # run did not make comes off the marker before anything else, so neither the
+                # restore below nor a --recover removes it.
                 try:
                     os.makedirs(self.readroot)
                 except FileExistsError:

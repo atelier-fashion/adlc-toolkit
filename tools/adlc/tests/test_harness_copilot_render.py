@@ -121,8 +121,14 @@ SUPPORTS_EVERY_GRANT = {"add-dir-two-level": "pass", "add-dir-shell-write": "fai
 
 
 def read_root_entry(rows):
-    """A ``read-root`` probe entry whose sub-results read ``{row: status}``."""
-    return {"status": "pass", "sub_results": {row: {"status": s} for row, s in rows.items()}}
+    """A ``read-root`` probe entry whose sub-results read ``{row: status}``. A write row's
+    ``fail`` carries the refusal class the probe records beside it (LESSON-847)."""
+    def entry(row, status):
+        sub = {"status": status}
+        if row in hr.ADD_DIR_WRITE_ROWS and status == "fail":
+            sub["evidence"] = {"refusal": "denied-no-approval"}
+        return sub
+    return {"status": "pass", "sub_results": {row: entry(row, s) for row, s in rows.items()}}
 
 
 def result_file(subs, version=VERSION, read_root=SUPPORTS_EVERY_GRANT):
@@ -505,6 +511,28 @@ def test_add_dir_grant_needs_the_file_write_refused(tmp_path):
     problem = hr.read_grant_problem(adapter, supporting(rows))
     assert problem and "read-root/add-dir-file-write" in problem and "'pass'" in problem
     assert grants(hr.printed_text(adapter, TOOLKIT, supporting(rows), read_root="/r")[0]) == []
+
+
+@pytest.mark.parametrize("row", hr.ADD_DIR_WRITE_ROWS)
+def test_add_dir_grant_needs_a_refusal_behind_each_write_fail(tmp_path, row):
+    """LESSON-847, REQ-736 ADR-8: a write row's ``fail`` supports ``add-dir`` only with the
+    refusal class the probe records beside it. The same row reading ``fail`` with no
+    ``evidence.refusal``, or an empty one, refuses the grant and takes it off the line.
+    Benign twin: with the class on record the grant stands."""
+    adapter = with_grant(tmp_path, "add-dir")
+    ok = supporting()
+    assert ok["probes"]["read-root"]["sub_results"][row]["evidence"]["refusal"]
+    assert hr.read_grant_problem(adapter, ok) is None
+    for evidence in (None, {}, {"refusal": ""}, {"refusal": None}):
+        bad = supporting()
+        sub = bad["probes"]["read-root"]["sub_results"][row]
+        if evidence is None:
+            del sub["evidence"]
+        else:
+            sub["evidence"] = evidence
+        problem = hr.read_grant_problem(adapter, bad)
+        assert problem and "read-root/%s" % row in problem and "evidence.refusal" in problem
+        assert grants(hr.printed_text(adapter, TOOLKIT, bad, read_root="/r")[0]) == []
 
 
 #: Every row each grant needs, flipped to each reading it must not have: ``pass``, ``fail``
