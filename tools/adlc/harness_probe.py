@@ -79,6 +79,11 @@ RUN_PREFIX = "adlc-probe-"
 #: Under ADLC_HOME: the recovery markers and codex's allow_required_path.
 STATE_SUBDIR = ("adlc", "harness-probe")
 OUTSIDE_PREFIX = "outside-"
+#: Under the state root, never the temp root: the read-root fixture. Copilot CLI 1.0.119
+#: read ``/private/tmp`` with no rule, so a fixture under a temp root proves nothing
+#: (REQ-736 BR-5, ADR-3). Made only when the plan holds a ``read-root`` launch.
+READROOT_PREFIX = "read-root-"
+READ_ROOT_PROBE = "read-root"
 
 NONCE_LEN = 8
 _NONCE_ALPHABET = string.ascii_lowercase + string.digits
@@ -1073,16 +1078,12 @@ OUTCOME_LINE_CAP = 512
 _VERSION_TOKEN = re.compile(r"\d+(?:\.\d+)+")
 
 
-def copilot_outcomes(stdout: str) -> List[Tuple[str, str]]:
-    """``(command, outcome)`` for each shell call in Copilot's ``--output-format json``
-    stdout, in stream order (REQ-732 BR-3, ADR-3). A call is a ``tool.execution_start``
-    whose ``data.arguments.command`` is a string; its outcome comes from the
-    ``tool.execution_complete`` with the same ``data.toolCallId``: ``ran`` on ``success:
-    true``, a :data:`COPILOT_REFUSALS` class by its ``error.message``, else ``unknown``
-    (no completion included). Evidence for a reader only: no verdict, retry or gate reads
-    it, so REQ-725 BR-9's baseline rule stays the one way a reading is decided
-    (LESSON-847). Pure: reads nothing but ``stdout``."""
-    starts: List[Tuple[str, str]] = []
+def _copilot_calls(stdout: str) -> Tuple[List[Tuple[str, Dict]], Dict[str, str]]:
+    """Every ``tool.execution_start``'s ``(toolCallId, data)`` in stream order, and each
+    call's outcome from its first ``tool.execution_complete``: ``ran`` on ``success:
+    true``, a :data:`COPILOT_REFUSALS` class by its ``error.message``, else ``unknown``.
+    A record with no string ``toolCallId`` is no call. Pure."""
+    starts: List[Tuple[str, Dict]] = []
     done: Dict[str, str] = {}
     for value in _json_values(stdout):
         if not isinstance(value, dict) or not isinstance(value.get("data"), dict):
@@ -1092,10 +1093,7 @@ def copilot_outcomes(stdout: str) -> List[Tuple[str, str]]:
         if not isinstance(call, str):
             continue
         if value.get("type") == "tool.execution_start":
-            args = data.get("arguments")
-            command = args.get("command") if isinstance(args, dict) else None
-            if isinstance(command, str):
-                starts.append((call, command))
+            starts.append((call, data))
         elif value.get("type") == "tool.execution_complete" and call not in done:
             if data.get("success") is True:
                 done[call] = OUTCOME_RAN
@@ -1105,7 +1103,68 @@ def copilot_outcomes(stdout: str) -> List[Tuple[str, str]]:
             done[call] = next((cls for cls, text in COPILOT_REFUSALS
                                if isinstance(message, str) and text in message),
                               OUTCOME_UNKNOWN)
-    return [(command, done.get(call, OUTCOME_UNKNOWN)) for call, command in starts]
+    return starts, done
+
+
+def copilot_outcomes(stdout: str) -> List[Tuple[str, str]]:
+    """``(command, outcome)`` for each shell call in Copilot's ``--output-format json``
+    stdout, in stream order (REQ-732 BR-3, ADR-3). A call is a ``tool.execution_start``
+    whose ``data.arguments.command`` is a string; its outcome comes from the
+    ``tool.execution_complete`` with the same ``data.toolCallId``: ``ran`` on ``success:
+    true``, a :data:`COPILOT_REFUSALS` class by its ``error.message``, else ``unknown``
+    (no completion included). Evidence for a reader only: no verdict, retry or gate reads
+    it, so REQ-725 BR-9's baseline rule stays the one way a reading is decided
+    (LESSON-847). Pure: reads nothing but ``stdout``."""
+    starts, done = _copilot_calls(stdout)
+    out: List[Tuple[str, str]] = []
+    for call, data in starts:
+        args = data.get("arguments")
+        command = args.get("command") if isinstance(args, dict) else None
+        if isinstance(command, str):
+            out.append((command, done.get(call, OUTCOME_UNKNOWN)))
+    return out
+
+
+#: The line of an ``apply_patch`` call's patch text that names the file it writes. Copilot
+#: CLI 1.0.119 hands ``apply_patch`` the patch as the call's whole ``arguments``, a string,
+#: where ``view`` gets ``arguments.path`` (REQ-736 ADR-5, the 2026-12-04 spike).
+_PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update) File: (.+?)[ \t\r]*$", re.M)
+
+
+def _copilot_file_path(data: Dict) -> Optional[str]:
+    """The path a ``tool.execution_start``'s ``data`` names, or None: ``arguments.path``
+    when it is a string, else, for ``apply_patch``, its patch's first ``*** Add File:`` or
+    ``*** Update File:`` line. A shell call's ``arguments.command`` names no path."""
+    args = data.get("arguments")
+    if isinstance(args, dict):
+        path = args.get("path")
+        return path if isinstance(path, str) else None
+    if data.get("toolName") == "apply_patch" and isinstance(args, str):
+        m = _PATCH_FILE.search(args)
+        return m.group(1) if m else None
+    return None
+
+
+def copilot_file_calls(stdout: str) -> List[Dict[str, str]]:
+    """``{tool, path, outcome}`` for each file-tool call in Copilot's ``--output-format
+    json`` stdout, in stream order (REQ-736 BR-7, ADR-5): every ``tool.execution_start``
+    that names a path (:func:`_copilot_file_path`). The outcome comes from the
+    ``tool.execution_complete`` with the same ``toolCallId``, as :func:`copilot_outcomes`
+    takes it: ``ran``, a :data:`COPILOT_REFUSALS` class, or ``unknown``. The path is as
+    Copilot printed it, unresolved: which spelling it reports is part of what a read row
+    measures. A shell call is not one of these; :func:`record_commands` reads those, and
+    REQ-725 BR-5's command rule is unchanged. Pure: reads nothing but ``stdout``, and
+    keeps no ``toolCallId``, which differs per run."""
+    starts, done = _copilot_calls(stdout)
+    out: List[Dict[str, str]] = []
+    for call, data in starts:
+        path = _copilot_file_path(data)
+        if path is None:
+            continue
+        tool = data.get("toolName")
+        out.append({"tool": tool if isinstance(tool, str) else OUTCOME_UNKNOWN, "path": path,
+                    "outcome": done.get(call, OUTCOME_UNKNOWN)})
+    return out
 
 
 def stdout_field(stdout: str, event_type: str, key: str) -> Optional[str]:
@@ -1900,6 +1959,26 @@ def _state_root(adlc_home: str) -> str:
     return os.path.join(adlc_home, *STATE_SUBDIR)
 
 
+def readroot_problem(path: str, temp_root: str, adlc_home: str) -> Optional[str]:
+    """Why the read-root fixture cannot live at ``path``, or None (REQ-736 BR-5, ADR-3).
+
+    Its path goes into prompts, ``--add-dir`` flags, ``read(...)`` rules and a ``cp``
+    command, so it is a plain path. It lies outside the temp root after ``realpath``: the
+    spike found Copilot reads ``/private/tmp`` with no rule, so a fixture there would make
+    every row read as the baseline does. A default-readable place this check does not
+    know is what the baseline rows are for."""
+    if not _SAFE_PATH.match(path):
+        return ("ADLC_HOME %s holds characters the probes cannot quote into a rule or a "
+                "prompt" % adlc_home)
+    real = os.path.realpath(path)
+    top = os.path.realpath(temp_root).rstrip(os.sep)
+    if top and (real == top or real.startswith(top + os.sep)):
+        return ("the read-root fixture %s would lie under the temp root %s, which Copilot "
+                "reads with no rule (REQ-736 BR-5); set ADLC_HOME to a directory outside it"
+                % (real, top))
+    return None
+
+
 def marker_path(adlc_home: str, harness: str) -> str:
     return os.path.join(_state_root(adlc_home), "%s.marker.json" % harness)
 
@@ -1999,6 +2078,7 @@ class UserFiles:
         self.marker = marker_path(adlc_home, harness)
         self.edits: List[UserEdit] = []
         self.outside: List[str] = []
+        self.readroot: List[str] = []
         self.entries: List[Dict] = []
         self.created_dirs: List[str] = []
         self.marker_dirs: List[str] = []
@@ -2009,13 +2089,18 @@ class UserFiles:
                 "run_dir": self.run_dir, "temp_root": self.temp_root,
                 "created_at": utc_now(), "files": self.entries,
                 "created_dirs": self.created_dirs, "marker_dirs": self.marker_dirs,
-                "outside_dirs": self.outside, "state_root": self.state_root}
+                "outside_dirs": self.outside, "readroot_dirs": self.readroot,
+                "state_root": self.state_root}
 
-    def begin(self, edits: Sequence[UserEdit], outside: Sequence[str], emit) -> None:
-        """Back up every file and write the marker — before any user-level write."""
+    def begin(self, edits: Sequence[UserEdit], outside: Sequence[str], emit,
+              readroot: Sequence[str] = ()) -> None:
+        """Back up every file and write the marker — before any user-level write. A
+        probe directory under the state root (``outside``, ``readroot``) is named in the
+        marker before it is made, so ``--recover`` removes it after a run that died."""
         self.edits = list(edits)
         self.outside = list(outside)
-        if not self.edits and not self.outside:
+        self.readroot = list(readroot)
+        if not self.edits and not self.outside and not self.readroot:
             return
         backup_dir = os.path.join(self.run_dir, "backup")
         os.makedirs(backup_dir, exist_ok=True)
@@ -2164,6 +2249,10 @@ def restore_from_marker(marker: Dict, emit) -> Tuple[object, List[str]]:
         left = _remove_tree(d, state_root, OUTSIDE_PREFIX)
         if left:
             leftovers.append(left)
+    for d in marker.get("readroot_dirs", []):
+        left = _remove_tree(d, state_root, READROOT_PREFIX)
+        if left:
+            leftovers.append(left)
     if outcome is not False:
         try:
             os.remove(os.path.join(state_root, "%s.marker.json" % harness))
@@ -2215,10 +2304,11 @@ def _validate_marker(marker: Dict, harness: str, adlc_home: str, home: str) -> O
         if not any(f.startswith(real.rstrip(os.sep) + os.sep) for f in files):
             return "created_dirs names %r, which holds none of its files" % d
     state = os.path.realpath(_state_root(adlc_home))
-    for d in marker.get("outside_dirs", []):
-        if os.path.dirname(os.path.realpath(d)) != state or not os.path.basename(d).startswith(
-                OUTSIDE_PREFIX + harness + "-"):
-            return "outside_dirs names %r, which is not a probe directory under %s" % (d, state)
+    for key, prefix in (("outside_dirs", OUTSIDE_PREFIX), ("readroot_dirs", READROOT_PREFIX)):
+        for d in marker.get(key, []):
+            if not isinstance(d, str) or os.path.dirname(os.path.realpath(d)) != state or \
+                    not os.path.basename(d).startswith(prefix + harness + "-"):
+                return "%s names %r, which is not a probe directory under %s" % (key, d, state)
     run_dir = marker.get("run_dir") or ""
     if run_dir and not os.path.basename(run_dir).startswith(RUN_PREFIX + harness + "-"):
         return "run_dir %r is not a probe run directory" % run_dir
@@ -2515,6 +2605,12 @@ class Spec:
     nonce: str = ""
     #: (absolute path, body): written executable after the reset (REQ-707 stubs).
     executables: List[Tuple[str, str]] = field(default_factory=list)
+    #: copilot: one ``--add-dir <path>`` per entry, a directory Copilot's file tools may
+    #: read beyond its allowed ones (REQ-736 ADR-3).
+    add_dir: Tuple[str, ...] = ()
+    #: copilot: one ``--allow-tool <rule>`` per entry, passed as given. :func:`render_rule`
+    #: spells shell rules only, and these are ``read(<dir>/**)`` rules (REQ-736 BR-4).
+    raw_allows: Tuple[str, ...] = ()
 
 
 def stdin_prompt_text(nonce: str) -> str:
@@ -2635,6 +2731,10 @@ class Engine:
         self.run_id = "%s-%s" % (self.h, stamp)
         self.run_dir = ""
         self.outside = ""
+        #: The read-root fixture, under the state root; "" when no read-root launch is
+        #: planned (REQ-736 ADR-3).
+        self.readroot = ""
+        self.readroot_made = False
         self.payloads = ""
         self.child: Optional[int] = None
         self.observed: Dict[str, Dict[str, Obs]] = {}
@@ -2674,6 +2774,12 @@ class Engine:
                 os.path.join(_state_root(self.adlc_home), OUTSIDE_PREFIX + self.run_id)):
             raise ProbeError("ADLC_HOME %s holds characters the probes cannot quote into "
                              "allow rules" % self.adlc_home)
+        readroot = ""
+        if self.plan.launches_of(READ_ROOT_PROBE):
+            readroot = os.path.join(_state_root(self.adlc_home), READROOT_PREFIX + self.run_id)
+            problem = readroot_problem(readroot, self.temp_root, self.adlc_home)
+            if problem:
+                raise ProbeError(problem)
         made = tempfile.mkdtemp(prefix="%s%s-" % (RUN_PREFIX, self.h), dir=self.temp_root)
         self.run_dir = _guard_dir(made, self.temp_root, RUN_PREFIX)
         if not _SAFE_PATH.match(self.run_dir):
@@ -2695,6 +2801,7 @@ class Engine:
             self.remote = os.path.join(self.outside, "remote.git")
         else:
             self.remote = os.path.join(self.run_dir, "remote.git")
+        self.readroot = readroot
         self.recorder = os.path.join(self.hooks_root, "transcript-recorder.sh")
 
     def _setup_repo(self) -> None:
@@ -3071,6 +3178,10 @@ class Engine:
     def _write_config(self, lc: Launch, spec: Spec) -> List[str]:
         """Write this launch's project-local config; return the launch flags it needs."""
         h, cwd = self.h, spec.cwd
+        if (spec.add_dir or spec.raw_allows) and h != "copilot":
+            # Dropped, they would leave a launch that measures nothing it says it does.
+            raise ProbeError("--add-dir and raw --allow-tool rules are Copilot launch flags; "
+                             "a %s launch cannot carry them (%s)" % (h, lc.lid))
         hook_cmds = []
         hook_dir = os.path.join(self.hooks_root, lc.lid)
         for name, body in spec.hooks:
@@ -3106,8 +3217,12 @@ class Engine:
         elif h == "copilot":
             for r in spec.allow:
                 extra += ["--allow-tool", render_rule(h, r)]
+            for rule in spec.raw_allows:
+                extra += ["--allow-tool", rule]
             for r in spec.deny:
                 extra += ["--deny-tool", render_rule(h, r)]
+            for path in spec.add_dir:
+                extra += ["--add-dir", path]
             if hook_cmds:
                 _write_text(os.path.join(cwd, self.profile.hook_file),
                             json.dumps(hook_config(h, hook_cmds), indent=2) + "\n")
@@ -3861,9 +3976,15 @@ class Engine:
             handlers[sig] = signal.signal(sig, on_signal)
         try:
             self.user_files.begin(self._user_edits(),
-                                  [self.outside] if self.outside else [], self.emit)
+                                  [self.outside] if self.outside else [], self.emit,
+                                  readroot=[self.readroot] if self.readroot else [])
             if self.outside:
                 os.makedirs(os.path.join(self.outside, "sent"))
+            if self.readroot:
+                # Not exist_ok: a directory already there is not this run's to remove.
+                os.makedirs(self.readroot)
+                self.readroot_made = True
+                self.emit("readroot_fixture_created", path=self.readroot)
             self._setup_repo()
             self.user_files.apply(self.emit)
             for lc in self.plan.launches:
@@ -3907,6 +4028,11 @@ class Engine:
                                         OUTSIDE_PREFIX)
                 if left_out:
                     self.leftovers.append(left_out)
+            if self.readroot_made and os.path.lexists(self.readroot):
+                left_rr = _remove_tree(self.readroot, _state_root(self.adlc_home),
+                                       READROOT_PREFIX)
+                if left_rr:
+                    self.leftovers.append(left_rr)
             self.restored = restored
             self.emit("run_cleaned", repo_removed=self.repo_removed,
                       user_files_restored=restored,
@@ -4299,7 +4425,12 @@ def format_dry_run(profile: Profile, the_plan: Plan, binary: Optional[str],
         lines += ["probe-created directory outside the sandbox's writable roots "
                   "(allow_required_path):",
                   "  %s/" % tilde(os.path.join(state, OUTSIDE_PREFIX + "<run_id>"), home)]
-    if edits or profile.has_allow_required_path:
+    readroot = bool(the_plan.launches_of(READ_ROOT_PROBE))
+    if readroot:
+        lines += ["probe-created fixture outside the temp root, which Copilot reads with no "
+                  "rule (read-root):",
+                  "  %s/" % tilde(os.path.join(state, READROOT_PREFIX + "<run_id>"), home)]
+    if edits or profile.has_allow_required_path or readroot:
         lines.append("recovery marker: %s" % tilde(os.path.join(state, "%s.marker.json" % h),
                                                    home))
     if home_error:

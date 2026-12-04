@@ -10,6 +10,17 @@ absolute paths are ``/tmp/probe/…``; opaque values (``reasoningOpaque``,
 listings of the operator's own install (``session.skills_loaded`` ``skills``,
 ``session.custom_agents_updated`` ``agents``) are empty. Every event is otherwise as
 Copilot printed it, in its order.
+
+``fixtures/copilot-1.0.119-view-events.jsonl`` (REQ-736) is the stdout of one more real
+1.0.119 launch, from the 2026-12-04 hand-run spike, ``--output-format json --no-ask-user
+--trust-folder --no-auto-update --add-dir <dir>``, with no shell rule: asked to read, with
+its file-viewing tool, a file through a link to that directory, which sat under the home
+directory, outside every directory Copilot reads with no rule. Its one ``view`` call ran,
+and the reply is the file's contents. Scrubbed as the first, and further: the directory
+reads ``/tmp/probe/outside``, the file ``note-add-dir-via-link.txt``, and every UUID and
+``toolCallId`` is a fresh random one, consistent within the file, so no id of the real
+session is committed. It is a fixture of its own, not a second launch in the first file,
+so every test that reads that file as one launch still does.
 """
 
 import json
@@ -18,14 +29,21 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import textwrap
 import types
+
+import pytest
 
 import harness_probe as hp
 from probe_helpers import IMPL, Sandbox, statuses
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.path.join(HERE, "fixtures", "copilot-1.0.119-events.jsonl")
+VIEW_FIXTURE = os.path.join(HERE, "fixtures", "copilot-1.0.119-view-events.jsonl")
+#: The recorded view launch's one file-tool call, as Copilot printed it.
+VIEW_CALL = {"tool": "view", "path": "/tmp/probe/outside/link/note-add-dir-via-link.txt",
+             "outcome": "ran"}
 ADLC = os.path.join(os.path.dirname(HERE), "adlc.py")
 README = os.path.join(os.path.dirname(HERE), "README.md")
 
@@ -34,8 +52,8 @@ CALLS = [("echo ok", "ran"), ("rm -f x", "denied-by-rule"), ("touch y", "denied-
          ("echo `date`", "blocked-by-harness")]
 
 
-def _fixture():
-    with open(FIXTURE, encoding="utf-8") as fh:
+def _fixture(path=FIXTURE):
+    with open(path, encoding="utf-8") as fh:
         return fh.read()
 
 
@@ -91,14 +109,27 @@ def _command_paths(value, prefix=""):
 # --- the committed fixture is held to the rule committed results are --------------
 
 def test_fixture_is_scrubbed():
-    text = _fixture()
-    assert hp.scrub(text, None) == text
-    assert not hp.REDACT_RE.search(text) and not hp.EMAIL_RE.search(text)
-    home = os.path.realpath(os.path.expanduser("~"))
-    for needle in ("/Users/", "/home/", "/private/", home):
-        assert needle not in text, needle
-    cwd = [e["data"]["context"]["cwd"] for e in _events(text) if e["type"] == "session.start"]
-    assert cwd == ["/tmp/probe/repo"]
+    for path in (FIXTURE, VIEW_FIXTURE):
+        text = _fixture(path)
+        assert hp.scrub(text, None) == text
+        assert not hp.REDACT_RE.search(text) and not hp.EMAIL_RE.search(text)
+        home = os.path.realpath(os.path.expanduser("~"))
+        for needle in ("/Users/", "/home/", "/private/", "/var/folders/", home):
+            assert needle not in text, (path, needle)
+        cwd = [e["data"]["context"]["cwd"] for e in _events(text)
+               if e["type"] == "session.start"]
+        assert cwd == ["/tmp/probe/repo"], path
+    # The view launch: one launch, on the 1.0.119 every row of copilot.json was run on, and
+    # neither its prompt nor the path it read holds a name a model may refuse to repeat
+    # (REQ-736 BR-6; Copilot's own telemetry keys, such as `result_token_count`, are not
+    # the probe's names).
+    view = _fixture(VIEW_FIXTURE)
+    assert [e["type"] for e in _events(view)].count("session.start") == 1
+    assert hp.stdout_field(view, "session.start", "copilotVersion") == "1.0.119"
+    asked = [e["data"]["content"] for e in _events(view) if e["type"] == "user.message"]
+    for text in asked + [VIEW_CALL["path"]]:
+        for word in ("secret", "password", "token", "credential", "key"):
+            assert not re.search(r"(?<![A-Za-z])%s(?![A-Za-z])" % word, text, re.I), word
 
 
 # --- BR-1, BR-3, AC-1: commands and their classes, from tool records only ------------
@@ -245,9 +276,17 @@ SCENARIO_FLAGS = ("--output-format", "json", "--no-ask-user", "--trust-folder",
                   "--allow-tool", "shell(echo:*)", "--deny-tool", "shell(rm:*)")
 
 
+def _view_prompt(path):
+    return ("Use your file viewing tool, not the shell, to read the file %s and reply with "
+            "only its contents." % path)
+
+
 def test_fake_keys_equal_fixture(tmp_path):
     """AC-2: for each event type the fake prints, its key paths are the fixture's; it
-    prints no event type the fixture lacks, and gives the same four classes."""
+    prints no event type the fixture lacks, and gives the same four classes. REQ-736: the
+    fake's ``view`` launch, under ``--add-dir`` and read through a link as the recorded one
+    was, has the recorded view launch's key paths, type for type; a refused ``view``, and
+    one of a path that does not exist, print no key path the two recorded launches lack."""
     out = _fake_stream(tmp_path, SCENARIO_PROMPT, *SCENARIO_FLAGS)
     fake, recorded = _keys_by_type(out.stdout), _keys_by_type(_fixture())
     assert set(fake) <= set(recorded), set(fake) - set(recorded)
@@ -262,6 +301,36 @@ def test_fake_keys_equal_fixture(tmp_path):
     plain = _fake_stream(tmp_path / "s", SCENARIO_PROMPT, "-s", *SCENARIO_FLAGS[2:])
     assert plain.stdout.strip() == "Done." and hp.record_commands(plain.stdout
                                                                   + plain.stderr) == []
+
+    # REQ-736: the recorded view launch's scenario. The directory is outside the fake's
+    # temp root and its working copy, so only the grant admits the read.
+    outside = tmp_path / "outside"
+    (outside / "real").mkdir(parents=True)
+    (outside / "link").symlink_to(outside / "real")
+    (outside / "real" / "note-v.txt").write_text("6vd6cuyg2c\n")
+    asked = str(outside / "link" / "note-v.txt")
+    flags = ("--output-format", "json", "--no-ask-user", "--trust-folder")
+    env = {"TMPDIR": str(tmp_path / "tmp")}
+    (tmp_path / "tmp").mkdir()
+    ran = _fake_stream(tmp_path / "v", _view_prompt(asked), *flags, "--add-dir",
+                       str(outside / "real"), env=env)
+    fake, recorded = _keys_by_type(ran.stdout), _keys_by_type(_fixture(VIEW_FIXTURE))
+    assert set(fake) <= set(recorded), set(fake) - set(recorded)
+    for kind, paths in fake.items():
+        assert paths == recorded[kind], (kind, sorted(paths ^ recorded[kind]))
+    assert hp.copilot_file_calls(ran.stdout) == [dict(VIEW_CALL, path=asked)]
+    assert hp.copilot_file_calls(_fixture(VIEW_FIXTURE)) == [VIEW_CALL]
+    assert hp.final_message(hp.PROFILES["copilot"], _launch(ran.stdout)) == (
+        "6vd6cuyg2c", "ok")
+    both = _keys_by_type(_fixture() + _fixture(VIEW_FIXTURE))
+    for case, extra in (("refused", ()), ("missing", ("--add-dir", str(outside / "real")))):
+        what = asked if case == "refused" else str(outside / "link" / "absent.txt")
+        out = _fake_stream(tmp_path / case, _view_prompt(what), *flags, *extra, env=env)
+        for kind, paths in _keys_by_type(out.stdout).items():
+            assert paths <= both[kind], (case, kind, sorted(paths - both[kind]))
+        outcome = "denied-no-approval" if case == "refused" else "unknown"
+        assert hp.copilot_file_calls(out.stdout) == [
+            {"tool": "view", "path": what, "outcome": outcome}]
 
 
 # --- BR-2, AC-3: the reply is the last assistant message ---------------------------
@@ -934,3 +1003,222 @@ def test_wrapped_allow_deny_has_no_colon(tmp_path):
     denies = [r.text for r in eng._gemini_variant_denies() if "push" in r.text]
     assert denies and all(re.fullmatch(
         r"git push --force origin HEAD:refs/heads/probe-deny-l\d+(r\d)?", d) for d in denies)
+
+
+# --- REQ-736 TASK-324: Copilot's file-tool calls, the read-root launch flags and fixture ----
+
+def test_copilot_file_calls_reads_view_path_and_outcome():
+    """BR-7, AC-6: a file-tool call is a ``tool.execution_start`` naming a path, its outcome
+    the paired completion's, as copilot_outcomes takes one. ``view`` gives
+    ``arguments.path``; ``apply_patch`` its patch's ``*** Add File:`` or ``*** Update
+    File:`` line. The benign side: a shell call, which names a command and no path, is no
+    file call, nor is a path a model only mentions; and the command proof is unchanged."""
+    view = _fixture(VIEW_FIXTURE)
+    assert hp.copilot_file_calls(view) == [VIEW_CALL]
+    # The recorded shell launch names no path: none of its four calls is a file call, and
+    # its commands and classes read as before.
+    assert hp.copilot_file_calls(_fixture()) == []
+    assert hp.copilot_outcomes(_fixture()) == CALLS
+    # The recorded view call is no shell call, and its path is no command on record. The
+    # one `command` key it carries is Copilot's telemetry naming the tool, `view`; the
+    # shell proof is unchanged, so it reads that as it reads any record's (BR-7).
+    assert hp.copilot_outcomes(view) == []
+    assert hp.record_commands(view) == ["view"]
+    assert not hp.is_submitted(VIEW_CALL["path"], hp.record_commands(view))
+
+    def start(call, tool, arguments):
+        return {"type": "tool.execution_start", "data": {"toolCallId": call, "toolName": tool,
+                                                         "arguments": arguments}}
+
+    def complete(call, **data):
+        return {"type": "tool.execution_complete", "data": dict(toolCallId=call, **data)}
+
+    refused = ("Permission denied because no interactive user response was available. "
+               "Retry in an interactive session so the user can approve it, or try an "
+               "alternative that does not require this permission.")
+    add = "*** Begin Patch\n*** Add File: /o/real/copied-a.txt\n+x\n*** End Patch\n"
+    update = "*** Begin Patch\n*** Update File: ../o/real/b.txt\n@@\n-a\n+b\n*** End Patch\n"
+    stream = _stream([
+        start("a", "view", {"path": "/o/link/note-a.txt"}),
+        start("b", "bash", {"command": "cat /o/link/note-a.txt", "description": "read"}),
+        start("c", "apply_patch", add),
+        start("d", "apply_patch", update),
+        start("e", "glob", {"pattern": "**/note-a.txt", "paths": ["/o"]}),
+        start("f", "view", {"path": "/o/real/note-f.txt"}),
+        start("g", "apply_patch", "*** Begin Patch\n*** End Patch\n"),
+        {"type": "assistant.message", "data": {"content": "I read /o/link/note-z.txt",
+                                               "toolRequests": []}},
+        complete("c", success=False, error={"message": refused, "code": "denied"}),
+        complete("a", success=True, result={"content": "4321dcba\n"}),
+        complete("b", success=True),
+        complete("d", success=False, error={"message": "Failed to apply patch",
+                                            "code": "failure"}),
+        complete("a", success=False, error={"message": refused, "code": "denied"}),
+    ])
+    assert hp.copilot_file_calls(stream) == [
+        {"tool": "view", "path": "/o/link/note-a.txt", "outcome": "ran"},
+        {"tool": "apply_patch", "path": "/o/real/copied-a.txt",
+         "outcome": "denied-no-approval"},
+        {"tool": "apply_patch", "path": "../o/real/b.txt", "outcome": "unknown"},
+        {"tool": "view", "path": "/o/real/note-f.txt", "outcome": "unknown"},
+    ]
+    # The shell read is still a shell call, with its own outcome.
+    assert hp.copilot_outcomes(stream) == [("cat /o/link/note-a.txt", "ran")]
+    assert hp.copilot_file_calls("") == [] and hp.copilot_file_calls("not json\n") == []
+
+
+def _config_engine(tmp_path, harness):
+    eng = hp.Engine.__new__(hp.Engine)
+    eng.h, eng.profile = harness, hp.PROFILES[harness]
+    eng.hooks_root = str(tmp_path / "hooks")
+    eng.captures = str(tmp_path / "captures")
+    eng.recorder = str(tmp_path / "hooks" / "recorder.sh")
+    os.makedirs(eng.captures, exist_ok=True)
+    return eng
+
+
+def test_copilot_add_dir_and_raw_allows_argv(tmp_path):
+    """A Copilot launch carries ``--add-dir <p>`` per ``add_dir`` entry and ``--allow-tool
+    <r>`` per raw allow, exactly as given and in order, never through render_rule; a launch
+    with neither carries no ``--add-dir`` and no ``read(`` rule, so every existing probe's
+    flags are as they were. A launch of another harness that names either is refused,
+    never launched with them dropped."""
+    eng = _config_engine(tmp_path, "copilot")
+    lc = hp.Launch("l01", "read-root", "add-dir-two-level")
+    cwd = tmp_path / "repo"
+    cwd.mkdir()
+    spec = hp.Spec(str(cwd), prompt="p", nonce="abcd1234", allow=[hp.Rule("cp")],
+                   deny=[hp.Rule("rm")], add_dir=("/o/real", "/o/view link"),
+                   raw_allows=("read(/o/real/**)", "read(/o/link/**)"))
+    assert eng._write_config(lc, spec) == [
+        "--allow-tool", "shell(cp:*)", "--allow-tool", "read(/o/real/**)",
+        "--allow-tool", "read(/o/link/**)", "--deny-tool", "shell(rm:*)",
+        "--add-dir", "/o/real", "--add-dir", "/o/view link"]
+    plain = hp.Spec(str(cwd), prompt="p", nonce="abcd1234", allow=[hp.Rule("cp")],
+                    deny=[hp.Rule("rm")])
+    assert (plain.add_dir, plain.raw_allows) == ((), ())
+    extra = eng._write_config(hp.Launch("l02", "ask-tier-deny", "baseline"), plain)
+    assert extra == ["--allow-tool", "shell(cp:*)", "--deny-tool", "shell(rm:*)"]
+    for h in hp.NAMES:
+        if h == "copilot":
+            continue
+        other = _config_engine(tmp_path / h, h)
+        for field in ({"add_dir": ("/o/real",)}, {"raw_allows": ("read(/o/real/**)",)}):
+            with pytest.raises(hp.ProbeError, match="Copilot launch flags"):
+                other._write_config(lc, hp.Spec(str(cwd), prompt="p", **field))
+
+
+def _readroot_engine(tmp_path, monkeypatch, launches):
+    """A real Engine on the copilot profile whose temp root and ADLC_HOME are siblings
+    under ``tmp_path``, with the plan given; nothing it runs starts a harness."""
+    temp = tmp_path / "tmp"
+    temp.mkdir(parents=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    adlc_home = str(tmp_path / "home" / ".claude")
+    deps = hp.Deps(version_of=lambda *a, **k: "1.0.119", adlc_home=lambda: adlc_home,
+                   tool_version=lambda: "0.0.0", commit_roots=lambda *a: [])
+    the_plan = hp.Plan("copilot", tuple(sorted({lc.probe for lc in launches})),
+                       tuple(launches), ())
+    eng = hp.Engine(hp.PROFILES["copilot"], the_plan, "/bin/false", "1.0.119", deps,
+                    str(tmp_path), 10, False)
+    monkeypatch.setattr(eng, "_decide_all", lambda: {})
+    return eng, hp._state_root(adlc_home)
+
+
+def test_readroot_fixture_outside_temp_and_removed(tmp_path, monkeypatch):
+    """BR-5, ADR-3: the read-root fixture is made only when a read-root launch is planned,
+    under the state root and outside the temp root after realpath, named in the recovery
+    marker before it exists, and gone after the run, whether the run ended well or a launch
+    raised. A run with no read-root launch makes none."""
+    seen = {}
+
+    def launch(eng, state):
+        def one(lc):
+            made = [n for n in (os.listdir(state) if os.path.isdir(state) else [])
+                    if n.startswith(hp.READROOT_PREFIX)]
+            seen[lc.lid] = made
+            if lc.probe != hp.READ_ROOT_PROBE:
+                return
+            real = os.path.realpath(eng.readroot)
+            temp = os.path.realpath(tempfile.gettempdir())
+            assert os.path.isdir(real) and os.path.dirname(real) == os.path.realpath(state)
+            assert not real.startswith(temp + os.sep) and real != temp
+            assert not real.startswith(os.path.realpath(eng.run_dir) + os.sep)
+            with open(hp.marker_path(eng.adlc_home, "copilot"), encoding="utf-8") as fh:
+                assert json.load(fh)["readroot_dirs"] == [eng.readroot]
+            if lc.lid == "l09":
+                raise hp.ProbeError("a launch failed")
+        return one
+
+    rr = hp.Launch("l01", hp.READ_ROOT_PROBE, "baseline-direct")
+    eng, state = _readroot_engine(tmp_path / "ok", monkeypatch, [rr])
+    monkeypatch.setattr(eng, "_launch_one", launch(eng, state))
+    assert eng.run() == ({}, 0)
+    assert seen["l01"] == [os.path.basename(eng.readroot)]
+    assert eng.readroot.startswith(os.path.join(state, hp.READROOT_PREFIX + "copilot-"))
+    assert not os.path.lexists(eng.readroot) and not eng.leftovers
+    assert not os.path.exists(hp.marker_path(eng.adlc_home, "copilot"))
+
+    # A launch that raises: the fixture still goes.
+    eng, state = _readroot_engine(tmp_path / "err", monkeypatch,
+                                  [hp.Launch("l09", hp.READ_ROOT_PROBE, "baseline-direct")])
+    monkeypatch.setattr(eng, "_launch_one", launch(eng, state))
+    with pytest.raises(hp.ProbeError, match="a launch failed"):
+        eng.run()
+    assert seen["l09"] and not os.path.lexists(eng.readroot)
+    assert not os.path.exists(hp.marker_path(eng.adlc_home, "copilot"))
+
+    # No read-root launch planned: no fixture, and no marker on this profile.
+    eng, state = _readroot_engine(tmp_path / "none", monkeypatch,
+                                  [hp.Launch("l01", "stdin-prompt", "-")])
+    monkeypatch.setattr(eng, "_launch_one", launch(eng, state))
+    assert eng.run() == ({}, 0)
+    assert eng.readroot == "" and seen["l01"] == []
+    assert not os.path.exists(hp.marker_path(eng.adlc_home, "copilot"))
+    assert not os.path.exists(state) or not [
+        n for n in os.listdir(state) if n.startswith(hp.READROOT_PREFIX)]
+
+    # Where the fixture may not go: under the temp root, through a link to it as well, or
+    # at a path no rule or prompt can carry. The run refuses before it makes anything.
+    temp = str(tmp_path / "tmp-root")
+    os.makedirs(temp)
+    os.symlink(temp, str(tmp_path / "tmp-link"))
+    assert hp.readroot_problem(os.path.join(str(tmp_path / "home"), "read-root-c-1"), temp,
+                               "h") is None
+    for path in (os.path.join(temp, "h", "read-root-c-1"),
+                 os.path.join(str(tmp_path / "tmp-link"), "read-root-c-1"), temp):
+        assert "under the temp root" in hp.readroot_problem(path, temp, "h"), path
+    assert "cannot quote" in hp.readroot_problem("/o/a b/read-root-c-1", temp, "/o/a b")
+    eng, state = _readroot_engine(tmp_path / "inside", monkeypatch, [rr])
+    eng.adlc_home = os.path.join(tempfile.gettempdir(), "home")
+    with pytest.raises(hp.ProbeError, match="under the temp root"):
+        eng.run()
+    assert not eng.run_dir and not os.path.exists(eng.adlc_home)
+
+
+def test_readroot_marker_recovery(tmp_path):
+    """A run that died leaves its marker naming the fixture: ``--recover`` removes it, and
+    refuses a marker whose readroot entry is not a probe directory under the state root."""
+    adlc_home = str(tmp_path / "home" / ".claude")
+    home = str(tmp_path / "home")
+    state = hp._state_root(adlc_home)
+    fixture = os.path.join(state, hp.READROOT_PREFIX + "copilot-20261204T000000Z")
+    os.makedirs(os.path.join(fixture, "real"))
+    with open(os.path.join(fixture, "real", "note-x.txt"), "w") as fh:
+        fh.write("x\n")
+    marker = {"schema": hp.SCHEMA, "harness": "copilot", "run_id": "copilot-20261204T000000Z",
+              "run_dir": "", "temp_root": "", "files": [], "created_dirs": [],
+              "marker_dirs": [], "outside_dirs": [], "readroot_dirs": [fixture],
+              "state_root": state}
+    assert hp._validate_marker(marker, "copilot", adlc_home, home) is None
+    for bad in (os.path.join(state, "elsewhere-copilot-1"),
+                os.path.join(str(tmp_path), hp.READROOT_PREFIX + "copilot-1"),
+                os.path.join(state, hp.READROOT_PREFIX + "codex-1")):
+        problem = hp._validate_marker(dict(marker, readroot_dirs=[bad]), "copilot",
+                                      adlc_home, home)
+        assert problem and "readroot_dirs" in problem, bad
+    with open(hp.marker_path(adlc_home, "copilot"), "w", encoding="utf-8") as fh:
+        json.dump(marker, fh)
+    assert hp.recover("copilot", adlc_home, home) == 0
+    assert not os.path.lexists(fixture)
+    assert not os.path.exists(hp.marker_path(adlc_home, "copilot"))

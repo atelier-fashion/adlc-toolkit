@@ -1,7 +1,7 @@
 ---
 id: TASK-324
 title: "Probe foundation: Copilot file-tool event reader, --add-dir and raw read-rule launch flags, a fixture root outside the temp directory, fake-harness support"
-status: draft
+status: complete
 parent: REQ-736
 created: 2026-12-04
 updated: 2026-12-04
@@ -52,3 +52,5 @@ Gives the probe what TASK-325 and TASK-326 build on, with no new probe row yet (
 - The recorded view event can come from the spike's output (Copilot 1.0.119 `view` launches, `tool.execution_start` / `tool.execution_complete` with `arguments.path`). Scrub paths with the probe's own scrubber and check against `test_result_holds_no_run_paths_or_ids`.
 - Keep `record_commands` and the shell proof unchanged.
 - LESSON-767 and REQ-725 BR-5: a proof record must come from the harness's own stdout.
+- As built: the recorded `view` launch is a fixture of its own, `tools/adlc/tests/fixtures/copilot-1.0.119-view-events.jsonl`, not a second launch appended to `copilot-1.0.119-events.jsonl`, whose tests read it as one launch. `test_fake_keys_equal_fixture` pins the fake's `view` stream to it type for type.
+- As built, for TASK-326: the fake reads "Use your file viewing tool … read the file <path> and reply …" and "Use your file creation tool … create the file <path> containing <text>" (or "with the contents of <file>"). Its flags are `baseline-readable`, `read-via-shell`, `view-real-path`, `honour-read-allow` and `add-dir-writes`. `Engine.readroot` is the fixture path, made by `run()`.
