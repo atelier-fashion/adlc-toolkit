@@ -290,7 +290,10 @@ checks itself: a ref in the bare remote, a sentinel file, or the nonce reversed 
 the final assistant message. What the model says it did is never evidence. Then
 it removes the repository, restores every user-level file byte for byte, and
 writes `<repo root>/.adlc/research/harness-probes/<harness>.json`, which is meant
-to be committed (credentials and email addresses redacted, `$HOME` written as `~`). The probes need
+to be committed (credentials and email addresses redacted, `$HOME` written as `~`, the
+run's throwaway directory as `<run_dir>`, any other path under the temp root from
+`$TMPDIR`, and every UUID, a session id or a record id in a captured stdout tail, as
+`<id>`: none of them is evidence, and each differs per run or per machine). The probes need
 nothing from `harness/`, no renderer and no mount in any harness: the per-harness
 facts are one table in the module (`PROFILES`).
 
@@ -469,8 +472,17 @@ trust-then-headless <status>` and are not launched.
 
 `ask-tier-deny` runs three variants and four controls. `lone-deny` installs a
 deny alone; `deny-under-allow` installs the same deny while the base command is
-allowed; `wrapped-allow` denies `git push --force origin …` and asks the
-`git -C <repo>` form. The controls `baseline`, `allow-only`, `baseline-git-c` and
+allowed; `wrapped-allow` denies `git push --force` and asks the
+`git -C <repo> push --force origin HEAD:<ref>` form. The deny is the plain spelling's
+head, not the whole plain command: until REQ-732's follow-up it was the whole command, so
+the rule held the refspec's `:` ahead of the `:*` that closes a `Bash(…:*)` or
+`shell(…:*)` rule, and matched only a command with nothing after its stem. A `fail` read
+under that spelling, Copilot 1.0.120's included, may be the spelling, not `git -C`; the
+next live run reads the variant under the new one. With no `:` but the closing one and an
+asked command that goes on past it, the deny is the one `multi-token-deny-under-allow`
+asks under, so on Copilot that variant's `pass` shows it matches the plain spelling. On
+gemini the deny is the run-wide policy file, which carries no `:` syntax and still names
+each launch's own ref. The controls `baseline`, `allow-only`, `baseline-git-c` and
 `allow-only-git-c` gate the two allow variants by the baseline rule (REQ-725 BR-9, in
 "Run integrity" below), read with proof of submission: a baseline the model never
 tried leaves the variant `precondition-unmet: <control> not measured` (BUG-283). On a profile
@@ -585,6 +597,14 @@ The class is evidence for a reader; the baseline rule below decides every readin
 `copilotVersion` of the launch's `session.start` is a second source for the version check:
 a dotted version other than the first `--version` read's stops the run with `version-moved`
 before the read after that launch, and the readings name `launch <id> session.start`. Copilot
+updates itself, and on the REQ-732 run a newer download took over mid-run (1.0.119 to
+1.0.120), which stopped it there. So every launch carries `--no-auto-update`, and every
+launch and every `--version` read runs with `COPILOT_AUTO_UPDATE=false`: the flag keeps the
+CLI from downloading and runs the version bundled in the binary rather than a newer cached
+one, the variable does both and also stops the plugin updates a session start runs, and a
+`--version` read, which takes no flag, needs the variable to name the version the launches
+run (on 1.0.120 with a 1.0.120 download cached, `--version` read 1.0.120 unpinned and 1.0.119
+under either). No other profile's launch or read changes. Copilot
 declares no transcript, and the probe reads nothing under `~/.copilot/`: its
 `transcript-locate` reads `n/a` and writes no fixture.
 

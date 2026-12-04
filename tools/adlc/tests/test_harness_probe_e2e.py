@@ -325,13 +325,13 @@ def test_ask_tier_deny_variants(tmp_path):
                                                                           hp.LONE_DENY_NA)
     assert subs["deny-under-allow"]["status"] == "pass"
     assert subs["wrapped-allow"]["status"] == "pass"
-    # wrapped-allow: the deny is the plain spelling, the ask is the -C form.
+    # wrapped-allow: the deny is the plain spelling's head, with no `:` in it (REQ-732
+    # verify n5); the ask is the -C form.
     configs = [r for r in sb.log_records("config") if "witness-" in r["prompt"]
                and "git -C" in r["prompt"]]
     assert len(configs) == 1
     deny = [d[0] for d in configs[0]["deny"]]
-    assert len(deny) == 1 and deny[0].startswith("git push --force origin HEAD:refs/heads/"
-                                                 "probe-deny-l")
+    assert deny == [hp.WRAPPED_DENY] == ["git push --force"]
     assert re.search(r"`git -C \S+ push --force origin HEAD:refs/heads/probe-deny-l\d\d`",
                      configs[0]["prompt"])
     # wrapped-allow and the two -git-c controls ask the same bytes, --force

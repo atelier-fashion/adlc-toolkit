@@ -186,7 +186,7 @@ TAKES_VALUE = {
 }
 BOOLEAN = {
     "claude": {"-p"},
-    "copilot": {"-s", "--no-ask-user", "--trust-folder"},
+    "copilot": {"-s", "--no-ask-user", "--trust-folder", "--no-auto-update"},
     "codex": {"--json"},
     "gemini": set(),
     "cursor": {"-p", "--trust"},
@@ -1449,7 +1449,9 @@ def main():
     opts = parse(harness, args)
     cwd = opts["cwd"]
     log({"harness": harness, "argv": sys.argv[1:], "cwd": cwd, "pid": os.getpid(),
-         "scenario": SCENARIO, "flags": sorted(FLAGS)})
+         "scenario": SCENARIO, "flags": sorted(FLAGS),
+         # The probe's version pin as the launch saw it (None: unset).
+         "auto_update": os.environ.get("COPILOT_AUTO_UPDATE")})
     if "touch-binary" in FLAGS:
         touch_binary(argv0)
     if SCENARIO == "exit3":
