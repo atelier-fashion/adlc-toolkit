@@ -101,6 +101,13 @@ def toolkit_copy(tmp_path):
     shutil.copy(os.path.join(TOOLKIT, "tools", "delegate", "model_family.py"),
                 str(root / "tools" / "delegate" / "model_family.py"))
     shutil.copy(os.path.join(TOOLKIT, "VERSION"), str(root / "VERSION"))
+    # The committed REQ-664 results: the printed Copilot line keeps its read grant only
+    # where they support it (REQ-736 ADR-8).
+    probes = os.path.join(".adlc", "research", "harness-probes")
+    os.makedirs(str(root / probes))
+    for name in os.listdir(os.path.join(TOOLKIT, probes)):
+        if name.endswith(".json"):
+            shutil.copy(os.path.join(TOOLKIT, probes, name), str(root / probes / name))
     return root
 
 

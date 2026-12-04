@@ -1,7 +1,7 @@
 ---
 id: TASK-328
 title: "Printed Copilot line grants toolkit reads by the measured mechanism; fidelity refuses a grant the evidence does not support; drop the no-op read allows and the skills-view spelling"
-status: draft
+status: complete
 parent: REQ-736
 created: 2026-12-04
 updated: 2026-12-04
@@ -58,3 +58,4 @@ BR-10 to BR-12 (architecture ADR-8). The committed `read-root` rows decide the v
 - `--add-dir` is printed with `shlex.quote`, as the rule texts are.
 - If the rows give no grant, `printed_read_roots` goes. The loader's rule that `printed_read_grant` needs `printed_read_roots` then holds trivially.
 - LESSON-757: a rendered key that does nothing is a defect. LESSON-769: no literal home path in a committed render.
+- As built: the committed rows on Copilot CLI 1.0.119 support no grant. Both read-allow rows read `fail` (so does `read-allow-link-spelling`), and `add-dir-two-level` reads `pass` but so do `add-dir-shell-write` and `add-dir-shell-write-via-link`. So `harness/copilot.yml` carries neither key, its comment cites those rows, and the golden has no `read(` rule, no `--add-dir` and no `<toolkit root>`. The loader still takes either grant for a later re-probe. `read_grant_problem` (with `READ_GRANT_NEEDS`, `GRANT_REFUSED`) feeds `fidelity()`, adds a `refused-grant` row to `parity()` that stays after the goldens are rewritten, and makes `printed_text` leave a refused grant off the line with a remedy. A printed `--add-dir` also refuses a glob character, since a directory flag cannot bracket one. The toolkit copies in the parity tests now carry the committed result files, because the printed line's grant depends on them. `test_printed_line_grants_measured_dirs_only` pins the 1.0.119 reading: either grant, declared, is refused against the committed result.

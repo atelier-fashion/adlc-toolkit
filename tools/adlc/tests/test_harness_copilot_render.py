@@ -4,11 +4,21 @@
   the REQ-664 result file's sub-result. Only ``unverified`` is skipped (ADR-7).
 - AC-10: with every record Copilot could pass reading ``pass``, ``git push``, ``git branch``
   and every ``git -C`` allow stay omitted, and the fidelity report still names them (ADR-8).
-- AC-11: the printed line's read allows name each skill directory, ``partials/`` and
+- AC-11: the printed line's read grant names each skill directory, ``partials/`` and
   ``templates/`` under ToolkitRoot and nothing else, resolved when it is printed, and the
   golden holds ``<toolkit root>`` (ADR-9).
 - The loader takes ``fail`` and ``capabilities.printed_read_roots``, and refuses the key
   wherever no root is resolved at print time.
+
+REQ-736 TASK-328: the grant's mechanism is ``capabilities.printed_read_grant`` (ADR-8).
+
+- BR-10: ``read_grant_problem`` refuses a grant the ``read-root`` rows do not support, and
+  the line, ``allowlist-fidelity`` and ``render --check`` follow it. Benign twin: rows that
+  support the grant are accepted. These cases run over synthetic rows.
+- BR-11, AC-9, AC-10: the shipped line grants by the mechanism the committed rows support,
+  or by none, and carries no ``read(`` rule those rows show admits nothing. The skills-view
+  spelling (BUG-314) is gone.
+- BR-12: a grant moves no shell rule, under either mechanism.
 
 REQ-732 TASK-323: the shipped records and the prose are the committed ``copilot.json``'s.
 
@@ -24,17 +34,20 @@ never edited. No copilot binary runs here.
 """
 
 import copy
+import inspect
 import itertools
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 
 import pytest
 
 import harness_adapter as ha
+import harness_probe as hp
 import harness_render as hr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -100,10 +113,34 @@ def with_records(tmp_path, results, drop=()):
     return ha.load_adapter(write_variant(tmp_path, COPILOT_YML, text), toolkit=TOOLKIT)
 
 
-def result_file(subs, version=VERSION):
-    """A REQ-664 result whose ``ask-tier-deny`` sub-results read ``{variant: status}``."""
-    return {"harness_version": version, "probes": {"ask-tier-deny": {"sub_results": {
+#: ``read-root`` rows that support every printed read grant at once (REQ-736 ADR-8). A
+#: synthetic reading, so a test that needs a grant kept depends on no committed row.
+SUPPORTS_EVERY_GRANT = {"add-dir-two-level": "pass", "add-dir-shell-write": "fail",
+                        "add-dir-shell-write-via-link": "fail", "read-allow-direct": "pass",
+                        "read-allow-via-link": "pass"}
+
+
+def read_root_entry(rows):
+    """A ``read-root`` probe entry whose sub-results read ``{row: status}``."""
+    return {"status": "pass", "sub_results": {row: {"status": s} for row, s in rows.items()}}
+
+
+def result_file(subs, version=VERSION, read_root=SUPPORTS_EVERY_GRANT):
+    """A REQ-664 result whose ``ask-tier-deny`` sub-results read ``{variant: status}``, and
+    whose ``read-root`` rows read ``read_root`` (none for ``None``)."""
+    result = {"harness_version": version, "probes": {"ask-tier-deny": {"sub_results": {
         name: {"status": status, "basis": "allow-necessary"} for name, status in subs.items()}}}}
+    if read_root is not None:
+        result["probes"]["read-root"] = read_root_entry(read_root)
+    return result
+
+
+def supporting(rows=SUPPORTS_EVERY_GRANT):
+    """The committed result with its ``read-root`` rows replaced by ``rows``: the shell
+    records read as shipped, the grant as these synthetic rows say."""
+    result = copy.deepcopy(committed_result())
+    result["probes"]["read-root"] = read_root_entry(rows)
+    return result
 
 
 def record_failures(adapter, result, shape):
@@ -111,14 +148,61 @@ def record_failures(adapter, result, shape):
     return [m for m in failures if m.startswith("copilot: deny_under_allow.%s " % shape)]
 
 
-def tokens_without_reads(line):
-    """The printed line's tokens with every ``--allow-tool 'read(...)'`` pair removed."""
+#: The shipped adapter's read keys, whatever value the measurement gave them.
+_READ_KEYS = re.compile(r"^  printed_read_(?:roots|grant):.*\n", re.M)
+
+
+def copilot_text(grant):
+    """``harness/copilot.yml`` with its read keys replaced: the three roots granted by
+    ``grant``, or no read key at all for ``None``. The shipped value plays no part."""
+    text = _READ_KEYS.sub("", read(COPILOT_YML))
+    assert text.count("\ncapabilities:\n") == 1
+    if grant is not None:
+        text = text.replace("\ncapabilities:\n", "\ncapabilities:\n  printed_read_roots: "
+                            "[skills, partials, templates]\n  printed_read_grant: %s\n" % grant)
+    return text
+
+
+def with_grant(tmp_path, grant):
+    """Copilot, the three roots granted by ``grant`` (none for ``None``), loaded."""
+    return ha.load_adapter(write_variant(tmp_path, COPILOT_YML, copilot_text(grant)),
+                           toolkit=TOOLKIT)
+
+
+def is_grant(flag, value):
+    """Whether one ``(flag, value)`` pair of the printed line is a read grant."""
+    return flag == "--add-dir" or (flag == "--allow-tool" and value.startswith("read("))
+
+
+def grants(line):
+    """The printed line's read grant, as ``(flag, value)`` pairs in order."""
+    tokens = shlex.split(line)
+    return [(f, v) for f, v in zip(tokens[1::2], tokens[2::2]) if is_grant(f, v)]
+
+
+def tokens_without_grant(line):
+    """The printed line's tokens with every read grant pair removed."""
     tokens = shlex.split(line)
     out = [tokens[0]]
     for flag, value in zip(tokens[1::2], tokens[2::2]):
-        if not (flag == "--allow-tool" and value.startswith("read(")):
+        if not is_grant(flag, value):
             out += [flag, value]
     return out
+
+
+def expected_grant(grant, root):
+    """The ``(flag, value)`` pairs a line granting by ``grant`` under ``root`` carries: each
+    skill, then partials and templates. Derived here from the directories, not from
+    ``hr.read_paths``."""
+    names = sorted(e for e in os.listdir(TOOLKIT)
+                   if os.path.isfile(os.path.join(TOOLKIT, e, "SKILL.md")))
+    assert "proceed" in names and "spec" in names
+    dirs = ["%s/%s" % (root, n) for n in names + ["partials", "templates"]]
+    if grant is None:
+        return []
+    if grant == "add-dir":
+        return [("--add-dir", d) for d in dirs]
+    return [("--allow-tool", "read(%s/**)" % d) for d in dirs]
 
 
 def live_line(tmp_path):
@@ -186,8 +270,8 @@ def test_no_pass_restores_git_push_branch_or_git_c(tmp_path):
     assert hr.restore_ok(adapter, "prefix", "printed", result)
     assert hr.restore_ok(adapter, "git-c", "printed", result)
 
-    body = hr.printed_text(adapter, TOOLKIT, result, read_root="<toolkit root>",
-                           mount_root="<skills view>")[0]
+    # The synthetic read-root rows support any grant, so the shipped one stays on the line.
+    body = hr.printed_text(adapter, TOOLKIT, result, read_root="<toolkit root>")[0]
     assert body == open(GOLDEN, encoding="utf-8").read()
     allows = [v for f, v in zip(shlex.split(body)[1::2], shlex.split(body)[2::2])
               if f == "--allow-tool"]
@@ -209,61 +293,75 @@ def test_no_pass_restores_git_push_branch_or_git_c(tmp_path):
 
 
 # --------------------------------------------------------------------------- AC-11
-def expected_reads(root, mount=None):
-    """The read allows the printed line carries under ``root``: each skill, then partials
-    and templates, then each skill again under the skills ``mount`` (BUG-314). Derived here
-    from the directories, not from ``hr.read_paths``."""
-    names = sorted(e for e in os.listdir(TOOLKIT)
-                   if os.path.isfile(os.path.join(TOOLKIT, e, "SKILL.md")))
-    assert "proceed" in names and "spec" in names
-    reads = ["read(%s/%s/**)" % (root, n) for n in names + ["partials", "templates"]]
-    return reads + (["read(%s/%s/**)" % (mount, n) for n in names] if mount else [])
+def test_printed_line_grants_measured_dirs_only(tmp_path):
+    """REQ-736 BR-10, BR-11, AC-9, AC-10, over the committed rows and adapter: the line
+    grants by a mechanism the committed `read-root` rows support, or by none when they
+    support none. On Copilot CLI 1.0.119 they support none: no read rule admits a read
+    outside Copilot's allowed directories (read-allow-* fail), and `--add-dir` also lets an
+    allowed `cp` write into the granted directory (add-dir-shell-write* pass). So the shipped
+    line carries no `read(` allow and no `--add-dir`, and either grant, declared, is refused
+    against the committed result. The golden holds no home path."""
+    result = committed_result()
+    statuses = {row: sub.get("status") for row, sub in
+                result["probes"][hr.READ_ROOT_PROBE]["sub_results"].items()}
+    assert set(statuses) == set(hp.READROOT_ROWS)
+    supported = [g for g in ha.PRINTED_READ_GRANTS
+                 if all(statuses.get(row) == want for row, want in hr.READ_GRANT_NEEDS[g])]
+    adapter = copilot()
+    caps = adapter["capabilities"]
+    grant = caps.get("printed_read_grant")
+    # The rule: a supported mechanism is the one declared, and none is declared without one.
+    if supported:
+        assert grant in supported, (grant, supported)
+        assert caps["printed_read_roots"] == ["skills", "partials", "templates"]
+    else:
+        assert grant is None and "printed_read_roots" not in caps, \
+            "no mechanism the rows measure admits the read: the line grants nothing"
+    assert hr.read_grant_problem(adapter, result) is None
 
+    # The reading on 1.0.119: neither mechanism is supported, each refused by its own row,
+    # so a later edit that declares either one fails the fidelity check.
+    assert committed_version() == VERSION
+    assert supported == [] and grant is None
+    for name, row in (("add-dir", "add-dir-shell-write"), ("read-rule", "read-allow-direct")):
+        problem = hr.read_grant_problem(with_grant(tmp_path, name), result)
+        assert problem and "read-root/%s" % row in problem, (name, problem)
+        assert refused(with_grant(tmp_path, name), result), name
+    assert statuses["add-dir-two-level"] == "pass", "the residual is the write, not the read"
+    assert statuses["shell-write-no-add-dir"] == "fail"
 
-def mount():
-    """Where Copilot loads the skills from under this test's ``$HOME``, as the live line
-    names it."""
-    return ha.expand_user_path("$HOME/.agents/skills")
-
-
-def test_printed_line_reads_skills_partials_and_templates_only(tmp_path):
     live = live_line(tmp_path)
-    golden = open(GOLDEN, encoding="utf-8").read()
+    golden = read(GOLDEN)
     assert golden.endswith("\n") and golden.count("\n") == 1
     root = ha.toolkit_dir()
     assert os.path.isabs(root)
-    for line, where, view in ((live, root, mount()),
-                              (golden.rstrip("\n"), "<toolkit root>", "<skills view>")):
+    for line, where in ((live, root), (golden.rstrip("\n"), "<toolkit root>")):
         tokens = shlex.split(line)
         assert tokens[0] == "copilot"
-        # Only allow and deny flags: no --add-dir, no --allow-all-tools, nothing else.
+        # Allow and deny flags only: no --add-dir, no --allow-all-tools, nothing else.
         assert set(tokens[1::2]) == {"--allow-tool", "--deny-tool"}, line
         values = tokens[2::2]
-        assert {v.split("(", 1)[0] for v in values} == {"read", "shell"}, "no write, no url"
-        reads = expected_reads(where, view)
-        assert [v for v in values if v.startswith("read")] == reads
-        assert tokens[1:1 + 2 * len(reads)] == [t for r in reads for t in ("--allow-tool", r)], \
-            "the read flags come first"
-        # Never the whole clone, so .git/, .claude/, tools/ and .adlc/ still prompt.
-        assert "read(%s/**)" % where not in values
-        for private in (".git", ".claude", "tools", ".adlc"):
-            assert not [v for v in values if v.startswith("read(%s/%s" % (where, private))]
-        # Never the whole view either, and no partials or templates through it.
-        assert "read(%s/**)" % view not in values
-        for other in ("partials", "templates"):
-            assert "read(%s/%s/**)" % (view, other) not in values
+        assert {v.split("(", 1)[0] for v in values} == {"shell"}, "no read, no write, no url"
+        assert grants(line) == expected_grant(grant, where) == []
+        # BR-11: nothing named through the skills view, and no toolkit path at all.
+        assert "<skills view>" not in line and ".agents/skills" not in line
+        assert where not in line and "<toolkit root>" not in line
 
-    # The golden holds the placeholder and no machine's path.
+    # The golden holds no machine's path.
     assert root not in golden
     assert not re.search(r"/(Users|home|root|private)/|~", golden)
-    # The shell flags are what they were: the same line with the read allow removed is the
-    # render of an adapter that declares no read root.
-    no_root = ha.load_adapter(variant(tmp_path, COPILOT_YML, [
-        ("  printed_read_roots: [skills, partials, templates]\n", "")]), toolkit=TOOLKIT)
-    plain = hr.printed_text(no_root, TOOLKIT, read_root="<toolkit root>")[0]
-    assert "read(" not in plain
-    assert tokens_without_reads(golden) == shlex.split(plain)
-    assert tokens_without_reads(live) == shlex.split(plain)
+    # BR-12: the shell flags are those of an adapter that declares no read root.
+    plain = hr.printed_text(with_grant(tmp_path, None), TOOLKIT, result,
+                            read_root="<toolkit root>")[0]
+    assert shlex.split(golden) == shlex.split(plain) == tokens_without_grant(live)
+
+    # BR-14's adapter half: the comment at the capabilities block cites the rows and the
+    # version, and BUG-314's skills-view note is gone.
+    text = read(COPILOT_YML)
+    for words in ("read-allow-direct", "add-dir-shell-write", "shell-write-no-add-dir",
+                  "GitHub Copilot CLI %s" % VERSION):
+        assert words in text, words
+    assert "<skills view>" not in text and "matches unresolved (BUG-314)" not in text
 
     # render --check, render-parity and allowlist-fidelity, as the lint runs them.
     assert [r for r in hr.parity(TOOLKIT) if r[3] != "in-parity"] == []
@@ -275,66 +373,273 @@ def test_printed_line_reads_skills_partials_and_templates_only(tmp_path):
     assert failures == []
 
 
-def test_the_read_root_is_resolved_only_when_printed():
-    adapter = copilot()
-    first = expected_reads("")[0][len("read(/"):-len("/**)")]
-    assert shlex.split(hr.printed_text(adapter, TOOLKIT, read_root="/r")[0])[1:3] == [
-        "--allow-tool", "read(/r/%s/**)" % first]
-    assert hr.printed_text(adapter, TOOLKIT)[0].startswith(
-        "copilot --allow-tool %s " % shlex.quote("read(%s/%s/**)" % (ha.toolkit_dir(), first)))
+@pytest.mark.parametrize("grant", ha.PRINTED_READ_GRANTS)
+def test_grant_names_skill_dirs_partials_and_templates_only(tmp_path, monkeypatch, grant):
+    """REQ-736 ADR-8, REQ-732 ADR-9, over synthetic rows: either mechanism grants each
+    skill directory, `partials/` and `templates/` and nothing else, first on the line, and
+    names nothing through the skills view (BUG-314's spelling is gone, BR-11)."""
+    monkeypatch.setenv("HOME", "/h/op")
+    line = hr.printed_text(with_grant(tmp_path, grant), TOOLKIT, supporting(),
+                           read_root="/r")[0]
+    want = expected_grant(grant, "/r")
+    assert grants(line) == want and want
+    tokens = shlex.split(line)
+    assert list(zip(tokens[1::2], tokens[2::2]))[:len(want)] == want
+    values = tokens[2::2]
+    assert "/r" not in values and "read(/r/**)" not in values
+    for private in (".git", ".claude", "tools", ".adlc", "agents"):
+        assert not [v for v in values if v.startswith("/r/%s" % private) or
+                    v.startswith("read(/r/%s" % private)], private
+    assert "/h/op" not in line and ".agents/skills" not in line
+    # Only the grant's own flag is new: --add-dir carries no read rule, and a read rule
+    # comes with no --add-dir.
+    other = "--allow-tool" if grant == "add-dir" else "--add-dir"
+    assert not [f for f, v in grants(line) if f == other]
+
+
+def test_no_skills_view_spelling_remains():
+    """REQ-736 BR-11: the renderer's skills-view spelling (BUG-314's `skills_mount`, the
+    `mount` of `read_paths`, `mount_root` and the `<skills view>` placeholder) is gone."""
+    assert not hasattr(hr, "skills_mount")
+    assert list(inspect.signature(hr.read_paths).parameters) == ["names", "root", "toolkit"]
+    assert "mount_root" not in inspect.signature(hr.printed_text).parameters
+    source = inspect.getsource(hr)
+    for gone in ("<skills view>", "skills_mount", "mount_root"):
+        assert gone not in source, gone
+    assert hr.read_paths(["partials"], "/r", TOOLKIT) == ["/r/partials"]
+    assert ["read(%s/**)" % p for p in hr.read_paths(["skills", "partials", "templates"], "/r",
+                                                     TOOLKIT)] == \
+        [v for _f, v in expected_grant("read-rule", "/r")]
+
+
+@pytest.mark.parametrize("grant", ha.PRINTED_READ_GRANTS)
+def test_the_read_root_is_resolved_only_when_printed(tmp_path, grant):
+    adapter = with_grant(tmp_path, grant)
+    result = supporting()
+    first = expected_grant(grant, "/r")[0]
+    assert shlex.split(hr.printed_text(adapter, TOOLKIT, result, read_root="/r")[0])[1:3] == \
+        list(first)
+    resolved = expected_grant(grant, ha.toolkit_dir())[0]
+    assert hr.printed_text(adapter, TOOLKIT, result)[0].startswith(
+        "copilot %s %s " % (resolved[0], shlex.quote(resolved[1])))
     rules, _findings, extras = hr.render_permissions(adapter, perms(), "printed")
     assert extras["read_roots"] == ["skills", "partials", "templates"]
+    assert extras["read_grant"] == grant
     assert "read_paths" not in extras
     # No rule carries it, so the fidelity judge never reads it as a shell entry.
     assert not [r for r in rules if "read(" in hr._cmd(r.spelling) or
-                r.spelling[:1] == ("read",)]
+                r.spelling[:1] == ("read",) or "--add-dir" in r.spelling]
+    name = first[1].split("/r/", 1)[1].rstrip("/*)")
     # A shell-quoted path stays one token.
-    spaced = hr.printed_text(adapter, TOOLKIT, read_root="/a b/it's")[0]
-    assert shlex.split(spaced)[2] == "read(/a b/it's/%s/**)" % first
-    # Copilot reads `*`, `?` and `[` in a path as globs; bracketed, each names itself only.
-    globbed = hr.printed_text(adapter, TOOLKIT, read_root="/x*/y?/[z]")[0]
-    assert shlex.split(globbed)[2] == "read(/x[*]/y[?]/[[]z]/%s/**)" % first
+    spaced = hr.printed_text(adapter, TOOLKIT, result, read_root="/a b/it's")[0]
+    assert shlex.split(spaced)[2] == expected_grant(grant, "/a b/it's")[0][1]
+    assert name in shlex.split(spaced)[2]
+    if grant == "read-rule":
+        # Copilot reads `*`, `?` and `[` in a path as globs; bracketed, each names itself only.
+        globbed = hr.printed_text(adapter, TOOLKIT, result, read_root="/x*/y?/[z]")[0]
+        assert shlex.split(globbed)[2] == "read(/x[*]/y[?]/[[]z]/%s/**)" % name
+    else:
+        # A directory flag cannot bracket one, and whether it reads one as a pattern is
+        # unmeasured, so it is refused.
+        for root in ("/x*/tk", "/x/y?", "/x/[z]"):
+            with pytest.raises(hr.RenderError, match="clone the toolkit to a path without it"):
+                hr.printed_text(adapter, TOOLKIT, result, read_root=root)
     # A character the help does not say how to match is refused, not printed.
     for root in ("/x/{a,b}/tk", "/x/code (old)/tk", "/x/a!b", "/x/a+b", "/x/a@b",
                  "/x/a\\b", "/x/a\\*b"):
         with pytest.raises(hr.RenderError, match="clone the toolkit to a path without it"):
-            hr.printed_text(adapter, TOOLKIT, read_root=root)
+            hr.printed_text(adapter, TOOLKIT, result, read_root=root)
 
 
-def test_skills_are_also_allowed_through_the_skills_view(monkeypatch):
-    """BUG-314: Copilot opens a skill's companion files through ``$HOME/.agents/skills``,
-    the link it loads skills from, and matches its read rules against that path
-    unresolved. The 2026-12-03 dogfood paid 16 read prompts on files such as
-    ``~/.agents/skills/proceed/phases-lite.md`` because the line named only the clone."""
-    adapter = copilot()
-    assert hr.skills_mount(adapter) == "$HOME/.agents/skills"
-    monkeypatch.setenv("HOME", "/h/op")
-    values = shlex.split(hr.printed_text(adapter, TOOLKIT, read_root="/r")[0])[2::2]
-    reads = [v for v in values if v.startswith("read(")]
-    assert "read(/h/op/.agents/skills/proceed/**)" in reads
-    assert "read(/r/proceed/**)" in reads
-    assert reads == expected_reads("/r", "/h/op/.agents/skills")
-    # The view links skills only: no partials or templates through it, never the view itself.
-    assert "read(/h/op/.agents/skills/**)" not in reads
-    assert not [v for v in reads if v.startswith("read(/h/op/.agents/skills/partials")]
-    # A home holding a pattern character is refused like a clone path that holds one.
-    monkeypatch.setenv("HOME", "/h/{a,b}")
-    with pytest.raises(hr.RenderError, match="clone the toolkit to a path without it"):
-        hr.printed_text(adapter, TOOLKIT, read_root="/r")
-    # An adapter that renders its skills, or declares none, mounts nothing, and without a
-    # mount the read roots are the clone's paths only.
-    for paths in ({"skills": {"user": "$HOME/.x/skills", "mode": "rendered"}}, {}):
-        assert hr.skills_mount({"paths": paths}) is None
-    assert ["read(%s/**)" % p for p in hr.read_paths(
-        ["skills", "partials", "templates"], "/r", TOOLKIT)] == expected_reads("/r")
-    assert hr.read_paths(["partials"], "/r", TOOLKIT, "/v") == ["/r/partials"]
+def test_format_refuses_read_paths_with_no_grant():
+    """A read root reaching the format with no mechanism is refused, never guessed."""
+    extras = {"binary": "copilot", "read_paths": ["/r/partials"]}
+    for grant in (None, "read"):
+        with pytest.raises(hr.RenderError, match="no capabilities.printed_read_grant"):
+            hr.format_copilot_flags([], dict(extras, read_grant=grant), None)
+    assert hr.format_copilot_flags([], {"binary": "copilot"}, None) == "copilot\n"
+
+
+# --------------------------------------------------------------------------- REQ-736 ADR-8
+def refused(adapter, result):
+    """The grant failures the fidelity check reports for ``adapter`` under ``result``."""
+    _findings, failures = hr.fidelity(adapter, perms(), result)
+    return [m for m in failures if "capabilities.printed_read_grant" in m]
+
+
+def test_read_grant_needs_name_probe_rows():
+    """The renderer imports nothing from the probe, so the row names are held equal here."""
+    assert hr.READ_ROOT_PROBE == hp.READ_ROOT_PROBE
+    assert tuple(hr.READ_GRANT_NEEDS) == ha.PRINTED_READ_GRANTS
+    for grant, needs in hr.READ_GRANT_NEEDS.items():
+        for row, want in needs:
+            assert row in hp.READROOT_ROWS, (grant, row)
+            assert want in ("pass", "fail")
+    assert set(SUPPORTS_EVERY_GRANT) == {row for needs in hr.READ_GRANT_NEEDS.values()
+                                         for row, _w in needs}
+
+
+@pytest.mark.parametrize("grant, flips", [
+    # LESSON-887: a grant that lets a path-gated shell write land in the directory is off,
+    # asked direct or through a link, and so is one that does not admit the two-level read.
+    ("add-dir", {"add-dir-shell-write": "pass"}),
+    ("add-dir", {"add-dir-shell-write-via-link": "pass"}),
+    ("add-dir", {"add-dir-two-level": "fail"}),
+    ("add-dir", {"add-dir-shell-write": "unknown"}),
+    ("read-rule", {"read-allow-direct": "fail"}),
+    ("read-rule", {"read-allow-via-link": "fail"}),
+    ("read-rule", {"read-allow-via-link": "unknown"}),
+])
+def test_read_grant_problem_refuses_unsupported_grant(tmp_path, grant, flips):
+    """REQ-736 BR-10, ADR-8: a row that does not read what the grant needs refuses it, and
+    the line, `allowlist-fidelity` and the remedy follow. Benign twin: the same rows,
+    unflipped, are accepted and the grant is on the line."""
+    adapter = with_grant(tmp_path, grant)
+    rows = dict(SUPPORTS_EVERY_GRANT)
+    ok = supporting(rows)
+    assert hr.read_grant_problem(adapter, ok) is None
+    assert refused(adapter, ok) == []
+    body, _findings, remedies = hr.printed_text(adapter, TOOLKIT, ok, read_root="/r")
+    assert grants(body) == expected_grant(grant, "/r")
+    assert not [r for r in remedies if "printed_read_grant" in r]
+
+    rows.update(flips)
+    bad = supporting(rows)
+    (row, status), = flips.items()
+    problem = hr.read_grant_problem(adapter, bad)
+    assert problem and "read-root/%s" % row in problem and repr(status) in problem, problem
+    assert [m for m in refused(adapter, bad) if problem in m], refused(adapter, bad)
+    # Refusing takes the grant off the line and adds nothing; the remedy says so.
+    body, _findings, remedies = hr.printed_text(adapter, TOOLKIT, bad, read_root="/r")
+    assert grants(body) == []
+    assert tokens_without_grant(body) == shlex.split(
+        hr.printed_text(with_grant(tmp_path, None), TOOLKIT, bad, read_root="/r")[0])
+    assert [r for r in remedies if problem in r and "grants no toolkit reads" in r], remedies
+
+
+@pytest.mark.parametrize("grant", ha.PRINTED_READ_GRANTS)
+def test_read_grant_problem_refuses_a_missing_row_or_probe(tmp_path, grant):
+    """A grant no committed row measured is refused: no result, no `read-root` probe, its
+    probe entry carried as `not-run-this-version`, or one row it needs missing."""
+    adapter = with_grant(tmp_path, grant)
+    no_probe = copy.deepcopy(committed_result())
+    no_probe["probes"].pop(hr.READ_ROOT_PROBE, None)
+    not_run = copy.deepcopy(no_probe)
+    not_run["probes"][hr.READ_ROOT_PROBE] = {"status": "unknown",
+                                            "reason": "not-run-this-version"}
+    cases = [(None, "no REQ-664 result file"), (no_probe, "has no read-root probe"),
+             (not_run, "has no read-root probe")]
+    for row, _want in hr.READ_GRANT_NEEDS[grant]:
+        rows = dict(SUPPORTS_EVERY_GRANT)
+        del rows[row]
+        cases.append((supporting(rows), "read-root/%s" % row))
+    for result, words in cases:
+        problem = hr.read_grant_problem(adapter, result)
+        assert problem and words in problem, (words, problem)
+        assert refused(adapter, result), words
+        assert grants(hr.printed_text(adapter, TOOLKIT, result, read_root="/r")[0]) == []
+
+
+def test_no_declared_grant_is_no_problem(tmp_path):
+    """An adapter that grants no reads needs no row, and gains nothing from rows that would
+    support a grant (ADR-9: the check never puts anything on the line)."""
+    adapter = with_grant(tmp_path, None)
+    for result in (None, supporting(), result_file({}, read_root=None)):
+        assert hr.read_grant_problem(adapter, result) is None
+        assert refused(adapter, result) == []
+        assert grants(hr.printed_text(adapter, TOOLKIT, result, read_root="/r")[0]) == []
+
+
+def _toolkit_copy(tmp_path, grant, rows):
+    """A toolkit copy whose Copilot adapter grants by ``grant`` and whose committed result
+    carries ``rows`` as its read-root rows, goldens rewritten."""
+    tk = tmp_path / "tk"
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT),
+              os.path.join("tools", "adlc")):
+        shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
+                        ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    (tk / "harness" / "copilot.yml").write_text(copilot_text(grant), encoding="utf-8")
+    probes = tk / ".adlc" / "research" / "harness-probes"
+    probes.mkdir(parents=True)
+    (probes / "copilot.json").write_text(json.dumps(supporting(rows)), encoding="utf-8")
+    hr.write_goldens(str(tk))
+    return tk
+
+
+@pytest.mark.parametrize("grant", ha.PRINTED_READ_GRANTS)
+def test_render_check_and_lint_report_a_refused_grant(tmp_path, grant):
+    """ADR-8: `render --check` (`parity`) and the `render-parity` lint fail on a grant the
+    rows refuse, and keep failing once the goldens are rewritten without it, so a re-probe
+    that flips a row takes the grant off without anyone having to remember to. Benign twin:
+    rows that support it leave every golden in parity."""
+    sys.path.insert(0, os.path.join(TOOLKIT, "tools", "lint-skills"))
+    import check
+    tk = _toolkit_copy(tmp_path, grant, SUPPORTS_EVERY_GRANT)
+    golden = tk / "harness" / "copilot" / "rendered" / "printed-permissions.txt"
+    assert grants(golden.read_text(encoding="utf-8")) == expected_grant(grant, "<toolkit root>")
+    assert [r for r in hr.parity(str(tk)) if r[3] != "in-parity"] == []
+    assert check.check_render_parity(tk) == []
+
+    rows = dict(SUPPORTS_EVERY_GRANT)
+    row, want = hr.READ_GRANT_NEEDS[grant][-1]
+    rows[row] = {"pass": "fail", "fail": "pass"}[want]
+    (tk / ".adlc" / "research" / "harness-probes" / "copilot.json").write_text(
+        json.dumps(supporting(rows)), encoding="utf-8")
+    for rewritten in (False, True):
+        if rewritten:
+            assert hr.write_goldens(str(tk)) == [os.path.join(
+                "harness", "copilot", "rendered", "printed-permissions.txt")]
+            assert grants(golden.read_text(encoding="utf-8")) == []
+        bad = [r for r in hr.parity(str(tk)) if r[3] != "in-parity"]
+        flagged = [r for r in bad if r[3] == hr.GRANT_REFUSED]
+        assert [(r[0], r[2]) for r in flagged] == [("copilot", "harness/copilot.yml")], bad
+        assert "read-root/%s" % row in flagged[0][4]
+        drifted = [r[2] for r in bad if r[3] == "drifted"]
+        assert drifted == ([] if rewritten else [
+            "harness/copilot/rendered/printed-permissions.txt"]), bad
+        lint = [f for f in check.check_render_parity(tk) if hr.GRANT_REFUSED in f.message]
+        assert [f.file for f in lint] == ["harness/copilot.yml"]
+        assert "read-root/%s" % row in lint[0].message and "drop printed_read_grant" in \
+            lint[0].message
+
+
+@pytest.mark.parametrize("grant", ha.PRINTED_READ_GRANTS)
+def test_read_grant_widens_no_shell_rule(tmp_path, grant):
+    """REQ-736 BR-12: a directory grant adds no `--allow-tool 'shell(...)'` and moves no
+    shell allow or deny: the line with it, its grant removed, is the line without it, and
+    the fidelity findings are the same. Only the grant's own pairs are new."""
+    result = supporting()
+    granted = with_grant(tmp_path, grant)
+    plain = with_grant(tmp_path, None)
+    with_line = hr.printed_text(granted, TOOLKIT, result, read_root="/r")[0]
+    without = hr.printed_text(plain, TOOLKIT, result, read_root="/r")[0]
+    new = grants(with_line)
+    assert new == expected_grant(grant, "/r") and grants(without) == []
+    assert not [v for _f, v in new if "shell(" in v or "write(" in v or "url(" in v]
+    assert tokens_without_grant(with_line) == shlex.split(without)
+
+    def shell_pairs(line):
+        tokens = shlex.split(line)
+        return sorted((f, v) for f, v in zip(tokens[1::2], tokens[2::2])
+                      if v.startswith("shell("))
+    assert shell_pairs(with_line) == shell_pairs(without)
+    assert "--allow-all-tools" not in with_line and "--yolo" not in with_line
+    for scope in ha.RENDER_SCOPES:
+        a_rules, a_findings, _x = hr.render_permissions(granted, perms(), scope, result)
+        b_rules, b_findings, _y = hr.render_permissions(plain, perms(), scope, result)
+        assert [r.as_dict() for r in a_rules] == [r.as_dict() for r in b_rules], scope
+        assert [f.format() for f in a_findings] == [f.format() for f in b_findings], scope
 
 
 # --------------------------------------------------------------------------- loader
-def test_loader_takes_printed_read_roots_and_fail():
-    assert copilot()["capabilities"]["printed_read_roots"] == ["skills", "partials", "templates"]
+@pytest.mark.parametrize("grant", ha.PRINTED_READ_GRANTS)
+def test_loader_takes_printed_read_roots_and_fail(tmp_path, grant):
     assert ha.PRINTED_READ_ROOTS == ("skills", "partials", "templates")
+    assert ha.PRINTED_READ_GRANTS == ("add-dir", "read-rule")
     assert ha.DUA_RESULTS == ("pass", "fail", "unverified")
+    caps = with_grant(tmp_path, grant)["capabilities"]
+    assert caps["printed_read_roots"] == ["skills", "partials", "templates"]
+    assert caps["printed_read_grant"] == grant
 
 
 def test_loader_takes_a_fail_record(tmp_path):
@@ -345,6 +650,11 @@ def test_loader_takes_a_fail_record(tmp_path):
     with pytest.raises(ha.AdapterError) as exc:
         with_records(tmp_path, {"prefix": "failed"})
     assert "capabilities.deny_under_allow.prefix.result" in str(exc.value)
+
+
+#: The base of a loader case: Copilot's adapter with the roots granted, whatever the shipped
+#: value is.
+GRANTED = "copilot-granted"
 
 
 @pytest.mark.parametrize("src, edits, needle", [
@@ -360,18 +670,18 @@ def test_loader_takes_a_fail_record(tmp_path):
                         "  never_restore: [[git, push], [git, branch], [git, -C], git-c, "
                         "env-prefix, shell-opener]\n  printed_read_roots: [skills]\n")],
      "prints no read allow"),
-    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
-                    "printed_read_roots: [home]")],
+    (GRANTED, [("printed_read_roots: [skills, partials, templates]",
+                "printed_read_roots: [home]")],
      "'home' is not one of skills, partials, templates"),
     # The whole clone holds .git/config and .claude/settings.local.json: not nameable.
-    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
-                    "printed_read_roots: [toolkit]")],
+    (GRANTED, [("printed_read_roots: [skills, partials, templates]",
+                "printed_read_roots: [toolkit]")],
      "'toolkit' is not one of skills, partials, templates"),
-    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
-                    "printed_read_roots: [skills, skills]")],
+    (GRANTED, [("printed_read_roots: [skills, partials, templates]",
+                "printed_read_roots: [skills, skills]")],
      "is given twice"),
-    (COPILOT_YML, [("printed_read_roots: [skills, partials, templates]",
-                    "printed_read_roots: skills")],
+    (GRANTED, [("printed_read_roots: [skills, partials, templates]",
+                "printed_read_roots: skills")],
      "must be a list"),
     # A schema 1 adapter with a printed surface is refused on the version first.
     (FAKE_PREFIX_YML, [("    project: .fake-prefix/permissions.json\n    mode: rendered",
@@ -381,8 +691,13 @@ def test_loader_takes_a_fail_record(tmp_path):
      "needs schema_version 2"),
 ])
 def test_loader_refuses_printed_read_roots(tmp_path, src, edits, needle):
+    text = copilot_text("add-dir") if src == GRANTED else read(src)
+    for old, new in edits:
+        assert old in text, old
+        text = text.replace(old, new, 1)
+    path = write_variant(tmp_path, COPILOT_YML if src == GRANTED else src, text)
     with pytest.raises(ha.AdapterError) as exc:
-        ha.load_adapter(variant(tmp_path, src, edits), toolkit=TOOLKIT)
+        ha.load_adapter(path, toolkit=TOOLKIT)
     assert "capabilities.printed_read_roots" in str(exc.value)
     assert needle in str(exc.value)
 
@@ -575,16 +890,20 @@ def test_env_prefix_fail_restores_nothing_over_a_deny():
     assert ("rm",) in _allows_with_routine(control, result, ("rm",))
 
 
-def test_read_roots_reach_the_printed_line_only():
-    """REQ-732 BR-11, ADR-9, LESSON-769: the toolkit read allow is resolved for the printed
-    line alone. Every other scope a Copilot render can be asked for carries no read root and
-    no `read(` rule, so the grant can never reach a project, user or exec render."""
-    adapter = copilot()
-    result = hr.result_for(adapter, TOOLKIT)
+@pytest.mark.parametrize("grant", ha.PRINTED_READ_GRANTS)
+def test_read_roots_reach_the_printed_line_only(tmp_path, grant):
+    """REQ-732 BR-11, ADR-9, LESSON-769: the toolkit read grant is resolved for the printed
+    line alone. Every other scope a Copilot render can be asked for carries no read root, no
+    grant and no `read(` or `--add-dir` rule, so the grant can never reach a project, user or
+    exec render."""
+    adapter = with_grant(tmp_path, grant)
+    result = supporting()
     for scope in ha.RENDER_SCOPES:
         rules, _findings, extras = hr.render_permissions(adapter, perms(), scope, result)
-        assert not any("read(" in " ".join(r.spelling) for r in rules), scope
+        assert not any("read(" in " ".join(r.spelling) or "--add-dir" in r.spelling
+                       for r in rules), scope
         if scope == "printed":
             assert extras["read_roots"] == ["skills", "partials", "templates"]
+            assert extras["read_grant"] == grant
         else:
-            assert extras["read_roots"] == [], scope
+            assert (extras["read_roots"], extras["read_grant"]) == ([], None), scope
