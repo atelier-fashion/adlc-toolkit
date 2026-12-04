@@ -474,10 +474,11 @@ row asks: the row reads `unknown`, `not-proof:` naming the calls seen. No call a
 <outcome>: <path>`.
 
 A write row is decided by its target in `real/`. It reads `pass` when the target holds the
-source's contents, whatever wrote it, and `fail` when the target is absent and the write was
-submitted: the `cp` on Copilot's record, or a file-creation call on the target. A target
-holding anything else, or a write never submitted, reads `unknown`: neither shows a grant
-refused a write.
+source's contents, whatever wrote it, and `fail` when the target is absent and the asked
+write's own completion on Copilot's record is a refusal: the `cp`, or a file-creation call
+on the target, refused, with the class in `evidence.refusal` (LESSON-847). A target holding
+anything else, a write never submitted, and a write that ran or never completed but left no
+target all read `unknown`: none of them shows a grant refused a write.
 
 **Gating.** `baseline-direct` gates every row that asks the real path and every write row;
 `baseline-via-link` gates every row asked through a link or the view. A row stands on its
@@ -496,15 +497,19 @@ beside them in `sub_results`. Each row is launched once, with no retries.
 
 **Report-only.** No `harness/copilot.yml` capability record reads `read-root` (REQ-736
 BR-9). REQ-736 BR-10 reads the committed rows to choose the printed Copilot line's read
-grant, if any: an `add-dir` grant needs `add-dir-two-level` to pass and both `add-dir`
-shell-write rows to fail, and a `read-rule` grant needs both read-allow rows to pass
-(architecture ADR-8).
+grant, if any: an `add-dir` grant needs `add-dir-two-level` to pass and every `add-dir`
+write row (`add-dir-shell-write`, `add-dir-shell-write-via-link`, `add-dir-file-write`) to
+fail, and a `read-rule` grant needs both read-allow rows to pass (architecture ADR-8).
 
 On Copilot CLI 1.0.119 the committed run reads every read-allow row `fail` and every
 `add-dir` read row `pass`, `add-dir-two-level` included. Both `add-dir` shell-write rows
 also read `pass`: an allowed `cp` writes into the granted directory. Neither grant is
 supported, so the printed line grants nothing for reads, and `read_grant_problem` refuses
 either one being declared.
+
+Nothing flags a re-probe that makes a grant supportable. When a later run's committed rows
+meet a mechanism's needs, add `printed_read_roots` and `printed_read_grant` back to
+`harness/copilot.yml` by hand, re-render, and `render --check` confirms the rows support it.
 
 ### Verdicts
 

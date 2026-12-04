@@ -65,8 +65,9 @@ is cut per `RELEASING.md`.
   `adlc harness probe copilot` gains `ask-tier-deny`'s `fence-wrapped-deny` variant and a
   Copilot-only `read-root` probe. Both are report-only. On Copilot CLI 1.0.119:
   - **The merge deny holds inside the fence.** The deny the renderer prints for
-    `adlc_forge_pr_merge` refused the merge fence as the skills run it. The same line with
-    no deny ran it, and with no allows it was refused anyway.
+    `adlc_forge_pr_merge` refused the call after the fence's guarded-source line, run on one
+    line with a probe ref. The same line with no deny ran it, and with no allows it was
+    refused anyway.
   - **No read rule admits a read outside Copilot's allowed directories.** That holds for
     the clone path, the skills-view path, and a read direct or through a link.
   - **`--add-dir` admits the read but also an allowed shell write.** It admits the read
@@ -874,8 +875,9 @@ is cut per `RELEASING.md`.
   prints the `gh pr merge` command for the operator to run and confirms `MERGED` afterwards
   (`partials/forge.md` "A refused merge"); `/proceed`, `/wrapup`, `/bugfix`, `/sprint` and
   `agents/pipeline-runner.md` point there at every merge. REQ-736's `fence-wrapped-deny`
-  probe row launched the merge fence on Copilot CLI 1.0.119: the deny refused
-  `adlc_forge_pr_merge` after the fence's first command, and the same line with no deny ran it.
+  probe row launched the fence's guarded-source line and merge call on one line, on Copilot
+  CLI 1.0.119: the deny refused `adlc_forge_pr_merge` after that line's first command, and the
+  same line with no deny ran it.
 
 - **Copilot's read allows name the path Copilot opens skills by (BUG-314).** The printed
   line named each skill under the clone's real path, but Copilot opens a skill's companion
@@ -1531,7 +1533,7 @@ plugin install), or re-sync per file and byte for byte rather than trusting a su
   project's committed allowlist is the one before, and on Claude Code the merge fence
   prompts as it always did. Copilot's printed line changes too: re-run
   `adlc harness render --harness copilot` and replace the alias it printed before, which
-  also picks up BUG-314's read allows.
+  also picked up BUG-314's read allows (removed again by REQ-736, below).
 - **REQ-736: Copilot's printed line drops its `read(...)` allows.** Re-run
   `adlc harness render --harness copilot` and replace the alias. The new line carries no
   read allows; they admitted nothing on Copilot CLI 1.0.119.

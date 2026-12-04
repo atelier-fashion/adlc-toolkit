@@ -2322,11 +2322,19 @@ def _state_root(adlc_home: str) -> str:
 
 #: The system's temp directories, beside the run's own temp root: the spike found Copilot
 #: CLI reads ``/private/tmp``, the real path of ``/tmp``, with no rule, whatever ``$TMPDIR``
-#: says. Each is compared as written and after ``realpath``.
+#: says. Each is compared as written and after ``realpath``. The spike ran on macOS, so the
+#: list applies there (:func:`_readroot_system_temps`); elsewhere the run's own temp root and
+#: the baseline rows, which read ``unknown`` on a default-readable fixture, are the guard.
 READROOT_TEMP_DIRS: Tuple[str, ...] = ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp")
 
 
-def readroot_problem(path: str, temp_root: str, adlc_home: str) -> Optional[str]:
+def _readroot_system_temps() -> Tuple[str, ...]:
+    """:data:`READROOT_TEMP_DIRS` on macOS, where it was measured; nothing elsewhere."""
+    return READROOT_TEMP_DIRS if sys.platform == "darwin" else ()
+
+
+def readroot_problem(path: str, temp_root: str, adlc_home: str,
+                     system_temps: Optional[Sequence[str]] = None) -> Optional[str]:
     """Why the read-root fixture cannot live at ``path``, or None (REQ-736 BR-5, ADR-3).
 
     Its path goes into prompts, ``--add-dir`` flags, ``read(...)`` rules and a ``cp``
@@ -2346,7 +2354,9 @@ def readroot_problem(path: str, temp_root: str, adlc_home: str) -> Optional[str]
                 "cannot quote into a rule or a prompt; set ADLC_HOME to a plain path"
                 % (path, real))
     tops: List[str] = []
-    for top in (temp_root,) + READROOT_TEMP_DIRS:
+    if system_temps is None:
+        system_temps = _readroot_system_temps()
+    for top in (temp_root,) + tuple(system_temps):
         for spelling in (top, os.path.realpath(top) if top else ""):
             spelling = spelling.rstrip(os.sep)
             if spelling and spelling not in tops:

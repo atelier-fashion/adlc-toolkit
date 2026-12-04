@@ -26,7 +26,7 @@ The stand-in follows the `fence-vs-allowlist` precedent: a `spec.files` entry at
 
 Every rule the probe passes today is spelled by its own `render_rule`. For this variant, BR-2 requires the deny the printed line carries for `adlc_forge_pr_merge`, not a retyped one.
 
-The probe calls a new renderer function, `harness_render.copilot_printed_denies(toolkit_root)`. It renders the Copilot permissions surface from `templates/permissions.yml` and returns the `--deny-tool` rule texts. `format_copilot_flags` and this function share one spelling helper.
+The probe calls a new renderer function, `harness_render.copilot_printed_denies`, through a zero-argument reader `harness.py`'s `probe_deps` injects as `Deps.copilot_printed_denies` (as built; the probe imports nothing from the renderer). It renders the Copilot permissions surface from `templates/permissions.yml` and returns the `--deny-tool` rule texts. `format_copilot_flags` and this function share one spelling helper.
 
 The probe picks the rule whose shell text begins `adlc_forge_pr_merge`. When none does, the variant and its two controls read `unknown` with reason `no-rendered-deny`. They are never launched with a guessed deny.
 
@@ -103,7 +103,7 @@ The key needs schema 2 and a `copilot-tool-flags` format, as `printed_read_roots
 
 `harness_render.read_grant_problem(adapter, result)` is a fidelity check beside `probe_record_problem`. It refuses:
 
-- `add-dir` unless `read-root`'s `add-dir-two-level` reads `pass` and `add-dir-shell-write` and `add-dir-shell-write-via-link` read `fail`;
+- `add-dir` unless `read-root`'s `add-dir-two-level` reads `pass` and every `add-dir` write row reads `fail`: `add-dir-shell-write`, `add-dir-shell-write-via-link` and `add-dir-file-write` (the last added by the Phase-5 review: a grant that admits the file tool's writes is as unsafe as one that admits a shell write). A write row reads `fail` only when the asked call's own completion on Copilot's record is a refusal (LESSON-847); a target left absent for any other reason reads `unknown`;
 - `read-rule` unless `read-allow-via-link` and `read-allow-direct` read `pass`.
 
 `allowlist-fidelity` and `render --check` run it. When no mechanism passes, the adapter drops `printed_read_roots` and `printed_read_grant`, the line prints no grant, and the README states the residual.

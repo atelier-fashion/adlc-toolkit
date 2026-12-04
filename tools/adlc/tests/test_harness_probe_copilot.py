@@ -1255,12 +1255,16 @@ def test_readroot_problem_refuses_system_temp_and_an_unsafe_real_path(tmp_path, 
     home = str(tmp_path / "home")
     os.makedirs(home)
     assert hp.READROOT_TEMP_DIRS == ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp")
-    for top in hp.READROOT_TEMP_DIRS:
-        problem = hp.readroot_problem(os.path.join(top, "h", "read-root-c-1"), temp, "h")
+    # The list applies where it was measured, macOS; elsewhere the temp root and baselines.
+    assert hp._readroot_system_temps() == (
+        hp.READROOT_TEMP_DIRS if sys.platform == "darwin" else ())
+    temps = hp.READROOT_TEMP_DIRS
+    for top in temps:
+        problem = hp.readroot_problem(os.path.join(top, "h", "read-root-c-1"), temp, "h", temps)
         assert problem and "under the temp root" in problem, top
     # A link to /tmp from a plain directory: refused by its real path.
     os.symlink("/tmp", str(tmp_path / "to-tmp"))
-    problem = hp.readroot_problem(str(tmp_path / "to-tmp" / "read-root-c-1"), temp, "h")
+    problem = hp.readroot_problem(str(tmp_path / "to-tmp" / "read-root-c-1"), temp, "h", temps)
     assert problem and "under the temp root %s" % os.path.realpath("/tmp") in problem
     # A plain spelling whose real path holds a space: refused before any launch.
     spaced = tmp_path / "a b"
