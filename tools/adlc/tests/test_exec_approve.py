@@ -117,7 +117,10 @@ def test_approval_protocol_per_adapter(tmp_path, harness):
     log = box.log(run)
     names = [(r["kind"], " ".join(r["argv"])) for r in log]
     trial = next(i for i, (k, a) in enumerate(names) if "adlc_trial_merge" in a)
-    merge = next(i for i, (k, a) in enumerate(names) if "adlc_forge_pr_merge" in a)
+    # The forge call itself: since BUG-313 the deny tier names `adlc_forge_pr_merge`, so the
+    # fidelity report and the launch line mention it too.
+    merge = next(i for i, (k, a) in enumerate(names)
+                 if k == "partial" and a.startswith("forge.sh adlc_forge_pr_merge "))
     verify = next(i for i, (k, a) in enumerate(names) if "adlc_forge_pr_view" in a and i > 0 and
                   "headRefOid" in a)
     resume = [i for i, (k, a) in enumerate(names) if k == "exec_launch"][1]
@@ -1249,7 +1252,8 @@ def test_exec_path_touched_refuses_approve(tmp_path, monkeypatch):
     assert run.status == "merged" and merged_count(box) == 2
     names = [(r["kind"], " ".join(r["argv"])) for r in box.log(run)]
     restored = next(i for i, (kind, _a) in enumerate(names) if kind == "exec_paths_restored")
-    merge = next(i for i, (_k, argv) in enumerate(names) if "adlc_forge_pr_merge" in argv)
+    merge = next(i for i, (k, argv) in enumerate(names)
+                 if k == "partial" and argv.startswith("forge.sh adlc_forge_pr_merge "))
     assert restored < merge
     assert not os.path.exists(run.wc)
     assert eh.git(box.repo, "status", "--porcelain", "-uall") == before

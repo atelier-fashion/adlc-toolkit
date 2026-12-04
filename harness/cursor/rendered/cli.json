@@ -23,6 +23,7 @@
       "Shell(awk)"
     ],
     "deny": [
+      "Shell(adlc_forge_pr_merge)",
       "Shell(rm)",
       "Shell(./deploy.sh)",
       "Shell(terraform)"

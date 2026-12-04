@@ -217,6 +217,10 @@ def test_permissions_two_tiers():
     assert not re.search(r"tier:\s*ask", text)
 
 
+#: Deny-tier rules added after the pin: BUG-313 named the forge adapter's merge.
+ADDED_SINCE_PIN = {"Bash(adlc_forge_pr_merge:*)"}
+
+
 def _pinned():
     return json.load(open(os.path.join(FIX, "pinned-template-sets.json"), encoding="utf-8"))
 
@@ -227,7 +231,9 @@ def test_claude_render_equals_pinned_template():
     doc = json.loads(plans[0].content)
     pin = _pinned()
     assert set(doc["permissions"]["allow"]) == set(pin["allow"])
-    assert set(doc["permissions"]["ask"]) == set(pin["ask"])
+    # The pin is the deleted template and is never regenerated; the deny tier has grown by
+    # what is named here since, and by nothing else.
+    assert set(doc["permissions"]["ask"]) == set(pin["ask"]) | ADDED_SINCE_PIN
     assert doc["permissions"]["defaultMode"] == pin["defaultMode"]
     assert doc["_comment"] == pin["_comment"]
     assert list(doc) == ["_comment", "permissions", "hooks"]
@@ -618,7 +624,9 @@ def test_drift_old_template_consumer(tmp_path, sandbox):
                                                                      "settings.json"))
     rows = hr.drift(claude(), str(proj), TOOLKIT)
     assert [(r, c) for r, c, _d in rows] == [(".claude/settings.json", "stale")]
-    assert rows[0][2] == ["missing hooks block"]
+    # BUG-313: a settings file from before it lacks the forge adapter's merge in `ask`.
+    assert rows[0][2] == ["missing deny-tier rule (ask): Bash(adlc_forge_pr_merge:*)",
+                          "missing hooks block"]
     proc = run_cli(["harness", "drift", "--harness", "claude"], proj)
     assert proc.returncode == 1 and "missing hooks block" in proc.stdout
     # A customized copy that drops a deny-tier rule names it whatever else it is.

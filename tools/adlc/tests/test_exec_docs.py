@@ -809,12 +809,14 @@ def test_req719_the_context_documents_name_every_direct_gh_pr_checks():
 #: `git show origin/main:<path> | shasum -a 256`. A later REQ that changes a render on purpose
 #: updates its digest here, in the same commit.
 REQ719_UNCHANGED_RENDERS = {
+    # BUG-313 added `adlc_forge_pr_merge` to the deny tier: the template, both Claude
+    # settings files and Codex's rule file moved.
     ".claude/settings.json":
-        "cd4059767b7a225b7c727e583d31dea7b84b85835299222aeb7427ce76f269ab",
+        "d1ca81bfbb27cf65e025107ac1fc14d78be684e0d0e601eeeb5540f6ddb7ce68",
     "harness/claude/rendered/settings.json":
-        "cd4059767b7a225b7c727e583d31dea7b84b85835299222aeb7427ce76f269ab",
+        "d1ca81bfbb27cf65e025107ac1fc14d78be684e0d0e601eeeb5540f6ddb7ce68",
     "harness/codex/rendered/adlc.rules":
-        "671ed42360847770e8d6833c8b0c6838db01df320b82c27a2847ac771b68ab89",
+        "acd2cbef84224570fe9f69ee9bfc86bfba62e39eb78e5f3c4da16f4269f0e19e",
     # REQ-722 TASK-284 added agents/cross-family-reviewer.md, one more manifest row;
     # REQ-723 TASK-307 added agents/arbiter.md, one more.
     "harness/codex/rendered/agents.json":
@@ -824,7 +826,7 @@ REQ719_UNCHANGED_RENDERS = {
     "harness/codex/rendered/hooks.json":
         "76385f7da1375907ede812271d79b952e8ef3c0c95e004afe9cf5352745ad70e",
     "templates/permissions.yml":
-        "e333a14ec1be70d616fe1b3dc22197320d229d9a15d5d5ecb7e4ef276eebcfa9",
+        "efad268c563271530834bf3fcec7ca7b284265fc389dafea7763a023d386390c",
 }
 
 

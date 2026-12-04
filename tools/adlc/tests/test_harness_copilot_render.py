@@ -186,7 +186,8 @@ def test_no_pass_restores_git_push_branch_or_git_c(tmp_path):
     assert hr.restore_ok(adapter, "prefix", "printed", result)
     assert hr.restore_ok(adapter, "git-c", "printed", result)
 
-    body = hr.printed_text(adapter, TOOLKIT, result, read_root="<toolkit root>")[0]
+    body = hr.printed_text(adapter, TOOLKIT, result, read_root="<toolkit root>",
+                           mount_root="<skills view>")[0]
     assert body == open(GOLDEN, encoding="utf-8").read()
     allows = [v for f, v in zip(shlex.split(body)[1::2], shlex.split(body)[2::2])
               if f == "--allow-tool"]
@@ -208,13 +209,21 @@ def test_no_pass_restores_git_push_branch_or_git_c(tmp_path):
 
 
 # --------------------------------------------------------------------------- AC-11
-def expected_reads(root):
+def expected_reads(root, mount=None):
     """The read allows the printed line carries under ``root``: each skill, then partials
-    and templates. Derived here from the directories, not from ``hr.read_paths``."""
+    and templates, then each skill again under the skills ``mount`` (BUG-314). Derived here
+    from the directories, not from ``hr.read_paths``."""
     names = sorted(e for e in os.listdir(TOOLKIT)
                    if os.path.isfile(os.path.join(TOOLKIT, e, "SKILL.md")))
     assert "proceed" in names and "spec" in names
-    return ["read(%s/%s/**)" % (root, n) for n in names + ["partials", "templates"]]
+    reads = ["read(%s/%s/**)" % (root, n) for n in names + ["partials", "templates"]]
+    return reads + (["read(%s/%s/**)" % (mount, n) for n in names] if mount else [])
+
+
+def mount():
+    """Where Copilot loads the skills from under this test's ``$HOME``, as the live line
+    names it."""
+    return ha.expand_user_path("$HOME/.agents/skills")
 
 
 def test_printed_line_reads_skills_partials_and_templates_only(tmp_path):
@@ -223,14 +232,15 @@ def test_printed_line_reads_skills_partials_and_templates_only(tmp_path):
     assert golden.endswith("\n") and golden.count("\n") == 1
     root = ha.toolkit_dir()
     assert os.path.isabs(root)
-    for line, where in ((live, root), (golden.rstrip("\n"), "<toolkit root>")):
+    for line, where, view in ((live, root, mount()),
+                              (golden.rstrip("\n"), "<toolkit root>", "<skills view>")):
         tokens = shlex.split(line)
         assert tokens[0] == "copilot"
         # Only allow and deny flags: no --add-dir, no --allow-all-tools, nothing else.
         assert set(tokens[1::2]) == {"--allow-tool", "--deny-tool"}, line
         values = tokens[2::2]
         assert {v.split("(", 1)[0] for v in values} == {"read", "shell"}, "no write, no url"
-        reads = expected_reads(where)
+        reads = expected_reads(where, view)
         assert [v for v in values if v.startswith("read")] == reads
         assert tokens[1:1 + 2 * len(reads)] == [t for r in reads for t in ("--allow-tool", r)], \
             "the read flags come first"
@@ -238,6 +248,10 @@ def test_printed_line_reads_skills_partials_and_templates_only(tmp_path):
         assert "read(%s/**)" % where not in values
         for private in (".git", ".claude", "tools", ".adlc"):
             assert not [v for v in values if v.startswith("read(%s/%s" % (where, private))]
+        # Never the whole view either, and no partials or templates through it.
+        assert "read(%s/**)" % view not in values
+        for other in ("partials", "templates"):
+            assert "read(%s/%s/**)" % (view, other) not in values
 
     # The golden holds the placeholder and no machine's path.
     assert root not in golden
@@ -285,6 +299,35 @@ def test_the_read_root_is_resolved_only_when_printed():
                  "/x/a\\b", "/x/a\\*b"):
         with pytest.raises(hr.RenderError, match="clone the toolkit to a path without it"):
             hr.printed_text(adapter, TOOLKIT, read_root=root)
+
+
+def test_skills_are_also_allowed_through_the_skills_view(monkeypatch):
+    """BUG-314: Copilot opens a skill's companion files through ``$HOME/.agents/skills``,
+    the link it loads skills from, and matches its read rules against that path
+    unresolved. The 2026-12-03 dogfood paid 16 read prompts on files such as
+    ``~/.agents/skills/proceed/phases-lite.md`` because the line named only the clone."""
+    adapter = copilot()
+    assert hr.skills_mount(adapter) == "$HOME/.agents/skills"
+    monkeypatch.setenv("HOME", "/h/op")
+    values = shlex.split(hr.printed_text(adapter, TOOLKIT, read_root="/r")[0])[2::2]
+    reads = [v for v in values if v.startswith("read(")]
+    assert "read(/h/op/.agents/skills/proceed/**)" in reads
+    assert "read(/r/proceed/**)" in reads
+    assert reads == expected_reads("/r", "/h/op/.agents/skills")
+    # The view links skills only: no partials or templates through it, never the view itself.
+    assert "read(/h/op/.agents/skills/**)" not in reads
+    assert not [v for v in reads if v.startswith("read(/h/op/.agents/skills/partials")]
+    # A home holding a pattern character is refused like a clone path that holds one.
+    monkeypatch.setenv("HOME", "/h/{a,b}")
+    with pytest.raises(hr.RenderError, match="clone the toolkit to a path without it"):
+        hr.printed_text(adapter, TOOLKIT, read_root="/r")
+    # An adapter that renders its skills, or declares none, mounts nothing, and without a
+    # mount the read roots are the clone's paths only.
+    for paths in ({"skills": {"user": "$HOME/.x/skills", "mode": "rendered"}}, {}):
+        assert hr.skills_mount({"paths": paths}) is None
+    assert ["read(%s/**)" % p for p in hr.read_paths(
+        ["skills", "partials", "templates"], "/r", TOOLKIT)] == expected_reads("/r")
+    assert hr.read_paths(["partials"], "/r", TOOLKIT, "/v") == ["/r/partials"]
 
 
 # --------------------------------------------------------------------------- loader

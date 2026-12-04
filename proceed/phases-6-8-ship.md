@@ -192,10 +192,10 @@ A vague "Pipeline complete" claim without one of these tags is a protocol violat
 close-out runs.** Both branches below converge on Step 8b, which is not
 optional for either.
 
-- **Single-repo REQ** (one touched repo): the pipeline owns the merge in this phase. Run `adlc_forge_pr_merge <prUrl> --squash --delete-branch` (sourcing `partials/forge.sh` in the same fence) from the parent repo path (`repos[<id>].path`), NOT from the worktree. The adapter deletes only the remote branch and never hands `--delete-branch` to gh, whose local cleanup removes the worktree holding the branch, and the gitignored state file with it (BUG-252). The worktree is Step 8b's to remove. Set `repos[<id>].merged = true` in state immediately. Terminal claim is `merged`. **Then continue to Step 8b** — the merge is not the end of the phase.
+- **Single-repo REQ** (one touched repo): the pipeline owns the merge in this phase. Run `adlc_forge_pr_merge <prUrl> --squash --delete-branch` (sourcing `partials/forge.sh` in the same fence) from the parent repo path (`repos[<id>].path`), NOT from the worktree. If the harness refuses the merge, hand it to the operator as `partials/forge.md` "A refused merge" says (BUG-313). The adapter deletes only the remote branch and never hands `--delete-branch` to gh, whose local cleanup removes the worktree holding the branch, and the gitignored state file with it (BUG-252). The worktree is Step 8b's to remove. Set `repos[<id>].merged = true` in state immediately. Terminal claim is `merged`. **Then continue to Step 8b** — the merge is not the end of the phase.
 - **Cross-repo REQ** (multiple touched repos): walk `mergeOrder` from `pipeline-state.json`. For each repo id in order:
   - Skip if `repos[<id>].merged == true` (already merged — recovering from an interrupted run).
-  - Merge that repo's PR (`adlc_forge_pr_merge <prUrl> --squash` or the project's configured merge strategy).
+  - Merge that repo's PR (`adlc_forge_pr_merge <prUrl> --squash` or the project's configured merge strategy). If the harness refuses the merge, hand it to the operator as `partials/forge.md` "A refused merge" says (BUG-313).
   - Wait for the merge to land, then set `repos[<id>].merged = true` in state.
   - If the next repo's PR was opened against `main` and depends on the just-merged changes being present, trigger a rebase/retarget before merging it. When siblings were developed in parallel worktrees against the same pre-REQ main, this is usually a no-op — but surface any auto-merge failure to the user as a conflict halt (legitimate halt #3).
 

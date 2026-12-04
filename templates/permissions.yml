@@ -172,9 +172,10 @@ entries:
       - [git, branch, -D]
   - id: gh.merge
     tier: deny
-    note: merges a PR
+    note: merges a PR; the skills merge through the forge adapter, so its entry point is named too (BUG-313)
     commands:
       - [gh, pr, merge]
+      - [adlc_forge_pr_merge]
   - id: gh.pr.close
     tier: deny
     note: closes a PR

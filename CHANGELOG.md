@@ -844,6 +844,26 @@ is cut per `RELEASING.md`.
 
 ### Fixed
 
+- **The pipeline's own merge is in the deny tier (BUG-313).** Every skill merges through
+  `adlc_forge_pr_merge`, and a harness matches its rules against the command it is shown,
+  so the `gh pr merge` deny never saw the merge: on the 2026-12-03 Copilot dogfood both
+  merges reached Copilot's prompt with that hard deny on the line. `templates/permissions.yml`
+  now names `adlc_forge_pr_merge` in the `gh.merge` deny entry. That is an `ask` on Claude
+  Code (where the merge fence already prompted), a `prompt` on Codex, and a deny on
+  Copilot's line and in Cursor's `cli.json`. When a harness refuses the merge, the skill
+  prints the `gh pr merge` command for the operator to run and confirms `MERGED` afterwards
+  (`partials/forge.md` "A refused merge"); `/proceed`, `/wrapup`, `/bugfix`, `/sprint` and
+  `agents/pipeline-runner.md` point there at every merge. No probe has launched the merge
+  fence on Copilot yet, so whether its deny refuses the call after the fence's first
+  command is unverified; where it does not, the fence prompts as before.
+
+- **Copilot's read allows name the path Copilot opens skills by (BUG-314).** The printed
+  line named each skill under the clone's real path, but Copilot opens a skill's companion
+  files through `~/.agents/skills` and matches a read rule against that path unresolved:
+  none of the 19 read allows matched the 16 reads of the 2026-12-03 dogfood. Each skill is
+  now also named under the adapter's skills mount, `read(~/.agents/skills/<skill>/**)`
+  with `~` expanded, and the golden holds `<skills view>`. Not yet confirmed on a live run.
+
 - **An exec session's step telemetry goes where the operator pointed it.** Both adapters'
   `exec.env_passthrough` and the orchestrator's own environment now carry
   `ADLC_TELEMETRY_LOG`, as they already carried `ADLC_RUN_OUTCOMES_LOG` (BUG-287). Without
@@ -1480,6 +1500,15 @@ plugin install), or re-sync per file and byte for byte rather than trusting a su
   template holds. `templates/config-template.yml` gained the `bugfix` block, but `/init`
   copies it only when `.adlc/config.yml` is absent, so an existing config has no key and
   stays `off`.
+- **BUG-313: the deny tier gained `adlc_forge_pr_merge`, and `forge.md` and
+  `agents/pipeline-runner.md` changed.** `/template-drift` reports `forge.md` and
+  `pipeline-runner.md` `stale`. Re-render each project's harness files
+  (`adlc harness render --harness <name>`, `--force` over an existing
+  `.claude/settings.json`) so the deny tier names the adapter's merge; until then a
+  project's committed allowlist is the one before, and on Claude Code the merge fence
+  prompts as it always did. Copilot's printed line changes too: re-run
+  `adlc harness render --harness copilot` and replace the alias it printed before, which
+  also picks up BUG-314's read allows.
 
 ### Reconciliation with unmerged REQs (REQ-669 BR-18)
 

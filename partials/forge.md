@@ -78,6 +78,29 @@ The GitHub backend is **byte-compatible** with the pre-migration direct `gh pr`
 calls (BR-3): the same command and flags, so existing GitHub installs see zero
 behavior change.
 
+### A refused merge (BUG-313)
+
+`adlc_forge_pr_merge` is in the deny tier of `templates/permissions.yml` beside
+`gh pr merge`, because the skills merge through it and a harness matches its rules
+against the command text it is shown, never what a shell function runs. Claude
+Code renders the deny tier as a prompt. Copilot's printed line and Cursor's
+`cli.json` render it as a hard deny, so on those harnesses the merge fence is
+refused, and that is the intended path, not an error to work around.
+
+When the harness refuses a merge fence, do not retry it in another spelling
+(`gh pr merge`, `gh api`, a script, an `eval`). Print the exact command for the
+operator to run from their own shell, with the fence's own arguments:
+
+```
+gh pr merge <prUrl> --squash --delete-branch
+```
+
+(`--match-head-commit <oid>` too when the step pinned one; `az repos pr update`
+on Azure DevOps). Wait for the operator to say it ran, then confirm it with
+`adlc_forge_pr_view <prUrl> --json state,mergeCommit`: `MERGED` continues the
+step exactly as a merge the fence ran would; anything else stops there and
+reports the state.
+
 ## Reading CI: `adlc_forge_pr_checks` (REQ-719 BR-22, ADR-6)
 
 One call is **one read**, and it never waits. A caller that wants a settled verdict

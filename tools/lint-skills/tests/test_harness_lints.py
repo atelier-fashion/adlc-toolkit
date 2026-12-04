@@ -27,7 +27,7 @@ def _block(text: str) -> str:
 def test_allowlist_fidelity_clean_on_tree(capsys):
     assert check.check_allowlist_fidelity(REPO_ROOT) == []
     err = capsys.readouterr().err.splitlines()
-    assert "allowlist-fidelity: claude: exact=81, inexpressible=1, residual=2" in err
+    assert "allowlist-fidelity: claude: exact=82, inexpressible=1, residual=2" in err
     # The report ends with the declared residuals.
     readme = (REPO_ROOT / "tools/lint-skills/README.md").read_text(encoding="utf-8")
     block = _block(readme).splitlines()[1:]          # the marker line excluded

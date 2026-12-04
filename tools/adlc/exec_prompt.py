@@ -817,6 +817,8 @@ CLOSEOUT_READ_PAIRS = (
 CLOSEOUT_COMMIT_PAIR = (
     "push; open a PR through `adlc_forge_pr_create` titled the same; merge it with "
     "`adlc_forge_pr_merge <url> --squash --delete-branch` and check `branch_deleted` (BUG-195). "
+    "If the harness refuses the merge, hand it to the operator as `partials/forge.md` \"A refused "
+    "merge\" says (BUG-313). "
     "Lesson ids were allocated and rechecked in Step 4, so this push is collision-safe. The "
     "caller removes the close-out worktree afterwards. If the chore PR cannot be merged (policy, "
     "conflict), leave it open, report its URL, and exit non-zero so the caller records "

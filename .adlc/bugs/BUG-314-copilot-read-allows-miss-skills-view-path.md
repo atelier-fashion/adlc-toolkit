@@ -1,7 +1,7 @@
 ---
 id: BUG-314
 title: "Copilot's printed read allows name the resolved toolkit path, but Copilot asks with the `~/.agents/skills` path, so none of them match"
-status: open
+status: resolved
 severity: low
 created: 2026-12-04
 updated: 2026-12-04
@@ -49,6 +49,15 @@ Every read of a skill companion file prompts. That is fail-closed, so it is not 
 
 ## Root Cause
 
+Prior lessons consulted:
+- LESSON-615 — One interpreter rule must check the package, not the interpreter, and must reach every call site (score 6)
+- LESSON-844 — A tool rule with no path in it admits every path: scope a harness's file tools by root, and spell each root the way the model will write it (score 5)
+- LESSON-891 — A test double written from the system's side supplies what the real actor cannot (score 4)
+- LESSON-868 — Measure a deny rule's spelling against the harness (score 4)
+- LESSON-796 — An engine's allowlist is not the harness's policy (score 4)
+
+LESSON-844 describes this failure: the read roots were spelled the way the toolkit resolves them, not the way the model writes them.
+
 `printed_text` passes `ha.toolkit_dir()`, the clone's real path, as the read root. Copilot matches a read rule against the unresolved path it opened. The two spellings differ whenever skills are mounted through a link: the REQ-654 `~/.agents/skills` view, or `~/.claude/skills`.
 
 The probe did not catch this because `fence-vs-allowlist` and the read checks run against paths under the clone itself, not through the skills view.
@@ -59,3 +68,25 @@ The probe did not catch this because `fence-vs-allowlist` and the read checks ru
 - Partials and templates are read through `$ADLC_TOOLKIT_ROOT` in shell fences, not through the read tool, so check which spellings they actually need before adding them.
 - Add a `harness probe` variant that reads a file through a symlinked root under a read allow naming the resolved path. Its expected reading is `fail` on 1.0.120, which makes the gap visible.
 - Keep the golden placeholder rule (LESSON-769), so no committed file holds a home path.
+
+## Resolution
+
+`harness_render.read_paths` takes a `mount`, and `printed_text` passes the adapter's skills mount (`paths.skills.user` when its `mode` is `mounted`, `$HOME` expanded). Each skill is then named a second time, after the clone's paths: `read(<home>/.agents/skills/<skill>/**)`. Only skills: partials and templates are reached through `$ADLC_TOOLKIT_ROOT` in fences, not through the view, and the view itself is never named whole. A home holding a pattern character is refused like a clone path holding one. The golden holds `<skills view>` (LESSON-769). Copilot's line now carries 36 read allows: 17 skills under the clone, partials, templates, and 17 skills under the view.
+
+Not verified on a live run: no probe checks a read rule. The path spelling is the one the dogfood transcript recorded for every read prompt (`<home>/.agents/skills/proceed/phases-lite.md`). The next Copilot dogfood run shows whether the prompts stop. A `harness probe` variant reading through a symlinked root is still worth adding.
+
+## Files Changed
+
+- `tools/adlc/harness_render.py` — `read_paths(..., mount)`, `skills_mount`, `printed_text(..., mount_root)`, golden placeholder
+- `harness/copilot/rendered/printed-permissions.txt` — re-rendered
+- `harness/copilot.yml`, `README.md` — the second spelling described
+- `tools/adlc/tests/test_harness_copilot_render.py` — `test_skills_are_also_allowed_through_the_skills_view`, and the live and golden lines checked for both spellings
+- `tools/adlc/tests/test_harness_adapters.py` — the printed-line read check passes the mount
+
+## Deployment
+
+No deploy target: the toolkit ships from `main`. Resolved when the fix PR merges. Consumers pick it up by re-rendering their harness files (CHANGELOG, "Re-sync vendored copies").
+
+## Lessons
+
+NO_ENTRY: LESSON-844 already says to spell each root the way the model writes it; this bug is an instance of it.

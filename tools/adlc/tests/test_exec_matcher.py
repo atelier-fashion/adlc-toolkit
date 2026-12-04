@@ -116,7 +116,7 @@ def test_policy_fixture_with_opener_or_merge_allow_fails(adapter, policy):
     spellings = em.deny_tier_spellings(adapter.adapter, TOOLKIT)
     # The rendered policy itself is sound, so each problem below is the added entry's.
     assert em.policy_problems(policy, spellings) == []
-    for bad in ("Bash(adlc_forge_pr_merge:*)", "Bash(. :*)", "Bash(source:*)", "Bash(if:*)",
+    for bad in ("Bash(. :*)", "Bash(source:*)", "Bash(if:*)",
                 "Bash(sh:*)", "Bash(eval:*)", "Bash(python3:*)", "Bash(git push origin:*)",
                 # BUG-269: Claude's denies do not see through `git -C <path>`, so a `git -C`
                 # allow admits `git -C <wc> reset --hard` past `Bash(git reset --hard:*)`.
@@ -126,6 +126,10 @@ def test_policy_fixture_with_opener_or_merge_allow_fails(adapter, policy):
     # A deny-tier spelling the deny tier itself names stays refused under a wide allow.
     assert not em.admits({"allow": policy["allow"] + ["Bash(gh pr:*)"],
                           "deny": policy["deny"]}, "gh pr merge 1")
+    # BUG-313: the deny tier names the forge adapter's merge, so an allow on it admits
+    # nothing either; before, the policy check was all that caught that allow.
+    assert not em.admits({"allow": policy["allow"] + ["Bash(adlc_forge_pr_merge:*)"],
+                          "deny": policy["deny"]}, "adlc_forge_pr_merge 1 --squash")
 
 
 def test_current_exec_allows_still_admitted(policy):
