@@ -358,6 +358,17 @@ def _adapter_surface_name(name, value):
     return "skills" in harness_adapter.SURFACES
 
 
+def _printed_read_root_token(name, func, value):
+    """REQ-732 ADR-9: ``harness_render.read_paths`` compares a printed read root against
+    the token ``skills``, one of ``harness_adapter.PRINTED_READ_ROOTS``, and expands it to
+    one directory per skill under the root it is handed (``toolkit_dir()`` by default).
+    It is a token in the adapter's closed enum, never a ``~/.claude/skills`` path."""
+    if name != "harness_render.py" or func != "read_paths" or value != "skills":
+        return False
+    import harness_adapter
+    return value in harness_adapter.PRINTED_READ_ROOTS
+
+
 def test_no_skills_dir_reads_outside_the_doctor_symlink_checks():
     """Only the doctor's symlink-route checks build a ``~/.claude/skills`` path.
 
@@ -375,6 +386,7 @@ def test_no_skills_dir_reads_outside_the_doctor_symlink_checks():
             if (value == "skills" or ".claude/skills" in value) \
                     and not _probe_data(name, value) \
                     and not _census_data(name, value) \
+                    and not _printed_read_root_token(name, func, value) \
                     and not (func is None and _adapter_surface_name(name, value)) \
                     and not (func is None and name == "home_layout.py" and value == "skills"):
                 hits.append((name, func))
