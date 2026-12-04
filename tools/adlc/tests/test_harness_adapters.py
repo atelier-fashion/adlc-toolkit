@@ -706,9 +706,9 @@ def test_deny_under_allow_recompute(tmp_path):
         assert [(s, st) for s, st, _w in harness_doctor.deny_under_allow_status(adapter, None)] \
             == [(s, "unverified") for s in SHAPES]
     rec = ('prefix: {mechanism: deny, result: pass, harness_version: "GitHub Copilot CLI '
-           '1.0.120.", source: probe}')
+           '1.0.119.", source: probe}')
     path = variant(tmp_path, COPILOT_YML, [(rec, rec.replace(
-        '"GitHub Copilot CLI 1.0.120."', "1.2.3"))])
+        '"GitHub Copilot CLI 1.0.119."', "1.2.3"))])
     a = ha.load_adapter(path, toolkit=TOOLKIT)
     def status(result):
         return dict((s, st) for s, st, _w in harness_doctor.deny_under_allow_status(a, result))

@@ -210,6 +210,9 @@ ID_PLACEHOLDER = "<id>"
 #: prints, all in the stdout tails a result carries.
 UUID_RE = re.compile(r"(?<![0-9A-Fa-f-])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
                      r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f-])")
+#: macOS's per-user temp root, ``/var/folders/<2>/<user key>/T``, with or without the
+#: ``/private`` it resolves through: the shape, so a mistyped copy is caught too.
+MACOS_TEMP_RE = r"(?:/private)?/var/folders/[A-Za-z0-9_+-]{2}/[A-Za-z0-9_+-]+/T"
 
 
 def temp_spellings(temp_root: str) -> List[str]:
@@ -240,6 +243,12 @@ def scrub_run(text: str, temp_root: Optional[str]) -> str:
         text = re.sub(r"%s/%s[a-z]+-[A-Za-z0-9_]+(?![A-Za-z0-9_])" % (root, re.escape(
             RUN_PREFIX)), RUN_DIR_PLACEHOLDER, text)
         text = re.sub(r"%s(?![A-Za-z0-9_.-])" % root, TEMP_ROOT_PLACEHOLDER, text)
+    # A model can retype the temp root wrongly (a 2026-12-03 Copilot run dropped three
+    # characters from it), and the exact spellings above miss what it typed. Any macOS
+    # per-user temp root is still machine-particular, so its shape is scrubbed too.
+    text = re.sub(r"%s/%s[a-z]+-[A-Za-z0-9_]+(?![A-Za-z0-9_])" % (
+        MACOS_TEMP_RE, re.escape(RUN_PREFIX)), RUN_DIR_PLACEHOLDER, text)
+    text = re.sub(r"%s(?![A-Za-z0-9_.-])" % MACOS_TEMP_RE, TEMP_ROOT_PLACEHOLDER, text)
     return text
 
 

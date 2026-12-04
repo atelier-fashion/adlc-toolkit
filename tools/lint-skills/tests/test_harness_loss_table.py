@@ -124,7 +124,7 @@ def test_claiming_the_allowlist_is_the_gate_fails(tmp_path):
 
 def test_claiming_chained_matching_is_verified_fails(tmp_path):
     text = in_section("copilot",
-                      "On Copilot CLI 1.0.120 a chain (`;`, `&&`, `||`, `|`, `&` or a newline), "
+                      "On Copilot CLI 1.0.119 and 1.0.120 a chain (`;`, `&&`, `||`, `|`, `&` or a newline), "
                       "a `$()` substitution or a `>` redirect prompts even when its first "
                       "command is allowed",
                       "Chained-command matching is verified (`;`, `&&`, `$()`)")

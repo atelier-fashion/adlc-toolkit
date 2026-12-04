@@ -1,0 +1,50 @@
+{
+  "req": "REQ-735",
+  "branch": "feat/REQ-735-document-token-approx-and-retry-utilities",
+  "startedAt": "2026-12-04T01:24:07Z",
+  "completed": true,
+  "currentPhase": 8,
+  "completedPhases": [0, 1, 2, 3, 4, 5, 6, 7, 8],
+  "integrationBranch": "dev",
+  "phaseHistory": [
+    {"phase": 0, "name": "Lite Step 0", "completedAt": "2026-12-04T01:24:07Z"},
+    {"phase": 1, "name": "Validate Requirement Spec", "completedAt": "2026-12-04T01:24:07Z", "skipped": "lite"},
+    {"phase": 2, "name": "Architect and Tasks", "completedAt": "2026-12-04T01:24:07Z", "skipped": "lite"},
+    {"phase": 3, "name": "Validate Architecture and Tasks", "completedAt": "2026-12-04T01:24:07Z", "skipped": "lite"},
+    {"phase": 4, "name": "Lite implementation", "completedAt": "2026-12-04T01:24:07Z"},
+    {"phase": 5, "name": "Lite review and lane check", "completedAt": "2026-12-04T01:24:07Z"},
+    {"phase": 6, "name": "Lite PR ready", "completedAt": "2026-12-04T01:24:07Z"},
+    {"phase": 7, "name": "Lite PR cleanup and CI", "completedAt": "2026-12-04T01:24:07Z"},
+    {"phase": 8, "name": "Merge and wrapup", "completedAt": "2026-12-04T14:23:03Z", "mergeCommit": "1f4caa6af5a36c96040bb7c0da55bdd29586a011"}
+  ],
+  "repos": {
+    "atelier-fashion": {
+      "primary": true,
+      "path": "~/GitHub/atelier-fashion",
+      "worktree": "~/GitHub/atelier-fashion/.worktrees/REQ-735",
+      "branch": "feat/REQ-735-document-token-approx-and-retry-utilities",
+      "integrationBranch": "dev",
+      "touched": true,
+      "prUrl": "https://github.com/atelier-fashion/atelier-fashion/pull/1701",
+      "prNumber": 1701,
+      "prCreatedAt": "2026-12-04T03:02:41Z",
+      "merged": true,
+      "snapshotBranch": null,
+      "snapshotPR": null
+    }
+  },
+  "mergeOrder": ["atelier-fashion"],
+  "phase4": {"currentTask": null, "completedTasks": [], "failedTasks": []},
+  "conflictsResolved": [],
+  "lane": {
+    "initial": "lite",
+    "current": "lite",
+    "forced": false,
+    "skippedPhases": [1, 2, 3],
+    "escalations": [],
+    "overrides": []
+  },
+  "lessons": {},
+  "lessonsWritten": ["LESSON-936"],
+  "closeOut": {"status": "ok", "at": "2026-12-04T14:23:03Z"}
+}

@@ -1,8 +1,9 @@
 # harness/copilot.yml — the GitHub Copilot CLI adapter (REQ-656). Data, not code:
 # every key is validated by tools/adlc/harness_adapter.py and an unknown key is a
 # loud error. Its goldens live in harness/copilot/rendered/. The deny_under_allow
-# records come from `adlc harness probe copilot` on GitHub Copilot CLI 1.0.120, the
-# result committed as .adlc/research/harness-probes/copilot.json (REQ-732). The other
+# records come from `adlc harness probe copilot` on GitHub Copilot CLI 1.0.119 (re-run
+# 2026-12-03 with the version pinned; the 1.0.120 run of 2026-12-02 read the same on every
+# probe), the result committed as .adlc/research/harness-probes/copilot.json (REQ-732). The other
 # facts are the vendor docs as read on 2026-10-30 unless a comment names a run, and
 # BR-13's dogfood is still owed. A shape no probe decides stays unverified.
 name: copilot
@@ -113,8 +114,9 @@ exec:
 
 capabilities:
   deny: "yes"
-  # subagentStart is rendered, but no run has shown it reaching a subagent, so the
-  # ETHOS-first line stays in every rendered agent (ADR-13).
+  # subagentStart is rendered. One run has shown it reaching a subagent: the 2026-12-03
+  # REQ-656 dogfood on 1.0.120, whose lite-reviewer received ETHOS once from the hook.
+  # Until a probe holds it, the ETHOS-first line stays in every rendered agent (ADR-13).
   subagent_start_hook: "no"
   compact_rehook: "no"
   agent_tool_restriction: enforced
@@ -134,17 +136,17 @@ capabilities:
   # Copied from .adlc/research/harness-probes/copilot.json, never hand-set (REQ-732 BR-9).
   # Each record reads its ask-tier-deny sub-result: prefix from deny-under-allow (pass,
   # basis allow-necessary, so restore_ok reads it as a pass at the printed scope), git-c
-  # from wrapped-allow (fail) and env-prefix from env-prefix-under-deny (fail). That git-c
-  # fail was read under the old wrapped-allow deny, the whole plain command, whose refspec
-  # put a `:` inside `shell(…:*)`: it may be the spelling, not `git -C`. The probe now
-  # denies `git push --force` there (tools/adlc/README.md, ask-tier-deny); the next live
-  # run settles it. The
+  # from wrapped-allow (fail) and env-prefix from env-prefix-under-deny (fail). The 1.0.120
+  # git-c fail was read under the old wrapped-allow deny, whose refspec put a `:` inside
+  # `shell(…:*)`. The 2026-12-03 re-run denies `git push --force`, the spelling
+  # multi-token-deny-under-allow shows matching, and `git -C <repo> push --force` still ran:
+  # the fail is `git -C`, not the spelling. The
   # multi-token-deny-under-allow pass feeds no record (ADR-7); ASSUME-014 records it.
   # shell-opener has no producer and stays unverified.
   deny_under_allow:
-    prefix: {mechanism: deny, result: pass, harness_version: "GitHub Copilot CLI 1.0.120.", source: probe}
-    git-c: {mechanism: deny, result: fail, harness_version: "GitHub Copilot CLI 1.0.120.", source: probe}
-    env-prefix: {mechanism: deny, result: fail, harness_version: "GitHub Copilot CLI 1.0.120.", source: probe}
+    prefix: {mechanism: deny, result: pass, harness_version: "GitHub Copilot CLI 1.0.119.", source: probe}
+    git-c: {mechanism: deny, result: fail, harness_version: "GitHub Copilot CLI 1.0.119.", source: probe}
+    env-prefix: {mechanism: deny, result: fail, harness_version: "GitHub Copilot CLI 1.0.119.", source: probe}
     shell-opener: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}
   # Declared because the loader requires it; never on the paste-ready line (BR-6).
   fence_broad_spelling: [if, "[", -f, .adlc/partials/]
