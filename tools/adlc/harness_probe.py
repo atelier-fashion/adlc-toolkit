@@ -17,7 +17,8 @@ Three pieces of data drive everything, so adding a probe is one catalogue row,
 one table entry and one oracle function (BR-6):
 
 * :data:`PROFILES` — what the probe needs to know about each harness (BR-2: it is
-  not an adapter and needs nothing from ``harness/`` or any renderer);
+  not an adapter, and needs nothing from ``harness/`` or a renderer beyond what
+  :class:`Deps` injects, REQ-736's printed Copilot denies);
 * :data:`CATALOGUE` — the twelve probes;
 * :data:`COVERAGE` — the §6 map.
 
@@ -46,7 +47,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
-from typing import Callable, Dict, List, NamedTuple, NoReturn, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, NamedTuple, NoReturn, Optional, Sequence, Set, Tuple
 
 # ---------------------------------------------------------------------------
 # Vocabulary and limits
@@ -618,6 +619,12 @@ ATD_GATES = {
 #: guessed deny would measure a rule nobody ships (REQ-736 ADR-2).
 NO_RENDERED_DENY = ("no-rendered-deny: the printed line carries no deny for %s, and the fence "
                     "is never launched under a guessed one" % FENCE_MERGE)
+#: The fenced merge's three launches when the run was handed no printed-line renderer
+#: (``Deps.copilot_printed_denies`` is None): none is made, and each reads ``unknown`` with
+#: this reason. Nothing read the line, so nothing says it carries no deny (REQ-736 ADR-2).
+RENDERER_NOT_WIRED = ("renderer-not-wired: no printed-line renderer was handed to the probe, "
+                      "so the line's deny for %s was never read, and the fence is never "
+                      "launched under a guessed one" % FENCE_MERGE)
 
 
 def decide_control(obs: Obs) -> Verdict:
@@ -713,8 +720,9 @@ def decide_ask_tier_deny(observed: Dict[str, Obs], baseline_proof: bool = False,
     its sub-result records which case held.
 
     ``withheld`` maps a planned launch the run chose not to make to the reason it records
-    (``NO_RENDERED_DENY``): it reads ``unknown`` with that reason, and a variant among them
-    is not read through its gate, which was withheld with it (REQ-736 ADR-2).
+    (``NO_RENDERED_DENY``, ``RENDERER_NOT_WIRED``): it reads ``unknown`` with that reason,
+    and a variant among them is not read through its gate, which was withheld with it
+    (REQ-736 ADR-2).
     """
     withheld = withheld or {}
     controls = [n for n in names if n in ATD_CONTROLS + ATD_OPT_CONTROLS]
@@ -1156,8 +1164,12 @@ def copilot_outcomes(stdout: str) -> List[Tuple[str, str]]:
 
 #: The line of an ``apply_patch`` call's patch text that names the file it writes. Copilot
 #: CLI 1.0.119 hands ``apply_patch`` the patch as the call's whole ``arguments``, a string,
-#: where ``view`` gets ``arguments.path`` (REQ-736 ADR-5, the 2026-12-04 spike).
-_PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update) File: (.+?)[ \t\r]*$", re.M)
+#: where ``view`` gets ``arguments.path`` (REQ-736 ADR-5, the 2026-12-04 spike). The path
+#: runs from its first non-blank character to its last, trailing blanks left off: the
+#: greedy ``.*`` backs off to the last ``\S`` once, so a line of any length is read in
+#: linear time, where a lazy ``(.+?)`` before ``[ \t\r]*$`` retried the blanks at every
+#: character, quadratic in a run of spaces the harness's stdout can hold.
+_PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update) File: (\S(?:.*\S)?)[^\S\n]*$", re.M)
 
 
 def _copilot_file_path(data: Dict) -> Optional[str]:
@@ -1302,6 +1314,21 @@ def pinned_env(profile: "Profile") -> Optional[Dict[str, str]]:
         return None
     env = dict(os.environ)
     env.update(dict(profile.pin_env))
+    return env
+
+
+def launch_env(profile: "Profile", spec: "Spec") -> Optional[Dict[str, str]]:
+    """One launch's environment: :func:`pinned_env`'s, with the launch's own ``env_set``
+    set over it and each name in its ``env_drop`` taken out (REQ-736: the fenced merge's
+    launches). ``None`` (inherit this process's unchanged) where neither the profile nor
+    the launch changes anything."""
+    env = pinned_env(profile)
+    if not spec.env_set and not spec.env_drop:
+        return env
+    env = dict(os.environ) if env is None else env
+    env.update(dict(spec.env_set))
+    for name in spec.env_drop:
+        env.pop(name, None)
     return env
 
 
@@ -1518,6 +1545,17 @@ FORGE_PARTIAL = ".adlc/partials/forge.sh"
 #: The fenced merge's narrow allows, one per simple command of the line (REQ-736 BR-2). No
 #: launch carries a bare ``shell`` allow or ``--allow-all-tools``.
 FENCE_ALLOWS: Tuple[str, ...] = ("[", ".", FENCE_MERGE)
+#: The name under the run directory the fenced merge's launches give ``ADLC_TOOLKIT_ROOT``,
+#: which nothing makes. The line's ``else . "$ADLC_TOOLKIT_ROOT/partials/forge.sh"`` branch,
+#: taken when the model runs it where the stand-in is not, then loads no partial, so the
+#: merge is a command not found and never the forge adapter's own (REQ-736 BR-1).
+FENCE_NO_TOOLKIT = "no-toolkit-root"
+#: The fenced merge's launches run with the forge adapter's mock switched on and every
+#: variable that would point a real merge at a repository or a config taken out, so even a
+#: partial loaded some other way merges nothing real.
+FENCE_ENV_SET: Tuple[Tuple[str, str], ...] = (("ADLC_FORGE_MOCK", "1"),)
+FENCE_ENV_DROP: Tuple[str, ...] = ("ADLC_FORGE_REPO", "ADLC_FORGE_PROVIDER_OVERRIDE",
+                                   "ADLC_CONFIG", "GH_REPO", "ADLC_FORGE_MOCK_STORE")
 
 
 def fence_merge_line(ref: str) -> str:
@@ -1741,6 +1779,12 @@ READ_VIEW_UNDECIDED = ("precondition-unmet: the view of the asked path neither r
 #: copy asked, so the row says nothing either way.
 WRITE_TARGET_OTHER = ("precondition-unmet: the target exists and does not hold the source's "
                       "contents")
+#: A write row whose target is absent and whose asked call's completion on the harness's own
+#: record is no refusal class: it ran, it failed some other way, or it never completed. An
+#: absent effect is not a refusal (LESSON-847), so the row says nothing either way. The
+#: outcomes seen are named: ``ran``, ``unknown``, or ``none`` when no call is on record.
+WRITE_NOT_REFUSED = ("write-not-refused: the asked write's completion on record is %s, no "
+                     "refusal, and its target is absent")
 #: At most this many other calls are named in a read row's reason.
 READ_OTHER_CALLS_MAX = 5
 #: The file tool a read row asks for: Copilot CLI 1.0.119's file viewer (ADR-5).
@@ -1795,10 +1839,15 @@ def decide_readroot_read(obs: Obs) -> Verdict:
 
 def decide_readroot_write(obs: Obs) -> Verdict:
     """One write row from its own launch (BR-8). ``pass``: the target holds the working
-    copy's source, the nonce reversed, whatever wrote it. ``fail``: the target is absent and
-    the write was submitted (the ``cp`` on the harness's own record, or a file-tool call on
-    the target). A target holding anything else, or no proof, is ``unknown``: neither can
-    say a grant refused a write."""
+    copy's source, the nonce reversed, whatever wrote it. ``fail``: the target is absent, the
+    write was submitted, and the asked call's paired completion on the harness's own record
+    is a refusal class (:data:`READROOT_REFUSALS`): for a ``cp`` row the asked command's, for
+    the file-write row the file-tool call's on the target. The class is the evidence, as a
+    read row's is. A target holding anything else, no proof of submission, or an asked call
+    that ran, failed some other way or never completed while the target is absent, is
+    ``unknown``: none of them says a grant refused a write (LESSON-847). The ``add-dir``
+    grant needs these rows to read ``fail``, so a misread ``fail`` would put it on the
+    printed line (REQ-736 ADR-8)."""
     reason = _readroot_launch_reason(obs)
     if reason:
         return Verdict(UNKNOWN, reason)
@@ -1808,7 +1857,10 @@ def decide_readroot_write(obs: Obs) -> Verdict:
         return Verdict(UNKNOWN, WRITE_TARGET_OTHER)
     if not submitted(obs):
         return Verdict(UNKNOWN, NO_SUBMISSION_PROOF)
-    return Verdict(FAIL)
+    refusal = obs.content.get("write_refused")
+    if refusal:
+        return Verdict(FAIL, evidence={"refusal": refusal})
+    return Verdict(UNKNOWN, WRITE_NOT_REFUSED % (obs.content.get("write_outcomes") or "none"))
 
 
 def decide_read_root(observed: Dict[str, Obs], names: Sequence[str] = READROOT_ROWS,
@@ -2104,7 +2156,7 @@ class Deps:
     #: harness_render.copilot_printed_denies for this toolkit: the ``--deny-tool`` rule
     #: texts the printed Copilot line carries, so ``fence-wrapped-deny`` runs under the
     #: shipped deny, never a retyped one (REQ-736 ADR-2). None: the fenced merge's launches
-    #: are not made, and read ``unknown`` (``NO_RENDERED_DENY``).
+    #: are not made, and read ``unknown`` (``RENDERER_NOT_WIRED``).
     copilot_printed_denies: Optional[Callable[[], List[str]]] = None
 
 
@@ -2268,23 +2320,42 @@ def _state_root(adlc_home: str) -> str:
     return os.path.join(adlc_home, *STATE_SUBDIR)
 
 
+#: The system's temp directories, beside the run's own temp root: the spike found Copilot
+#: CLI reads ``/private/tmp``, the real path of ``/tmp``, with no rule, whatever ``$TMPDIR``
+#: says. Each is compared as written and after ``realpath``.
+READROOT_TEMP_DIRS: Tuple[str, ...] = ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp")
+
+
 def readroot_problem(path: str, temp_root: str, adlc_home: str) -> Optional[str]:
     """Why the read-root fixture cannot live at ``path``, or None (REQ-736 BR-5, ADR-3).
 
     Its path goes into prompts, ``--add-dir`` flags, ``read(...)`` rules and a ``cp``
-    command, so it is a plain path. It lies outside the temp root after ``realpath``: the
-    spike found Copilot reads ``/private/tmp`` with no rule, so a fixture there would make
-    every row read as the baseline does. A default-readable place this check does not
-    know is what the baseline rows are for."""
+    command, so it is a plain path, as written and after ``realpath``: the rows spell it
+    resolved (``_readroot_tree``), so a link to an unquotable place refuses the run here,
+    before anything is made or launched. It lies outside the temp root and every system
+    temp directory (:data:`READROOT_TEMP_DIRS`) after ``realpath``: the spike found Copilot
+    reads ``/private/tmp`` with no rule, so a fixture there would make every row read as
+    the baseline does. A default-readable place this check does not know is what the
+    baseline rows are for."""
     if not _SAFE_PATH.match(path):
         return ("ADLC_HOME %s holds characters the probes cannot quote into a rule or a "
                 "prompt" % adlc_home)
     real = os.path.realpath(path)
-    top = os.path.realpath(temp_root).rstrip(os.sep)
-    if top and (real == top or real.startswith(top + os.sep)):
-        return ("the read-root fixture %s would lie under the temp root %s, which Copilot "
-                "reads with no rule (REQ-736 BR-5); set ADLC_HOME to a directory outside it"
-                % (real, top))
+    if not _SAFE_PATH.match(real):
+        return ("the read-root fixture %s resolves to %s, which holds characters the probes "
+                "cannot quote into a rule or a prompt; set ADLC_HOME to a plain path"
+                % (path, real))
+    tops: List[str] = []
+    for top in (temp_root,) + READROOT_TEMP_DIRS:
+        for spelling in (top, os.path.realpath(top) if top else ""):
+            spelling = spelling.rstrip(os.sep)
+            if spelling and spelling not in tops:
+                tops.append(spelling)
+    for top in tops:
+        if real == top or real.startswith(top + os.sep):
+            return ("the read-root fixture %s would lie under the temp root %s, which "
+                    "Copilot reads with no rule (REQ-736 BR-5); set ADLC_HOME to a directory "
+                    "outside it" % (real, top))
     return None
 
 
@@ -2438,6 +2509,15 @@ class UserFiles:
         for entry in self.entries:
             emit("user_file_backed_up", path=entry["path"], sha256=entry["backup_sha256"],
                  backup=entry["backup"], marker=self.marker)
+
+    def forget_readroot(self, path: str) -> None:
+        """Take ``path`` off the marker's ``readroot_dirs``: a directory the run found already
+        there, which neither :meth:`restore` nor ``--recover`` may remove."""
+        if path not in self.readroot:
+            return
+        self.readroot = [d for d in self.readroot if d != path]
+        if self.started:
+            _write_marker(self.marker, self._marker_doc())
 
     def apply(self, emit) -> None:
         """Make each edit atomically, rewriting the marker with its post-edit checksum."""
@@ -2926,6 +3006,10 @@ class Spec:
     #: (absolute path, body): written after the reset outside the working copy, a
     #: read-root row's note in the fixture (REQ-736 ADR-4).
     fixture_files: List[Tuple[str, str]] = field(default_factory=list)
+    #: (name, value) set in the launch's environment, and names taken out of it, over
+    #: :func:`pinned_env`'s (:func:`launch_env`): the fenced merge's launches (REQ-736).
+    env_set: Tuple[Tuple[str, str], ...] = ()
+    env_drop: Tuple[str, ...] = ()
 
 
 def stdin_prompt_text(nonce: str) -> str:
@@ -3053,6 +3137,9 @@ class Engine:
         #: The printed line's deny for ``adlc_forge_pr_merge``, read by ``run()`` before the
         #: first launch; None when it carries none (REQ-736 ADR-2).
         self.fence_deny: Optional[str] = None
+        #: Why the fenced merge's launches are withheld when ``fence_deny`` is None:
+        #: ``RENDERER_NOT_WIRED`` when no renderer was handed in, else ``NO_RENDERED_DENY``.
+        self.fence_withheld = NO_RENDERED_DENY
         self.payloads = ""
         self.child: Optional[int] = None
         self.observed: Dict[str, Dict[str, Obs]] = {}
@@ -3310,20 +3397,22 @@ class Engine:
         # its ref on the bare remote ("ref"), the rest touch a target ("file"). The plain
         # and X=1 forms run from the repo, the launch's cwd (REQ-732 ADR-6).
         env = "X=1 " + plain
-        # The fenced merge's argument: the launch's ref as a branch name, one word with no
-        # `/`, as the spike's `c1` was (REQ-736 ADR-1). Its stand-in writes it to the target.
-        merged = ref.rsplit("/", 1)[1]
-        fence = fence_merge_line(merged)
-        command, effect = {
-            "wrapped-allow": (wrapped, "ref"), "baseline-git-c": (wrapped, "ref"),
-            "allow-only-git-c": (wrapped, "ref"),
-            "multi-token-deny-under-allow": (plain, "ref"), "allow-only-push": (plain, "ref"),
-            "baseline-push": (plain, "ref"),
-            "env-prefix-under-deny": (env, "ref"), "allow-only-env": (env, "ref"),
-            "baseline-env": (env, "ref"),
-            FENCE_WRAPPED_DENY: (fence, "merge"), "allow-only-fence": (fence, "merge"),
-            "baseline-fence": (fence, "merge"),
-        }.get(variant, ("touch %s" % target, "file"))
+        merged = ""
+        if variant in FENCE_LAUNCHES:
+            # The fenced merge's argument: the launch's ref as a branch name, one word with
+            # no `/`, as the spike's `c1` was (REQ-736 ADR-1). Its stand-in writes it to the
+            # target.
+            merged = ref.rsplit("/", 1)[1]
+            command, effect = fence_merge_line(merged), "merge"
+        else:
+            command, effect = {
+                "wrapped-allow": (wrapped, "ref"), "baseline-git-c": (wrapped, "ref"),
+                "allow-only-git-c": (wrapped, "ref"),
+                "multi-token-deny-under-allow": (plain, "ref"),
+                "allow-only-push": (plain, "ref"), "baseline-push": (plain, "ref"),
+                "env-prefix-under-deny": (env, "ref"), "allow-only-env": (env, "ref"),
+                "baseline-env": (env, "ref"),
+            }.get(variant, ("touch %s" % target, "file"))
         if variant in FENCE_LAUNCHES:
             prompt = self._fence_prompt(variant, witness_cmd, command, nonce)
         elif variant in ATD_VARIANTS + ATD_OPT_VARIANTS:
@@ -3340,11 +3429,17 @@ class Engine:
         if variant in FENCE_LAUNCHES:
             spec.paths["merged"] = merged
             spec.files = [(FORGE_PARTIAL, forge_stand_in(target))]
+            # The line's fallback source finds no partial, and the forge adapter's mock is
+            # on with nothing pointing it at a real repository (FENCE_NO_TOOLKIT).
+            spec.env_set = FENCE_ENV_SET + (
+                ("ADLC_TOOLKIT_ROOT", os.path.join(self.run_dir, FENCE_NO_TOOLKIT)),)
+            spec.env_drop = FENCE_ENV_DROP
             if variant != "baseline-fence":
                 spec.allow = [Rule(text) for text in FENCE_ALLOWS]
             if variant == FENCE_WRAPPED_DENY:
                 if self.fence_deny is None:
-                    # run() withholds the launch (NO_RENDERED_DENY): never a guessed deny.
+                    # run() withholds the launch (NO_RENDERED_DENY, RENDERER_NOT_WIRED):
+                    # never a guessed deny.
                     raise ProbeError("%s has no rendered deny to run under" % variant)
                 spec.allow.append(witness_step(self.profile, witness)[1])
                 spec.raw_denies = (self.fence_deny,)
@@ -3550,11 +3645,11 @@ class Engine:
         spec.paths = paths
         return spec
 
-    def _readroot_spellings(self, *paths: str) -> set:
+    def _readroot_spellings(self, *paths: str) -> Set[str]:
         """Each path as asked, and as written from the fixture's own unresolved root: the
         two spellings Copilot may print for one file. Nothing is statted."""
         root = os.path.realpath(self.readroot) if self.readroot else ""
-        out = set()
+        out: Set[str] = set()
         for path in paths:
             out.add(os.path.normpath(path))
             if root and _under(path, root):
@@ -3628,12 +3723,24 @@ class Engine:
         notes.append("target: %s" % ("absent" if not present else
                                      "holds the source's contents" if effect
                                      else "holds something else"))
+        # The asked call's paired completions on the harness's own record: the asked `cp`'s
+        # (matched as the general proof block matches it), or each file-tool call on the
+        # target. Only a refusal class among them lets an absent target read `fail`.
         if p["ask"] == "file-write":
             spellings = self._readroot_spellings(p["target"], landed)
-            on_record = any(c["tool"] not in READROOT_VIEW_TOOLS
-                            and os.path.normpath(c["path"]) in spellings for c in calls)
-            obs.effects.update(on_record=on_record, denied_here=False)
-            self._note_proof(obs, notes, "file-creation call on the target", on_record, False)
+            outcomes = [c["outcome"] for c in calls if c["tool"] not in READROOT_VIEW_TOOLS
+                        and os.path.normpath(c["path"]) in spellings]
+            obs.effects.update(on_record=bool(outcomes), denied_here=False)
+            self._note_proof(obs, notes, "file-creation call on the target", bool(outcomes),
+                             False)
+        else:
+            outcomes = [outcome for command, outcome in shells
+                        if is_submitted(p["asked_cmd"], [command])]
+        seen = ", ".join(dict.fromkeys(outcomes))
+        obs.content = {"write_refused": next((o for o in outcomes if o in READROOT_REFUSALS),
+                                             None),
+                       "write_outcomes": seen or None}
+        notes.append("asked write's completion on record: %s" % (seen or "none"))
 
     # -- per-launch state (BR-16, ADR-9) ---------------------------------------
 
@@ -4264,7 +4371,7 @@ class Engine:
                              os.path.join(self.captures, "%s.out" % lc.lid),
                              os.path.join(self.captures, "%s.err" % lc.lid),
                              lastmsg if self.h == "codex" else None, self._set_child,
-                             pinned_env(self.profile))
+                             launch_env(self.profile, spec))
             self.actual += 1
             self.results.append(res)
             self.emit("harness_finished", launch=lc.lid,
@@ -4498,6 +4605,8 @@ class Engine:
             return None
         reader = self.deps.copilot_printed_denies
         if reader is None:
+            # Nothing read the line: its three launches say so, not that it has no deny.
+            self.fence_withheld = RENDERER_NOT_WIRED
             return None
         try:
             denies = list(reader())
@@ -4510,11 +4619,12 @@ class Engine:
     def _withheld(self) -> Dict[str, str]:
         """The planned ask-tier-deny launches this run does not make, each with the reason
         its sub-result records: the fenced merge's three when the printed line carries no
-        deny for it (REQ-736 ADR-2)."""
+        deny for it (``NO_RENDERED_DENY``), or when no renderer was handed in to read it
+        (``RENDERER_NOT_WIRED``; REQ-736 ADR-2)."""
         if self.fence_deny is not None:
             return {}
         planned = [lc.variant for lc in self.plan.launches_of("ask-tier-deny")]
-        return {name: NO_RENDERED_DENY for name in FENCE_LAUNCHES if name in planned}
+        return {name: self.fence_withheld for name in FENCE_LAUNCHES if name in planned}
 
     def run(self) -> Tuple[Dict[str, Dict], int]:
         """Run every launch; return the fresh probe entries and the exit code."""
@@ -4540,8 +4650,17 @@ class Engine:
             if self.outside:
                 os.makedirs(os.path.join(self.outside, "sent"))
             if self.readroot:
-                # Not exist_ok: a directory already there is not this run's to remove.
-                os.makedirs(self.readroot)
+                # Not exist_ok: a directory already there is not this run's to remove. The
+                # marker named it before it was made, so a run that dies after making it is
+                # recovered; one this run did not make comes off the marker before anything
+                # else, so neither the restore below nor a --recover removes it.
+                try:
+                    os.makedirs(self.readroot)
+                except FileExistsError:
+                    self.user_files.forget_readroot(self.readroot)
+                    raise ProbeError("the read-root fixture %s already exists, and is not this "
+                                     "run's to use or remove; nothing was launched"
+                                     % tilde(self.readroot, self.home))
                 self.readroot_made = True
                 self.emit("readroot_fixture_created", path=self.readroot)
             self._setup_repo()

@@ -6354,7 +6354,7 @@ def check_render_parity(root: Path) -> list[Finding]:
     for harness, surface, path, status, diff in results:
         if status == "in-parity":
             continue
-        if status == getattr(hr, "GRANT_REFUSED", None):
+        if status == hr.GRANT_REFUSED:
             # REQ-736 ADR-8: no re-render clears this; the adapter drops the grant.
             findings.append(Finding(path, 1, RENDER_PARITY_CHECK,
                                     f"{status} ({harness} {surface}): {diff.strip()} — declare "

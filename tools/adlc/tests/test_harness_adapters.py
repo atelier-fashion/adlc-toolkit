@@ -141,19 +141,6 @@ def grants(line):
             if t == "--add-dir" or (t == "--allow-tool" and READ_RE.fullmatch(tokens[i + 1]))]
 
 
-def expected_grants(adapter, root):
-    """The grant pairs ``adapter``'s declared ``printed_read_grant`` prints under ``root``,
-    or none when it declares none or the committed rows refuse it."""
-    caps = adapter["capabilities"]
-    grant = caps.get("printed_read_grant")
-    if grant is None or hr.read_grant_problem(adapter, hr.result_for(adapter, TOOLKIT)):
-        return []
-    paths = hr.read_paths(caps["printed_read_roots"], root, TOOLKIT)
-    if grant == "add-dir":
-        return [("--add-dir", p) for p in paths]
-    return [("--allow-tool", "read(%s/**)" % p) for p in paths]
-
-
 def copy_results(tk):
     """The committed REQ-664 result files into the toolkit copy ``tk``: the printed Copilot
     line keeps its read grant only where they support it (REQ-736 ADR-8)."""
@@ -341,12 +328,16 @@ def test_rule_b_over_every_render(sandbox):
         "--allow-tool", "--deny-tool", "--add-dir"}
     allow, deny = flags(body)
     assert not [p for p in allow if inner(p) in ("", "*") or "*" in inner(p)], allow
-    # The read grant: each skill, partials and templates of the toolkit clone, resolved
-    # when printed, by the declared mechanism the committed rows support, and never the
-    # whole clone (REQ-736 ADR-8).
-    root = ha.toolkit_dir()
-    assert grants(body) == expected_grants(copilot(), root)
-    assert not [v for _f, v in grants(body) if v in (root, "read(%s/**)" % root)]
+    # The read grant (REQ-736 ADR-8): on Copilot CLI 1.0.119 the committed read-root rows
+    # support no mechanism, so the adapter declares none and the line carries no
+    # `--add-dir` and no `read(...)` allow, the whole clone least of all. A re-probe that
+    # supports one changes this assertion with the adapter; test_harness_copilot_render
+    # holds a declared grant to the rows.
+    caps = copilot()["capabilities"]
+    assert "printed_read_grant" not in caps and "printed_read_roots" not in caps
+    assert grants(body) == []
+    assert "--add-dir" not in shlex.split(body)
+    assert not [t for t in shlex.split(body) if t.startswith("read(")]
     gran = copilot()["capabilities"]["allowlist_granularity"]
     allow_spellings = [(tuple(inner(p).split()), not p.endswith(":*)")) for p in allow]
 

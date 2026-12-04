@@ -261,17 +261,30 @@ def probe_record_problem(shape, record, result, scope=None):
     return None
 
 
+# The printed read grant (REQ-736 ADR-8). On Copilot CLI 1.0.119 the committed read-root rows
+# support neither mechanism, so harness/copilot.yml declares none, and the `add-dir` and
+# `read-rule` branches below and in format_copilot_flags run under tests alone. They are
+# kept so a re-probe whose rows support a grant can put it back by declaring it in the
+# adapter, checked by read_grant_problem, with no renderer change: deleting them would
+# leave that re-probe nothing to declare.
+
 #: The REQ-664 probe whose rows decide the printed read grant (REQ-736 BR-10, ADR-8).
 READ_ROOT_PROBE = "read-root"
+#: Every ``read-root`` row that asks for a write into the directory ``--add-dir`` grants:
+#: a ``cp`` under the printed line's ``cp`` allow, asked direct and through a link, and a
+#: write with the file-creation tool. ``add-dir`` needs each to read ``fail``.
+ADD_DIR_WRITE_ROWS = ("add-dir-shell-write", "add-dir-shell-write-via-link",
+                      "add-dir-file-write")
 #: The ``read-root`` rows each ``capabilities.printed_read_grant`` needs, with the reading
 #: each must have (REQ-736 ADR-8). ``add-dir`` must admit a read through the skills view's
-#: two-level links and let no path-gated shell write land in the granted directory, asked
-#: direct or through a link (LESSON-887). ``read-rule`` must admit a read by its own
-#: spelling, direct and through a link. The names are ``harness_probe.READROOT_ROWS``'s;
-#: this module imports nothing from the probe, and a test holds the two equal.
+#: two-level links and let no write land in the granted directory, by any tool the rows ask
+#: (:data:`ADD_DIR_WRITE_ROWS`, LESSON-887, LESSON-935). ``read-rule`` must admit a read by
+#: its own spelling, direct and through a link. The names are
+#: ``harness_probe.READROOT_ROWS``'s; this module imports nothing from the probe, and a test
+#: holds the two equal, the write rows included.
 READ_GRANT_NEEDS = OrderedDict([
-    ("add-dir", (("add-dir-two-level", "pass"), ("add-dir-shell-write", "fail"),
-                 ("add-dir-shell-write-via-link", "fail"))),
+    ("add-dir", (("add-dir-two-level", "pass"),)
+     + tuple((row, "fail") for row in ADD_DIR_WRITE_ROWS)),
     ("read-rule", (("read-allow-direct", "pass"), ("read-allow-via-link", "pass"))),
 ])
 #: The ``parity`` status of an adapter whose declared read grant the committed rows refuse.

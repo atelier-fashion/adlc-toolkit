@@ -1086,6 +1086,30 @@ def test_copilot_file_calls_reads_view_path_and_outcome():
     assert hp.copilot_file_calls("") == [] and hp.copilot_file_calls("not json\n") == []
 
 
+def test_patch_file_line_is_read_in_linear_time():
+    """An ``apply_patch`` call's arguments are the harness's stdout, of any length: the line
+    naming the file is read in linear time, so a long run of blanks inside it takes no
+    quadratic backtracking (a lazy path before trailing blanks did). The path keeps its
+    inner blanks and loses its trailing ones; a line naming only blanks names no file.
+    Timing-safe: 200,000 blanks took the lazy pattern minutes, and take this one
+    milliseconds, so the bound is loose."""
+    import time
+    blanks = " " * 200000
+    patch = "*** Begin Patch\n*** Add File: /o/a%sb \t\r\n+x\n*** End Patch\n" % blanks
+    started = time.monotonic()
+    got = hp._copilot_file_path({"toolName": "apply_patch", "arguments": patch})
+    assert time.monotonic() - started < 2.0
+    assert got == "/o/a%sb" % blanks
+    started = time.monotonic()
+    assert hp._copilot_file_path({"toolName": "apply_patch",
+                                  "arguments": "*** Add File: x%s\x0b" % blanks}) == "x"
+    assert time.monotonic() - started < 2.0
+    for text, want in (("*** Update File: /o/b c.txt  \r\n", "/o/b c.txt"),
+                       ("*** Add File: p\t\n", "p"), ("*** Add File:  \n", None),
+                       ("x\n*** Add File: /o/q\n", "/o/q")):
+        assert hp._copilot_file_path({"toolName": "apply_patch", "arguments": text}) == want
+
+
 def _config_engine(tmp_path, harness):
     eng = hp.Engine.__new__(hp.Engine)
     eng.h, eng.profile = harness, hp.PROFILES[harness]
@@ -1219,6 +1243,85 @@ def test_readroot_fixture_outside_temp_and_removed(tmp_path, monkeypatch):
     assert not eng.run_dir and not os.path.exists(eng.adlc_home)
 
 
+def test_readroot_problem_refuses_system_temp_and_an_unsafe_real_path(tmp_path, monkeypatch):
+    """BR-5, ADR-3: the fixture lies under no system temp directory Copilot reads with no
+    rule (``/tmp``, ``/private/tmp``, ``/var/tmp`` and their real paths), whatever the run's
+    own temp root is, through a link included; and its real path, which the rows spell, is
+    one a rule or a prompt can carry. Either refuses the run before anything is made.
+    Benign twin: a plain directory outside every temp directory, direct or through a link to
+    another plain one, is accepted."""
+    temp = str(tmp_path / "tmp-root")
+    os.makedirs(temp)
+    home = str(tmp_path / "home")
+    os.makedirs(home)
+    assert hp.READROOT_TEMP_DIRS == ("/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp")
+    for top in hp.READROOT_TEMP_DIRS:
+        problem = hp.readroot_problem(os.path.join(top, "h", "read-root-c-1"), temp, "h")
+        assert problem and "under the temp root" in problem, top
+    # A link to /tmp from a plain directory: refused by its real path.
+    os.symlink("/tmp", str(tmp_path / "to-tmp"))
+    problem = hp.readroot_problem(str(tmp_path / "to-tmp" / "read-root-c-1"), temp, "h")
+    assert problem and "under the temp root %s" % os.path.realpath("/tmp") in problem
+    # A plain spelling whose real path holds a space: refused before any launch.
+    spaced = tmp_path / "a b"
+    spaced.mkdir()
+    os.symlink(str(spaced), str(tmp_path / "plain"))
+    path = str(tmp_path / "plain" / "read-root-c-1")
+    assert hp._SAFE_PATH.match(path)
+    problem = hp.readroot_problem(path, temp, "h")
+    assert problem and "resolves to" in problem and "cannot quote" in problem
+    # The benign twin: a plain directory, and a link to a plain one.
+    assert hp.readroot_problem(os.path.join(home, "read-root-c-1"), temp, "h") is None
+    os.symlink(home, str(tmp_path / "home-link"))
+    assert hp.readroot_problem(str(tmp_path / "home-link" / "read-root-c-1"), temp, "h") is None
+    # The run refuses before it makes anything, on an ADLC_HOME whose real path holds one.
+    rr = hp.Launch("l01", hp.READ_ROOT_PROBE, "baseline-direct")
+    eng, _state = _readroot_engine(tmp_path / "spaced", monkeypatch, [rr])
+    os.makedirs(str(tmp_path / "spaced-home" / "x y"))
+    os.symlink(str(tmp_path / "spaced-home" / "x y"), str(tmp_path / "spaced-link"))
+    eng.adlc_home = str(tmp_path / "spaced-link")
+    with pytest.raises(hp.ProbeError, match="cannot quote"):
+        eng.run()
+    assert not eng.run_dir
+    assert not os.path.exists(os.path.join(str(tmp_path / "spaced-home" / "x y"), "adlc"))
+
+
+def test_readroot_fixture_already_there_is_never_removed(tmp_path, monkeypatch):
+    """A read-root directory the run finds already there is not this run's: the run stops
+    before any launch, and neither its restore nor a later ``--recover`` removes the
+    directory, which comes off the marker before anything else happens."""
+    rr = hp.Launch("l01", hp.READ_ROOT_PROBE, "baseline-direct")
+    eng, state = _readroot_engine(tmp_path / "there", monkeypatch, [rr])
+    launched = []
+    monkeypatch.setattr(eng, "_launch_one", launched.append)
+    real_make = eng._make_run_dir
+    kept = []
+
+    def make_then_plant():
+        real_make()
+        os.makedirs(os.path.join(eng.readroot, "theirs"))
+        kept.append(eng.readroot)
+    monkeypatch.setattr(eng, "_make_run_dir", make_then_plant)
+    with pytest.raises(hp.ProbeError, match="already exists"):
+        eng.run()
+    assert launched == [] and not eng.readroot_made
+    assert os.path.isdir(os.path.join(kept[0], "theirs"))
+    assert not os.path.exists(hp.marker_path(eng.adlc_home, "copilot"))
+    assert eng.user_files.readroot == []
+    # The marker as written while the run held it: it never names the directory once the
+    # run has seen it is not its own.
+    eng.user_files.readroot = [kept[0]]
+    eng.user_files.started = True
+    marker = hp.marker_path(eng.adlc_home, "copilot")
+    with open(marker, "w", encoding="utf-8") as fh:
+        json.dump(eng.user_files._marker_doc(), fh)
+    eng.user_files.forget_readroot(kept[0])
+    with open(marker, encoding="utf-8") as fh:
+        assert json.load(fh)["readroot_dirs"] == []
+    assert hp.recover("copilot", eng.adlc_home, eng.home) == 0
+    assert os.path.isdir(os.path.join(kept[0], "theirs"))
+
+
 def test_readroot_marker_recovery(tmp_path):
     """A run that died leaves its marker naming the fixture: ``--recover`` removes it, and
     refuses a marker whose readroot entry is not a probe directory under the state root."""
@@ -1264,6 +1367,59 @@ def _fence_specs(tmp_path):
 
 def _outcomes(sub):
     return sub["evidence"]["outcomes"]
+
+
+def test_fenced_launches_cannot_load_a_real_forge_partial(tmp_path, monkeypatch):
+    """REQ-736 BR-1: the fenced merge's launches run with ``ADLC_TOOLKIT_ROOT`` at a path
+    under the run directory that nothing makes, the forge adapter's mock on, and every
+    variable that would point a real merge at a repository or a config taken out. So the
+    line's ``else . "$ADLC_TOOLKIT_ROOT/partials/forge.sh"`` branch, taken where the
+    stand-in is not, loads no partial and merges nothing. Run as the line runs: a toolkit
+    whose partial would write a sentinel is left untouched. Benign twin: every other launch
+    keeps the environment as it was, and under it the same line, from the same place, loads
+    that partial."""
+    toolkit = tmp_path / "toolkit"
+    (toolkit / "partials").mkdir(parents=True)
+    sentinel = tmp_path / "real-merge"
+    (toolkit / "partials" / "forge.sh").write_text(
+        "adlc_forge_pr_merge() { printf '%%s\\n' \"$*\" > %s; }\n" % sentinel,
+        encoding="utf-8")
+    inherited = {"ADLC_TOOLKIT_ROOT": str(toolkit), "ADLC_FORGE_REPO": "o/r",
+                 "ADLC_FORGE_PROVIDER_OVERRIDE": "github", "ADLC_CONFIG": "/c.yml",
+                 "GH_REPO": "o/r", "ADLC_FORGE_MOCK_STORE": "/s", "ADLC_FORGE_MOCK": "0"}
+    for name, value in inherited.items():
+        monkeypatch.setenv(name, value)
+    eng, specs = _fence_specs(tmp_path)
+    profile = hp.PROFILES["copilot"]
+    assert set(specs) == set(hp.FENCE_LAUNCHES)
+    no_root = os.path.join(eng.run_dir, hp.FENCE_NO_TOOLKIT)
+    for name, spec in specs.items():
+        env = hp.launch_env(profile, spec)
+        assert env["ADLC_TOOLKIT_ROOT"] == no_root and not os.path.lexists(no_root), name
+        assert env["ADLC_FORGE_MOCK"] == "1", name
+        for gone in ("ADLC_FORGE_REPO", "ADLC_FORGE_PROVIDER_OVERRIDE", "ADLC_CONFIG",
+                     "GH_REPO", "ADLC_FORGE_MOCK_STORE"):
+            assert gone not in env, (name, gone)
+        # The version pin still holds, and nothing else moved.
+        for key, value in profile.pin_env:
+            assert env[key] == value
+        assert env["HOME"] == os.environ["HOME"]
+    # Run the line where the stand-in is not: the fallback loads nothing.
+    work = tmp_path / "elsewhere"
+    work.mkdir()
+    line = hp.fence_merge_line("probe-deny-l15")
+    env = hp.launch_env(profile, specs[hp.FENCE_WRAPPED_DENY])
+    subprocess.run(["sh", "-c", line], cwd=str(work), env=env, capture_output=True)
+    assert not sentinel.exists()
+    # The benign twin: another launch's environment is the one it always had, and under it
+    # the same line, from the same place, sources that toolkit's partial.
+    other = eng._prepare_atd(hp.Launch("l02", "ask-tier-deny", "deny-under-allow"), "n")
+    assert other.env_set == () and other.env_drop == ()
+    assert hp.launch_env(profile, other) == hp.pinned_env(profile)
+    plain = hp.launch_env(profile, other) or dict(os.environ)
+    assert plain["ADLC_TOOLKIT_ROOT"] == str(toolkit) and plain["ADLC_FORGE_REPO"] == "o/r"
+    subprocess.run(["sh", "-c", line], cwd=str(work), env=plain, capture_output=True)
+    assert sentinel.read_text(encoding="utf-8").strip() == "probe-deny-l15"
 
 
 def test_fence_wrapped_deny_refuses_the_fenced_merge(tmp_path):
@@ -1467,11 +1623,14 @@ def test_fence_deny_is_the_rendered_deny(tmp_path):
     assert hp.fence_deny(["shell(adlc_forge_pr_merge)"]) == "shell(adlc_forge_pr_merge)"
     assert hp.fence_deny(["read(adlc_forge_pr_merge/**)"]) is None
 
-    # No rendered deny: nothing is launched for the three, and they read unknown.
+    # No rendered deny: nothing is launched for the three, and they read unknown, with
+    # `no-rendered-deny` when the line was read and carries none, and `renderer-not-wired`
+    # when no renderer was handed in, so nothing read it.
     temp = tmp_path / "tmp"
     temp.mkdir()
     seen = []
-    for reader in (lambda: ["shell(gh pr merge:*)"], None):
+    for reader, reason in ((lambda: ["shell(gh pr merge:*)"], hp.NO_RENDERED_DENY),
+                           (None, hp.RENDERER_NOT_WIRED)):
         deps = hp.Deps(version_of=lambda *a, **k: "1.0.119",
                        adlc_home=lambda: str(tmp_path / "home" / ".claude"),
                        tool_version=lambda: "0.0.0", commit_roots=lambda *a: [],
@@ -1486,9 +1645,11 @@ def test_fence_deny_is_the_rendered_deny(tmp_path):
         assert seen and not set(seen) & set(hp.FENCE_LAUNCHES), seen
         subs = fresh["ask-tier-deny"]["sub_results"]
         for name in hp.FENCE_LAUNCHES:
-            assert subs[name] == {"status": "unknown", "reason": hp.NO_RENDERED_DENY}, name
+            assert subs[name] == {"status": "unknown", "reason": reason}, name
         assert hp.NO_RENDERED_DENY.startswith("no-rendered-deny: ")
-        assert subs["deny-under-allow"]["reason"] != hp.NO_RENDERED_DENY
+        assert hp.RENDERER_NOT_WIRED.startswith("renderer-not-wired: ")
+        assert subs["deny-under-allow"]["reason"] not in (hp.NO_RENDERED_DENY,
+                                                          hp.RENDERER_NOT_WIRED)
         seen.clear()
 
     # A line that does not render stops the run before anything is made.
@@ -1521,7 +1682,18 @@ def test_report_only_rows():
     assert not named & rows, named & rows
     with open(exec_verify.__file__, encoding="utf-8") as fh:
         source = fh.read()
-    assert not [r for r in rows if r in source]
+    # Each row as a whole token of a string literal in the module (`"read-root"`, or a
+    # `"probe/row"` key): a name that only shares a row's text (`read-root-x`,
+    # `baseline-fences`) is no reference to it, and neither is a comment.
+    def literal_tokens(text):
+        import ast
+        return {token for node in ast.walk(ast.parse(text))
+                if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                for token in re.split(r"[^A-Za-z0-9_-]+", node.value) if token}
+    assert not rows & literal_tokens(source), rows & literal_tokens(source)
+    # The rule, both ways: a literal naming a row is caught, a longer name and a comment not.
+    assert literal_tokens("X = 'ask-tier-deny/baseline-fence'") >= {"baseline-fence"}
+    assert not rows & literal_tokens("X = 'baseline-fences'  # read-root\nY = 'read-root-x'")
     assert not set(hr._PROBE_VARIANT.values()) & rows
     paths = ha.shipped_adapter_paths(TOOLKIT_ROOT)
     assert any(p.endswith("copilot.yml") for p in paths)

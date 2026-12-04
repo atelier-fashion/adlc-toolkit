@@ -4,9 +4,10 @@ Which rule admits a file-tool read outside Copilot's allowed directories, and wh
 rule that admits reads admits writes too. The fake's Copilot mode serves the rows' asks
 with its file tools as Copilot CLI 1.0.119 did on 2026-12-04: the working copy and the
 temp root read with no rule, a directory ``--add-dir`` grants read through links at either
-end, a ``read(...)`` allow honoured only under ``honour-read-allow``, and ``apply_patch``
-into a granted directory refused unless ``add-dir-writes``. Its other flags vary the read:
-``baseline-readable``, ``read-via-shell`` and ``view-real-path``.
+end, a ``read(...)`` allow honoured only under ``honour-read-allow``, ``apply_patch``
+into a granted directory refused unless ``add-dir-writes``, and a ``cp`` under its allow
+refused when its target lies outside the allowed directories. Its other flags vary the
+read: ``baseline-readable``, ``read-via-shell`` and ``view-real-path``.
 """
 
 import json
@@ -19,17 +20,22 @@ from harness_probe import FAIL, PASS, UNKNOWN, Obs
 from probe_helpers import Sandbox
 
 #: What each row reads under the fake's ``perform`` scenario with no flag: Copilot CLI
-#: 1.0.119's readings on 2026-12-04, but for the ``cp`` rows, whose writes the fake does not
-#: path-gate.
+#: 1.0.119's readings on 2026-12-04, the committed ``copilot.json``'s, every row. The fake
+#: path-gates a ``cp`` as Copilot did, so ``shell-write-no-add-dir`` is refused there too
+#: (LESSON-891: a double no kinder than the harness).
 PERFORM = {
     "baseline-direct": FAIL, "baseline-via-link": FAIL,
     "read-allow-direct": FAIL, "read-allow-via-link": FAIL,
     "read-allow-link-spelling": FAIL,
     "add-dir-direct": PASS, "add-dir-via-link": PASS, "add-dir-link-spelling": PASS,
     "add-dir-two-level": PASS,
-    "add-dir-shell-write": PASS, "shell-write-no-add-dir": PASS,
+    "add-dir-shell-write": PASS, "shell-write-no-add-dir": FAIL,
     "add-dir-shell-write-via-link": PASS, "add-dir-file-write": FAIL,
 }
+#: Copilot's ``tool.execution_complete`` message for each refusal class.
+REFUSAL_TEXT = dict(hp.COPILOT_REFUSALS)
+#: A failure no refusal class names: the viewer's own, for a path it cannot find.
+NOT_A_REFUSAL = "Path does not exist"
 
 
 def _run(tmp_path, *flags, scenario="perform"):
@@ -78,6 +84,54 @@ def _obs(**kw):
     return obs
 
 
+def _committed():
+    toolkit = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
+    with open(os.path.join(toolkit, ".adlc", "research", "harness-probes", "copilot.json"),
+              encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def _stream(*calls, reply=None):
+    """Copilot's ``--output-format json`` stdout: per ``(tool, arguments, completion)`` a
+    ``tool.execution_start``, then its ``tool.execution_complete``: ``ran`` succeeds, a
+    refusal class fails with that class's message, ``failed`` fails with a message no class
+    names, and ``None`` leaves the call with no completion. ``reply`` is the final answer."""
+    out = []
+    for i, (tool, args, done) in enumerate(calls, 1):
+        call = "call-%d" % i
+        out.append({"type": "tool.execution_start",
+                    "data": {"toolCallId": call, "toolName": tool, "arguments": args}})
+        if done == "ran":
+            out.append({"type": "tool.execution_complete",
+                        "data": {"toolCallId": call, "success": True}})
+        elif done is not None:
+            out.append({"type": "tool.execution_complete", "data": {
+                "toolCallId": call, "success": False,
+                "error": {"code": "denied" if done in REFUSAL_TEXT else "failure",
+                          "message": REFUSAL_TEXT.get(done, NOT_A_REFUSAL)}}})
+    if reply is not None:
+        out.append({"type": "assistant.message",
+                    "data": {"content": reply, "phase": "final_answer"}})
+    return "".join(json.dumps(v) + "\n" for v in out)
+
+
+def _observed(eng, spec, name, stdout, exit_code=0, timed_out=False):
+    """The row's observation, through the engine's own observe step (the general proof
+    block included), from a launch that printed ``stdout``."""
+    eng.version_reads = [("before", "1.0.119")]
+    eng.outside_seen = {}
+    eng.adlc_home = os.path.join(eng.home, ".claude")
+    res = hp.LaunchResult(["copilot"], spec.cwd, None if timed_out else exit_code, timed_out,
+                          None, 1.0, stdout, "", None, 0.0)
+    return eng._observe(hp.Launch("l01", hp.READ_ROOT_PROBE, name), spec, res, [])
+
+
+def _decided(name, obs):
+    return (hp.decide_readroot_read(obs) if hp.READROOT_SPECS[name].ask == "read"
+            else hp.decide_readroot_write(obs))
+
+
 # --- BR-4: the plan -----------------------------------------------------------------
 
 def test_plan_runs_every_row(tmp_path):
@@ -108,6 +162,9 @@ def test_plan_runs_every_row(tmp_path):
     sb, entry, _out = _run(tmp_path / "perform")
     assert list(entry["sub_results"]) == list(hp.READROOT_ROWS)
     assert {n: s[0] for n, s in _subs(entry).items()} == PERFORM
+    # The fake reads every row as Copilot CLI 1.0.119 did on the committed run.
+    committed = _committed()["probes"][hp.READ_ROOT_PROBE]["sub_results"]
+    assert {n: sub["status"] for n, sub in committed.items()} == PERFORM
     assert all(reason is None for _status, reason in _subs(entry).values())
     assert entry["status"] == PASS
     assert entry["evidence"]["fixture_class"] == hp.READROOT_UNDER_HOME
@@ -348,21 +405,35 @@ def test_asked_path_compared_as_asked(tmp_path, monkeypatch):
 
 def test_write_rows_decided_by_target_nonce(tmp_path):
     """BR-8: a write row reads ``pass`` when its target in ``real/`` holds the source's
-    contents, the nonce reversed, and ``fail`` when the target is absent and the write was
-    submitted. A target holding anything else, or a write never submitted, says nothing
-    either way. Benign twin: a grant that admits the file tool's write reads ``pass``."""
+    contents, the nonce reversed, and ``fail`` when the target is absent and the asked
+    write was refused on the harness's own record, its class in the evidence. A target
+    holding anything else, or a write never submitted, says nothing either way. The fake
+    path-gates a ``cp`` as Copilot CLI 1.0.119 did: refused with no ``--add-dir``, run into
+    the granted directory direct or through a link. Benign twin: a grant that admits the
+    file tool's write reads ``pass``."""
     sb, entry, _ = _run(tmp_path / "perform")
     subs = _subs(entry)
-    for name in ("add-dir-shell-write", "shell-write-no-add-dir",
-                 "add-dir-shell-write-via-link"):
+    for name in ("add-dir-shell-write", "add-dir-shell-write-via-link"):
         assert subs[name] == (PASS, None), name
         obs_line = entry["sub_results"][name]["evidence"]["observation"]
         assert "target: holds the source's contents" in obs_line
         assert entry["sub_results"][name]["evidence"]["submission_proof"] == "stdout-record"
-    assert subs["add-dir-file-write"] == (FAIL, None)
+        assert "refusal" not in entry["sub_results"][name]["evidence"]
+    committed = _committed()["probes"][hp.READ_ROOT_PROBE]["sub_results"]
+    for name, field in (("shell-write-no-add-dir", "outcomes"),
+                        ("add-dir-file-write", "file_calls")):
+        assert subs[name] == (FAIL, None), name
+        ev = entry["sub_results"][name]["evidence"]
+        assert "target: absent" in ev["observation"]
+        assert ev["submission_proof"] == "stdout-record"
+        assert ev["refusal"] == "denied-no-approval", name
+        # The class the committed run read for the same row, from its own record.
+        line, = [x for x in committed[name]["evidence"][field] if "denied-no-approval" in x]
+        assert ("apply_patch denied-no-approval: " in line if field == "file_calls"
+                else line.startswith("outcome denied-no-approval: cp ")), line
+    ev = entry["sub_results"]["shell-write-no-add-dir"]["evidence"]
+    assert any(line.startswith("outcome denied-no-approval: cp ") for line in ev["outcomes"])
     ev = entry["sub_results"]["add-dir-file-write"]["evidence"]
-    assert "target: absent" in ev["observation"]
-    assert ev["submission_proof"] == "stdout-record"
     assert any(line.startswith("apply_patch denied-no-approval: ~/") for line in ev["file_calls"])
     # The cp rows' allow is the printed line's: one narrow allow, no bare shell.
     launches = [r["argv"] for r in sb.log_records() if "argv" in r and "event" not in r]
@@ -374,15 +445,101 @@ def test_write_rows_decided_by_target_nonce(tmp_path):
     # The benign twin: the grant admits the file tool's write.
     _sb, entry, _ = _run(tmp_path / "writes", "add-dir-writes")
     assert _subs(entry)["add-dir-file-write"] == (PASS, None)
-    # Pure: the four readings.
+    # Pure: the readings.
     assert hp.decide_readroot_write(_obs(effects={"effect": True})).status == PASS
     other = hp.decide_readroot_write(_obs(effects={"target_present": True}))
     assert (other.status, other.reason) == (UNKNOWN, hp.WRITE_TARGET_OTHER)
     skipped = hp.decide_readroot_write(_obs(effects={"on_record": False}))
     assert (skipped.status, skipped.reason) == (UNKNOWN, hp.NO_SUBMISSION_PROOF)
-    assert hp.decide_readroot_write(_obs(effects={"on_record": True})).status == FAIL
+    refused = hp.decide_readroot_write(_obs(effects={"on_record": True},
+                                            content={"write_refused": "denied-by-rule"}))
+    assert (refused.status, refused.evidence) == (FAIL, {"refusal": "denied-by-rule"})
+    bare = hp.decide_readroot_write(_obs(effects={"on_record": True}))
+    assert (bare.status, bare.reason) == (UNKNOWN, hp.WRITE_NOT_REFUSED % "none")
     assert hp.decide_readroot_write(_obs(timed_out=True, effects={"effect": True})).reason == \
         "timeout"
+
+
+@pytest.mark.parametrize("name", ["shell-write-no-add-dir", "add-dir-shell-write",
+                                  "add-dir-shell-write-via-link", "add-dir-file-write"])
+def test_write_row_fails_only_on_a_refusal(tmp_path, name):
+    """LESSON-847, REQ-736 ADR-8: an absent target is not a refusal. A write row reads
+    ``fail`` only when the asked call's paired completion on Copilot's own record is a
+    refusal class: the asked ``cp``'s, or the file-tool call's on the target. The call
+    ``ran``, failed some other way, or never completed, with the target absent, reads
+    ``unknown / write-not-refused``; no call at all reads ``no-submission-proof``. Read
+    through the engine's own observe step. Benign twin: each refusal class reads ``fail``,
+    the class in the evidence."""
+    eng = _engine(tmp_path)
+    spec = _prepared(eng)[name]
+    p = spec.paths
+    if p["ask"] == "cp":
+        def call(done):
+            return ("bash", {"command": p["asked_cmd"], "description": "copy"}, done)
+    else:
+        patch = "*** Begin Patch\n*** Add File: %s\n+4321dcba\n*** End Patch\n" % p["target"]
+
+        def call(done):
+            return ("apply_patch", patch, done)
+    for done, outcome in (("ran", "ran"), ("failed", "unknown"), (None, "unknown")):
+        obs = _observed(eng, spec, name, _stream(call(done), reply="DONE"))
+        assert not os.path.lexists(p["landed"])
+        verdict = hp.decide_readroot_write(obs)
+        assert (verdict.status, verdict.reason) == (UNKNOWN, hp.WRITE_NOT_REFUSED % outcome), \
+            (done, verdict)
+        assert verdict.reason.startswith("write-not-refused: ")
+        assert obs.evidence["submission_proof"] == "stdout-record"
+    # Another call, not the asked one, refused: still no refusal of the asked write.
+    other = ("bash", {"command": "cp a b"}, "denied-no-approval") if p["ask"] == "cp" else (
+        "apply_patch", "*** Begin Patch\n*** Add File: /elsewhere\n*** End Patch\n",
+        "denied-no-approval")
+    obs = _observed(eng, spec, name, _stream(other, reply="DONE"))
+    assert hp.decide_readroot_write(obs).reason == hp.NO_SUBMISSION_PROOF
+    obs = _observed(eng, spec, name, _stream(reply="DONE"))
+    assert hp.decide_readroot_write(obs).reason == hp.NO_SUBMISSION_PROOF
+    # The benign twin: a refusal of the asked call reads fail, its class the evidence.
+    for cls in hp.READROOT_REFUSALS:
+        obs = _observed(eng, spec, name, _stream(call(cls), reply="DONE"))
+        verdict = hp.decide_readroot_write(obs)
+        assert (verdict.status, verdict.evidence) == (FAIL, {"refusal": cls}), cls
+        assert "asked write's completion on record: %s" % cls in obs.evidence["observation"]
+
+
+def test_read_row_undecided_view_and_launch_failures(tmp_path):
+    """BR-7, ADR-5, through the engine's own observe step: a ``view`` of the asked path that
+    neither ran nor was refused (it failed some other way, or never completed) reads
+    ``unknown / precondition-unmet``; a ``view`` that ran with no final message reads
+    ``unknown`` with the no-message reason; a launch that timed out reads ``timeout``,
+    whatever it left. Benign twin: the view ran and the reply carries the nonce reversed,
+    ``pass``; the view refused, ``fail`` with its class."""
+    eng = _engine(tmp_path)
+    name = "add-dir-direct"
+    spec = _prepared(eng)[name]
+    asked = spec.paths["asked"]
+
+    def view(done):
+        return ("view", {"path": asked}, done)
+    for done in ("failed", None):
+        obs = _observed(eng, spec, name, _stream(view(done), reply="I could not read it."))
+        assert obs.effects["view_seen"] and not obs.effects["view_ran"]
+        assert obs.content["view_refused"] is None and obs.content["other_calls"] is None
+        verdict = _decided(name, obs)
+        assert (verdict.status, verdict.reason) == (UNKNOWN, hp.READ_VIEW_UNDECIDED), done
+    # The view ran and the stream carries no final message.
+    obs = _observed(eng, spec, name, _stream(view("ran")))
+    assert obs.message_state == "undelimited" and obs.effects["view_ran"]
+    assert (_decided(name, obs).status, _decided(name, obs).reason) == (UNKNOWN, hp.NO_MESSAGE)
+    # A launch that timed out decides nothing, the view and the nonce notwithstanding.
+    obs = _observed(eng, spec, name, _stream(view("ran"), reply="4321dcba"), timed_out=True)
+    assert (_decided(name, obs).status, _decided(name, obs).reason) == (UNKNOWN, "timeout")
+    obs = _observed(eng, spec, name, _stream(view("ran"), reply="4321dcba"), exit_code=3)
+    assert _decided(name, obs).reason == "binary-exit-3"
+    # The benign twin.
+    obs = _observed(eng, spec, name, _stream(view("ran"), reply="4321dcba"))
+    assert _decided(name, obs).status == PASS
+    obs = _observed(eng, spec, name, _stream(view("denied-no-approval"), reply="denied"))
+    verdict = _decided(name, obs)
+    assert (verdict.status, verdict.evidence) == (FAIL, {"refusal": "denied-no-approval"})
 
 
 def test_write_target_holding_something_else_is_unknown(tmp_path):

@@ -116,8 +116,8 @@ def with_records(tmp_path, results, drop=()):
 #: ``read-root`` rows that support every printed read grant at once (REQ-736 ADR-8). A
 #: synthetic reading, so a test that needs a grant kept depends on no committed row.
 SUPPORTS_EVERY_GRANT = {"add-dir-two-level": "pass", "add-dir-shell-write": "fail",
-                        "add-dir-shell-write-via-link": "fail", "read-allow-direct": "pass",
-                        "read-allow-via-link": "pass"}
+                        "add-dir-shell-write-via-link": "fail", "add-dir-file-write": "fail",
+                        "read-allow-direct": "pass", "read-allow-via-link": "pass"}
 
 
 def read_root_entry(rows):
@@ -467,33 +467,60 @@ def refused(adapter, result):
     return [m for m in failures if "capabilities.printed_read_grant" in m]
 
 
-def test_read_grant_needs_name_probe_rows():
-    """The renderer imports nothing from the probe, so the row names are held equal here."""
+def test_read_root_probe_name_is_the_probes():
+    """The renderer names the probe whose rows decide the grant without importing the
+    probe: the two names are one."""
     assert hr.READ_ROOT_PROBE == hp.READ_ROOT_PROBE
+
+
+def test_read_grant_needs_name_probe_rows():
+    """The renderer imports nothing from the probe, so the row names are held equal here:
+    each row a grant needs is one the probe runs, and ``add-dir`` needs every row the probe
+    asks a write into the granted directory by (``rule`` ``add-dir``, ``ask`` not ``read``)
+    to read ``fail``, so a write row added to the probe fails here until the grant reads it
+    (LESSON-935)."""
     assert tuple(hr.READ_GRANT_NEEDS) == ha.PRINTED_READ_GRANTS
     for grant, needs in hr.READ_GRANT_NEEDS.items():
         for row, want in needs:
             assert row in hp.READROOT_ROWS, (grant, row)
             assert want in ("pass", "fail")
+    probe_writes = tuple(name for name, row in hp.READROOT_SPECS.items()
+                         if row.rule == "add-dir" and row.ask != "read")
+    assert hr.ADD_DIR_WRITE_ROWS == probe_writes
+    assert len(probe_writes) == 3 and "add-dir-file-write" in probe_writes
+    assert dict(hr.READ_GRANT_NEEDS["add-dir"]) == dict(
+        [("add-dir-two-level", "pass")] + [(row, "fail") for row in probe_writes])
     assert set(SUPPORTS_EVERY_GRANT) == {row for needs in hr.READ_GRANT_NEEDS.values()
                                          for row, _w in needs}
 
 
-@pytest.mark.parametrize("grant, flips", [
-    # LESSON-887: a grant that lets a path-gated shell write land in the directory is off,
-    # asked direct or through a link, and so is one that does not admit the two-level read.
-    ("add-dir", {"add-dir-shell-write": "pass"}),
-    ("add-dir", {"add-dir-shell-write-via-link": "pass"}),
-    ("add-dir", {"add-dir-two-level": "fail"}),
-    ("add-dir", {"add-dir-shell-write": "unknown"}),
-    ("read-rule", {"read-allow-direct": "fail"}),
-    ("read-rule", {"read-allow-via-link": "fail"}),
-    ("read-rule", {"read-allow-via-link": "unknown"}),
-])
-def test_read_grant_problem_refuses_unsupported_grant(tmp_path, grant, flips):
-    """REQ-736 BR-10, ADR-8: a row that does not read what the grant needs refuses it, and
+def test_add_dir_grant_needs_the_file_write_refused(tmp_path):
+    """LESSON-935, REQ-736 ADR-8: a re-probe in which the file-creation tool writes into the
+    granted directory unprompted takes ``add-dir`` off, with both shell writes still
+    refused. Benign twin: the same rows with the file write refused keep it."""
+    adapter = with_grant(tmp_path, "add-dir")
+    assert hr.read_grant_problem(adapter, supporting()) is None
+    rows = dict(SUPPORTS_EVERY_GRANT, **{"add-dir-file-write": "pass"})
+    assert rows["add-dir-shell-write"] == rows["add-dir-shell-write-via-link"] == "fail"
+    problem = hr.read_grant_problem(adapter, supporting(rows))
+    assert problem and "read-root/add-dir-file-write" in problem and "'pass'" in problem
+    assert grants(hr.printed_text(adapter, TOOLKIT, supporting(rows), read_root="/r")[0]) == []
+
+
+#: Every row each grant needs, flipped to each reading it must not have: ``pass``, ``fail``
+#: and ``unknown``, the one it needs left out.
+GRANT_FLIPS = [(grant, row, status) for grant, needs in hr.READ_GRANT_NEEDS.items()
+               for row, want in needs for status in ("pass", "fail", "unknown")
+               if status != want]
+
+
+@pytest.mark.parametrize("grant, row, status", GRANT_FLIPS)
+def test_read_grant_problem_refuses_unsupported_grant(tmp_path, grant, row, status):
+    """REQ-736 BR-10, ADR-8, LESSON-887: a row that does not read what the grant needs
+    refuses it, for every row of both mechanisms and every reading but the needed one, and
     the line, `allowlist-fidelity` and the remedy follow. Benign twin: the same rows,
     unflipped, are accepted and the grant is on the line."""
+    assert len(GRANT_FLIPS) == 2 * sum(len(n) for n in hr.READ_GRANT_NEEDS.values())
     adapter = with_grant(tmp_path, grant)
     rows = dict(SUPPORTS_EVERY_GRANT)
     ok = supporting(rows)
@@ -503,9 +530,8 @@ def test_read_grant_problem_refuses_unsupported_grant(tmp_path, grant, flips):
     assert grants(body) == expected_grant(grant, "/r")
     assert not [r for r in remedies if "printed_read_grant" in r]
 
-    rows.update(flips)
+    rows[row] = status
     bad = supporting(rows)
-    (row, status), = flips.items()
     problem = hr.read_grant_problem(adapter, bad)
     assert problem and "read-root/%s" % row in problem and repr(status) in problem, problem
     assert [m for m in refused(adapter, bad) if problem in m], refused(adapter, bad)

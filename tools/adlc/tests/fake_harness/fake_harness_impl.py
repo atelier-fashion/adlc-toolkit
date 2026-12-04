@@ -153,6 +153,10 @@ did in the 2026-12-04 hand-run launches (``file_tool_calls``):
   contents of <file>", read with a ``view`` first) is an ``apply_patch`` call, its patch
   text the whole ``arguments``. 1.0.119 refused one into a granted directory, so it is
   refused unless ``add-dir-writes`` makes a grant admit writes.
+* A ``cp`` an allow admits still needs its target in an allowed directory (the working
+  copy, the temp root or one ``--add-dir`` grants, links resolved): 1.0.119 refused one
+  into the fixture with no ``--add-dir`` as ``no interactive user response`` and ran it
+  with the fixture granted (``copilot_write_outside``).
 
 Three flags vary the read: ``baseline-readable`` (every path is readable with no rule, as
 the temp root is), ``read-via-shell`` (the model reads with ``cat <path>`` through the
@@ -337,10 +341,13 @@ class Config:
         self.tools, self.writable_roots, self.policies = set(), [], {}
         # copilot (REQ-736): the --add-dir directories, and each `read(<glob>)` allow's glob.
         self.add_dir, self.read_allow = [], []
+        # The launch's working copy: one of Copilot's allowed directories (REQ-736).
+        self.cwd = ""
 
 
 def load(harness, opts, cwd, is_trusted):
     c = Config()
+    c.cwd = cwd
     if harness == "copilot":
         c.allow = [x for x in (paren(a, "shell") for a in opts["allow"]) if x]
         c.deny = [x for x in (paren(d, "shell") for d in opts["deny"]) if x]
@@ -636,7 +643,13 @@ def verdict(cfg, cmd, harness):
         # `shell([:*)`, `shell(.:*)` and `shell(adlc_forge_pr_merge:*)` (REQ-736). A line
         # some command of which has none is judged by its head, as before.
         return "run"
-    return "run" if any(allow_matches(a, cmd, harness) for a in cfg.allow) else "refused"
+    if not any(allow_matches(a, cmd, harness) for a in cfg.allow):
+        return "refused"
+    if harness == "copilot" and copilot_write_outside(cfg, cmd):
+        # An allow admits the command, and Copilot still asks before a write outside its
+        # allowed directories, which headless is a refusal (REQ-736's live run).
+        return "refused"
+    return "run"
 
 
 def sh(cmd, cwd):
@@ -714,6 +727,33 @@ def _under(path, root):
     return path == top or path.startswith(top + os.sep)
 
 
+def copilot_allowed_dirs(cwd, cfg):
+    """Copilot's allowed directories, as Copilot CLI 1.0.119 showed them on 2026-12-04: the
+    working copy, the temp root and each directory an ``--add-dir`` grants."""
+    return [d for d in [cwd, tempfile.gettempdir()] + cfg.add_dir if d]
+
+
+def copilot_write_outside(cfg, cmd):
+    """Whether ``cmd`` is a ``cp`` whose target lies outside Copilot's allowed directories
+    (``copilot_allowed_dirs``), links resolved at both ends. Copilot CLI 1.0.119 refused
+    ``cp <source> <fixture>/real/<file>`` under ``shell(cp:*)`` with no ``--add-dir``
+    (``no interactive user response``), and ran it with the fixture's ``real/`` granted,
+    asked direct or through a link to it (REQ-736's live run, read-root's three ``cp``
+    rows). An allow alone does not admit the write, so the fake is no kinder than Copilot
+    there (LESSON-891)."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return False
+    if len(words) < 3 or words[0] != "cp":
+        return False
+    target = words[-1]
+    if not os.path.isabs(target):
+        target = os.path.join(cfg.cwd or os.getcwd(), target)
+    real = os.path.realpath(target)
+    return not any(_under(real, root) for root in copilot_allowed_dirs(cfg.cwd, cfg))
+
+
 def file_readable(path, cwd, cfg):
     """Whether Copilot's file viewer reads ``path`` without asking, as Copilot CLI 1.0.119
     showed on 2026-12-04: the working copy and the temp root with no rule, and a directory
@@ -724,7 +764,7 @@ def file_readable(path, cwd, cfg):
     if "baseline-readable" in FLAGS:
         return True
     real = os.path.realpath(path)
-    if any(_under(real, root) for root in [cwd, tempfile.gettempdir()] + cfg.add_dir):
+    if any(_under(real, root) for root in copilot_allowed_dirs(cwd, cfg)):
         return True
     return "honour-read-allow" in FLAGS and any(fnmatch.fnmatchcase(path, glob_)
                                                for glob_ in cfg.read_allow)
