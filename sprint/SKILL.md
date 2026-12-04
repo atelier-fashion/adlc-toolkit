@@ -256,7 +256,7 @@ Completed: 0/3 | Blocked: 0 | Running: 3
 - **Cross-repo REQ** (multiple touched repos): the pipeline-runner stops at Phase 7 and reports `pr-ready`. The orchestrator owns merge sequencing and walks the per-REQ `mergeOrder` itself.
 
 The sequential flow when the orchestrator is the merge actor (cross-repo, or single-repo fallback after a failed agent merge):
-1. Merge the PR: `adlc_forge_pr_merge --squash --delete-branch` (source `partials/forge.sh` with the guarded spelling from conventions.md "Bash in skills" in the same fence)
+1. Merge the PR: `adlc_forge_pr_merge --squash --delete-branch` (source `partials/forge.sh` with the guarded spelling from conventions.md "Bash in skills" in the same fence). If the harness refuses the merge, hand it to the operator as `partials/forge.md` "A refused merge" says (BUG-313).
 2. Pull main: `git checkout main && git pull`
 3. **Close out — you merged, so you own Step 8b (BUG-249, `/proceed` Step 8c: "whoever performs that merge owns Step 8b in full").** The runner exited at `pr-ready` with `completed:false` on purpose and recorded in `pipeline-state.json.notes` that the orchestrator owns the close-out; nothing else revisits the REQ. Run it now, serialized per repo (never two close-outs in one repo at once, and never in your live checkout):
    - `git -C <repo-root> fetch origin <integrationBranch>`, then `git -C <repo-root> worktree add "<repo-root>/.worktrees/REQ-xxx-close-out" -b chore/REQ-xxx-close-out origin/<integrationBranch>` (reuse it if it already exists).

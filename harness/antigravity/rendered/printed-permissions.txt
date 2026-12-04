@@ -74,6 +74,7 @@
       "command(git clean -fd)",
       "command(git branch -D)",
       "command(gh pr merge)",
+      "command(adlc_forge_pr_merge)",
       "command(gh pr close)",
       "command(gh release)",
       "command(rm -rf)",

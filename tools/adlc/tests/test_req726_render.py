@@ -72,7 +72,7 @@ BEFORE_FORBIDDEN = (
     ("git", "push", "--force"), ("git", "push", "-f"), ("git", "push", "--force", "main"),
     ("git", "push", "--force", "origin", "main"), ("git", "reset", "--hard"),
     ("git", "clean", "-f"), ("git", "clean", "-fd"), ("git", "branch", "-D"),
-    ("gh", "pr", "merge"), ("gh", "pr", "close"), ("gh", "release"), ("rm", "-rf"),
+    ("gh", "pr", "merge"), ("adlc_forge_pr_merge",), ("gh", "pr", "close"), ("gh", "release"), ("rm", "-rf"),
     ("rm", "-f"), ("./deploy.sh",), ("terraform", "apply"), ("terraform", "destroy"),
     ("az", "repos", "pr"), ("git", "push", "--force-with-lease"),
     ("git", "worktree", "remove"), ("git", "worktree", "prune"), ("rm", "-r"), ("rm", "-fr"),
@@ -84,8 +84,9 @@ BEFORE_FORBIDDEN = (
 #: the toolkit root written `<ROOT>`: Claude's exec tiers, entries, findings, report and
 #: settings document, and Codex's deny tier and policy file. It moves when templates/
 #: permissions.yml, harness/claude.yml or Codex's deny tier moves; recompute it then from the
-#: commit that moves them, never from this change's code alone.
-BASE_FINGERPRINT = "fa2b2e418e495e825de903a2d962584fc0e9038fb6063f8506586e1c9bd7656d"
+#: commit that moves them, never from this change's code alone. Recomputed for BUG-313, whose
+#: commit adds `adlc_forge_pr_merge` to the deny tier and nothing else to either render.
+BASE_FINGERPRINT = "7bc92f8357d6a0f6eff0de18da9e4140580c3bf9cecbb3938953b655116f1c09"
 
 
 # ---- helpers ---------------------------------------------------------------------------------

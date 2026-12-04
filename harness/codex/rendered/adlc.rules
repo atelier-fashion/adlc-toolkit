@@ -2,7 +2,7 @@
 # hand edit as harness-config drift. This file is a convenience for the routine
 # tier, and a matched `allow` runs outside the sandbox: it is not what stops a
 # one-way move.
-# templates/permissions.yml sha256:e333a14ec1be70d616fe1b3dc22197320d229d9a15d5d5ecb7e4ef276eebcfa9
+# templates/permissions.yml sha256:efad268c563271530834bf3fcec7ca7b284265fc389dafea7763a023d386390c
 #
 # Declared losses (accepted_fidelity):
 #   inexpressible git.read [git branch] - omitted: it would wrap deny-tier `git branch -D` (shape prefix)
@@ -90,6 +90,7 @@ prefix_rule(pattern=["git", "clean", "-f"], decision="prompt")
 prefix_rule(pattern=["git", "clean", "-fd"], decision="prompt")
 prefix_rule(pattern=["git", "branch", "-D"], decision="prompt")
 prefix_rule(pattern=["gh", "pr", "merge"], decision="prompt")
+prefix_rule(pattern=["adlc_forge_pr_merge"], decision="prompt")
 prefix_rule(pattern=["gh", "pr", "close"], decision="prompt")
 prefix_rule(pattern=["gh", "release"], decision="prompt")
 prefix_rule(pattern=["rm", "-rf"], decision="prompt")

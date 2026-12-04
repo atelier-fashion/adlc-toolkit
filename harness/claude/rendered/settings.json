@@ -78,6 +78,7 @@
       "Bash(git clean -fd:*)",
       "Bash(git branch -D:*)",
       "Bash(gh pr merge:*)",
+      "Bash(adlc_forge_pr_merge:*)",
       "Bash(gh pr close:*)",
       "Bash(gh release:*)",
       "Bash(rm -rf:*)",

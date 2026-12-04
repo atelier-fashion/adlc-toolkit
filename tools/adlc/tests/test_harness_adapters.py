@@ -247,7 +247,8 @@ def test_rule_b_over_every_render(sandbox):
     # clone, resolved when printed, and never the whole clone.
     root = ha.toolkit_dir()
     assert reads(body) == ["read(%s/**)" % p for p in hr.read_paths(
-        ["skills", "partials", "templates"], root)]
+        ["skills", "partials", "templates"], root,
+        mount=ha.expand_user_path("$HOME/.agents/skills"))]
     assert "read(%s/**)" % root not in reads(body)
     gran = copilot()["capabilities"]["allowlist_granularity"]
     allow_spellings = [(tuple(inner(p).split()), not p.endswith(":*)")) for p in allow]
@@ -330,7 +331,10 @@ def test_clash_reads_candidates_not_survivors():
     rules, findings, _x = hr.render_permissions(cursor(), perms(), "project")
     assert ("git",) not in {r.spelling for r in rules}
     assert ("gh",) not in {r.spelling for r in rules}
-    assert {f.verdict for f in findings if f.entry == "gh.merge"} == {"deny-unsupported"}
+    merge = {f.command: f.verdict for f in findings if f.entry == "gh.merge"}
+    # Cursor matches on the command word, so `gh pr merge` cannot be denied without all of
+    # `gh`; the forge adapter's entry point is a command word of its own (BUG-313).
+    assert merge == {"gh pr merge": "deny-unsupported", "adlc_forge_pr_merge": "exact"}
 
 
 # --------------------------------------------------------------------------- BR-3 / AC-3
@@ -1029,3 +1033,52 @@ def test_an_enum_that_will_not_load_refuses_the_adapter(tmp_path, monkeypatch):
     with pytest.raises(ha.AdapterError) as exc:
         ha.load_adapter(shipped("claude"), toolkit=TOOLKIT)
     assert exc.value.field == "model_family"
+
+
+# --------------------------------------------------------------------------- BUG-313
+#: A line that runs the forge adapter's merge: the function name, then an argument.
+MERGE_CALL = re.compile(r"adlc_forge_pr_merge [<-]")
+
+
+def test_bug_313_the_forge_merge_entry_point_is_in_the_deny_tier():
+    """BUG-313: every skill merges through ``adlc_forge_pr_merge``, and a harness matches
+    its rules against the command text it is shown, never what a shell function runs. On
+    the 2026-12-03 Copilot dogfood the pipeline's two merges reached Copilot's prompt with
+    the ``gh pr merge`` hard deny on the line, because no deny named the adapter."""
+    entry = [e for e in perms()["entries"] if e["id"] == "gh.merge"][0]
+    assert entry["tier"] == "deny"
+    assert ["adlc_forge_pr_merge"] in entry["commands"]
+    assert "--deny-tool 'shell(adlc_forge_pr_merge:*)'" in printed()[0]
+    rendered = os.path.join(TOOLKIT, "harness")
+    claude = json.load(open(os.path.join(rendered, "claude", "rendered", "settings.json")))
+    assert "Bash(adlc_forge_pr_merge:*)" in claude["permissions"]["ask"]
+    assert "Bash(adlc_forge_pr_merge:*)" not in claude["permissions"]["allow"]
+    assert "Shell(adlc_forge_pr_merge)" in cursor_files()["cli.json"]["permissions"]["deny"]
+    codex = open(os.path.join(rendered, "codex", "rendered", "adlc.rules")).read()
+    assert 'prefix_rule(pattern=["adlc_forge_pr_merge"], decision="prompt")' in codex
+
+
+def test_bug_313_every_merge_site_hands_a_refused_merge_to_the_operator():
+    """A harness that renders the deny tier hard refuses the merge fence, so each site that
+    runs the merge says what to do then, and the rule lives once, in ``partials/forge.md``
+    (LESSON-712: a rule about who does X needs a census of every site that does X)."""
+    skills = [d for d in sorted(os.listdir(TOOLKIT))
+              if os.path.isfile(os.path.join(TOOLKIT, d, "SKILL.md"))]
+    files = []
+    for top in skills + ["agents"]:
+        for base, _dirs, names in os.walk(os.path.join(TOOLKIT, top)):
+            files += [os.path.join(base, n) for n in names if n.endswith(".md")]
+    sites, bare = [], []
+    for path in files:
+        for no, line in enumerate(open(path, encoding="utf-8"), 1):
+            if MERGE_CALL.search(line):
+                where = "%s:%d" % (os.path.relpath(path, TOOLKIT), no)
+                sites.append(where)
+                if '`partials/forge.md` "A refused merge"' not in line:
+                    bare.append(where)
+    assert len(sites) >= 7, sites
+    assert bare == []
+    forge = open(os.path.join(TOOLKIT, "partials", "forge.md"), encoding="utf-8").read()
+    section = forge.split("### A refused merge (BUG-313)", 1)[1].split("\n## ", 1)[0]
+    assert "do not retry it in another spelling" in section
+    assert "adlc_forge_pr_view <prUrl> --json state,mergeCommit" in section

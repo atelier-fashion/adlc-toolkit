@@ -132,6 +132,8 @@ capabilities:
   # REQ-732 BR-11: read allows on the printed line for each skill directory, `partials/` and
   # `templates/` under ToolkitRoot, resolved when it is printed; the golden holds
   # `<toolkit root>`. They grant no write and no shell, and name nothing else in the clone.
+  # Each skill is named again under paths.skills.user, the mount Copilot opens skills by and
+  # matches unresolved (BUG-314); the golden holds `<skills view>`.
   printed_read_roots: [skills, partials, templates]
   # Copied from .adlc/research/harness-probes/copilot.json, never hand-set (REQ-732 BR-9).
   # Each record reads its ask-tier-deny sub-result: prefix from deny-under-allow (pass,

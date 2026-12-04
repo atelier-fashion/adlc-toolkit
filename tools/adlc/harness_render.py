@@ -1475,35 +1475,55 @@ def plan_surfaces(adapter, scope, project_root, toolkit=None, surfaces=None, res
     return plans, printed
 
 
-def read_paths(names, root, toolkit=None):
+def read_paths(names, root, toolkit=None, mount=None):
     """The directories a printed line's read allows name, under ``root`` (REQ-732 ADR-9).
 
     ``skills`` is one directory per skill (:func:`skill_names`), the set the skills view
     links; any other name is the directory of that name. Nothing else in the clone is
     named, so a read of ``.git/``, ``.claude/``, ``tools/`` or the toolkit's own ``.adlc/``
     still prompts.
+
+    ``mount`` is the directory the harness loads skills from when it mounts them through a
+    link (``paths.skills`` ``mode: mounted``). The harness opens a skill's companion files
+    by that path and matches its read rules against it unresolved, so each skill is named
+    there too, after the clone's paths (BUG-314). Only skills: partials and templates are
+    reached through ``$ADLC_TOOLKIT_ROOT`` in fences, never through the view.
     """
     paths = []
     for name in names:
         for sub in (skill_names(toolkit) if name == "skills" else [name]):
             paths.append("%s/%s" % (root, sub))
+    if mount is not None and "skills" in names:
+        paths.extend("%s/%s" % (mount, sub) for sub in skill_names(toolkit))
     return paths
 
 
-def printed_text(adapter, toolkit=None, result=None, read_root=None):
+def skills_mount(adapter):
+    """The user-scope skills directory of an adapter that mounts skills, unexpanded, or
+    ``None`` when it renders or declares none (BUG-314)."""
+    spec = adapter["paths"].get(ha.SKILLS_SURFACE, {})
+    return spec.get("user") if spec.get("mode") == "mounted" else None
+
+
+def printed_text(adapter, toolkit=None, result=None, read_root=None, mount_root=None):
     """A ``printed`` permissions render: user scope under the committed-scope rules.
 
     Each ``printed_read_roots`` name is resolved here, when the line is printed, under the
     root :func:`harness_adapter.toolkit_dir` gives, the real path of the clone that holds
-    the ``adlc`` printing the line, unless ``read_root`` is given (:func:`read_paths`). A
-    golden passes a placeholder, so no committed file holds a home path (REQ-732 ADR-9,
-    LESSON-769).
+    the ``adlc`` printing the line, unless ``read_root`` is given (:func:`read_paths`). The
+    skills are named a second time under the adapter's skills mount, ``$HOME`` expanded,
+    unless ``mount_root`` is given (BUG-314). A golden passes a placeholder for each, so no
+    committed file holds a home path (REQ-732 ADR-9, LESSON-769).
     """
     perms = ha.load_permissions(ha.permissions_path(toolkit))
     rules, findings, extras = render_permissions(adapter, perms, "printed", result)
     if extras["read_roots"]:
         root = ha.toolkit_dir() if read_root is None else read_root
-        extras = dict(extras, read_paths=read_paths(extras["read_roots"], root, toolkit))
+        mount = mount_root
+        if mount is None and skills_mount(adapter) is not None:
+            mount = ha.expand_user_path(skills_mount(adapter))
+        extras = dict(extras, read_paths=read_paths(extras["read_roots"], root, toolkit,
+                                                    mount))
     fmt = adapter["formats"].get("permissions", "rules-json")
     body = FORMATS[fmt](rules, extras, None) if callable(FORMATS.get(fmt)) else ""
     return body, findings, extras["remedies"]
@@ -1705,10 +1725,11 @@ def extra_goldens(adapter, printed, toolkit, result=None):
     out = []
     for surface, _fmt in printed:
         if surface == "permissions":
-            # A read root is a machine's path, so the golden holds a placeholder (ADR-9).
+            # A read root is a machine's path, so the golden holds a placeholder (ADR-9),
+            # and so does the skills mount (BUG-314).
             out.append((os.path.join(root, "printed-permissions.txt"),
-                        printed_text(adapter, toolkit, result,
-                                     read_root="<toolkit root>")[0]))
+                        printed_text(adapter, toolkit, result, read_root="<toolkit root>",
+                                     mount_root="<skills view>")[0]))
     spec = adapter["paths"].get("agents", {})
     if spec.get("mode") == "rendered" and "user" in spec:
         out.append((os.path.join(root, "agents.json"), agent_manifest(adapter, toolkit)))

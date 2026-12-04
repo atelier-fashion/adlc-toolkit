@@ -1,7 +1,7 @@
 ---
 id: BUG-313
 title: "On Copilot, the pipeline's own merge reaches `gh pr merge` through the forge adapter, where the line's deny cannot see it"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-04
 updated: 2026-12-04
@@ -51,7 +51,16 @@ The merge fence reached a prompt and, once approved, merged the PR. The deny tie
 - Toolkit `356ae7d`, symlink route (`~/.agents/skills`)
 - Test bed atelier-fashion, `dogfood/copilot` at `0030aed9`
 
-## Root Cause (hypothesis, not yet probed)
+## Root Cause
+
+Prior lessons consulted:
+- LESSON-900 — A runner fence loses a bound value silently (score 6)
+- LESSON-868 — Measure a deny rule's spelling against the harness, and model a deny only where it was seen to refuse (score 6)
+- LESSON-844 — A tool rule with no path in it admits every path: spell each root the way the model will write it (score 6)
+- LESSON-796 — An engine's allowlist is not the harness's policy (score 6)
+- LESSON-716 — A validator for a format another reader consumes must parse the way that reader does (score 6)
+
+LESSON-868 applies: the fix adds a deny but does not claim it refuses the merge fence on Copilot, because no probe has launched that fence.
 
 The deny tier in `templates/permissions.yml` names the command a person would type: `gh pr merge`. REQ-520 moved every forge call behind `adlc_forge_pr_*` functions, so the spelling the harness sees is the function name. Of the deny tier, only `gh pr merge` has a forge wrapper today, `adlc_forge_pr_merge`. `partials/forge.sh` has no `pr_close` or release function, so `gh pr close` and `gh release` are still typed bare and still denied.
 
@@ -62,3 +71,30 @@ BR-17 declares "matching is spelling-level" as a residual. This instance is not 
 1. **Deny the adapter's entry points.** Add `adlc_forge_pr_merge` to the deny tier, and render it as `shell(adlc_forge_pr_merge:*)`. The `rm -f` refusal suggests Copilot matches a deny against each simple command in a fence. A `harness probe` row must show it holds before the adapter claims it, and that row should fail if Copilot only matches the first token.
 2. **Hand the merge to the operator on hard-deny harnesses.** When the running harness's adapter declares `deny_tier_render` hard, Phase 8, `/wrapup` and `/bugfix` print the merge command and wait, and never run it.
 3. **Change the requirement instead.** Make the Copilot contract "the merge is approved at Copilot's prompt", as REQ-656 already accepts for Cursor's shared-base moves. Declare the posture in `accepted_fidelity` and the README.
+
+## Resolution
+
+Candidate fixes 1 and 2 together, which keeps REQ-656's contract (a hard deny on Copilot) rather than weakening it as fix 3 would.
+
+- `templates/permissions.yml`: the `gh.merge` deny entry names `adlc_forge_pr_merge` beside `gh pr merge`. It renders as `--deny-tool 'shell(adlc_forge_pr_merge:*)'` on Copilot's line, `Shell(adlc_forge_pr_merge)` in Cursor's `cli.json` (where `gh pr merge` itself is `deny-unsupported`), a `prompt` rule on Codex, and an `ask` entry on Claude Code, where the merge fence already prompted because no allow names the function. Every harness's fidelity verdict for it is `exact`.
+- `partials/forge.md` "A refused merge": when the harness refuses the merge fence, the skill does not respell it. It prints the exact `gh pr merge` command for the operator's own shell, waits, and confirms `MERGED` with `adlc_forge_pr_view` before continuing.
+- Every site that runs the merge points there: `/proceed` Phase 8 (single-repo and cross-repo), `/wrapup` step 9 and its close-out commit, `/bugfix` Phase 6, `/sprint`'s orchestrator merge, and `agents/pipeline-runner.md`. A test holds the census (LESSON-712).
+
+Not verified: whether Copilot refuses `adlc_forge_pr_merge` when it follows the fence's first command. The dogfood saw Copilot refuse a deny later in a chain once (`rm -f` at 13:29:36Z). Where it does not, the fence still prompts, as before. The README's Copilot residuals say so. A `harness probe` row that launches the merge fence, and the next dogfood run, decide it.
+
+## Files Changed
+
+- `templates/permissions.yml` — `adlc_forge_pr_merge` in the `gh.merge` deny entry
+- `harness/{claude,codex,cursor,copilot,antigravity}/rendered/*`, `.claude/settings.json` — re-rendered
+- `partials/forge.md` — new "A refused merge" section
+- `proceed/phases-6-8-ship.md`, `wrapup/SKILL.md`, `bugfix/SKILL.md`, `sprint/SKILL.md`, `agents/pipeline-runner.md` — the pointer at each merge site
+- `README.md` — Copilot residual for the merge fence
+- `tools/adlc/tests/test_harness_adapters.py` — `test_bug_313_*` (deny tier on every harness, merge-site census); the Cursor clash test reads per command
+
+## Deployment
+
+No deploy target: the toolkit ships from `main`. Resolved when the fix PR merges. Consumers pick it up by re-rendering their harness files (CHANGELOG, "Re-sync vendored copies").
+
+## Lessons
+
+- LESSON-937 — a deny tier must name the wrapper the skills actually call.
