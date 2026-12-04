@@ -97,7 +97,9 @@ def test_committed_claude_result_is_clean():
     fixture_text = _read(".adlc", "research", "harness-probes", "fixtures", "claude.jsonl")
     result = json.loads(result_text)
     assert result["harness"] == "claude" and result["schema"] == hp.SCHEMA
-    assert list(result["probes"]) == [p.id for p in hp.CATALOGUE]
+    # Read against today's catalogue (REQ-736 ADR-7): a probe written after the run and
+    # n/a on claude reads as its n/a entry; one that applies would still be missing.
+    assert list(hp.result_probes(result, "claude")) == [p.id for p in hp.CATALOGUE]
     assert set(result["coverage"]) == set(hp.COVERAGE)
     assert result["cleanup"]["leftovers"] == []
     arg = result["probes"]["arg-substitution"]
@@ -114,6 +116,50 @@ def test_committed_claude_result_is_clean():
 #: REQ-736's fenced merge joined the plan before the live re-run that records it (TASK-327).
 #: That re-run commits all sixteen rows and empties this.
 PENDING_LIVE_ROWS = hp.FENCE_LAUNCHES
+#: Probes copilot's plan runs that the committed copilot.json may not hold yet: REQ-736's
+#: read-root joined the catalogue before the live re-run that records it. TASK-327 commits
+#: its thirteen rows and empties this (``()``).
+PENDING_LIVE_PROBES = (hp.READ_ROOT_PROBE,)
+
+
+def test_committed_results_hold_the_catalogue():
+    """REQ-736 ADR-7: every committed result, read through ``result_probes``, holds the
+    whole catalogue: a probe it predates that does not apply to its harness reads ``n/a``
+    with that probe's reason, and a probe that applies and is missing still fails here
+    (copilot's awaiting their live run aside, ``PENDING_LIVE_PROBES``)."""
+    import json
+    ids = [p.id for p in hp.CATALOGUE]
+    for harness in ("claude", "codex", "antigravity", "copilot"):
+        result = json.loads(_read(".adlc", "research", "harness-probes", "%s.json" % harness))
+        assert result["harness"] == harness
+        got = list(hp.result_probes(result, harness))
+        pending = PENDING_LIVE_PROBES if harness == "copilot" else ()
+        assert got == [pid for pid in ids if pid in got], harness
+        assert set(ids) - set(got) <= set(pending), (harness, set(ids) - set(got))
+        if harness != "copilot":
+            assert got == ids, harness
+            entry = hp.result_probes(result, harness)[hp.READ_ROOT_PROBE]
+            if hp.READ_ROOT_PROBE not in result["probes"]:
+                assert entry["status"] == "n/a"
+                assert entry["reason"] == hp.NA_REASONS[hp.READ_ROOT_PROBE]
+
+
+def test_result_probes_keeps_a_missing_applicable_probe_missing():
+    """ADR-7's guard, both ways: a result missing a probe that applies to its harness reads
+    without it, so a catalogue comparison fails; the same file read for a harness the
+    probe does not apply to is whole."""
+    full = {"probes": {p.id: {"status": "pass"} for p in hp.CATALOGUE
+                       if p.id != hp.READ_ROOT_PROBE}}
+    ids = [p.id for p in hp.CATALOGUE]
+    assert list(hp.result_probes(full, "copilot")) != ids
+    assert hp.READ_ROOT_PROBE not in hp.result_probes(full, "copilot")
+    assert list(hp.result_probes(full, "claude")) == ids
+    # A probe that applies everywhere is never filled in.
+    del full["probes"]["shell-timeout"]
+    assert "shell-timeout" not in hp.result_probes(full, "claude")
+    # An id the catalogue no longer holds is kept, after the catalogue's.
+    full["probes"]["retired-probe"] = {"status": "pass"}
+    assert list(hp.result_probes(full, "claude"))[-1] == "retired-probe"
 
 
 def test_committed_copilot_result_is_clean_and_decided():
@@ -136,6 +182,11 @@ def test_committed_copilot_result_is_clean_and_decided():
     assert set(atd) <= set(planned)
     assert set(planned) - set(atd) <= set(PENDING_LIVE_ROWS)
     assert len(atd) in (13, 16)
+    got = hp.result_probes(result, "copilot")
+    assert set(p.id for p in hp.CATALOGUE) - set(got) <= set(PENDING_LIVE_PROBES)
+    if hp.READ_ROOT_PROBE in got:
+        rows = got[hp.READ_ROOT_PROBE].get("sub_results", {})
+        assert list(rows) == list(hp.READROOT_ROWS)
     for name, sub in atd.items():
         assert sub["status"] in ("pass", "fail", "n/a"), (name, sub.get("reason"))
     assert not os.path.exists(os.path.join(

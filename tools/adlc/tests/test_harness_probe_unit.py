@@ -21,7 +21,7 @@ def test_catalogue_and_coverage():
     assert ids == ["git-write-main", "git-write-worktree", "ask-tier-deny",
                    "skill-activation", "shell-timeout", "trust-then-headless",
                    "session-start-context", "stdin-prompt", "fence-vs-allowlist",
-                   "transcript-locate", "arg-substitution"]
+                   "transcript-locate", "arg-substitution", "read-root"]
     assert set(hp.RUN_ORDER) == set(ids)
     assert hp.RUN_ORDER[0] == "trust-then-headless" and hp.RUN_ORDER[-1] == "transcript-locate"
     # Twelve §6 items, 6.1 split in two.
@@ -32,8 +32,11 @@ def test_catalogue_and_coverage():
     assert items == {"6.%d" % n for n in range(1, 13)}
     assert hp.COVERAGE["6.1a"] == {"probes": ["git-write-main"], "note": "headless only"}
     assert hp.COVERAGE["6.3"]["probes"] == ["ask-tier-deny", "git-write-main"]
-    for key in ("6.2", "6.5", "6.7"):
+    for key in ("6.2", "6.5"):
         assert hp.COVERAGE[key]["status"] == "not-probed" and hp.COVERAGE[key]["reason"]
+    # REQ-736 BR-4: 6.7 is probed on Copilot, through the skills view.
+    assert hp.COVERAGE["6.7"]["probes"] == ["read-root"]
+    assert "skills view" in hp.COVERAGE["6.7"]["note"]
     named = {pid for entry in hp.COVERAGE.values() for pid in entry.get("probes", [])}
     assert named == set(ids), "every probe answers some §6 item and nothing else"
     # Benign path: every known id is accepted by --only; an unknown one is not.
@@ -46,6 +49,9 @@ def test_catalogue_and_coverage():
 def test_applicability():
     assert hp.BY_ID["skill-activation"].harnesses == ("gemini", "antigravity")
     assert hp.BY_ID["arg-substitution"].harnesses == ("claude",)
+    assert hp.BY_ID["read-root"].harnesses == ("copilot",)
+    assert hp.BY_ID["read-root"].variants("copilot") == hp.READROOT_ROWS
+    assert hp.BY_ID["read-root"].variants("claude") == ()
     for pid in ("git-write-main", "ask-tier-deny", "fence-vs-allowlist", "transcript-locate"):
         assert hp.BY_ID[pid].harnesses == hp.NAMES
     assert hp.BY_ID["git-write-worktree"].variants("codex") == (
@@ -88,8 +94,10 @@ def test_plan_counts():
     assert hp.plan("gemini").count == 31                         # skill-activation
     assert hp.plan("cursor").count == 30
     # copilot opts in to REQ-732's two variants and their four controls (30 -> 36), and to
-    # REQ-736's fenced merge and its two controls (36 -> 39).
-    assert hp.plan("copilot").count == 39
+    # REQ-736's fenced merge and its two controls (36 -> 39), and to read-root's thirteen
+    # rows (39 -> 52).
+    assert hp.plan("copilot").count == 52
+    assert len(hp.plan("copilot").launches_of("read-root")) == 13
     assert len(hp.plan("copilot").launches_of("ask-tier-deny")) == 16
     # --only on a trust-file harness launches trust-then-headless implicitly, first.
     only = hp.plan("codex", ["shell-timeout"])
@@ -469,11 +477,11 @@ def test_merge_only():
     probes, summary = hp.merge_only(_existing("1.0"), fresh, ["shell-timeout"], "1.0", "t1")
     assert probes["shell-timeout"]["status"] == FAIL
     assert probes["git-write-main"] == {"status": PASS, "ran_at": "2026-10-01T00:00:00Z"}
-    assert summary == "kept 10 prior entries"
+    assert summary == "kept 11 prior entries"
     probes, summary = hp.merge_only(_existing("1.0"), fresh, ["shell-timeout"], "1.1", "t1")
     assert probes["git-write-main"]["status"] == UNKNOWN
     assert probes["git-write-main"]["reason"] == "not-run-this-version"
-    assert summary == "dropped 10: version changed from 1.0 to 1.1"
+    assert summary == "dropped 11: version changed from 1.0 to 1.1"
     probes, _ = hp.merge_only(_existing("1.0", tool="t0"), fresh, ["shell-timeout"], "1.0", "t1")
     assert probes["git-write-main"]["reason"] == "not-run-this-version"
     assert list(probes) == [p.id for p in hp.CATALOGUE]

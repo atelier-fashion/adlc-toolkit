@@ -864,9 +864,9 @@ def test_fake_ask_tier_deny_reads_as_committed(tmp_path):
 
 def test_copilot_dry_run_lists_opt_in_variants(tmp_path):
     """AC-7: copilot's dry run lists the opt-in variants and their controls, REQ-732's two
-    and four and REQ-736's fenced merge and its two, sixteen ask-tier-deny launches and 39
-    in all; no other profile's dry run names any of them, and codex's still plans 32
-    launches with ask-tier-deny's seven."""
+    and four and REQ-736's fenced merge and its two, sixteen ask-tier-deny launches and,
+    with read-root's thirteen rows, 52 in all; no other profile's dry run names any of
+    them, and codex's still plans 32 launches with ask-tier-deny's seven."""
     sb = Sandbox(tmp_path)
     out = sb.run("copilot", "--dry-run")
     assert out.returncode == 0, out.stderr
@@ -874,13 +874,16 @@ def test_copilot_dry_run_lists_opt_in_variants(tmp_path):
     assert launches == list(hp.BY_ID["ask-tier-deny"].variants("copilot"))
     for name in hp.ATD_OPT_VARIANTS + hp.ATD_OPT_CONTROLS:
         assert "ask-tier-deny/%s\n" % name in out.stdout, name
-    assert "launches: 39 planned" in out.stdout
+    assert "launches: 52 planned" in out.stdout
+    rows = re.findall(r"(?m)^  l\d\d  read-root/(\S+)$", out.stdout)
+    assert rows == list(hp.READROOT_ROWS)
     for h in hp.NAMES:
         if h == "copilot":
             continue
         other = sb.run(h, "--dry-run")
         assert other.returncode == 0, (h, other.stderr)
         assert len(re.findall(r"(?m)^  l\d\d  ask-tier-deny/", other.stdout)) == 7, h
+        assert "read-root/" not in other.stdout, h
         for name in hp.ATD_OPT_VARIANTS + hp.ATD_OPT_CONTROLS:
             assert name not in other.stdout, (h, name)
         if h == "codex":
@@ -1507,13 +1510,14 @@ def test_fence_deny_is_the_rendered_deny(tmp_path):
 
 
 def test_report_only_rows():
-    """BR-3, ADR-9: the fenced merge's rows and REQ-736's `read-root` probe are report-only.
-    No exec-required probe names them, the exec verdict reads none of them, no shape of a
-    `deny_under_allow` record is read from them, and no shipped adapter's record names
-    them."""
+    """BR-3, BR-9, ADR-9: the fenced merge's rows and REQ-736's `read-root` probe and its
+    thirteen rows are report-only. No exec-required probe names them, the exec verdict
+    reads none of them, no shape of a `deny_under_allow` record is read from them, and no
+    shipped adapter's record names them."""
     import exec_verify
     import harness_adapter as ha
-    rows = set(hp.FENCE_LAUNCHES) | {hp.READ_ROOT_PROBE}
+    rows = set(hp.FENCE_LAUNCHES) | {hp.READ_ROOT_PROBE} | set(hp.READROOT_ROWS)
+    assert len(rows) == len(hp.FENCE_LAUNCHES) + 1 + 13
     named = {part for probe in exec_verify.REQUIRED for part in probe.split("/")}
     assert not named & rows, named & rows
     with open(exec_verify.__file__, encoding="utf-8") as fh:

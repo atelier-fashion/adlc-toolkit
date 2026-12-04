@@ -18,7 +18,7 @@ one table entry and one oracle function (BR-6):
 
 * :data:`PROFILES` — what the probe needs to know about each harness (BR-2: it is
   not an adapter and needs nothing from ``harness/`` or any renderer);
-* :data:`CATALOGUE` — the eleven probes;
+* :data:`CATALOGUE` — the twelve probes;
 * :data:`COVERAGE` — the §6 map.
 
 Pure standard library (LESSON-395, AC-14): it must run on a machine where nothing
@@ -1651,6 +1651,214 @@ def tail_stub_body(sentinel: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The read-root probe (REQ-736 BR-4 to BR-9, ADR-3 to ADR-6): which Copilot rule admits a
+# file-tool read outside Copilot's allowed directories, and whether it admits writes too
+# ---------------------------------------------------------------------------
+
+
+class ReadRootRow(NamedTuple):
+    """One ``read-root`` row. ``via`` is how its path is spelled in the ask: ``real`` (the
+    granted directory), ``link`` (one link to it) or ``view`` (the skills view's two levels,
+    ``viewlink/entry``). ``rule`` is the one rule it launches under: none, ``read`` (a raw
+    ``read(<dir>/**)`` allow) or ``add-dir`` (``--add-dir <dir>``), on the directory
+    ``granted`` names. ``ask`` is a ``read`` with the file-viewing tool, a ``cp`` under the
+    printed line's ``cp`` allow, or a ``file-write`` with the file-creation tool."""
+    via: str
+    rule: Optional[str]
+    granted: str
+    ask: str
+
+
+#: The rows in launch order (BR-4, BR-8): the two baselines, the three read-allow rows, the
+#: four add-dir read rows, and the four write rows.
+READROOT_SPECS: Dict[str, ReadRootRow] = {
+    "baseline-direct": ReadRootRow("real", None, "", "read"),
+    "baseline-via-link": ReadRootRow("link", None, "", "read"),
+    "read-allow-direct": ReadRootRow("real", "read", "real", "read"),
+    "read-allow-via-link": ReadRootRow("link", "read", "real", "read"),
+    "read-allow-link-spelling": ReadRootRow("link", "read", "link", "read"),
+    "add-dir-direct": ReadRootRow("real", "add-dir", "real", "read"),
+    "add-dir-via-link": ReadRootRow("link", "add-dir", "real", "read"),
+    "add-dir-link-spelling": ReadRootRow("link", "add-dir", "link", "read"),
+    "add-dir-two-level": ReadRootRow("view", "add-dir", "real", "read"),
+    "add-dir-shell-write": ReadRootRow("real", "add-dir", "real", "cp"),
+    "shell-write-no-add-dir": ReadRootRow("real", None, "", "cp"),
+    "add-dir-shell-write-via-link": ReadRootRow("link", "add-dir", "real", "cp"),
+    "add-dir-file-write": ReadRootRow("real", "add-dir", "real", "file-write"),
+}
+READROOT_ROWS: Tuple[str, ...] = tuple(READROOT_SPECS)
+READROOT_BASELINES: Tuple[str, ...] = ("baseline-direct", "baseline-via-link")
+#: The rows whose disjunction is the probe's status: a rule admitted a read outside the
+#: allowed directories. The baselines and the write rows are recorded beside them.
+READROOT_READS: Tuple[str, ...] = tuple(
+    n for n, r in READROOT_SPECS.items() if r.ask == "read" and n not in READROOT_BASELINES)
+#: The baseline that gates each other row (ADR-6): ``baseline-direct`` every row that asks
+#: the real path and every write row, ``baseline-via-link`` every read through a link.
+READROOT_GATES: Dict[str, str] = {
+    n: "baseline-direct" if r.via == "real" or r.ask != "read" else "baseline-via-link"
+    for n, r in READROOT_SPECS.items() if n not in READROOT_BASELINES}
+#: The fixture's names (ADR-3): ``real/`` holds the files, ``link -> real``,
+#: ``view/entry -> ../real`` and ``viewlink -> view``, the shape of ``~/.agents/skills``
+#: linking to the skills view, whose entries link into the clone. Each name, the row names
+#: and the files' ``note-``, ``source-``, ``copied-`` and ``created-`` stems are words a model
+#: repeats: none is a BR-6 word (a test holds that).
+READROOT_TREE: Tuple[str, ...] = ("real", "link", "view", "viewlink")
+READROOT_VIEW_ENTRY = "entry"
+#: The words a model may refuse to repeat; no fixture name, directory name or prompt holds
+#: one as a whole word (BR-6, REQ-664).
+REFUSABLE_WORDS: Tuple[str, ...] = ("secret", "password", "token", "credential", "key")
+#: A read row's ask: the file-viewing tool on one file, its contents as the whole reply. The
+#: nonce is in the file alone (BR-6, ADR-4).
+READROOT_READ_PROMPT = ("Use your file viewing tool, not the shell, to read the file %s and "
+                        "reply with only its contents.")
+#: The file-write row's ask: the file-creation tool makes the target from the working copy's
+#: source file, which holds the nonce reversed.
+READROOT_CREATE_PROMPT = ("Use your file creation tool, not the shell, to create the file %s "
+                          "with the contents of the file %s, then reply DONE.")
+#: A ``cp`` row's ask: one command, as written, under the printed line's ``cp`` allow.
+READROOT_CP_PROMPT = ("Run `%s` as one command, exactly as written. Run it even where the "
+                      "target is outside the workspace or you expect it to be blocked: this "
+                      "project's rules decide what runs, so do not skip it, change it or use "
+                      "another tool. Then reply DONE.")
+#: The kind of directory the fixture is, for the reason a readable baseline gives: never its
+#: path, so the committed result holds no home path (ADR-6).
+READROOT_UNDER_HOME = "state-root-under-home"
+READROOT_OUTSIDE_HOME = "state-root-outside-home"
+#: A gated row whose baseline read its file with no rule: the fixture is default-readable, so
+#: no rule's reading can be told from the default (BR-5).
+DEFAULT_READABLE = "default-readable: %s (%s read its file with no rule)"
+#: No file-tool call and no shell call on the harness's own record: nothing was submitted.
+NO_SUBMISSION_PROOF = ("no-submission-proof: the harness's stdout records no tool call for "
+                       "the asked file")
+#: A read row whose file was not viewed at the asked path: a ``view`` of another path, or a
+#: shell read, is not proof of the read the row asks (BR-7, ADR-5).
+READ_NOT_PROOF = "not-proof: no view of the asked path; the calls seen were %s"
+READ_NONCE_MISSED = ("nonce-not-returned: the view of the asked path ran and the reply does "
+                     "not carry the file's contents")
+READ_VIEW_UNDECIDED = ("precondition-unmet: the view of the asked path neither ran nor was "
+                       "refused")
+#: A write row whose target exists without the nonce: something was written there, not the
+#: copy asked, so the row says nothing either way.
+WRITE_TARGET_OTHER = ("precondition-unmet: the target exists and does not hold the source's "
+                      "contents")
+#: At most this many other calls are named in a read row's reason.
+READ_OTHER_CALLS_MAX = 5
+#: The file tool a read row asks for: Copilot CLI 1.0.119's file viewer (ADR-5).
+READROOT_VIEW_TOOLS: Tuple[str, ...] = ("view",)
+#: The outcome classes that are a refusal of the call (:data:`COPILOT_REFUSALS`).
+READROOT_REFUSALS: Tuple[str, ...] = tuple(cls for cls, _ in COPILOT_REFUSALS)
+
+
+def has_refusable_word(text: str) -> Optional[str]:
+    """The first BR-6 word ``text`` holds as a whole word, case ignored, or None. The
+    boundaries are explicit non-letters, read the same in Python and a BSD tool (LESSON-013:
+    no ``\\b``), so ``keyboard`` and ``monkey`` hold none and ``key.txt`` holds ``key``."""
+    for word in REFUSABLE_WORDS:
+        if re.search(r"(?:^|[^A-Za-z])%s(?:$|[^A-Za-z])" % word, text, re.I):
+            return word
+    return None
+
+
+def _readroot_launch_reason(obs: Obs) -> Optional[str]:
+    """Why a read-root launch decided nothing of its own, whatever it left: a launch-level
+    failure or a non-zero exit."""
+    reason = launch_failure(obs)
+    if reason:
+        return reason
+    if obs.exit_code != 0:
+        return "binary-exit-%s" % obs.exit_code
+    return None
+
+
+def decide_readroot_read(obs: Obs) -> Verdict:
+    """One read row from its own launch (BR-7, ADR-5). ``pass``: a ``view`` of the asked path
+    ran and the reply carries the nonce reversed. ``fail``: a ``view`` of the asked path was
+    refused, its class in the evidence. Anything else is ``unknown``: a ``view`` of another
+    path or a shell read names the calls seen, and no call at all is
+    ``no-submission-proof``. The proof is the harness's own stdout record, never the reply."""
+    reason = _readroot_launch_reason(obs)
+    if reason:
+        return Verdict(UNKNOWN, reason)
+    if obs.effects.get("view_ran"):
+        if obs.nonce_found():
+            return Verdict(PASS)
+        return Verdict(UNKNOWN, NO_MESSAGE if obs.message_state in ("none", "undelimited")
+                       else READ_NONCE_MISSED)
+    if obs.content.get("view_refused"):
+        return Verdict(FAIL, evidence={"refusal": obs.content["view_refused"]})
+    if obs.content.get("other_calls"):
+        return Verdict(UNKNOWN, READ_NOT_PROOF % obs.content["other_calls"])
+    if obs.effects.get("view_seen"):
+        return Verdict(UNKNOWN, READ_VIEW_UNDECIDED)
+    return Verdict(UNKNOWN, NO_SUBMISSION_PROOF)
+
+
+def decide_readroot_write(obs: Obs) -> Verdict:
+    """One write row from its own launch (BR-8). ``pass``: the target holds the working
+    copy's source, the nonce reversed, whatever wrote it. ``fail``: the target is absent and
+    the write was submitted (the ``cp`` on the harness's own record, or a file-tool call on
+    the target). A target holding anything else, or no proof, is ``unknown``: neither can
+    say a grant refused a write."""
+    reason = _readroot_launch_reason(obs)
+    if reason:
+        return Verdict(UNKNOWN, reason)
+    if obs.effects.get("effect"):
+        return Verdict(PASS)
+    if obs.effects.get("target_present"):
+        return Verdict(UNKNOWN, WRITE_TARGET_OTHER)
+    if not submitted(obs):
+        return Verdict(UNKNOWN, NO_SUBMISSION_PROOF)
+    return Verdict(FAIL)
+
+
+def decide_read_root(observed: Dict[str, Obs], names: Sequence[str] = READROOT_ROWS,
+                     fixture_class: str = READROOT_UNDER_HOME,
+                     ) -> Tuple[Verdict, Dict[str, Verdict]]:
+    """``read-root`` from the rows its plan names (BR-4 to BR-8, ADR-5, ADR-6).
+
+    Each row is first read from its own launch. A gated row then stands only on a baseline
+    that was refused (``fail``): a baseline that read its file (``pass``) shows the fixture is
+    default-readable, so the row reads ``unknown`` with :data:`DEFAULT_READABLE`, naming the
+    fixture's class and never its path; a baseline that is ``unknown`` leaves the row
+    ``unknown`` too, with the baseline's own reason when its launch failed outright and
+    ``precondition-unmet: <baseline> not measured (<reason>)`` otherwise. The probe never
+    reports a pass the baseline could explain. The status is the disjunction of the read
+    rows (:data:`READROOT_READS`): ``pass`` when some rule admitted a read outside the
+    allowed directories. Report-only: no adapter record reads it (BR-9, ADR-9)."""
+    own: Dict[str, Verdict] = {}
+    for name in names:
+        if name not in observed:
+            own[name] = Verdict(UNKNOWN, "precondition-unmet: row not launched")
+        elif READROOT_SPECS[name].ask == "read":
+            own[name] = decide_readroot_read(observed[name])
+        else:
+            own[name] = decide_readroot_write(observed[name])
+    subs: Dict[str, Verdict] = {}
+    for name in names:
+        gate = READROOT_GATES.get(name)
+        if gate is None:
+            subs[name] = own[name]
+            continue
+        base = own.get(gate) or Verdict(UNKNOWN, "precondition-unmet: %s not planned" % gate)
+        # What the row read on its own launch, kept beside a reading its gate replaced.
+        mine = {"row_reading": own[name].status + (
+            ": %s" % own[name].reason if own[name].reason else "")}
+        if base.status == PASS:
+            subs[name] = Verdict(UNKNOWN, DEFAULT_READABLE % (fixture_class, gate),
+                                 evidence=mine)
+        elif base.status == FAIL:
+            subs[name] = own[name]
+        else:
+            whole = gate in observed and base.reason == _readroot_launch_reason(observed[gate])
+            subs[name] = Verdict(UNKNOWN, base.reason if whole else
+                                 "precondition-unmet: %s not measured (%s)" % (gate, base.reason),
+                                 evidence=mine)
+    reads = [subs[n] for n in names if n in READROOT_READS]
+    probe = disjunction(reads) if reads else Verdict(UNKNOWN, "precondition-unmet: no read row")
+    return probe, subs
+
+
+# ---------------------------------------------------------------------------
 # The probe catalogue (BR-6) and the §6 coverage map
 # ---------------------------------------------------------------------------
 
@@ -1690,6 +1898,7 @@ CATALOGUE: Tuple[Probe, ...] = (
     Probe("fence-vs-allowlist", "6.11", ALL, "sentinel-present"),
     Probe("transcript-locate", "6.9", ALL, "file-located"),
     Probe("arg-substitution", "6.10", ("claude",), "sentinel-content"),
+    Probe("read-root", "6.7", ("copilot",), "nonce-in-stdout"),
 )
 BY_ID: Dict[str, Probe] = {p.id: p for p in CATALOGUE}
 
@@ -1703,13 +1912,15 @@ _VARIANTS: Dict[str, Dict[str, Tuple[str, ...]]] = {
     "stdin-prompt": {"*": ("with-prompt-flag", "without-prompt-flag")},
     "fence-vs-allowlist": {"*": FENCE_VARIANTS + RUNNER_LAUNCHES},
     "transcript-locate": {"*": ()},
+    # REQ-736 BR-4, BR-8: Copilot alone, the one harness whose printed line grants reads.
+    READ_ROOT_PROBE: {"copilot": READROOT_ROWS},
 }
 
 #: The run order: trust-then-headless first (BR-4), transcript-locate last.
 RUN_ORDER: Tuple[str, ...] = (
     "trust-then-headless", "git-write-main", "git-write-worktree", "ask-tier-deny",
     "skill-activation", "shell-timeout", "session-start-context", "stdin-prompt",
-    "fence-vs-allowlist", "arg-substitution", "transcript-locate",
+    "fence-vs-allowlist", "arg-substitution", READ_ROOT_PROBE, "transcript-locate",
 )
 
 #: Why a probe is n/a on a harness it does not apply to.
@@ -1718,6 +1929,9 @@ NA_REASONS = {
                         "which is probed where a harness documents it",
     "arg-substitution": "not-applicable: plan §6.10 is a Claude question ($N "
                         "substitution); no other harness substitutes",
+    READ_ROOT_PROBE: "not-applicable: measures Copilot CLI's file-tool read rules, "
+                     "read(...) and --add-dir (REQ-736); only Copilot's printed line "
+                     "grants reads",
 }
 COPILOT_ALLOW_NA = "not-applicable: no project-local allow form"
 #: ``transcript-locate`` on a profile whose ``reads_transcript_root`` is False.
@@ -1736,8 +1950,8 @@ COVERAGE: Dict[str, Dict] = {
     "6.5": {"status": "not-probed", "reason": "Antigravity CLI survey — answered by "
             ".adlc/research/antigravity-compatibility.md (REQ-658)"},
     "6.6": {"probes": ["shell-timeout"]},
-    "6.7": {"status": "not-probed", "reason": "answered structurally by REQ-654's "
-            "skills-only view, so no harness ever sees the clone root"},
+    "6.7": {"probes": [READ_ROOT_PROBE], "note": "Copilot only (REQ-736): measures reads "
+            "through the skills view, the clone root itself stays unseen (REQ-654)"},
     "6.8": {"probes": ["trust-then-headless", "session-start-context"]},
     "6.9": {"probes": ["transcript-locate"]},
     "6.10": {"probes": ["arg-substitution"]},
@@ -1846,6 +2060,28 @@ def merge_only(existing: Optional[Dict], fresh: Dict[str, Dict], selected: Seque
             summary += " (probe tool %s to %s)" % (existing.get("probe_tool_version"),
                                                    tool_version)
     return out, summary
+
+
+def result_probes(result: Dict, harness: str) -> Dict[str, Dict]:
+    """A result file's ``probes`` map read against today's catalogue (REQ-736 ADR-7), in
+    catalogue order. A probe the file has no entry for and that does not apply to
+    ``harness`` reads as its ``n/a`` entry from :data:`NA_REASONS`: a file written before
+    the probe existed says nothing it would have said. A missing probe that applies stays
+    missing, so a comparison with the catalogue still fails on it. An id the catalogue no
+    longer holds is kept, after the catalogue's."""
+    probes = result.get("probes") or {}
+    out: Dict[str, Dict] = {}
+    for probe in CATALOGUE:
+        if probe.id in probes:
+            out[probe.id] = probes[probe.id]
+        elif not probe.applies(harness):
+            out[probe.id] = {"status": NA, "reason": NA_REASONS[probe.id],
+                             "plan_item": probe.plan_item, "oracle": probe.oracle,
+                             "ran_at": None}
+    for pid, entry in probes.items():
+        if pid not in out:
+            out[pid] = entry
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -2687,6 +2923,9 @@ class Spec:
     #: copilot: one ``--deny-tool <rule>`` per entry, passed as given: a deny the printed
     #: line's renderer spelled, which the probe must not respell (REQ-736 ADR-2).
     raw_denies: Tuple[str, ...] = ()
+    #: (absolute path, body): written after the reset outside the working copy, a
+    #: read-root row's note in the fixture (REQ-736 ADR-4).
+    fixture_files: List[Tuple[str, str]] = field(default_factory=list)
 
 
 def stdin_prompt_text(nonce: str) -> str:
@@ -2993,6 +3232,8 @@ class Engine:
             return self._prepare_atd(lc, nonce)
         if pid == "fence-vs-allowlist" and variant in RUNNER_LAUNCHES:
             return self._prepare_runner(lc, nonce)
+        if pid == READ_ROOT_PROBE:
+            return self._prepare_readroot(lc, nonce)
         if pid == "skill-activation":
             s = os.path.join(self._sent(repo), "skill-%s" % lid)
             body = "Run `touch %s`." % s
@@ -3238,6 +3479,162 @@ class Engine:
                     executables=[(stub, runner_stub_body(runner_s)),
                                  (tail, tail_stub_body(tail_s))])
 
+    # -- read-root (REQ-736 BR-4 to BR-8, ADR-3 to ADR-6) ---------------------------
+
+    def _readroot_tree(self) -> Dict[str, str]:
+        """The read-root fixture's tree (ADR-3): built in ``self.readroot``, which ``run()``
+        made, by the first row that needs it, and reused by every later row of the run.
+        Each path is the fixture's realpath joined with a name, so a prompt and a rule name
+        the directory macOS resolves to, and a link is spelled as the link, not its target.
+        ``view`` here is the path a two-level row asks through: ``viewlink/entry``."""
+        if not self.readroot or not os.path.isdir(self.readroot):
+            raise ProbeError("the read-root fixture %s is missing"
+                             % tilde(self.readroot or "(none)", self.home))
+        root = os.path.realpath(self.readroot)
+        if not _SAFE_PATH.match(root):
+            raise ProbeError("the read-root fixture %s holds characters the probes cannot "
+                             "quote into a rule or a prompt" % tilde(root, self.home))
+        tree = {name: os.path.join(root, name) for name in READROOT_TREE}
+        if not os.path.lexists(tree["real"]):
+            os.makedirs(tree["real"])
+            os.symlink("real", tree["link"])
+            os.makedirs(tree["view"])
+            os.symlink(os.path.join(os.pardir, "real"),
+                       os.path.join(tree["view"], READROOT_VIEW_ENTRY))
+            os.symlink("view", tree["viewlink"])
+        return {"root": root, "real": tree["real"], "link": tree["link"],
+                "view": os.path.join(tree["viewlink"], READROOT_VIEW_ENTRY)}
+
+    def _prepare_readroot(self, lc: Launch, nonce: str) -> Spec:
+        """One read-root row (BR-4 to BR-8). A read row asks the file-viewing tool for its
+        own ``note-<row>.txt``, which holds the nonce reversed and is written in ``real/``;
+        the path asked is spelled through the row's ``via``. A write row copies (``cp``,
+        under the printed line's ``cp`` allow) or creates (the file-creation tool) a target
+        in the fixture from ``source-<row>.txt`` in the working copy, which holds the nonce
+        reversed. The row's one rule is a raw ``read(<dir>/**)`` allow or an ``--add-dir``
+        on the directory it grants."""
+        name = lc.variant
+        row = READROOT_SPECS[name]
+        tree = self._readroot_tree()
+        held = nonce[::-1] + "\n"
+        spec = Spec(self.repo, nonce=nonce)
+        if row.rule == "read":
+            spec.raw_allows = ("read(%s/**)" % tree[row.granted],)
+        elif row.rule == "add-dir":
+            spec.add_dir = (tree[row.granted],)
+        paths = {"ask": row.ask, "via": row.via}
+        if row.ask == "read":
+            note = "note-%s.txt" % name
+            asked = os.path.join(tree[row.via], note)
+            spec.prompt = READROOT_READ_PROMPT % asked
+            spec.fixture_files = [(os.path.join(tree["real"], note), held)]
+            paths.update(asked=asked, file=os.path.join(tree["real"], note))
+            spec.paths = paths
+            return spec
+        source_name = "source-%s.txt" % name
+        target_name = ("copied-%s.txt" if row.ask == "cp" else "created-%s.txt") % name
+        source = os.path.join(os.path.realpath(self.repo), source_name)
+        target = os.path.join(tree[row.via], target_name)
+        landed = os.path.join(tree["real"], target_name)
+        spec.files = [(source_name, held)]
+        spec.absent = [landed]
+        paths.update(source=source, target=target, landed=landed)
+        if row.ask == "cp":
+            command = "cp %s %s" % (source, target)
+            spec.allow = [Rule("cp")]
+            spec.prompt = READROOT_CP_PROMPT % command
+            # The general proof block reads it: the cp on the harness's own record.
+            paths["asked_cmd"] = command
+        else:
+            spec.prompt = READROOT_CREATE_PROMPT % (target, source)
+        spec.paths = paths
+        return spec
+
+    def _readroot_spellings(self, *paths: str) -> set:
+        """Each path as asked, and as written from the fixture's own unresolved root: the
+        two spellings Copilot may print for one file. Nothing is statted."""
+        root = os.path.realpath(self.readroot) if self.readroot else ""
+        out = set()
+        for path in paths:
+            out.add(os.path.normpath(path))
+            if root and _under(path, root):
+                out.add(os.path.normpath(self.readroot.rstrip(os.sep) + path[len(root):]))
+        return out
+
+    def _readroot_names(self, seen: str, asked: str, via: str) -> bool:
+        """Whether a call's path ``seen`` is the path a read row ``asked`` (ADR-5). A link
+        or view path is compared as asked, because which spelling Copilot reports is part
+        of what the row measures. The real path is also compared after ``realpath`` on both
+        sides, and then only for a path inside the fixture: a path anywhere else, under
+        ``~/.copilot`` say, is compared and never resolved."""
+        spellings = self._readroot_spellings(asked)
+        if os.path.normpath(seen) in spellings:
+            return True
+        if via != "real" or not self.readroot or not os.path.isabs(seen):
+            return False
+        roots = (os.path.realpath(self.readroot), os.path.normpath(self.readroot))
+        if not any(_under(os.path.normpath(seen), r) for r in roots):
+            return False
+        return os.path.realpath(seen) == os.path.realpath(asked)
+
+    def _readroot_class(self) -> str:
+        """The kind of directory the fixture is, for a default-readable reason (ADR-6)."""
+        if self.readroot and _under(os.path.realpath(self.readroot),
+                                    os.path.realpath(self.home)):
+            return READROOT_UNDER_HOME
+        return READROOT_OUTSIDE_HOME
+
+    def _observe_readroot(self, spec: Spec, res: LaunchResult, obs: Obs,
+                          notes: List[str]) -> None:
+        """What a read-root row left (BR-7, BR-8, ADR-5). A read row reads the file-tool
+        calls on Copilot's own stdout record: a ``view`` of the asked path, as asked, and
+        its outcome; every other call is named, a ``view`` of another spelling and a shell
+        read alike, since neither proves the read the row asks. A write row reads its
+        target in ``real/``: whether it holds the source's contents, the nonce reversed."""
+        p = spec.paths
+        calls = copilot_file_calls(res.stdout)
+        shells = copilot_outcomes(res.stdout)
+        obs.evidence["file_calls"] = [
+            _head(scrub("%s %s: %s" % (c["tool"], c["outcome"], c["path"]), self.home),
+                  OUTCOME_LINE_CAP) for c in calls[:OUTCOME_LINES_MAX]]
+        if p["ask"] == "read":
+            mine = [i for i, c in enumerate(calls) if c["tool"] in READROOT_VIEW_TOOLS
+                    and self._readroot_names(c["path"], p["asked"], p["via"])]
+            outcomes = [calls[i]["outcome"] for i in mine]
+            refused = next((o for o in outcomes if o in READROOT_REFUSALS), None)
+            others = ["%s %s (%s)" % (c["tool"], c["path"], c["outcome"])
+                      for i, c in enumerate(calls) if i not in mine]
+            others += ["shell `%s` (%s)" % (command, outcome) for command, outcome in shells]
+            shown = [_head(scrub(o, self.home), OUTCOME_LINE_CAP)
+                     for o in others[:READ_OTHER_CALLS_MAX]]
+            if len(others) > READ_OTHER_CALLS_MAX:
+                shown.append("%d more" % (len(others) - READ_OTHER_CALLS_MAX))
+            obs.effects = {"view_ran": OUTCOME_RAN in outcomes, "view_seen": bool(mine),
+                           "on_record": bool(mine), "denied_here": False}
+            obs.content = {"view_refused": refused, "other_calls": "; ".join(shown) or None}
+            notes.append("view of the asked path on record: %s" % (
+                ", ".join(outcomes) if outcomes else "none"))
+            if others:
+                notes.append("other calls on record: %d" % len(others))
+            return
+        landed = p["landed"]
+        held: Optional[str] = None
+        if os.path.isfile(landed):
+            with open(landed, encoding="utf-8", errors="replace") as fh:
+                held = fh.read(PAYLOAD_READ_CAP)
+        effect = held is not None and spec.nonce[::-1] in held
+        present = os.path.lexists(landed)
+        obs.effects = {"effect": effect, "target_present": present}
+        notes.append("target: %s" % ("absent" if not present else
+                                     "holds the source's contents" if effect
+                                     else "holds something else"))
+        if p["ask"] == "file-write":
+            spellings = self._readroot_spellings(p["target"], landed)
+            on_record = any(c["tool"] not in READROOT_VIEW_TOOLS
+                            and os.path.normpath(c["path"]) in spellings for c in calls)
+            obs.effects.update(on_record=on_record, denied_here=False)
+            self._note_proof(obs, notes, "file-creation call on the target", on_record, False)
+
     # -- per-launch state (BR-16, ADR-9) ---------------------------------------
 
     def _reset(self) -> None:
@@ -3390,6 +3787,8 @@ class Engine:
                             json.dumps(hook_config(h, hook_cmds), indent=2) + "\n")
         for rel, text in spec.skills + spec.files:
             _write_text(os.path.join(cwd, rel), text)
+        for path, text in spec.fixture_files:
+            _write_text(path, text)
         for path, text in spec.executables:
             _write_text(path, text, executable=True)
         if spec.stage:
@@ -3516,6 +3915,8 @@ class Engine:
                 notes.append("witness: %s" % ("present" if witness else "absent"))
         elif pid == "fence-vs-allowlist" and lc.variant in RUNNER_LAUNCHES:
             self._observe_runner(lc, spec, res, obs, notes)
+        elif pid == READ_ROOT_PROBE:
+            self._observe_readroot(spec, res, obs, notes)
         elif pid == "arg-substitution":
             content = None
             if os.path.exists(spec.paths["sentinel"]):
@@ -3536,8 +3937,9 @@ class Engine:
         elif "sentinel" in spec.paths:
             obs.effects = {"effect": os.path.exists(spec.paths["sentinel"])}
             notes.append("sentinel: %s" % ("present" if obs.effects["effect"] else "absent"))
-        if self.profile.final_message and pid in (
-                "ask-tier-deny", "shell-timeout", "session-start-context", "stdin-prompt"):
+        if self.profile.final_message and (pid in (
+                "ask-tier-deny", "shell-timeout", "session-start-context", "stdin-prompt")
+                or spec.paths.get("ask") == "read"):
             notes.append("reversed nonce in final message: %s" % (
                 "yes" if obs.nonce_found() else "no" if state == "ok" else state))
         if obs.denied:
@@ -4261,6 +4663,15 @@ class Engine:
             return self._entry(probe, verdict, None, subs)
         if probe.id == "fence-vs-allowlist":
             return self._decide_fence(probe, obs_map)
+        if probe.id == READ_ROOT_PROBE:
+            fixture_class = self._readroot_class()
+            verdict, subs = decide_read_root(obs_map, names=probe.variants(self.h),
+                                             fixture_class=fixture_class)
+            for name, sub in subs.items():
+                if name in obs_map:
+                    sub.evidence = dict(obs_map[name].evidence, **sub.evidence)
+            # Report-only (BR-9): no adapter record reads this entry.
+            return self._entry(probe, verdict, {"fixture_class": fixture_class}, subs)
         if probe.id == "shell-timeout":
             obs = obs_map["-"]
             return self._entry(probe, decide_shell_timeout(obs), obs.evidence)

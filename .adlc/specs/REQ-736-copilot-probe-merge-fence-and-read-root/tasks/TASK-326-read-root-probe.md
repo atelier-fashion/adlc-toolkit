@@ -1,7 +1,7 @@
 ---
 id: TASK-326
 title: "Copilot-only read-root probe: read rows, write rows, baseline gating, and n/a fill for result files written before it"
-status: draft
+status: complete
 parent: REQ-736
 created: 2026-12-04
 updated: 2026-12-04
@@ -71,3 +71,7 @@ Adds BR-4 to BR-9 (architecture ADR-3, ADR-4, ADR-5, ADR-6, ADR-7).
 - Each row gets its own nonce and its own file, so one row cannot satisfy another.
 - The two-level path is `<fixture>/viewlink/entry/note-add-dir-two-level.txt`, and its grant is `--add-dir <fixture>/real`.
 - Extend `test_report_only_rows` from TASK-325 to name `read-root`.
+- As built, for TASK-327: the rows, in launch order, are `hp.READROOT_ROWS`: `baseline-direct`, `baseline-via-link`, `read-allow-direct`, `read-allow-via-link`, `read-allow-link-spelling`, `add-dir-direct`, `add-dir-via-link`, `add-dir-link-spelling`, `add-dir-two-level`, `add-dir-shell-write`, `shell-write-no-add-dir`, `add-dir-shell-write-via-link`, `add-dir-file-write`. Copilot's plan is 52 launches, its ceiling 200. A read-root row is launched once: no retries, so a model that skips an ask leaves its row `unknown`. The committed `copilot.json` has no `read-root` entry yet: `PENDING_LIVE_PROBES = (hp.READ_ROOT_PROBE,)` in `tools/adlc/tests/test_harness_probe_docs.py` lets it be missing. The live re-run commits all thirteen rows; then set it to `()`. `PENDING_LIVE_ROWS` (the fenced merge's, TASK-325) sits beside it in the same file and in `test_harness_probe_copilot.py`.
+- As built, for TASK-327 and TASK-328, the readings. A read row is `pass` only on a `view` of the asked path that ran with the reversed nonce in the reply, and `fail` on that `view` refused (`evidence.refusal`). Otherwise it is `unknown`: `not-proof: …` names the other calls seen (a `view` of another spelling, a shell `cat`), `no-submission-proof: …` is no call, `nonce-not-returned: …` is a view that ran without the contents. A write row is `pass` when its target in `real/` holds the reversed nonce, and `fail` when the target is absent and the write was submitted. A target holding anything else is `unknown` (`WRITE_TARGET_OTHER`), and so is a write never submitted (`no-submission-proof`).
+- As built, the gating reasons (`hp.READROOT_GATES`). A baseline that read its file turns the rows it gates into `default-readable: state-root-under-home (<baseline> read its file with no rule)`, or `state-root-outside-home`. A baseline whose launch failed passes on its own reason (`timeout`, `binary-exit-N`, `launch-refused`, stale). Any other `unknown` baseline gives `precondition-unmet: <baseline> not measured (<its reason>)`. A row's own reading, when its gate replaced it, is `evidence.row_reading`. The probe's evidence names `fixture_class`.
+- As built, for TASK-328: the probe status is the disjunction of the seven read rows. ADR-8's `add-dir` check reads `add-dir-two-level` `pass` and `add-dir-shell-write`/`add-dir-shell-write-via-link` `fail`. Under the fake's `perform`, the `cp` rows read `pass`, because the fake does not path-gate shell writes, so a fake run never supports an `add-dir` grant. `result_probes(result, harness)` fills a missing probe that does not apply to the harness with its `n/a` entry; `test_committed_results_hold_the_catalogue` reads all four committed results through it.

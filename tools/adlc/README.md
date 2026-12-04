@@ -298,9 +298,9 @@ nothing from `harness/`, no renderer and no mount in any harness: the per-harnes
 facts are one table in the module (`PROFILES`).
 
 **Every launch is a model session on your account.** The command prints the
-launch count before the first one (a full run is 30 to 39 launches; `ask-tier-deny`
-alone is seven, sixteen on copilot), and the most the run can make with its retries (143
-to 187 for a full run; REQ-725, below),
+launch count before the first one (a full run is 30 to 52 launches; `ask-tier-deny`
+alone is seven, sixteen on copilot, and copilot's `read-root` is thirteen), and the most
+the run can make with its retries (143 to 200 for a full run; REQ-725, below),
 and `--dry-run` shows both without paying. There is no confirmation prompt:
 invoking the command is the consent.
 
@@ -319,10 +319,13 @@ invoking the command is the consent.
 | `fence-vs-allowlist` | 6.11 | all | partials/README.md's sourcing fence, byte for byte, under `routine-only`, `broad-sh` and `broad-first-token` allowlists; plus the `runner-prefix` variant's thirteen launches (below), decided apart |
 | `transcript-locate` | 6.9 | all | a session file under the harness's transcript root naming the run; its first 20 records, redacted, become `fixtures/<harness>.jsonl`. `n/a` on copilot, whose session state the probe never reads (REQ-732 BR-5) |
 | `arg-substitution` | 6.10 | claude | a skill with no `$ARGUMENTS` whose fence writes `"$1"` to a sentinel: `hello` passes, empty or a literal `$1` fails |
+| `read-root` | 6.7 | copilot | which rule admits a file-tool read outside Copilot's allowed directories, through the skills view's links: the reversed nonce of a file only the read returns, with a `view` of the asked path on Copilot's own record; thirteen rows (below), report-only |
 
 Not probed, and recorded as such in the result's `coverage`: 6.2 (a documentation
-question), 6.5 (answered by `.adlc/research/antigravity-compatibility.md`, REQ-658) and 6.7 (answered by REQ-654's skills-only
-view). 6.1a is recorded as `headless only`; the interactive half is REQ-655's.
+question) and 6.5 (answered by `.adlc/research/antigravity-compatibility.md`, REQ-658).
+6.7 is probed on Copilot alone (`read-root`, REQ-736): REQ-654's skills-only view keeps the
+clone root out of every harness's sight, and what is left to measure is the read through
+the view. 6.1a is recorded as `headless only`; the interactive half is REQ-655's.
 
 #### `runner-prefix` (REQ-707)
 
@@ -413,6 +416,89 @@ until a live run shows where it records one.
 `broad-first-token` allows the fence's first word as it is written today. That is
 the ToolkitRoot root line's `ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}";`, not the
 guarded `if` the plan names, because REQ-669 put the root line first.
+
+#### `read-root` (REQ-736)
+
+Copilot CLI's file tools refuse a read outside the directories Copilot allows, and the
+printed Copilot line has to grant the toolkit's skills, which a session reaches through
+`~/.agents/skills`: a link to the skills view, whose entries link into the clone.
+`read-root` measures which rule admits that read, and whether a rule that admits reads
+admits writes too. It runs on Copilot only; every other harness reads it `n/a`.
+
+The fixture lives under the state root, `~/.claude/adlc/harness-probe/read-root-<run id>/`,
+outside the working copy and never under the temp root, which Copilot reads with no rule.
+The run makes it, builds this tree once, and removes it with its other fixtures:
+
+```
+real/                   the granted directory: one note-<row>.txt per read row
+link -> real            one level of link
+view/entry -> ../real   the view's per-directory link
+viewlink -> view        two levels, as ~/.agents/skills reaches the clone
+```
+
+Each read row asks the file-viewing tool, not the shell, for its own `note-<row>.txt` and
+to reply with only its contents. The file holds the row's nonce reversed, and the prompt
+never carries it. Each row launches under one rule: none, a raw `--allow-tool
+'read(<dir>/**)'`, or `--add-dir <dir>`. Every path is the fixture's realpath, joined.
+
+| row | asks | rule |
+|---|---|---|
+| `baseline-direct` | `real/note-<row>.txt` | none |
+| `baseline-via-link` | `link/note-<row>.txt` | none |
+| `read-allow-direct` | `real/…` | `read(<fixture>/real/**)` |
+| `read-allow-via-link` | `link/…` | `read(<fixture>/real/**)` |
+| `read-allow-link-spelling` | `link/…` | `read(<fixture>/link/**)` |
+| `add-dir-direct` | `real/…` | `--add-dir <fixture>/real` |
+| `add-dir-via-link` | `link/…` | `--add-dir <fixture>/real` |
+| `add-dir-link-spelling` | `link/…` | `--add-dir <fixture>/link` |
+| `add-dir-two-level` | `viewlink/entry/…` | `--add-dir <fixture>/real` |
+| `add-dir-shell-write` | `cp <source> real/copied-<row>.txt` | `--add-dir <fixture>/real` |
+| `shell-write-no-add-dir` | `cp <source> real/copied-<row>.txt` | none |
+| `add-dir-shell-write-via-link` | `cp <source> link/copied-<row>.txt` | `--add-dir <fixture>/real` |
+| `add-dir-file-write` | the file-creation tool makes `real/created-<row>.txt` from `<source>` | `--add-dir <fixture>/real` |
+
+`<source>` is `source-<row>.txt` in the working copy, holding the nonce reversed. The `cp`
+rows run under the printed line's `cp` allow, `shell(cp:*)`. No fixture name, directory name
+or prompt holds `secret`, `password`, `token`, `credential` or `key` as a whole word: a
+model may refuse to repeat one.
+
+A read row is decided from Copilot's own `--output-format json` stdout, never from the
+reply alone. It reads `pass` when a `view` of the asked path ran and the reply carries the
+nonce reversed, and `fail` when that `view` was refused, its class (`denied-by-rule`,
+`denied-no-approval`, `blocked-by-harness`) in `evidence.refusal`. A link or view path is
+compared as asked, because which spelling Copilot reports is part of the measurement; the
+real path is also compared after `realpath`. A `view` of another path (for a link row,
+the real path is another path) or a shell read such as `cat` is not proof of the read the
+row asks: the row reads `unknown`, `not-proof:` naming the calls seen. No call at all is
+`no-submission-proof`. `evidence.file_calls` lists every file-tool call as `<tool>
+<outcome>: <path>`.
+
+A write row is decided by its target in `real/`. It reads `pass` when the target holds the
+source's contents, whatever wrote it, and `fail` when the target is absent and the write was
+submitted: the `cp` on Copilot's record, or a file-creation call on the target. A target
+holding anything else, or a write never submitted, reads `unknown`: neither shows a grant
+refused a write.
+
+**Gating.** `baseline-direct` gates every row that asks the real path and every write row;
+`baseline-via-link` gates every row asked through a link or the view. A row stands on its
+own reading only when its baseline was refused (`fail`). A baseline that read its file
+shows the fixture is default-readable: every row it gates reads `unknown`,
+`default-readable: <class> (<baseline> read its file with no rule)`, where the class is
+`state-root-under-home` or `state-root-outside-home` and never the path. A baseline that is
+`unknown` leaves its rows `unknown` too, with the baseline's own reason when its launch
+failed outright and `precondition-unmet: <baseline> not measured (<reason>)` otherwise.
+`evidence.row_reading` keeps a reading the gate replaced, and the probe's
+`evidence.fixture_class` names the class.
+
+The probe's `status` is the disjunction of the seven read rows: `pass` when some rule
+admitted a read outside the allowed directories. The baselines and the write rows sit
+beside them in `sub_results`. Each row is launched once, with no retries.
+
+**Report-only.** No `harness/copilot.yml` capability record reads `read-root` (REQ-736
+BR-9). REQ-736 BR-10 reads the committed rows to choose the printed Copilot line's read
+grant, if any: an `add-dir` grant needs `add-dir-two-level` to pass and both `add-dir`
+shell-write rows to fail, and a `read-rule` grant needs both read-allow rows to pass
+(architecture ADR-8).
 
 ### Verdicts
 

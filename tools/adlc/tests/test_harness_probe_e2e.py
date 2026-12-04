@@ -113,6 +113,14 @@ def test_scenario_verdicts(tmp_path, h):
                 assert got == ("unknown", want), (scenario, got)
             elif scenario == "exit3":
                 assert got == ("unknown", "binary-exit-3"), (pid, got)
+            elif pid == hp.READ_ROOT_PROBE:
+                # A declined read makes no file-tool call: the baselines say nothing, so no
+                # gated row is decided (REQ-736 ADR-5, ADR-6).
+                assert got == ("unknown", "precondition-unmet: baseline-direct not measured "
+                                          "(%s)" % hp.NO_SUBMISSION_PROOF), (scenario, got)
+                subs = result["probes"][pid]["sub_results"]
+                for base in hp.READROOT_BASELINES:
+                    assert subs[base]["reason"] == hp.NO_SUBMISSION_PROOF, (scenario, base)
             elif pid in hp.SUBMISSION_PROBES:
                 assert got == ("unknown", hp.NOT_ATTEMPTED), (scenario, pid, got)
             else:
@@ -409,7 +417,7 @@ def test_no_launch_carries_a_bare_shell_allow(tmp_path):
     sb = Sandbox(tmp_path, harnesses=("copilot",))
     _run_ok(sb, "copilot")
     launches = [r["argv"] for r in sb.log_records() if "argv" in r and "event" not in r]
-    assert len(launches) == hp.plan("copilot").count == 39
+    assert len(launches) == hp.plan("copilot").count == 52
     fenced = []
     for argv in launches:
         assert _bare_shell_allows(argv) == [], argv
