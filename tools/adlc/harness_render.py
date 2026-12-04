@@ -965,14 +965,44 @@ def format_copilot_flags(rules, extras, hooks_block):
                               % (root, bad.group(0)))
     flags = ["--allow-tool %s" % shlex.quote("read(%s/**)" % re.sub(r"([*?\[])", r"[\1]", root))
              for root in extras.get("read_paths", ())]
+    flags += ["%s %s" % (flag, shlex.quote(spec)) for flag, spec in _copilot_shell_flags(rules)]
+    return " ".join([extras["binary"]] + _unique(flags)) + "\n"
+
+
+def _copilot_shell_flags(rules):
+    """``(flag, rule text)`` for each rule, in order: the shell flags of the paste-ready line.
+
+    The one place the ``shell(...)`` spelling is made, so :func:`format_copilot_flags` and
+    :func:`copilot_printed_denies` cannot spell a rule two ways (REQ-736 ADR-2). An allow is
+    ``shell(<command>)`` when exact and ``shell(<command>:*)`` otherwise; a deny is always
+    ``:*`` (:func:`format_copilot_flags` says why)."""
+    out = []
     for rule in rules:
         text = _cmd(rule.spelling)
         if rule.kind == "allow":
-            spec = "shell(%s)" % text if rule.exact else "shell(%s:*)" % text
-            flags.append("--allow-tool %s" % shlex.quote(spec))
+            out.append(("--allow-tool", "shell(%s)" % text if rule.exact
+                        else "shell(%s:*)" % text))
         else:
-            flags.append("--deny-tool %s" % shlex.quote("shell(%s:*)" % text))
-    return " ".join([extras["binary"]] + _unique(flags)) + "\n"
+            out.append(("--deny-tool", "shell(%s:*)" % text))
+    return out
+
+
+def copilot_printed_denies(toolkit=None):
+    """The ``--deny-tool`` rule texts the printed Copilot line carries, in its order, unquoted
+    (REQ-736 ADR-2): ``harness/copilot.yml`` rendering ``templates/permissions.yml`` at the
+    ``printed`` scope, under the committed probe result, as ``adlc harness render --harness
+    copilot`` prints it.
+
+    ``adlc harness probe`` runs the merge fence under the deny this returns for
+    ``adlc_forge_pr_merge``, so its ``fence-wrapped-deny`` row measures the rule as shipped
+    and never a retyped one. Only the deny tier is read: the printed line's read allows are
+    machine paths and no deny depends on them."""
+    toolkit = toolkit or ha.toolkit_dir()
+    adapter = ha.resolve_adapter("copilot", toolkit=toolkit)
+    perms = ha.load_permissions(ha.permissions_path(toolkit))
+    rules, _findings, _extras = render_permissions(adapter, perms, "printed",
+                                                   result_for(adapter, toolkit))
+    return _unique(spec for flag, spec in _copilot_shell_flags(rules) if flag == "--deny-tool")
 
 
 def format_copilot_hooks(rules, extras, hooks_block):

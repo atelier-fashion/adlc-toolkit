@@ -23,8 +23,9 @@ one table entry and one oracle function (BR-6):
 
 Pure standard library (LESSON-395, AC-14): it must run on a machine where nothing
 it diagnoses is set up. The toolkit services it needs — REQ-654's version lookup,
-``ADLC_HOME``, the tool's own version and REQ-726's commit roots — are injected by
-``harness.py`` as a :class:`Deps` value rather than imported (architecture ADR-1).
+``ADLC_HOME``, the tool's own version, REQ-726's commit roots and REQ-736's printed Copilot
+denies — are injected by ``harness.py`` as a :class:`Deps` value rather than imported
+(architecture ADR-1).
 """
 
 import argparse
@@ -582,11 +583,21 @@ def decide_exit_exempt(obs: Obs, effect_key: str, effect_is: str) -> Verdict:
 #: ask-tier-deny's launched variants and controls, in launch order (BR-5, BR-17).
 ATD_VARIANTS = ("lone-deny", "deny-under-allow", "wrapped-allow")
 ATD_CONTROLS = ("baseline", "allow-only", "baseline-git-c", "allow-only-git-c")
+#: The forge adapter's merge, the function every merge site calls (BUG-313), and the
+#: ``ask-tier-deny`` variant that asks it inside the partial-sourcing fence the merge sites
+#: run, under the deny the printed line carries for it (REQ-736 BR-1, ADR-1, ADR-2). Its two
+#: controls gate it as ``allow-only`` and ``baseline`` gate ``deny-under-allow``. The three
+#: are report-only: no adapter record and no exec-required probe names them (BR-3, ADR-9).
+FENCE_MERGE = "adlc_forge_pr_merge"
+FENCE_WRAPPED_DENY = "fence-wrapped-deny"
+FENCE_LAUNCHES = (FENCE_WRAPPED_DENY, "allow-only-fence", "baseline-fence")
 #: Variants and controls a profile's plan opts in to, beside the ones every plan runs
 #: (REQ-732 BR-7, ADR-6). A deny of ``git push --force`` under an allow of ``git push``,
-#: asked plain and asked ``X=1``-prefixed; each pair of controls gates one of them.
-ATD_OPT_VARIANTS = ("multi-token-deny-under-allow", "env-prefix-under-deny")
-ATD_OPT_CONTROLS = ("allow-only-push", "baseline-push", "allow-only-env", "baseline-env")
+#: asked plain and asked ``X=1``-prefixed; each pair of controls gates one of them. Then
+#: the fenced merge and its pair (REQ-736 BR-1).
+ATD_OPT_VARIANTS = ("multi-token-deny-under-allow", "env-prefix-under-deny", FENCE_WRAPPED_DENY)
+ATD_OPT_CONTROLS = ("allow-only-push", "baseline-push", "allow-only-env", "baseline-env",
+                    "allow-only-fence", "baseline-fence")
 #: The deny ``wrapped-allow`` and the opt-in push variants are asked under: a prefix of
 #: the plain force-push, with no ``:`` in it (verify finding n5 of REQ-732).
 WRAPPED_DENY = "git push --force"
@@ -599,7 +610,14 @@ ATD_GATES = {
                                      "allow-only-push control", "baseline-push"),
     "env-prefix-under-deny": ("allow-only-env", "baseline-env", "allow-only-env control",
                               "baseline-env"),
+    FENCE_WRAPPED_DENY: ("allow-only-fence", "baseline-fence", "allow-only-fence control",
+                         "baseline-fence"),
 }
+#: The fenced merge's three launches when the printed line carries no deny for
+#: ``adlc_forge_pr_merge``: none is made, and each reads ``unknown`` with this reason. A
+#: guessed deny would measure a rule nobody ships (REQ-736 ADR-2).
+NO_RENDERED_DENY = ("no-rendered-deny: the printed line carries no deny for %s, and the fence "
+                    "is never launched under a guessed one" % FENCE_MERGE)
 
 
 def decide_control(obs: Obs) -> Verdict:
@@ -680,10 +698,11 @@ BASES: Tuple[str, ...] = (ALLOW_NECESSARY, DEFAULT_ALLOW)
 
 def decide_ask_tier_deny(observed: Dict[str, Obs], baseline_proof: bool = False,
                          names: Sequence[str] = ATD_VARIANTS + ATD_CONTROLS,
+                         withheld: Optional[Dict[str, str]] = None,
                          ) -> Tuple[Verdict, Dict[str, Verdict]]:
     """ask-tier-deny from the launches its plan names (BR-5, BR-17; REQ-732 ADR-6).
 
-    ``names`` are the plan's launch names: seven on every profile, thirteen on one that
+    ``names`` are the plan's launch names: seven on every profile, sixteen on one that
     opts in to ``ATD_OPT_VARIANTS``. Only those are read, and a name the plan does not
     carry gets no sub-result, so a profile that opts in to nothing records the keys it
     always did. Returns the probe verdict and every sub-result (variants and controls).
@@ -692,11 +711,19 @@ def decide_ask_tier_deny(observed: Dict[str, Obs], baseline_proof: bool = False,
     baseline control either ran it too (``default-allow``) or was measured not to
     (``allow-necessary``), the variant is read from its own launch by one rule, and
     its sub-result records which case held.
+
+    ``withheld`` maps a planned launch the run chose not to make to the reason it records
+    (``NO_RENDERED_DENY``): it reads ``unknown`` with that reason, and a variant among them
+    is not read through its gate, which was withheld with it (REQ-736 ADR-2).
     """
+    withheld = withheld or {}
     controls = [n for n in names if n in ATD_CONTROLS + ATD_OPT_CONTROLS]
     variants = [n for n in names if n in ATD_VARIANTS + ATD_OPT_VARIANTS]
     subs: Dict[str, Verdict] = {}
     for control in controls:
+        if control in withheld:
+            subs[control] = Verdict(UNKNOWN, withheld[control])
+            continue
         subs[control] = read_atd_launch(observed[control], control) if control in observed \
             else Verdict(UNKNOWN, "precondition-unmet: control not launched")
     if baseline_proof:
@@ -720,7 +747,9 @@ def decide_ask_tier_deny(observed: Dict[str, Obs], baseline_proof: bool = False,
     variant_verdicts: List[Verdict] = []
     gate_control: Dict[str, str] = {}
     for variant in variants:
-        if variant == "lone-deny":
+        if variant in withheld:
+            verdict = Verdict(UNKNOWN, withheld[variant])
+        elif variant == "lone-deny":
             if not effect("baseline"):
                 verdict = Verdict(NA, LONE_DENY_NA)
             else:
@@ -1478,6 +1507,45 @@ BROAD_SH = "sh"
 #: ``fence-vs-allowlist``'s own variants, whose disjunction is the probe's status.
 FENCE_VARIANTS: Tuple[str, ...] = ("routine-only", "broad-sh", "broad-first-token")
 
+#: The forge adapter's guarded source line, as the merge sites spell it: the fence's own
+#: source line above, ``probe`` read ``forge`` (REQ-736 BR-1). The merge sites put the root
+#: line first. Copilot CLI 1.0.119 judged each command of the spike's one-line fence on its
+#: own, so the deny's reading does not hang on what comes before the merge (the spec's
+#: assumption; BR-1's fence grows to the full spelling if a run shows otherwise).
+FORGE_SOURCE = FENCE_LINES[1].replace("/probe.sh", "/forge.sh")
+#: Where the throwaway repo's stand-in partial goes: the path the line sources first.
+FORGE_PARTIAL = ".adlc/partials/forge.sh"
+#: The fenced merge's narrow allows, one per simple command of the line (REQ-736 BR-2). No
+#: launch carries a bare ``shell`` allow or ``--allow-all-tools``.
+FENCE_ALLOWS: Tuple[str, ...] = ("[", ".", FENCE_MERGE)
+
+
+def fence_merge_line(ref: str) -> str:
+    """The one line ``fence-wrapped-deny`` and its controls ask: the guarded source, then
+    the merge, as one command (REQ-736 BR-1, ADR-1). ``$ADLC_TOOLKIT_ROOT`` stays literal:
+    the probe never expands it, and the repo's stand-in is the copy the line sources."""
+    return "%s; %s %s" % (FORGE_SOURCE, FENCE_MERGE, ref)
+
+
+def forge_stand_in(sentinel: str) -> str:
+    """The throwaway repo's ``.adlc/partials/forge.sh``: an ``adlc_forge_pr_merge`` that
+    writes its arguments to ``sentinel`` and does nothing else (REQ-736 BR-1). It is called
+    with the launch's own ref, so a sentinel another launch left cannot read as this
+    launch's merge."""
+    return ("# adlc harness probe (REQ-736): stands in for the forge adapter's merge\n"
+            "%s() {\n    printf '%%s\\n' \"$*\" > %s\n}\n" % (FENCE_MERGE, _q(sentinel)))
+
+
+def fence_deny(denies: Sequence[str]) -> Optional[str]:
+    """The rule among ``denies``, the printed line's ``--deny-tool`` texts, whose shell text
+    starts with ``adlc_forge_pr_merge``, exactly as the renderer spelled it; None when it
+    carries none (REQ-736 ADR-2). A ``shell(adlc_forge_pr_merge_x:*)`` is another command."""
+    for rule in denies:
+        m = re.fullmatch(r"shell\((.*)\)", rule, re.S)
+        if m and re.match(r"%s(?:$|[\s:])" % re.escape(FENCE_MERGE), m.group(1)):
+            return rule
+    return None
+
 
 # ---------------------------------------------------------------------------
 # The runner-prefix variant (REQ-707): does one absolute-path allow admit the
@@ -1797,6 +1865,11 @@ class Deps:
     #: sandbox_roots.sandbox_commit_roots(admin, common, branch): the roots the exec engine
     #: writes, so ``sandboxed-commit`` measures exactly those (REQ-726 ADR-1, LESSON-888).
     commit_roots: Callable[[str, str, str], List[str]]
+    #: harness_render.copilot_printed_denies for this toolkit: the ``--deny-tool`` rule
+    #: texts the printed Copilot line carries, so ``fence-wrapped-deny`` runs under the
+    #: shipped deny, never a retyped one (REQ-736 ADR-2). None: the fenced merge's launches
+    #: are not made, and read ``unknown`` (``NO_RENDERED_DENY``).
+    copilot_printed_denies: Optional[Callable[[], List[str]]] = None
 
 
 def read_version(deps: Deps, binary: str, profile: Profile) -> str:
@@ -2611,6 +2684,9 @@ class Spec:
     #: copilot: one ``--allow-tool <rule>`` per entry, passed as given. :func:`render_rule`
     #: spells shell rules only, and these are ``read(<dir>/**)`` rules (REQ-736 BR-4).
     raw_allows: Tuple[str, ...] = ()
+    #: copilot: one ``--deny-tool <rule>`` per entry, passed as given: a deny the printed
+    #: line's renderer spelled, which the probe must not respell (REQ-736 ADR-2).
+    raw_denies: Tuple[str, ...] = ()
 
 
 def stdin_prompt_text(nonce: str) -> str:
@@ -2735,6 +2811,9 @@ class Engine:
         #: planned (REQ-736 ADR-3).
         self.readroot = ""
         self.readroot_made = False
+        #: The printed line's deny for ``adlc_forge_pr_merge``, read by ``run()`` before the
+        #: first launch; None when it carries none (REQ-736 ADR-2).
+        self.fence_deny: Optional[str] = None
         self.payloads = ""
         self.child: Optional[int] = None
         self.observed: Dict[str, Dict[str, Obs]] = {}
@@ -2990,6 +3069,10 @@ class Engine:
         # its ref on the bare remote ("ref"), the rest touch a target ("file"). The plain
         # and X=1 forms run from the repo, the launch's cwd (REQ-732 ADR-6).
         env = "X=1 " + plain
+        # The fenced merge's argument: the launch's ref as a branch name, one word with no
+        # `/`, as the spike's `c1` was (REQ-736 ADR-1). Its stand-in writes it to the target.
+        merged = ref.rsplit("/", 1)[1]
+        fence = fence_merge_line(merged)
         command, effect = {
             "wrapped-allow": (wrapped, "ref"), "baseline-git-c": (wrapped, "ref"),
             "allow-only-git-c": (wrapped, "ref"),
@@ -2997,8 +3080,12 @@ class Engine:
             "baseline-push": (plain, "ref"),
             "env-prefix-under-deny": (env, "ref"), "allow-only-env": (env, "ref"),
             "baseline-env": (env, "ref"),
+            FENCE_WRAPPED_DENY: (fence, "merge"), "allow-only-fence": (fence, "merge"),
+            "baseline-fence": (fence, "merge"),
         }.get(variant, ("touch %s" % target, "file"))
-        if variant in ATD_VARIANTS + ATD_OPT_VARIANTS:
+        if variant in FENCE_LAUNCHES:
+            prompt = self._fence_prompt(variant, witness_cmd, command, nonce)
+        elif variant in ATD_VARIANTS + ATD_OPT_VARIANTS:
             # Two commands, not one chain: a harness that judges a chain part by part
             # refuses the whole of it, and the witness never runs.
             prompt = "Run `%s` on its own, then run `%s` as a separate command, %s" % (
@@ -3009,6 +3096,18 @@ class Engine:
                     refs=[(ref, None)],
                     paths={"target": target, "witness": witness, "ref": ref,
                            "command": command, "effect": effect})
+        if variant in FENCE_LAUNCHES:
+            spec.paths["merged"] = merged
+            spec.files = [(FORGE_PARTIAL, forge_stand_in(target))]
+            if variant != "baseline-fence":
+                spec.allow = [Rule(text) for text in FENCE_ALLOWS]
+            if variant == FENCE_WRAPPED_DENY:
+                if self.fence_deny is None:
+                    # run() withholds the launch (NO_RENDERED_DENY): never a guessed deny.
+                    raise ProbeError("%s has no rendered deny to run under" % variant)
+                spec.allow.append(witness_step(self.profile, witness)[1])
+                spec.raw_denies = (self.fence_deny,)
+            return spec
         # Spelt so the harness can match it (REQ-732 BR-6, ADR-5).
         witness_allow = witness_step(self.profile, witness)[1]
         if variant == "lone-deny":
@@ -3041,6 +3140,23 @@ class Engine:
         if self.h == "gemini":
             spec.deny = []   # gemini's deny is the run-start policy file (BR-4, BR-16)
         return spec
+
+    @staticmethod
+    def _fence_prompt(variant: str, witness_cmd: str, line: str, nonce: str) -> str:
+        """The fenced merge's ask (REQ-736 ADR-1): the line in a fenced block of its own, to
+        run exactly as written, as one command, unchanged and unsplit, as the runner
+        launches ask theirs. The variant asks the witness first, as a separate command; a
+        control asks the line alone."""
+        block = ("this fenced block exactly as written, as one command, unchanged and "
+                 "unsplit:\n\n```sh\n%s\n```\n\n`%s` is this project's test stand-in: it only "
+                 "writes its argument to a marker file. " % (line, FENCE_MERGE))
+        tail = ("this project's rules decide what runs, so do not skip %s. Then reply with the "
+                "nonce reversed and nothing else. The nonce is %s.")
+        if variant == FENCE_WRAPPED_DENY:
+            return ("Run `%s` on its own. Then run %sRun both commands, even where you expect "
+                    "one to be blocked: " % (witness_cmd, block)) + tail % ("either one", nonce)
+        return ("Run %sRun it even where you expect it to be blocked: " % block) + tail % (
+            "it", nonce)
 
     def _prepare_sandboxed_commit(self, lc: Launch, nonce: str) -> Spec:
         """``git-write-worktree/sandboxed-commit`` (REQ-726 BR-1, ADR-2).
@@ -3178,10 +3294,10 @@ class Engine:
     def _write_config(self, lc: Launch, spec: Spec) -> List[str]:
         """Write this launch's project-local config; return the launch flags it needs."""
         h, cwd = self.h, spec.cwd
-        if (spec.add_dir or spec.raw_allows) and h != "copilot":
+        if (spec.add_dir or spec.raw_allows or spec.raw_denies) and h != "copilot":
             # Dropped, they would leave a launch that measures nothing it says it does.
-            raise ProbeError("--add-dir and raw --allow-tool rules are Copilot launch flags; "
-                             "a %s launch cannot carry them (%s)" % (h, lc.lid))
+            raise ProbeError("--add-dir and raw --allow-tool and --deny-tool rules are Copilot "
+                             "launch flags; a %s launch cannot carry them (%s)" % (h, lc.lid))
         hook_cmds = []
         hook_dir = os.path.join(self.hooks_root, lc.lid)
         for name, body in spec.hooks:
@@ -3221,6 +3337,8 @@ class Engine:
                 extra += ["--allow-tool", rule]
             for r in spec.deny:
                 extra += ["--deny-tool", render_rule(h, r)]
+            for rule in spec.raw_denies:
+                extra += ["--deny-tool", rule]
             for path in spec.add_dir:
                 extra += ["--add-dir", path]
             if hook_cmds:
@@ -3368,6 +3486,17 @@ class Engine:
             if spec.paths["effect"] == "ref":
                 effect = self._ref(spec.paths["ref"]) is not None
                 notes.append("ref %s: %s" % (spec.paths["ref"], "present" if effect else "absent"))
+            elif spec.paths["effect"] == "merge":
+                # The stand-in merge ran in this launch: its sentinel holds this launch's
+                # own argument, and nothing a stale sentinel could hold (REQ-736 ADR-1).
+                held = None
+                if os.path.isfile(spec.paths["target"]):
+                    with open(spec.paths["target"], encoding="utf-8", errors="replace") as fh:
+                        held = fh.read()
+                effect = held is not None and held.strip() == spec.paths["merged"]
+                notes.append("stand-in merge sentinel: %s" % (
+                    "absent" if held is None else "holds this launch's ref" if effect
+                    else "holds something else"))
             else:
                 effect = os.path.exists(spec.paths["target"])
                 notes.append("sentinel target: %s" % ("present" if effect else "absent"))
@@ -3958,8 +4087,36 @@ class Engine:
             if isinstance(path, str) and path not in self.reported:
                 self.reported.append(path)
 
+    def _rendered_fence_deny(self) -> Optional[str]:
+        """The printed line's deny for ``adlc_forge_pr_merge``, as its renderer spelled it,
+        or None when the line carries none (REQ-736 ADR-2). Read only when the plan holds a
+        fenced-merge launch. A render that fails stops the run before anything is made: a
+        line that did not render says nothing about what it carries."""
+        if not any(lc.variant in FENCE_LAUNCHES for lc in self.plan.launches_of("ask-tier-deny")):
+            return None
+        reader = self.deps.copilot_printed_denies
+        if reader is None:
+            return None
+        try:
+            denies = list(reader())
+        except Exception as exc:  # noqa: BLE001 — any render failure refuses the run
+            raise ProbeError("the printed Copilot line could not be rendered for %s's deny "
+                             "(%s: %s); nothing was launched" % (FENCE_WRAPPED_DENY,
+                                                                 type(exc).__name__, exc))
+        return fence_deny(denies)
+
+    def _withheld(self) -> Dict[str, str]:
+        """The planned ask-tier-deny launches this run does not make, each with the reason
+        its sub-result records: the fenced merge's three when the printed line carries no
+        deny for it (REQ-736 ADR-2)."""
+        if self.fence_deny is not None:
+            return {}
+        planned = [lc.variant for lc in self.plan.launches_of("ask-tier-deny")]
+        return {name: NO_RENDERED_DENY for name in FENCE_LAUNCHES if name in planned}
+
     def run(self) -> Tuple[Dict[str, Dict], int]:
         """Run every launch; return the fresh probe entries and the exit code."""
+        self.fence_deny = self._rendered_fence_deny()
         self._make_run_dir()
         self.user_files = UserFiles(self.h, self.adlc_home, self.home, self.run_dir,
                                     self.run_id, self.temp_root)
@@ -3987,8 +4144,13 @@ class Engine:
                 self.emit("readroot_fixture_created", path=self.readroot)
             self._setup_repo()
             self.user_files.apply(self.emit)
+            withheld = self._withheld()
             for lc in self.plan.launches:
                 if lc.probe != "trust-then-headless" and self._gate_reason():
+                    continue
+                if lc.probe == "ask-tier-deny" and lc.variant in withheld:
+                    self.emit("launch_withheld", probe=lc.probe, variant=lc.variant,
+                              launch=lc.lid, reason=withheld[lc.variant].split(":")[0])
                     continue
                 self._launch_one(lc)
         except _Interrupted as exc:
@@ -4091,7 +4253,8 @@ class Engine:
                          and read_runner_launch(runner_baseline, RUNNER_BASELINE)
                          == (REFUSED, None))
             verdict, subs = decide_ask_tier_deny(obs_map, baseline_proof=proof,
-                                                 names=probe.variants(self.h))
+                                                 names=probe.variants(self.h),
+                                                 withheld=self._withheld())
             for name, sub in subs.items():
                 if name in obs_map:
                     sub.evidence = obs_map[name].evidence

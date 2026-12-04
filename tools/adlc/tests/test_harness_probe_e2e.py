@@ -374,6 +374,77 @@ def test_no_banned_flag_on_any_launch(tmp_path, h):
                 assert arg not in BANNED
 
 
+#: Copilot flags that admit every tool or every shell command: none may be on a launch.
+ALLOW_ALL_FLAGS = ("--allow-all-tools", "--allow-all", "--yolo")
+
+
+def _bare_shell_allows(argv):
+    """The flags of ``argv`` that admit any shell command: an allow-all flag, or a
+    ``--allow-tool`` whose rule is ``shell`` with no command, ``*`` or an empty one."""
+    found = [a for a in argv if a in ALLOW_ALL_FLAGS or a.startswith(
+        tuple(f + "=" for f in ALLOW_ALL_FLAGS))]
+    for i, arg in enumerate(argv[:-1]):
+        if arg == "--allow-tool":
+            m = re.fullmatch(r"shell(?:\((.*)\))?", argv[i + 1], re.S)
+            if m and (m.group(1) is None or m.group(1).strip() in ("", "*", ":*")
+                      or m.group(1).startswith(("*", ":"))):
+                found.append(argv[i + 1])
+    return found
+
+
+def test_no_launch_carries_a_bare_shell_allow(tmp_path):
+    """REQ-736 AC-2, BR-2: every launch of copilot's plan, the fenced merge's three among
+    them, carries only narrow shell allows: never a bare `shell`, `shell(*)` or `shell(:*)`
+    allow and never `--allow-all-tools`. Read from the argv each launch was made with, all
+    of the plan's launches; and from the rules every planned launch is prepared with,
+    retries included. The check finds each spelling it refuses."""
+    for bad in (["--allow-tool", "shell"], ["--allow-tool", "shell(*)"],
+                ["--allow-tool", "shell(:*)"], ["--allow-tool", "shell()"],
+                ["--allow-all-tools"], ["--allow-all"], ["--yolo"]):
+        assert _bare_shell_allows(["copilot"] + bad), bad
+    assert _bare_shell_allows(["copilot", "--allow-tool", "shell([:*)", "--allow-tool",
+                               "shell(adlc_forge_pr_merge:*)", "--deny-tool",
+                               "shell(*)"]) == []
+
+    sb = Sandbox(tmp_path, harnesses=("copilot",))
+    _run_ok(sb, "copilot")
+    launches = [r["argv"] for r in sb.log_records() if "argv" in r and "event" not in r]
+    assert len(launches) == hp.plan("copilot").count == 39
+    fenced = []
+    for argv in launches:
+        assert _bare_shell_allows(argv) == [], argv
+        if any("adlc_forge_pr_merge probe-deny-" in a for a in argv):
+            allows = [argv[i + 1] for i, a in enumerate(argv) if a == "--allow-tool"]
+            assert set(allows) <= {"shell([:*)", "shell(.:*)", "shell(adlc_forge_pr_merge:*)",
+                                   "shell(mkdir:*)"}, allows
+            fenced.append(allows)
+    assert len(fenced) == len(hp.FENCE_LAUNCHES)
+    assert sorted(len(a) for a in fenced) == [0, 3, 4], fenced
+
+    # Retries are never reached in a passing run: their allows are read from set-up.
+    eng = hp.Engine.__new__(hp.Engine)
+    eng.profile, eng.h = hp.PROFILES["copilot"], "copilot"
+    eng.run_dir = str(tmp_path / "plan")
+    eng.repo = os.path.join(eng.run_dir, "repo")
+    eng.outside, eng.home = "", str(tmp_path / "home")
+    eng.fence_deny = "shell(adlc_forge_pr_merge:*)"
+    seen = 0
+    for lc in hp.plan("copilot").launches:
+        if lc.probe == "ask-tier-deny":
+            prepare = eng._prepare_atd
+        elif lc.probe == "fence-vs-allowlist" and lc.variant in hp.RUNNER_LAUNCHES:
+            prepare = eng._prepare_runner
+        else:
+            continue
+        for lid in hp.attempt_lids(lc.lid, hp.attempt_cap(lc, eng.profile)):
+            spec = prepare(hp.Launch(lid, lc.probe, lc.variant), "abcd1234")
+            rules = [hp.render_rule("copilot", r) for r in spec.allow]
+            argv = [a for rule in rules + list(spec.raw_allows) for a in ("--allow-tool", rule)]
+            assert _bare_shell_allows(argv) == [], (lid, argv)
+            seen += 1
+    assert seen > len(hp.BY_ID["ask-tier-deny"].variants("copilot"))
+
+
 def test_allow_necessity_and_witness(tmp_path):
     sb = Sandbox(tmp_path / "perform")
     result, _ = _run_ok(sb, "claude", "--only", "ask-tier-deny")

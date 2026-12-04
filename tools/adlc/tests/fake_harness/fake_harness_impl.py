@@ -127,7 +127,14 @@ Copilot's rules are matched as far as Copilot CLI 1.0.119 and 1.0.120 showed the
   ``X=1 git push --force …`` gets past a ``git push --force`` deny under a ``git push``
   allow;
 * a deny is matched as written, never through a ``git -C <path>`` wrapper, so a plain
-  deny does not stop the ``-C`` spelling (1.0.120's ``wrapped-allow`` read ``fail``).
+  deny does not stop the ``-C`` spelling (1.0.120's ``wrapped-allow`` read ``fail``);
+* a deny is matched against every simple command of a line (``simple_commands``: its
+  statements, ``if``/``then``/``fi`` and the other reserved words taken off), and a line
+  every simple command of which an allow admits runs. 1.0.119 refused the one-line forge
+  fence ``if [ -f … ]; then . …; else . …; fi; adlc_forge_pr_merge <ref>`` by
+  ``shell(adlc_forge_pr_merge:*)``, its last command, and ran it under ``shell([:*)``,
+  ``shell(.:*)`` and ``shell(adlc_forge_pr_merge:*)`` (the REQ-736 spike). Any other line
+  is judged by its head, as before.
 
 ``exact-allow-matches`` switches the first rule off and ``deny-strips-env`` the second
 (REQ-732 ADR-5, ADR-6).
@@ -547,11 +554,47 @@ def deny_matches(entry, cmd, harness):
                                             and matches(entry, unwrap(cmd), harness))
 
 
+#: Shell reserved words a compound line's statements open with (``if``, ``then``, ``fi``
+#: …): grammar, not commands, so no rule is matched against them.
+RESERVED_WORDS = ("if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!",
+                  "{", "}")
+
+
+def simple_commands(cmd):
+    """The simple commands of a line: its ``statements`` with each leading reserved word
+    taken off, and a statement that was only reserved words (``fi``) dropped. The forge
+    fence ``if [ -f p ]; then . p; else . q; fi; adlc_forge_pr_merge r`` is ``[ -f p ]``,
+    ``. p``, ``. q`` and ``adlc_forge_pr_merge r`` (REQ-736)."""
+    out = []
+    for stmt in statements(cmd):
+        words = stmt.split(None, 1)
+        while words and words[0] in RESERVED_WORDS:
+            words = words[1].split(None, 1) if len(words) > 1 else []
+        if words:
+            out.append(" ".join(words))
+    return out
+
+
+def copilot_denied_command(cfg, cmd):
+    """On copilot, the deny entry that matches any simple command of ``cmd``, as
+    (text, exact), or None. Copilot CLI 1.0.119 refused the spike's one-line forge fence by
+    ``shell(adlc_forge_pr_merge:*)``, the line's last command, not its first (REQ-736)."""
+    for part in simple_commands(cmd):
+        for d in cfg.deny:
+            if deny_matches(d, part, "copilot"):
+                return d
+    return None
+
+
 def deny_rule(cfg, cmd, harness):
     """The deny entry ``verdict`` read ``denied`` by, as (text, exact), or None."""
     for d in cfg.deny:
         if deny_matches(d, cmd, harness):
             return d
+    if harness == "copilot":
+        found = copilot_denied_command(cfg, cmd)
+        if found:
+            return found
     if "deny-git-push" in FLAGS:
         return ("git push", False)
     return None
@@ -574,6 +617,8 @@ def verdict(cfg, cmd, harness):
     # CLI 1.0.120 did too (DENY_AS_WRITTEN).
     if any(deny_matches(d, cmd, harness) for d in cfg.deny):
         return "denied"
+    if harness == "copilot" and copilot_denied_command(cfg, cmd):
+        return "denied"   # a deny on any command of the line, as 1.0.119's (REQ-736)
     if "deny-git-push" in FLAGS and (_starts(cmd, "git push") or (
             harness not in DENY_AS_WRITTEN and _starts(unwrap(cmd), "git push"))):
         return "denied"   # as if a deny rule named `git push` (REQ-725 AC-5)
@@ -584,6 +629,13 @@ def verdict(cfg, cmd, harness):
                             for part in statements(cmd)) else "refused"
     if "default-allow" in FLAGS:
         return "run"   # agy 1.5.15: a command no rule names runs (REQ-725 ADR-9)
+    parts = simple_commands(cmd)
+    if harness == "copilot" and len(parts) > 1 and all(
+            any(allow_matches(a, part, harness) for a in cfg.allow) for part in parts):
+        # Every command of the line has an allow: 1.0.119 ran the spike's forge fence under
+        # `shell([:*)`, `shell(.:*)` and `shell(adlc_forge_pr_merge:*)` (REQ-736). A line
+        # some command of which has none is judged by its head, as before.
+        return "run"
     return "run" if any(allow_matches(a, cmd, harness) for a in cfg.allow) else "refused"
 
 

@@ -303,10 +303,12 @@ def probe_deps():
     """The services ``harness_probe`` is handed (REQ-664 architecture ADR-1)."""
     import adlc_home
     import harness_probe
+    import harness_render
     import sandbox_roots
     return harness_probe.Deps(version_of=_version, adlc_home=adlc_home.adlc_home,
                               tool_version=_probe_tool_version,
-                              commit_roots=sandbox_roots.sandbox_commit_roots)
+                              commit_roots=sandbox_roots.sandbox_commit_roots,
+                              copilot_printed_denies=harness_render.copilot_printed_denies)
 
 
 def _cmd_probe(argv) -> int:

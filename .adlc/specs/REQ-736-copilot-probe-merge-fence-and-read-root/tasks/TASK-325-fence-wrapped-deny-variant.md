@@ -1,7 +1,7 @@
 ---
 id: TASK-325
 title: "ask-tier-deny opt-in variant fence-wrapped-deny with allow-only-fence and baseline-fence, its deny taken from the renderer"
-status: draft
+status: complete
 parent: REQ-736
 created: 2026-12-04
 updated: 2026-12-04

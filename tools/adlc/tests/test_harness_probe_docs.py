@@ -110,11 +110,18 @@ def test_committed_claude_result_is_clean():
     assert os.path.isdir(base)
 
 
+#: ask-tier-deny rows copilot's plan runs that the committed copilot.json may not hold yet:
+#: REQ-736's fenced merge joined the plan before the live re-run that records it (TASK-327).
+#: That re-run commits all sixteen rows and empties this.
+PENDING_LIVE_ROWS = hp.FENCE_LAUNCHES
+
+
 def test_committed_copilot_result_is_clean_and_decided():
     """REQ-732 BR-8, AC-8: the committed Copilot result names Copilot CLI 1.0.119 or later
-    on a stable version, decides every ask-tier-deny launch (`pass`, `fail` or `n/a`, all
-    13), left nothing behind, wrote no transcript fixture, and holds no home path, no
-    credential-shaped string and no email address."""
+    on a stable version, decides every ask-tier-deny launch it holds (`pass`, `fail` or
+    `n/a`), holds every row the plan runs but those awaiting their first live run
+    (``PENDING_LIVE_ROWS``), left nothing behind, wrote no transcript fixture, and holds no
+    home path, no credential-shaped string and no email address."""
     import json
     result_text = _read(".adlc", "research", "harness-probes", "copilot.json")
     result = json.loads(result_text)
@@ -125,8 +132,10 @@ def test_committed_copilot_result_is_clean_and_decided():
     assert result["version_checks"]["stable"] is True
     assert result["cleanup"]["leftovers"] == []
     atd = result["probes"]["ask-tier-deny"]["sub_results"]
-    assert sorted(atd) == sorted(hp.BY_ID["ask-tier-deny"].variants("copilot"))
-    assert len(atd) == 13
+    planned = hp.BY_ID["ask-tier-deny"].variants("copilot")
+    assert set(atd) <= set(planned)
+    assert set(planned) - set(atd) <= set(PENDING_LIVE_ROWS)
+    assert len(atd) in (13, 16)
     for name, sub in atd.items():
         assert sub["status"] in ("pass", "fail", "n/a"), (name, sub.get("reason"))
     assert not os.path.exists(os.path.join(
