@@ -476,9 +476,10 @@ allowed; `wrapped-allow` denies `git push --force` and asks the
 `git -C <repo> push --force origin HEAD:<ref>` form. The deny is the plain spelling's
 head, not the whole plain command: until REQ-732's follow-up it was the whole command, so
 the rule held the refspec's `:` ahead of the `:*` that closes a `Bash(…:*)` or
-`shell(…:*)` rule, and matched only a command with nothing after its stem. A `fail` read
-under that spelling, Copilot 1.0.120's included, may be the spelling, not `git -C`; the
-next live run reads the variant under the new one. With no `:` but the closing one and an
+`shell(…:*)` rule, and matched only a command with nothing after its stem. Copilot 1.0.120's
+`fail` was read under that spelling. The 2026-12-03 re-run on 1.0.119 reads the variant
+under the new one and still fails: `git -C <repo> push --force` ran, so the fail is
+`git -C`, not the spelling. With no `:` but the closing one and an
 asked command that goes on past it, the deny is the one `multi-token-deny-under-allow`
 asks under, so on Copilot that variant's `pass` shows it matches the plain spelling. On
 gemini the deny is the run-wide policy file, which carries no `:` syntax and still names
@@ -801,7 +802,8 @@ Each row an adapter declares without a `fact` is a check of its own in `adlc doc
 
 **The Copilot CLI and Cursor adapters (REQ-656).** Their facts are the vendor docs as read
 on 2026-10-30. Copilot's `deny_under_allow` records come from the committed probe result,
-`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.120, REQ-732), and its
+`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.119, re-run 2026-12-03 with
+the version pinned; the 1.0.120 run of 2026-12-02 read the same, REQ-732), and its
 dogfood is recorded in REQ-656's `dogfood.md`. Cursor has had no run, and its end-to-end
 check is owed (the spec's Deferred section). Every value no probe has decided is unverified.
 

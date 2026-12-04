@@ -877,6 +877,14 @@ def test_result_holds_no_run_paths_or_ids(tmp_path):
     # A longer name sharing the root's spelling, and a hex run that is no UUID, stay.
     assert hp.scrub_run("%sX/a abcd1234" % root, root) == "%sX/a abcd1234" % root
     assert hp.scrub_run("%s-x" % sid, None) == "%s-x" % sid
+    # A model's mistyped copy of the root (a 2026-12-03 run dropped characters from the
+    # user key) is still a macOS per-user temp root, so its shape is scrubbed too, with or
+    # without /private. A /var/folders path that is no temp root (no `/T`) stays.
+    for typo in ("/private/var/folders/ab/xz/T", "/var/folders/ab/q0q/T"):
+        assert hp.scrub_run("%s/adlc-probe-copilot-fiu_h1t/repo %s/o" % (typo, typo),
+                            root) == "<run_dir>/repo $TMPDIR/o"
+    assert hp.scrub_run("/var/folders/ab/xz/C/x", root) == "/var/folders/ab/xz/C/x"
+    assert hp.scrub_run("/var/folders/ab/xz/Tmp", root) == "/var/folders/ab/xz/Tmp"
 
     sb = Sandbox(tmp_path, harnesses=("copilot",))
     out = sb.run("copilot", "--only", "stdin-prompt", "--only", "git-write-main",
