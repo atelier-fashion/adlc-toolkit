@@ -93,7 +93,7 @@ This REQ does four things:
   - A row where Copilot read the file some other way, such as through the shell, reads `unknown`, and the reason names the tool used.
   - REQ-725 BR-5's stdout-record source is extended to accept a path field for a file-tool event. Its command-field rule for shell events is unchanged. (informed by REQ-725, REQ-732)
 - [ ] BR-8: `read-root` also runs four write rows into the fixture directory. Each asks for a path-gated shell write of one new file there, with the allow spelled as the printed line spells it for that command:
-  - `add-dir-shell-write`: `--add-dir <real>` plus a routine-tier `touch` allow.
+  - `add-dir-shell-write`: `--add-dir <real>` plus the line's routine-tier `cp` allow, copying a file that holds the nonce from the working copy into the directory. (`cp` and not `touch`, because `touch` cannot carry the nonce; both are path-gated routine allows on the printed line.)
   - `shell-write-no-add-dir`: the same allow, no `--add-dir`.
   - `add-dir-shell-write-via-link`: `--add-dir <real>` plus the same allow, the target asked through the link.
   - `add-dir-file-write`: `--add-dir <real>`, the file tool asked to create the file.
