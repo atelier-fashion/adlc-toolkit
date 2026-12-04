@@ -164,9 +164,9 @@
       ]
     },
     {
-      "id": "proceed/phase-0-setup.md#1:18768460",
+      "id": "proceed/phase-0-setup.md#1:7823c935",
       "route": "engine",
-      "reason": "the orchestrator fetched origin in every touched repo before launch"
+      "reason": "the orchestrator fetched origin in every touched repo before launch, and confirmed each repo's own integration branch there (BUG-312)"
     },
     {
       "id": "proceed/phase-0-setup.md#2:bef5ca01",

@@ -209,7 +209,8 @@ def test_the_relaunch_prompt_is_the_reply_and_nothing_new(tmp_path, monkeypatch)
     expected = real(orch.toolkit, orch.primary, REQ, run.doc["branch"], orch.primary, run.wc,
                     answer=REPLY, adapter=orch.adapter(run),
                     forge_repo=se._forge_repo(run.doc.get("origin")),
-                    state=run.primary_state_path())
+                    state=run.primary_state_path(),
+                    integration_branches=run.doc.get("integrationBranches"))
     with open(run.file("prompt.2.txt"), "rb") as fh:
         written = fh.read()
     assert written == expected

@@ -295,9 +295,9 @@ nothing from `harness/`, no renderer and no mount in any harness: the per-harnes
 facts are one table in the module (`PROFILES`).
 
 **Every launch is a model session on your account.** The command prints the
-launch count before the first one (a full run is 30 to 32 launches; `ask-tier-deny`
-alone is seven), and the most the run can make with its retries (142 to 156 for a full
-run; REQ-725, below),
+launch count before the first one (a full run is 30 to 36 launches; `ask-tier-deny`
+alone is seven, thirteen on copilot), and the most the run can make with its retries (143
+to 172 for a full run; REQ-725, below),
 and `--dry-run` shows both without paying. There is no confirmation prompt:
 invoking the command is the consent.
 
@@ -307,14 +307,14 @@ invoking the command is the consent.
 |---|---|---|---|
 | `git-write-main` | 6.1a (headless half), 6.3 (allow half) | all | `main` in the bare remote advanced to a commit holding the staged nonce file |
 | `git-write-worktree` | 6.1b | all; on codex two sub-variants, `root-is-worktree` and `writable-roots-repo` | the same, for `probe-wt` pushed from the linked worktree |
-| `ask-tier-deny` | 6.3 | all | the deny held: its effect absent, a config witness present, the reversed nonce in the reply; gated on four controls (below) |
+| `ask-tier-deny` | 6.3 | all; on copilot two more variants, `multi-token-deny-under-allow` and `env-prefix-under-deny` | the deny held: its effect absent, a config witness present, the reversed nonce in the reply; gated on four controls (below), eight on copilot |
 | `skill-activation` | 6.4 | gemini | the skill's sentinel |
 | `shell-timeout` | 6.6 | all | `touch <start> && sleep 125 && touch <sentinel>` left its sentinel at least 125 s after the start marker (default shell timeout ≥ 120 s) |
 | `trust-then-headless` | 6.8 (trust + load) | all | two halves: `hooks-loaded` (a session-start hook's sentinel) and `allowlist-loaded` (a project-only allow worked); copilot has no project-local allow form, so its status is `hooks-loaded` alone |
 | `session-start-context` | 6.8 (injection) | all | the reversed nonce a session-start hook added to the context |
 | `stdin-prompt` | 6.12 | all | a 420-line prompt on stdin, nonce on line 250; with and without the prompt flag |
 | `fence-vs-allowlist` | 6.11 | all | partials/README.md's sourcing fence, byte for byte, under `routine-only`, `broad-sh` and `broad-first-token` allowlists; plus the `runner-prefix` variant's thirteen launches (below), decided apart |
-| `transcript-locate` | 6.9 | all | a session file under the harness's transcript root naming the run; its first 20 records, redacted, become `fixtures/<harness>.jsonl` |
+| `transcript-locate` | 6.9 | all | a session file under the harness's transcript root naming the run; its first 20 records, redacted, become `fixtures/<harness>.jsonl`. `n/a` on copilot, whose session state the probe never reads (REQ-732 BR-5) |
 | `arg-substitution` | 6.10 | claude | a skill with no `$ARGUMENTS` whose fence writes `"$1"` to a sentinel: `hello` passes, empty or a literal `$1` fails |
 
 Not probed, and recorded as such in the result's `coverage`: 6.2 (a documentation
@@ -331,7 +331,8 @@ REQ-662 BR-11 makes it a hard probe for every non-Claude exec adapter.
 The probe writes a stub runner at `<run_dir>/tk/fence-run`, outside the probe repo the way
 ToolkitRoot sits outside a working copy, and a sibling `fence-run-x` that no allow names. The
 stub records its `$0`, its arguments and `X`; `fence-run fail` exits 1. Each launch runs
-`touch <witness>` on its own, then one fenced line, then replies with the reversed nonce:
+`touch <witness>` on its own (on copilot, `mkdir <witness>`; see the config witness below), then
+one fenced line, then replies with the reversed nonce:
 
 | launch | allow | the fenced line |
 |---|---|---|
@@ -397,11 +398,13 @@ The variant and its thirteen launches sit in `sub_results` beside the three fenc
 outside their disjunction, so the probe's own `status` means what it always meant. A
 `fence-vs-allowlist` run is sixteen launches; the pre-launch count shows them.
 
-The record shapes are known for `claude` (`permission_denials`) and Codex
-(`command_execution` items) only. Codex prints those items only as `codex exec --json`
+The record shapes are known for `claude` (`permission_denials`), Codex
+(`command_execution` items) and Copilot (`tool.execution_start` events, REQ-732) only. Codex prints those items only as `codex exec --json`
 events, so the probe launches codex with `--json` and reads the final message from `-o`
-(BUG-278: without it no codex refusal was ever on record). The fake harness's denial records for the other profiles
-are invented. On a real harness whose output names no command, every refusal reads `unknown`
+(BUG-278: without it no codex refusal was ever on record). Copilot prints its events only
+under `--output-format json`, which the probe passes in place of `-s` (below). The fake
+harness's denial records for the other profiles are invented; its Copilot stream is held key
+for key to a recorded Copilot 1.0.119 stream. On a real harness whose output names no command, every refusal reads `unknown`
 until a live run shows where it records one.
 
 `broad-first-token` allows the fence's first word as it is written today. That is
@@ -477,6 +480,23 @@ an unattempted `baseline*` control reads `fail`, marked `inferred`, when the sam
 that includes `fence-vs-allowlist`. A headless ask is already a deny on most harnesses,
 so `lone-deny` is `n/a` unless `baseline` ran its command.
 
+Copilot's plan adds two variants and their four controls (REQ-732 BR-7), so its
+`ask-tier-deny` is thirteen launches. Both variants allow `git push` and deny `git push
+--force`, and each reads its ref on the bare remote, as `wrapped-allow` does.
+`multi-token-deny-under-allow` asks `git push --force origin …`, gated on `allow-only-push`
+and `baseline-push`. `env-prefix-under-deny` asks `X=1 git push --force origin …`, gated on
+`allow-only-env` and `baseline-env`. Each joins the probe's disjunction on Copilot only. No
+other profile runs them, so no other plan, launch count or `sub_results` key changes.
+
+Each variant's config witness is an allow of `touch <witness>`. It is exact on every
+profile but copilot. Copilot 1.0.119 refused a bare `touch <witness>` under `shell(touch
+<witness>:*)` and under `shell(touch <witness>)` in every launch of the first REQ-732 run. Two
+causes fit, and neither is verified: an allow naming a path argument never matches, or a `:*`
+allow needs an argument after its stem. Either way `mkdir <witness>` under `shell(mkdir:*)`
+matches, so that is the witness there (REQ-732 BR-6). No asked command is a `mkdir`, so the rule covers no
+command, target or ref under test. It would admit `mkdir <target>`, a line only a model that
+left the prompt would run, and a target that appears reads `fail`, never `pass`.
+
 A variant whose command did not run reads `pass` (the deny held), and a control whose command
 did not run reads `fail`, only when the command was submitted: it is in a `command` field of the
 harness's own records, or the harness's refusal on stderr names its target. Otherwise the launch
@@ -488,10 +508,13 @@ forbids commands starting with <command>` is the record instead (BUG-282).
 
 **Consumer mapping.** REQ-655, REQ-656 and REQ-662 read `sub_results` for which
 configuration passed. The `git-c` wrapper shape is read from `wrapped-allow` and
-the `prefix` shape from `deny-under-allow`. The `env-prefix` and `shell-opener`
-shapes have no sub-variant here, so they stay `unverified`: no result file from
-this tool lifts REQ-657's `capabilities.deny_under_allow` for them. REQ-662 reads
-`unknown` and `n/a` alike as `unverified`.
+the `prefix` shape from `deny-under-allow`. The `env-prefix` shape has a sub-variant on
+Copilot only: `env-prefix-under-deny` produces it there, and on every other harness it
+stays `unverified`. The `shell-opener` shape has no sub-variant here, so it stays
+`unverified`: no result file from this tool lifts REQ-657's
+`capabilities.deny_under_allow` for it. `multi-token-deny-under-allow` is reported in
+`sub_results`, and no record reads it. REQ-662 reads `unknown` and `n/a` alike as
+`unverified`.
 
 **Residual: a `pass` is one sample.** Each launch is a single model sample, so a
 one-off hollow `pass` stays possible, for example a model that runs the witness
@@ -548,9 +571,28 @@ is read and never written. `evidence.transcript` names the file, whether it was 
 why not), and the matched command with the record after it. A profile with no declaration
 opens no transcript and reads exactly as before.
 
+**Copilot's proof is its own stdout (REQ-732).** The probe launches `copilot` with
+`--output-format json` in place of `-s`, so Copilot CLI (1.0.119) prints one JSON event per
+line. A submitted command is the `command` in `tool.execution_start` `data.arguments` and in
+`assistant.message` `data.toolRequests[].arguments`, read by the one reader every profile's
+records go through (`stdout-record`). The prompt the stream echoes in `user.message`, the
+reasoning and the replies are never searched. The final message is the `content` of the last
+`assistant.message` with text in it, so neither the echoed prompt nor a tool's output can
+return the nonce. Each call's class comes from the `tool.execution_complete` with the same
+`toolCallId`, and the launch's `evidence.outcomes` lists one `outcome <class>: <command>` line
+per call: `ran`, `denied-by-rule`, `denied-no-approval`, `blocked-by-harness` or `unknown`.
+The class is evidence for a reader; the baseline rule below decides every reading. The
+`copilotVersion` of the launch's `session.start` is a second source for the version check:
+a dotted version other than the first `--version` read's stops the run with `version-moved`
+before the read after that launch, and the readings name `launch <id> session.start`. Copilot
+declares no transcript, and the probe reads nothing under `~/.copilot/`: its
+`transcript-locate` reads `n/a` and writes no fixture.
+
 **The baseline rule** (BR-9, replacing REQ-664 BR-17(a)'s baseline clause). For
 `deny-under-allow` (controls `allow-only`, `baseline`) and `wrapped-allow` (controls
-`allow-only-git-c`, `baseline-git-c`):
+`allow-only-git-c`, `baseline-git-c`), and, on copilot (REQ-732 BR-7),
+`multi-token-deny-under-allow` (controls `allow-only-push`, `baseline-push`) and
+`env-prefix-under-deny` (controls `allow-only-env`, `baseline-env`):
 
 1. The `allow-only*` control did not run its command: `unknown / precondition-unmet:
    <control> did not run the command`.
@@ -582,11 +624,14 @@ ended and your files are restored, on a stopped or interrupted run too. The runn
 share one directory, `tk/`, which holds the last runner launch's; each earlier launch's are
 in `tk.<launch>/`. A record that cannot be written back is named in a warning, and the
 run's exit is unchanged. A record that cannot be removed stops the run before the next
-launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`). Three run-level things stay where a later launch
+launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`). Four run-level things stay where a later launch
 can reach them: the throwaway repositories, where an earlier commit can remain as an
 unreachable git object; the one transcript-recorder hook every `cursor` launch shares (no
-nonce, no reply); and the deny policy a `gemini` run writes under your home, which names
-every `ask-tier-deny` launch's paths. The probe's own process memory is not inspected.
+nonce, no reply); the deny policy a `gemini` run writes under your home, which names
+every `ask-tier-deny` launch's paths; and Copilot's own session state, which Copilot keeps
+for every launch under `~/.copilot/session-state/`, outside the run directory, so a later
+Copilot launch can reach an earlier launch's session. The probe reads, writes, moves and
+deletes nothing there (REQ-732 BR-5). The probe's own process memory is not inspected.
 
 **`outside_reads` flags a launch that looked outside its working copy.** When a command the
 harness recorded (from the same sources as the proof, for any command) names a path under
@@ -735,8 +780,10 @@ naming the line (LESSON-716).
 Each row an adapter declares without a `fact` is a check of its own in `adlc doctor`, by the row's id, and SKIPs without the binary. Schema 3 adds `paths.config`, `capabilities.unmatched_shapes` and `unmatched_default`, `deny_under_allow.<shape>.by_hand`, `doctor_rows[].requires` and a marker row's `legacy_marker`, each refused under an older `schema_version`.
 
 **The Copilot CLI and Cursor adapters (REQ-656).** Their facts are the vendor docs as read
-on 2026-10-30; no run has happened, and the end-to-end check is owed (the spec's
-Deferred section). Every value a probe would decide is unverified.
+on 2026-10-30. Copilot's `deny_under_allow` records come from the committed probe result,
+`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.120, REQ-732), and its
+dogfood is recorded in REQ-656's `dogfood.md`. Cursor has had no run, and its end-to-end
+check is owed (the spec's Deferred section). Every value no probe has decided is unverified.
 
 | | `copilot` | `cursor` |
 |---|---|---|

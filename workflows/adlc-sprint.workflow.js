@@ -2904,7 +2904,11 @@ function phase0Prompt(id) {
     `  1. Resolve the integration branch for each repo ${id} touches by /proceed`,
     '     step 4\'s rule: branches.integration from that repo\'s .adlc/config.yml',
     '     when declared, else two-branch repo → "staging", else "main". NEVER',
-    '     hardcode "main". (BUG-060)',
+    '     hardcode "main". (BUG-060) Each repo has its own: never reuse the',
+    '     primary\'s for a sibling. After the fetch, confirm it on that repo\'s',
+    '     origin: a signal-derived branch origin lacks becomes origin\'s default',
+    '     branch (say so in one line); a declared one origin lacks is a blocker,',
+    '     reported before any worktree is made. (BUG-312)',
     '  2. git fetch origin, then for each touched repo create the worktree at',
     `     <repoRoot>/.worktrees/${id} based on origin/<integrationBranch>`,
     '     (e.g. `git worktree add <abs-path> -b feat/<id>-... origin/<branch>`).',
@@ -2916,7 +2920,7 @@ function phase0Prompt(id) {
     '  4. Mark the primary repo (LESSON-002 cross-repo primary handling).',
     '',
     'Return the REPOS schema object: one entry per touched repo with repo,',
-    'worktree (absolute), integrationBranch, primary, merged.',
+    'worktree (absolute), integrationBranch (that repo\'s own), primary, merged.',
   ].join('\n');
 }
 

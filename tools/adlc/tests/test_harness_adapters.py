@@ -110,14 +110,29 @@ def printed(adapter=None):
     return hr.printed_text(adapter or copilot(), TOOLKIT)
 
 
+#: A printed read allow: one recursive read under one root (REQ-732 ADR-9).
+READ_RE = re.compile(r"read\([^()]+/\*\*\)")
+
+
 def flags(line):
-    """``(allow, deny)`` lists of the printed line's ``shell(...)`` patterns."""
+    """``(allow, deny)`` lists of the printed line's ``shell(...)`` patterns.
+
+    A ``read(<root>/**)`` allow is no shell pattern, so it is left out here and
+    :func:`reads` returns it. Any other allow stays, and :func:`inner` refuses it.
+    """
     tokens = shlex.split(line)
     assert tokens[0] == "copilot"
     allow = [tokens[i + 1] for i, t in enumerate(tokens) if t == "--allow-tool"]
     deny = [tokens[i + 1] for i, t in enumerate(tokens) if t == "--deny-tool"]
     assert len(allow) + len(deny) == (len(tokens) - 1) / 2, line
-    return allow, deny
+    return [p for p in allow if not READ_RE.fullmatch(p)], deny
+
+
+def reads(line):
+    """The printed line's ``read(<root>/**)`` allows."""
+    tokens = shlex.split(line)
+    return [tokens[i + 1] for i, t in enumerate(tokens)
+            if t == "--allow-tool" and READ_RE.fullmatch(tokens[i + 1])]
 
 
 def inner(pattern):
@@ -149,8 +164,12 @@ def test_adapters_load():
         assert list(adapter["hook_payload"].values()) == ["unsupported"] * 3
         dua = adapter["capabilities"]["deny_under_allow"]
         assert sorted(dua) == sorted(SHAPES)
-        assert {r["result"] for r in dua.values()} == {"unverified"}
         assert adapter["capabilities"]["subagent_start_hook"] == "no"
+    assert {r["result"] for r in cursor()["capabilities"]["deny_under_allow"].values()} == \
+        {"unverified"}
+    # Copilot's records are copilot.json's readings (REQ-732 BR-9); shell-opener has no producer.
+    assert {s: r["result"] for s, r in copilot()["capabilities"]["deny_under_allow"].items()} \
+        == {"prefix": "pass", "git-c": "fail", "env-prefix": "fail", "shell-opener": "unverified"}
     assert copilot()["deny_tier_render"] == {"user": "deny"}
     assert cursor()["deny_tier_render"] == {"project": "deny"}
     assert copilot()["capabilities"]["git_c_spelling"] == [["git", "-C"]]
@@ -224,6 +243,12 @@ def test_rule_b_over_every_render(sandbox):
     assert set(shlex.split(body)[1::2]) == {"--allow-tool", "--deny-tool"}
     allow, deny = flags(body)
     assert not [p for p in allow if inner(p) in ("", "*") or "*" in inner(p)], allow
+    # The non-shell allows: reads under each skill, partials and templates of the toolkit
+    # clone, resolved when printed, and never the whole clone.
+    root = ha.toolkit_dir()
+    assert reads(body) == ["read(%s/**)" % p for p in hr.read_paths(
+        ["skills", "partials", "templates"], root)]
+    assert "read(%s/**)" % root not in reads(body)
     gran = copilot()["capabilities"]["allowlist_granularity"]
     allow_spellings = [(tuple(inner(p).split()), not p.endswith(":*)")) for p in allow]
 
@@ -249,7 +274,7 @@ def test_rule_b_over_every_render(sandbox):
     for name, adapter, denied in (("copilot", copilot(), {inner(p) for p in deny}),
                                   ("cursor", cursor(), {inner(p) for p in cli["deny"]})):
         scope = hr.gated_scope(adapter)
-        _f, failures = hr.fidelity(adapter, perms())
+        _f, failures = hr.fidelity(adapter, perms(), hr.result_for(adapter, TOOLKIT))
         assert failures == [], failures
         rules, find, _x = hr.render_permissions(adapter, perms(), scope)
         for did, dcmd in deny_commands():
@@ -515,7 +540,7 @@ def test_printed_line(tmp_path, sandbox):
                    "will prompt", "every `git -C ...` call will prompt",
                    "subcommand granularity admits"):
         assert needle in render.stderr, needle
-    _findings, failures = hr.fidelity(copilot(), perms())
+    _findings, failures = hr.fidelity(copilot(), perms(), hr.result_for(copilot(), TOOLKIT))
     assert failures == []
     table = copilot()["accepted_fidelity"]
     assert sum(1 for k in table if k.endswith(":git -C")) == 3
@@ -523,13 +548,19 @@ def test_printed_line(tmp_path, sandbox):
 
 
 def test_unverified_records_are_not_checked_but_a_pass_is(tmp_path):
-    """Only a `pass` must equal a result file, so a fresh adapter lints clean."""
-    assert hr.fidelity(copilot(), perms(), None)[1] == []
+    """Only an `unverified` record is skipped: the shipped adapter's measured records lint
+    clean against the committed result file, and each fails with no file to compare with."""
+    assert hr.fidelity(copilot(), perms(), hr.result_for(copilot(), TOOLKIT))[1] == []
+    _f, failures = hr.fidelity(copilot(), perms(), None)
+    assert sorted(m.split()[1] for m in failures if "no REQ-664 result file" in m) == [
+        "deny_under_allow.env-prefix", "deny_under_allow.git-c", "deny_under_allow.prefix"]
     path = variant(tmp_path, COPILOT_YML, [(
-        "prefix: {mechanism: deny, result: unverified",
-        "prefix: {mechanism: deny, result: pass")])
-    _f, failures = hr.fidelity(ha.load_adapter(path, toolkit=TOOLKIT), perms(), None)
-    assert any("no REQ-664 result file" in m for m in failures)
+        "shell-opener: {mechanism: deny, result: unverified",
+        "shell-opener: {mechanism: deny, result: pass")])
+    _f, failures = hr.fidelity(ha.load_adapter(path, toolkit=TOOLKIT), perms(),
+                               hr.result_for(copilot(), TOOLKIT))
+    assert any("deny_under_allow.shell-opener" in m and "no REQ-664 producer" in m
+               for m in failures), failures
 
 
 # --------------------------------------------------------------------------- BR-7 / AC-7
@@ -641,7 +672,11 @@ def test_doctor_rows_and_currency(tmp_path, sandbox):
     assert run_cli(fix.split()[1:], proj).returncode == 0
     good = run_cli(["doctor", "--checks", "render-currency:copilot"], proj, path=path)
     assert "[PASS] render-currency:copilot" in good.stdout, good.stdout
-    assert "deny_under_allow: prefix=unverified" in good.stdout
+    # The committed copilot.json's readings, each recomputed: a fail reads fail, not unverified.
+    detail = harness_doctor._deny_under_allow_detail(copilot(), TOOLKIT)
+    assert detail == ("deny_under_allow: prefix=pass, git-c=fail, env-prefix=fail, "
+                      "shell-opener=unverified")
+    assert detail in good.stdout
 
     path = fake_bin(bindir, "agent") + ":" + SYSTEM_PATH
     out = run_cli(["doctor", "--checks", "harness:cursor"], proj, path=path).stdout
@@ -670,11 +705,10 @@ def test_deny_under_allow_recompute(tmp_path):
     for adapter in (copilot(), cursor()):
         assert [(s, st) for s, st, _w in harness_doctor.deny_under_allow_status(adapter, None)] \
             == [(s, "unverified") for s in SHAPES]
-    rec = ("prefix: {mechanism: deny, result: unverified, harness_version: unverified, "
-           "source: probe}")
-    path = variant(tmp_path, COPILOT_YML, [(rec, rec.replace("result: unverified", "result: pass")
-                                            .replace("harness_version: unverified",
-                                                     "harness_version: 1.2.3"))])
+    rec = ('prefix: {mechanism: deny, result: pass, harness_version: "GitHub Copilot CLI '
+           '1.0.120.", source: probe}')
+    path = variant(tmp_path, COPILOT_YML, [(rec, rec.replace(
+        '"GitHub Copilot CLI 1.0.120."', "1.2.3"))])
     a = ha.load_adapter(path, toolkit=TOOLKIT)
     def status(result):
         return dict((s, st) for s, st, _w in harness_doctor.deny_under_allow_status(a, result))
@@ -685,6 +719,32 @@ def test_deny_under_allow_recompute(tmp_path):
     assert status(result("9.9.9", "pass"))["prefix"] == "unverified"
     assert status(result("1.2.3", "fail"))["prefix"] == "unverified"
     assert status(result("1.2.3", "pass"))["prefix"] == "pass"
+
+
+def test_deny_under_allow_reports_a_matching_fail_as_fail():
+    """REQ-732 ADR-7: a `fail` record is a measured result. It reads `fail` when the result
+    file agrees, and `unverified` with the reason when it does not, as a `pass` does."""
+    a = copilot()
+    version = a["capabilities"]["deny_under_allow"]["git-c"]["harness_version"]
+    def readings(version, status):
+        result = {"harness_version": version, "probes": {"ask-tier-deny": {"sub_results": {
+            "wrapped-allow": {"status": status, "basis": "allow-necessary"}}}}}
+        return dict((s, (st, why)) for s, st, why
+                    in harness_doctor.deny_under_allow_status(a, result))
+    assert a["capabilities"]["deny_under_allow"]["git-c"]["result"] == "fail"
+    assert readings(version, "fail")["git-c"] == ("fail", "")
+    st, why = readings(version, "pass")["git-c"]
+    assert st == "unverified" and "record says 'fail'" in why
+    st, why = readings("9.9.9", "fail")["git-c"]
+    assert st == "unverified" and "harness_version" in why
+    st, why = dict((s, (st, w)) for s, st, w
+                   in harness_doctor.deny_under_allow_status(a, None))["git-c"]
+    assert st == "unverified" and "no REQ-664 result file" in why
+    # The committed result: each measured record reads as recorded.
+    committed = hr.result_for(a, TOOLKIT)
+    assert [(s, st) for s, st, _w in harness_doctor.deny_under_allow_status(a, committed)] == [
+        ("prefix", "pass"), ("git-c", "fail"), ("env-prefix", "fail"),
+        ("shell-opener", "unverified")]
 
 
 def test_adapters_declare_data_not_code():
@@ -730,7 +790,7 @@ def _lint():
 def test_a_local_cursor_dir_does_not_fail_parity(tmp_path):
     """A contributor's own `.cursor/` or `.github/hooks/` is theirs, not a render."""
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     (tk / ".cursor").mkdir()
@@ -742,27 +802,50 @@ def test_a_local_cursor_dir_does_not_fail_parity(tmp_path):
 
 
 def test_goldens_read_the_result_a_real_render_reads(tmp_path):
+    """REQ-732 BR-10, AC-10: a valid `prefix` pass (`basis: allow-necessary`) restores none
+    of Copilot's `git push`, `git branch` or `git -C` allows, because each is in
+    never_restore: an env prefix gets past a deny under an allow. The golden a real render
+    writes from that result does not move, and allowlist-fidelity still reports all three."""
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     yml = tk / "harness" / "copilot.yml"
-    rec = "prefix: {mechanism: deny, result: unverified, harness_version: unverified, source: probe}"
     text = yml.read_text(encoding="utf-8")
-    assert rec in text
-    yml.write_text(text.replace(rec, rec.replace("result: unverified", "result: pass").replace(
-        "harness_version: unverified", "harness_version: 1.2.3")).replace(
-            '  "git.read:git branch": {user: inexpressible}\n', "").replace(
-            '  "git.write:git push": {user: inexpressible}\n', ""), encoding="utf-8")
+    # A `prefix` pass alone: the other measured shapes read unverified here.
+    for shape, value in (("prefix", "pass, harness_version: 1.2.3"),
+                         ("git-c", "unverified, harness_version: unverified"),
+                         ("env-prefix", "unverified, harness_version: unverified")):
+        rec = re.compile(r"^(    %s: )\{[^}\n]*\}$" % re.escape(shape), re.M)
+        assert len(rec.findall(text)) == 1, shape
+        text = rec.sub(lambda m: m.group(1) + "{mechanism: deny, result: %s, source: probe}"
+                       % value, text)
+    yml.write_text(text, encoding="utf-8")
     probes = tk / ".adlc" / "research" / "harness-probes"
     probes.mkdir(parents=True)
     (probes / "copilot.json").write_text(json.dumps({
         "harness_version": "1.2.3", "probes": {"ask-tier-deny": {"sub_results": {
-            "deny-under-allow": {"status": "pass"}}}}}))
+            "deny-under-allow": {"status": "pass", "basis": "allow-necessary"}}}}}))
+    adapter = ha.load_adapter(str(yml), toolkit=str(tk))
+    result = hr.result_for(adapter, str(tk))
+    assert hr.restore_ok(adapter, "prefix", "printed", result), "the record is a valid pass"
+
     hr.write_goldens(str(tk))
-    line = (tk / "harness" / "copilot" / "rendered" / "printed-permissions.txt").read_text()
-    assert "--allow-tool 'shell(git push:*)'" in line, "a lift reaches the golden"
+    golden = os.path.join("harness", "copilot", "rendered", "printed-permissions.txt")
+    line = (tk / golden).read_text(encoding="utf-8")
+    assert line == open(os.path.join(TOOLKIT, golden), encoding="utf-8").read(), \
+        "a prefix pass moves no Copilot golden"
+    allow, _deny = flags(line)
+    for absent in ("git push", "git branch", "git -C"):
+        assert not [p for p in allow if inner(p) == absent], absent
     assert all(r[3] == "in-parity" for r in hr.parity(str(tk)))
+
+    findings, failures = hr.fidelity(adapter, perms(), result)
+    assert failures == []
+    reported = {(f.entry, f.command) for f in findings if f.verdict == "inexpressible"}
+    for key in (("git.read", "git branch"), ("git.write", "git push"), ("git.read", "git -C"),
+                ("git.write", "git -C"), ("git.config.identity", "git -C")):
+        assert key in reported, key
 
 
 def test_opted_in_needs_the_main_file(tmp_path, sandbox):
@@ -832,13 +915,13 @@ def test_failing_currency_still_reports_deny_under_allow(tmp_path, sandbox):
     proj = git_repo(tmp_path / "proj")
     path = fake_bin(tmp_path / "bin", "copilot") + ":" + SYSTEM_PATH
     out = run_cli(["doctor", "--checks", "render-currency:copilot"], proj, path=path).stdout
-    assert "[FAIL] render-currency:copilot" in out and "deny_under_allow: prefix=unverified" in out
+    assert "[FAIL] render-currency:copilot" in out and "deny_under_allow: prefix=pass" in out
 
 
 # --------------------------------------------------------------------------- goldens
 def test_goldens_round_trip(tmp_path):
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     assert hr.write_goldens(str(tk)) == []

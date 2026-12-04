@@ -209,7 +209,8 @@ def _built(orch, run, adapter, answer=None):
     return ep.pipeline_prompt(orch.toolkit, orch.primary, run.req, run.doc["branch"],
                               orch.primary, run.wc, answer=answer, adapter=adapter,
                               forge_repo=se._forge_repo(run.doc.get("origin")),
-                              state=run.primary_state_path())
+                              state=run.primary_state_path(),
+                              integration_branches=run.doc.get("integrationBranches"))
 
 
 def _closeout_built(orch, run, adapter, written):

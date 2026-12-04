@@ -400,8 +400,8 @@ Push each touched repo's accumulated commits, then **flip the draft PR opened at
 (step 8a) to ready** with `adlc_forge_pr_ready <prNumber>` (read `prNumber`/`prUrl` from
 `pipeline-state.json`) — do **NOT** create a new PR (REQ-483). **Fallback (LESSON-004):**
 if `repos[<id>].prNumber` is absent (a pipeline started before draft-PR-early), create
-it now with `adlc_forge_pr_create --base <integrationBranch>` (read `integrationBranch` from
-state; never default to `main` — LESSON-036). Set the full body via `adlc_forge_pr_edit`,
+it now with `adlc_forge_pr_create --base <integrationBranch>` (read the repo's
+`repos[<id>].integrationBranch` from state; never default to `main` — LESSON-036). Set the full body via `adlc_forge_pr_edit`,
 **preserving the `adlc-footprint` block** (read the current body, keep that fenced block,
 replace only the human sections), and drop the `[WIP]` title prefix via `adlc_forge_pr_edit --title`.
 All PR ops route through `partials/forge.sh` (source it in the same fence) — never direct `gh`.

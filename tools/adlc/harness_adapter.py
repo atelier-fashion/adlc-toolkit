@@ -50,6 +50,8 @@ import sandbox_roots  # noqa: E402
 #: rendered, which is always true of claude's user scope. Moving claude, codex, copilot and
 #: cursor to a fifth version to carry one key would change their doctor and render. An
 #: absent key reads ``unknown``, which is what an older adapter means.
+#: ``capabilities.printed_read_roots`` (REQ-732) is read from version 2 with no bump, for the
+#: same reason: Copilot, the adapter that carries it, declares version 2.
 KNOWN_SCHEMA_VERSIONS = (1, 2, 3, 4)
 
 SURFACES = ("agents", "permissions", "hooks", "instructions", "skills", "config")
@@ -64,6 +66,19 @@ PAYLOAD_ITEMS = ("session_id", "cwd", "transcript_path")
 GRANULARITIES = ("subcommand", "token-prefix", "prefix", "command-base")
 RESTRICTIONS = ("enforced", "readonly-only", "none")
 SHAPES = ("prefix", "git-c", "env-prefix", "shell-opener")
+#: A ``deny_under_allow`` record's ``result``. ``fail`` is a measured result like ``pass``,
+#: and the fidelity check compares both with the result file (REQ-732 ADR-7).
+DUA_RESULTS = ("pass", "fail", "unverified")
+#: The results a probe measured, each of which must equal the committed result file.
+MEASURED_DUA_RESULTS = ("pass", "fail")
+#: What ``capabilities.printed_read_roots`` may name: directories of the toolkit clone, never
+#: the whole clone. ``skills`` is one directory per skill, the set the skills view links; the
+#: others are the directory of that name. Each is resolved to a path only when the line is
+#: printed, so no committed file carries a home path (REQ-732 ADR-9).
+PRINTED_READ_ROOTS = ("skills", "partials", "templates")
+#: The permissions formats whose printed line carries a read allow. A root on any other
+#: format would load, render and pass every check while granting nothing (LESSON-757).
+READ_ROOT_FORMATS = ("copilot-tool-flags",)
 DENY_RENDERS = ("confirm", "deny", "unsupported")
 TRUST_MECHANISMS = ("none", "flag", "user-config-entry", "trusted-folders-file")
 YES_NO = ("yes", "no")
@@ -274,7 +289,7 @@ _CAP_KEYS = {"deny", "subagent_start_hook", "compact_rehook", "agent_tool_restri
              "allowlist_granularity", "committable_allowlist", "git_c_spelling",
              "never_restore", "deny_under_allow", "fence_broad_spelling",
              "readonly_marker", "unmatched_shapes", "unmatched_default",
-             "fence_unmatchable"}
+             "fence_unmatchable", "printed_read_roots"}
 _CAP_REQUIRED = ("deny", "subagent_start_hook", "compact_rehook", "agent_tool_restriction",
                  "allowlist_granularity", "committable_allowlist")
 _DUA_KEYS = ("mechanism", "result", "harness_version", "source")
@@ -1412,7 +1427,7 @@ def load_adapter(path, toolkit=None, agents_dir=None, table=None):
                 raise AdapterError(src, field + "." + key, "required field of a deny_under_allow "
                                    "record is missing")
         _enum(src, field + ".mechanism", rec["mechanism"], ("confirm", "deny"))
-        _enum(src, field + ".result", rec["result"], ("pass", "unverified"))
+        _enum(src, field + ".result", rec["result"], DUA_RESULTS)
         _need_str(src, field + ".harness_version", rec["harness_version"])
         _enum(src, field + ".source", rec["source"], ("probe", "grandfathered"))
         if "by_hand" in rec:
@@ -1434,6 +1449,25 @@ def load_adapter(path, toolkit=None, agents_dir=None, table=None):
     if "fence_unmatchable" in caps:
         _need_schema_4(src, "capabilities.fence_unmatchable", data["schema_version"])
         _enum(src, "capabilities.fence_unmatchable", caps["fence_unmatchable"], YES_NO)
+    if "printed_read_roots" in caps:
+        # REQ-732 ADR-9: one read allow per root on the printed line. The root is resolved
+        # when the line is printed, which only a printed permissions surface is, so a
+        # committed render never carries the path (LESSON-769).
+        field = "capabilities.printed_read_roots"
+        _need_schema_2(src, field, data["schema_version"])
+        if (data["paths"].get("permissions") or {}).get("mode") != "printed":
+            raise AdapterError(src, field, "needs paths.permissions.mode: printed; a read root "
+                               "is resolved only when the line is printed")
+        if (data.get("formats") or {}).get("permissions") not in READ_ROOT_FORMATS:
+            raise AdapterError(src, field, "formats.permissions %r prints no read allow; only "
+                               "%s does, so the root would grant nothing"
+                               % ((data.get("formats") or {}).get("permissions"),
+                                  ", ".join(READ_ROOT_FORMATS)))
+        roots = _need_list(src, field, caps["printed_read_roots"])
+        for k, root in enumerate(roots):
+            _enum(src, "%s[%d]" % (field, k), root, PRINTED_READ_ROOTS)
+            if root in roots[:k]:
+                raise AdapterError(src, "%s[%d]" % (field, k), "%r is given twice" % root)
     if "fence_broad_spelling" in caps:
         fbs = _token_list(src, "capabilities.fence_broad_spelling", caps["fence_broad_spelling"])
         if len(fbs) == 1 and fbs[0] in FIRST_TOKEN_WILDCARDS:

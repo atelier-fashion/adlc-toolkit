@@ -42,7 +42,7 @@ PIPELINE_ALLOW = {
         r"\(the `/wrapup --close-out` precedent\)\..*",
         r"actor — `/wrapup --close-out` writes `status: \"ok\"`; the orchestrator that invoked it",
         r"flag; `lessonsWritten` the `/wrapup` lesson outcome \(recorded at the end of its Step 4\).*",
-        r"4\. \*\*Determine the integration branch, then fetch it in each touched repo\.\*\*.*"
+        r"4\. \*\*Determine the integration branch of each touched repo, then fetch it there\.\*\*.*"
         r"`/wrapup`, `/template-drift`.*",
         r"   \*\*Then stamp the harness \(REQ-648 BR-10\)\*\*: .*even when `/wrapup` or `/sprint`.*",
         r"   were: they are the record of what triage decided, and `/wrapup`'s escalation",
@@ -734,8 +734,27 @@ def _finish(text, kind, extra_tokens=()):
     return text.encode("utf-8")
 
 
+#: BUG-312: Step 0 item 4's fetch fence is the engine's under exec, and so is the remote check
+#: that confirms each repo's integration branch. The session cannot run it, so the engine
+#: states what it resolved, per repo (LESSON-920), and the session records that, rather than
+#: re-deriving a branch from signals the remote may not bear out.
+INTEGRATION_BRANCHES_NOTE = ("The orchestrator resolved each repo's integration branch by Step 0 "
+                             "item 4's rule and confirmed it on that repo's origin (BUG-312): "
+                             "{pairs}. Record each as `repos[<id>].integrationBranch`, and the "
+                             "primary's as `integrationBranch`; do not resolve them again.\n")
+
+
+def integration_branches_note(branches):
+    """:data:`INTEGRATION_BRANCHES_NOTE` for ``branches`` (repo id -> branch), or "" for none."""
+    if not branches:
+        return ""
+    pairs = ", ".join("`%s`: `%s`" % (rid, branches[rid]) for rid in sorted(branches))
+    return INTEGRATION_BRANCHES_NOTE.format(pairs=pairs)
+
+
 def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=None,
-                    adapter=None, forge_repo=None, state=None, commit_mode=None, fetched=True):
+                    adapter=None, forge_repo=None, state=None, commit_mode=None, fetched=True,
+                    integration_branches=None):
     """The exact bytes of a first launch, or of an ``answer`` relaunch (BR-6, BR-14).
 
     ``adapter`` is the run's ``ExecAdapter``: its census routes the fences (REQ-662 ADR-8).
@@ -744,13 +763,18 @@ def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=N
     with ``roots`` the notes carry :data:`SANDBOX_COMMIT_NOTE` where they otherwise carry
     :data:`SANDBOXED_GIT_NOTE`, and nothing else changes (REQ-726 ADR-8). On an adapter that
     sandboxes what no rule matches, the texts take :data:`SANDBOX_PAIRS` in either mode
-    (:func:`pipeline_parts`), saying the engine's fetch failed where ``fetched`` is False."""
+    (:func:`pipeline_parts`), saying the engine's fetch failed where ``fetched`` is False.
+    ``integration_branches`` (repo id -> branch), the engine's resolution, is stated after the
+    unattended block (:data:`INTEGRATION_BRANCHES_NOTE`, BUG-312)."""
     routed = pipeline_parts(toolkit, adapter, fetched)
     parts = [ethos_text(toolkit, primary), routed[0][1]]
     for rel, text in routed[1:]:
         parts.append("<!-- %s -->\n%s" % (rel, text))
     parts.append(unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo, state,
                                   commit_mode))
+    note = integration_branches_note(integration_branches)
+    if note:
+        parts.append(note)
     if answer is not None:
         parts.append("This is a relaunch of a run that ended `blocked`. Read "
                      "`pipeline-state.json` and resume from its `currentPhase`. The operator's "

@@ -687,11 +687,42 @@ class Orchestrator(object):
         except OSError:
             return ""
 
-    def integration_branch(self, repo):
+    def integration_branch(self, repo, box):
+        """``repo``'s own integration branch, by `/proceed` Step 0 item 4's rule, confirmed on
+        ``repo``'s own origin (BUG-312).
+
+        A ``branches.integration`` the repo declares is taken as written, and a declared branch
+        its origin does not have is a refusal: the key is wrong or the branch was never pushed,
+        and the engine cannot tell which. Otherwise the repo's own signals propose a branch,
+        and the origin decides: when it has no such branch, the repo integrates into origin's
+        default branch, and the engine says so. A sibling's config often repeats the primary's
+        ``gcp`` block for the cross-repo REQs that start there, which made a Terraform-only
+        sibling with only ``main`` resolve ``staging``, and its fetch refused the whole run."""
         text = self.read_config_text(repo)
         branches = eg.config_section(text, "branches")
-        if isinstance(branches, dict) and branches.get("integration"):
-            return es.valid_branch(str(branches["integration"]), "branches.integration")
+        declared = isinstance(branches, dict) and bool(branches.get("integration"))
+        if declared:
+            candidate = es.valid_branch(str(branches["integration"]), "branches.integration")
+        else:
+            candidate = self._signalled_branch(repo, text)
+        present, default = self._remote_heads(box, repo, candidate)
+        if present:
+            return candidate
+        if declared:
+            raise Refused("%s declares branches.integration: %s in .adlc/config.yml, and its "
+                          "origin has no such branch: fix the key or push the branch (BUG-312)"
+                          % (repo, candidate))
+        if default is None:
+            raise Refused("%s: origin has no %s, the branch its signals name, and its default "
+                          "branch could not be read: declare branches.integration in its "
+                          ".adlc/config.yml (BUG-312)" % (repo, candidate))
+        default = es.valid_branch(default, "origin's default branch")
+        self.say("NOTE: %s: origin has no %s, the branch its signals name; its integration "
+                 "branch is origin's default branch, %s (BUG-312)" % (repo, candidate, default))
+        return default
+
+    @staticmethod
+    def _signalled_branch(repo, text):
         gcp = eg.config_section(text, "gcp")
         if isinstance(gcp, dict) and gcp.get("staging_project"):
             return "staging"
@@ -705,6 +736,23 @@ class Orchestrator(object):
                 except OSError:
                     continue
         return "main"
+
+    @staticmethod
+    def _remote_heads(box, repo, branch):
+        """``(present, default)``: whether ``repo``'s origin has ``branch``, and the branch
+        origin's HEAD names (None when it names none). One read of the remote; a remote that
+        cannot be read is a refusal, never an absent branch."""
+        res = box.git(repo, ["ls-remote", "--symref", "origin", "HEAD", "refs/heads/%s" % branch])
+        if res.returncode != 0:
+            raise Refused("the origin of %s could not be read: %s" % (repo, res.stderr.strip()))
+        present, default = False, None
+        for line in res.stdout.splitlines():
+            ref, _, name = line.partition("\t")
+            if ref.startswith("ref: refs/heads/") and name == "HEAD":
+                default = ref[len("ref: refs/heads/"):]
+            elif name == "refs/heads/%s" % branch:
+                present = True
+        return present, default
 
     def registry(self, text):
         repos = eg.config_section(text, "repos")
@@ -869,7 +917,7 @@ class Orchestrator(object):
             parts = es.origin_parts(origin)
             batch.origin = {"owner": parts[1], "name": parts[2]}
             batch.host = MOCK_HOST if self.environ.get("ADLC_FORGE_MOCK") == "1" else parts[0]
-            ib = self.integration_branch(self.primary)
+            ib = self.integration_branch(self.primary, box)
             extra = {"GH_TOKEN": batch.child_token} if batch.child_token else None
             value = box.forge("adlc_forge_branch_protection", [ib], self.primary,
                               extra).stdout.strip() or "unknown"
@@ -1018,7 +1066,7 @@ class Orchestrator(object):
         ibs = {}
         for rid, spec in batch.repos.items():
             box.register_tree(spec["path"])
-            ib = self.integration_branch(spec["path"])
+            ib = self.integration_branch(spec["path"], box)
             ibs[rid] = ib
             eg.fetch_integration(box, spec["path"], ib)
             launch_tip[rid] = eg.rev_parse(box, spec["path"], "refs/remotes/origin/%s" % ib)
@@ -1117,7 +1165,8 @@ class Orchestrator(object):
                                       self.primary, run.wc, answer=answer, adapter=adapter,
                                       forge_repo=_forge_repo(run.doc.get("origin")),
                                       state=run.primary_state_path(),
-                                      commit_mode=_commit_mode(run), fetched=self._fetched(run))
+                                      commit_mode=_commit_mode(run), fetched=self._fetched(run),
+                                      integration_branches=run.doc.get("integrationBranches"))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             raise Refused(str(exc))

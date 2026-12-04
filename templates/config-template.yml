@@ -177,6 +177,12 @@ merge_order:
 # A branch NAME only, never a ref: the skills still `git fetch origin` and base
 # on `origin/<integration>`, never on a stale local ref (LESSON-036).
 #
+# Each repo of a cross-repo project resolves its own branch from its own copy of
+# this file, and the fetched remote confirms it (BUG-312). A detected branch the
+# repo's origin does not have gives way to origin's default branch (a Terraform
+# sibling whose config repeats the `gcp` block, say). A declared one the origin
+# does not have stops /proceed Step 0.
+#
 # Repos whose detected branch is already right can leave this section out —
 # nothing changes for them.
 

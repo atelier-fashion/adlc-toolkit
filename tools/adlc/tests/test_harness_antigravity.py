@@ -186,10 +186,11 @@ _REQ_722_LINES = {
 
 
 def test_other_adapters_are_not_edited():
-    # harness/codex.yml left this list when REQ-662 stage 1 gave it its exec block. REQ-722
-    # declares `model_family` in both: those lines alone may differ from origin/main.
+    # harness/codex.yml left this list when REQ-662 stage 1 gave it its exec block, and
+    # harness/copilot.yml when REQ-732 wrote Copilot's probe evidence and read allow into it.
+    # REQ-722 declares `model_family`: those lines alone may differ from origin/main.
     out = subprocess.run(["git", "-C", TOOLKIT, "diff", "-U0", "origin/main", "--",
-                          "harness/copilot.yml", "harness/cursor.yml"],
+                          "harness/cursor.yml"],
                          capture_output=True, text=True)
     if out.returncode:
         pytest.skip("no origin/main here")
@@ -343,7 +344,7 @@ def test_parity_fails_on_one_changed_byte(tmp_path):
     """AC-13: each golden this adapter owns is held, to the byte, skills.json included,
     whose real render differs per machine."""
     tk = tmp_path / "tk"
-    for d in ("harness", "templates", "agents", ".claude", "partials"):
+    for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
     assert all(r[3] == "in-parity" for r in hr.parity(str(tk)))

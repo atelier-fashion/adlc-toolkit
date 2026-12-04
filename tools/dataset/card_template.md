@@ -73,8 +73,8 @@ per kind and how many replacements each scrub rule made.
 The export reads the toolkit repository's `.adlc/` directory from git objects at one
 commit on `main`, so nothing uncommitted can reach it. Every file under `.adlc/` is
 either mapped to a kind or excluded by a named rule (context documents, research notes,
-verification notes, adversary reports, spike results, machine-local state and id
-counters). The export refuses to run if any file is neither, or if the number of files
+verification notes, adversary reports, spike results, dogfood run records and their
+evidence, machine-local state and id counters). The export refuses to run if any file is neither, or if the number of files
 read for a kind differs from the number in the commit's tree. The same commit always
 produces byte-identical files. The exporter is
 [`tools/dataset/export.py`](https://github.com/atelier-fashion/adlc-toolkit/tree/main/tools/dataset).

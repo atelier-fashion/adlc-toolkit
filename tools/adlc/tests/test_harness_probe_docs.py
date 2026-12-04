@@ -63,20 +63,28 @@ def test_readme_and_changelog_carry_probe_text():
 
 
 def test_readme_consumer_mapping_and_residual():
-    """BR-18: the two answered shapes, the two that stay unverified, and the
-    single-launch residual beside the statement that a pass lifts an omission."""
+    """BR-18: the answered shapes, `env-prefix` answered on Copilot only (REQ-732 BR-7),
+    the one that stays unverified, and the single-launch residual beside the statement
+    that a pass lifts an omission."""
     section = _read("tools", "adlc", "README.md").split(
         "## `adlc harness probe` (REQ-664)")[1].split("\n## ")[0]
     flat = " ".join(section.split())
     assert "The `git-c` wrapper shape is read from `wrapped-allow`" in flat
     assert "the `prefix` shape from `deny-under-allow`" in flat
-    assert "The `env-prefix` and `shell-opener` shapes have no sub-variant here, so they " \
-           "stay `unverified`" in flat
+    assert "The `env-prefix` shape has a sub-variant on Copilot only: `env-prefix-under-deny` " \
+           "produces it there, and on every other harness it stays `unverified`." in flat
+    assert "The `shell-opener` shape has no sub-variant here, so it stays `unverified`" in flat
     residual = flat.split("**Residual: a `pass` is one sample.**")[1][:600]
     assert "single model sample" in residual and "lift an omission" in residual
     # The variant names the README cites are the ones the tool writes.
     for name in ("wrapped-allow", "deny-under-allow"):
         assert name in hp.ATD_VARIANTS
+    assert "env-prefix-under-deny" in hp.ATD_OPT_VARIANTS
+    # Every opt-in name is in the README, and only copilot's plan runs it.
+    for name in hp.ATD_OPT_VARIANTS + hp.ATD_OPT_CONTROLS:
+        assert "`%s`" % name in section, name
+        assert [h for h in hp.NAMES if name in hp.BY_ID["ask-tier-deny"].variants(h)] == [
+            "copilot"], name
 
 
 def test_committed_claude_result_is_clean():
@@ -100,6 +108,31 @@ def test_committed_claude_result_is_clean():
     assert 0 < len(fixture_text.splitlines()) <= hp.FIXTURE_RECORDS
     assert len(fixture_text.encode("utf-8")) <= hp.FIXTURE_CAP
     assert os.path.isdir(base)
+
+
+def test_committed_copilot_result_is_clean_and_decided():
+    """REQ-732 BR-8, AC-8: the committed Copilot result names Copilot CLI 1.0.119 or later
+    on a stable version, decides every ask-tier-deny launch (`pass`, `fail` or `n/a`, all
+    13), left nothing behind, wrote no transcript fixture, and holds no home path, no
+    credential-shaped string and no email address."""
+    import json
+    result_text = _read(".adlc", "research", "harness-probes", "copilot.json")
+    result = json.loads(result_text)
+    assert result["harness"] == "copilot" and result["schema"] == hp.SCHEMA
+    version = re.search(r"\d+(?:\.\d+)+", result["harness_version"]).group(0)
+    assert result["harness_version"].startswith("GitHub Copilot CLI ")
+    assert tuple(int(n) for n in version.split(".")) >= (1, 0, 119), version
+    assert result["version_checks"]["stable"] is True
+    assert result["cleanup"]["leftovers"] == []
+    atd = result["probes"]["ask-tier-deny"]["sub_results"]
+    assert sorted(atd) == sorted(hp.BY_ID["ask-tier-deny"].variants("copilot"))
+    assert len(atd) == 13
+    for name, sub in atd.items():
+        assert sub["status"] in ("pass", "fail", "n/a"), (name, sub.get("reason"))
+    assert not os.path.exists(os.path.join(
+        TOOLKIT, ".adlc", "research", "harness-probes", "fixtures", "copilot.jsonl"))
+    assert "/Users/" not in result_text and "/home/" not in result_text
+    assert hp.REDACT_RE.search(result_text) is None and hp.EMAIL_RE.search(result_text) is None
 
 
 def _probe_section():
