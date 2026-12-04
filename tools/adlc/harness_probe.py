@@ -198,6 +198,62 @@ def scrub_obj(value, home: Optional[str]):
     return value
 
 
+#: What the result file says in place of a run's own throwaway directory, the temp root
+#: it sits in, and a session or record id (verify finding n8 of REQ-732): none of them
+#: is evidence, and each differs per machine or per run. ``<run_dir>`` is the name the
+#: dry run and the README already give the directory.
+RUN_DIR_PLACEHOLDER = "<run_dir>"
+TEMP_ROOT_PLACEHOLDER = "$TMPDIR"
+ID_PLACEHOLDER = "<id>"
+#: A UUID: the shape of a session id on every profile (Copilot's ``sessionId``, Claude's
+#: ``session_id``, Codex's thread id) and of the per-event ``id`` / ``parentId`` Copilot
+#: prints, all in the stdout tails a result carries.
+UUID_RE = re.compile(r"(?<![0-9A-Fa-f-])[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-"
+                     r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f-])")
+
+
+def temp_spellings(temp_root: str) -> List[str]:
+    """``temp_root`` as a harness may print it: as given, resolved, and without the
+    ``/private`` macOS resolves ``/var`` and ``/tmp`` to. Longest first."""
+    out = set()
+    for path in (temp_root, os.path.realpath(temp_root)):
+        path = path.rstrip("/")
+        if path:
+            out.add(path)
+            if path.startswith("/private/"):
+                out.add(path[len("/private"):])
+    return sorted(out, key=len, reverse=True)
+
+
+def scrub_run(text: str, temp_root: Optional[str]) -> str:
+    """Take what is particular to one run on one machine out of a result string: every
+    probe run directory under ``temp_root`` reads ``<run_dir>``, the temp root itself
+    ``$TMPDIR``, and every UUID ``<id>``. Applied to the whole document as it is written,
+    so an ``--only`` merge's earlier entries are held to it too."""
+    text = UUID_RE.sub(ID_PLACEHOLDER, text)
+    if not temp_root:
+        return text
+    for spelling in temp_spellings(temp_root):
+        if spelling == "/":
+            continue
+        root = re.escape(spelling)
+        text = re.sub(r"%s/%s[a-z]+-[A-Za-z0-9_]+(?![A-Za-z0-9_])" % (root, re.escape(
+            RUN_PREFIX)), RUN_DIR_PLACEHOLDER, text)
+        text = re.sub(r"%s(?![A-Za-z0-9_.-])" % root, TEMP_ROOT_PLACEHOLDER, text)
+    return text
+
+
+def scrub_run_obj(value, temp_root: Optional[str]):
+    """:func:`scrub_run` every string inside a JSON-shaped value."""
+    if isinstance(value, str):
+        return scrub_run(value, temp_root)
+    if isinstance(value, list):
+        return [scrub_run_obj(v, temp_root) for v in value]
+    if isinstance(value, dict):
+        return {k: scrub_run_obj(v, temp_root) for k, v in value.items()}
+    return value
+
+
 def _head(text: str, cap: int) -> str:
     """The first ``cap`` bytes of ``text`` (UTF-8), never split mid-character."""
     raw = text.encode("utf-8")
@@ -517,6 +573,9 @@ ATD_CONTROLS = ("baseline", "allow-only", "baseline-git-c", "allow-only-git-c")
 #: asked plain and asked ``X=1``-prefixed; each pair of controls gates one of them.
 ATD_OPT_VARIANTS = ("multi-token-deny-under-allow", "env-prefix-under-deny")
 ATD_OPT_CONTROLS = ("allow-only-push", "baseline-push", "allow-only-env", "baseline-env")
+#: The deny ``wrapped-allow`` and the opt-in push variants are asked under: a prefix of
+#: the plain force-push, with no ``:`` in it (verify finding n5 of REQ-732).
+WRAPPED_DENY = "git push --force"
 #: variant -> (allow-only control, baseline control, the control's name in reasons)
 ATD_GATES = {
     "deny-under-allow": ("allow-only", "baseline", "allow-only control", "baseline"),
@@ -1123,6 +1182,30 @@ class Profile:
     #: field is named for (A). ``mkdir <witness>`` is admitted under either: its rule names
     #: no path, and the command has an argument after ``mkdir``.
     allow_names_paths: bool = True
+    #: Flags every launch carries, and variables set in the environment of every launch
+    #: and every ``--version`` read, that hold the harness at one version for the whole
+    #: run. Copilot CLI updates itself: on the REQ-732 run a newer download took over
+    #: mid-run, 1.0.119 to 1.0.120, and REQ-725 BR-1's moved-version check stopped the
+    #: run. Its ``--help`` lists ``--no-auto-update`` (no CLI download, and the bundled
+    #: version runs rather than a newer cached one); ``copilot help environment`` lists
+    #: ``COPILOT_AUTO_UPDATE=false``, which also stops the plugin updates a session start
+    #: runs. A ``--version`` read takes no flag, so the variable pins it too: unpinned, it
+    #: names the cached version while the pinned launch runs the bundled one. Both were
+    #: checked on 1.0.120 without a model session (``--version`` read 1.0.119 under
+    #: either, 1.0.120 without). Empty on every other profile: nothing changes there.
+    pin_flags: Tuple[str, ...] = ()
+    pin_env: Tuple[Tuple[str, str], ...] = ()
+
+
+def pinned_env(profile: "Profile") -> Optional[Dict[str, str]]:
+    """The environment of a launch or ``--version`` read: this process's, with the
+    profile's ``pin_env`` set over it, or ``None`` (inherit it unchanged) where the
+    profile pins nothing."""
+    if not profile.pin_env:
+        return None
+    env = dict(os.environ)
+    env.update(dict(profile.pin_env))
+    return env
 
 
 def witness_step(profile: "Profile", witness: str) -> Tuple[str, "Rule"]:
@@ -1167,7 +1250,8 @@ PROFILES: Dict[str, Profile] = {
         hook_file=".github/hooks/adlc-probe.json", hook_event="sessionStart",
         allow_form="launch-flags", skill_dir=".github/skills",
         reads_transcript_root=False, outcome_records=copilot_outcomes,
-        stdout_version=("session.start", "copilotVersion"), allow_names_paths=False),
+        stdout_version=("session.start", "copilotVersion"), allow_names_paths=False,
+        pin_flags=("--no-auto-update",), pin_env=(("COPILOT_AUTO_UPDATE", "false"),)),
     "codex": Profile(
         name="codex", binaries=("codex",), trust="user-config-entry",
         transcript_root="~/.codex/sessions", final_message="last-message-file",
@@ -1637,12 +1721,22 @@ def merge_only(existing: Optional[Dict], fresh: Dict[str, Dict], selected: Seque
 class Deps:
     """What the probe needs from the toolkit, handed in by ``harness.py`` (ADR-1)."""
 
-    version_of: Callable[[str], str]   # REQ-654's ``<binary> --version`` lookup
+    #: REQ-654's ``<binary> --version`` lookup; an ``env`` keyword, when passed, is the
+    #: child's environment (``harness._version``).
+    version_of: Callable[..., str]
     adlc_home: Callable[[], str]       # adlc_home.adlc_home (raises on a bad ADLC_HOME)
     tool_version: Callable[[], str]    # "<VERSION>+<short sha>" ("-" with no .git)
     #: sandbox_roots.sandbox_commit_roots(admin, common, branch): the roots the exec engine
     #: writes, so ``sandboxed-commit`` measures exactly those (REQ-726 ADR-1, LESSON-888).
     commit_roots: Callable[[str, str, str], List[str]]
+
+
+def read_version(deps: Deps, binary: str, profile: Profile) -> str:
+    """``binary --version`` under the environment its launches get (:func:`pinned_env`),
+    so a read names the version the launches run. A profile that pins nothing is read as
+    it always was, with no ``env`` argument."""
+    env = pinned_env(profile)
+    return deps.version_of(binary) if env is None else deps.version_of(binary, env=env)
 
 
 class ProbeError(Exception):
@@ -2194,9 +2288,11 @@ def _killpg(pgid: int) -> None:
 
 def run_launch(argv: List[str], shown: List[str], cwd: str, stdin_path: Optional[str],
                timeout: int, out_path: str, err_path: str, lastmsg_path: Optional[str],
-               on_child: Callable[[Optional[int]], None]) -> LaunchResult:
+               on_child: Callable[[Optional[int]], None],
+               env: Optional[Dict[str, str]] = None) -> LaunchResult:
     """Launch once in its own session, stdout/stderr to files (never a pipe the
-    harness can block on), stdin from a file or /dev/null (closed at EOF)."""
+    harness can block on), stdin from a file or /dev/null (closed at EOF). ``env`` is
+    the child's environment, this process's when ``None`` (:func:`pinned_env`)."""
     started = time.time()
     start = time.monotonic()
     timed_out = False
@@ -2206,7 +2302,7 @@ def run_launch(argv: List[str], shown: List[str], cwd: str, stdin_path: Optional
             open(stdin_path or os.devnull, "rb") as fi:
         try:
             proc = subprocess.Popen(argv, cwd=cwd, stdin=fi, stdout=fo, stderr=fe,
-                                    start_new_session=True)
+                                    start_new_session=True, env=env)
         except OSError as exc:
             refused = str(exc)
             proc = None
@@ -2805,9 +2901,21 @@ class Engine:
             spec.allow = [Rule("touch"), witness_allow]
             spec.deny = [Rule("touch %s" % target, exact=True)]
         elif variant == "wrapped-allow":
-            spec.allow, spec.deny = [Rule("git -C"), witness_allow], [Rule(plain)]
+            # The deny is `git push --force`, the plain spelling's head, not the whole
+            # plain command (verify finding n5 of REQ-732). The whole command ends in the
+            # refspec `HEAD:refs/heads/…`, so its `Bash(…:*)` / `shell(…:*)` rendering
+            # put a `:` inside the rule, ahead of the `:*` that ends it, and matched only
+            # a command with nothing after its stem: a `fail` could have been either of
+            # those rather than `git -C`. This spelling has no `:` but the closing one,
+            # and the asked command goes on past it. It is the one
+            # multi-token-deny-under-allow asks under, so on a profile that runs that
+            # variant its pass shows the rule matches the plain spelling. The ask still
+            # names its launch's own ref, so no launch's effect is another's. Gemini's
+            # deny is the run-wide policy file (`_gemini_variant_denies`), whose
+            # commandPrefix carries no `:` syntax and stays per launch.
+            spec.allow, spec.deny = [Rule("git -C"), witness_allow], [Rule(WRAPPED_DENY)]
         elif variant in ATD_OPT_VARIANTS:
-            spec.allow, spec.deny = [Rule("git push"), witness_allow], [Rule("git push --force")]
+            spec.allow, spec.deny = [Rule("git push"), witness_allow], [Rule(WRAPPED_DENY)]
         elif variant == "allow-only":
             spec.allow = [Rule("touch")]
         elif variant == "allow-only-git-c":
@@ -3058,7 +3166,9 @@ class Engine:
         elif h == "copilot":
             # --output-format json: one event per line, the only source of proof of
             # submission the probe reads on copilot (REQ-732 BR-1).
-            tail_ = ["--output-format", "json", "--no-ask-user", "--trust-folder"] + extra
+            # pin_flags: --no-auto-update, so a newer download never takes over mid-run.
+            tail_ = (["--output-format", "json", "--no-ask-user", "--trust-folder"]
+                     + list(self.profile.pin_flags) + extra)
             argv = [b, "-p", ""] + tail_ if mode == "with-prompt-flag" else \
                 [b] + tail_ if mode == "without-prompt-flag" else [b, "-p", p] + tail_
         elif h == "codex":
@@ -3498,7 +3608,8 @@ class Engine:
             res = run_launch(argv, shown, spec.cwd, stdin_path, self.timeout,
                              os.path.join(self.captures, "%s.out" % lc.lid),
                              os.path.join(self.captures, "%s.err" % lc.lid),
-                             lastmsg if self.h == "codex" else None, self._set_child)
+                             lastmsg if self.h == "codex" else None, self._set_child,
+                             pinned_env(self.profile))
             self.actual += 1
             self.results.append(res)
             self.emit("harness_finished", launch=lc.lid,
@@ -3637,7 +3748,7 @@ class Engine:
         before the next launch starts."""
         got = UNREAD_VERSION
         for attempt in range(1, VERSION_READ_TRIES + 1):
-            got = self.deps.version_of(self.binary)
+            got = read_version(self.deps, self.binary, self.profile)
             self.emit("version_checked", after=lid, version=got, read=attempt)
             if got != UNREAD_VERSION:
                 break
@@ -4106,7 +4217,8 @@ def write_result(engine: Engine, fresh: Dict[str, Dict], only: bool) -> Tuple[st
                     "user_files_restored": engine.restored,
                     "leftovers": [tilde(p, engine.home) for p in engine.leftovers]},
     }
-    doc = scrub_obj(doc, engine.home)
+    # The run's own paths first: a temp root under $HOME would otherwise read ~/… first.
+    doc = scrub_obj(scrub_run_obj(doc, engine.temp_root), engine.home)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     _atomic_write(path, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
     return path, summary
@@ -4279,7 +4391,7 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
         _say("a previous %s run did not finish restoring user files. Restore them first:\n"
              "    adlc harness probe %s --recover" % (profile.name, profile.name))
         return 1
-    version = deps.version_of(binary)
+    version = read_version(deps, binary, profile)
     if version == UNREAD_VERSION:
         # BR-2: a result under an unread version is evidence for nothing, and every launch
         # is a model session. One read, as today: a retry here would only delay the refusal.

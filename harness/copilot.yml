@@ -134,7 +134,11 @@ capabilities:
   # Copied from .adlc/research/harness-probes/copilot.json, never hand-set (REQ-732 BR-9).
   # Each record reads its ask-tier-deny sub-result: prefix from deny-under-allow (pass,
   # basis allow-necessary, so restore_ok reads it as a pass at the printed scope), git-c
-  # from wrapped-allow (fail) and env-prefix from env-prefix-under-deny (fail). The
+  # from wrapped-allow (fail) and env-prefix from env-prefix-under-deny (fail). That git-c
+  # fail was read under the old wrapped-allow deny, the whole plain command, whose refspec
+  # put a `:` inside `shell(…:*)`: it may be the spelling, not `git -C`. The probe now
+  # denies `git push --force` there (tools/adlc/README.md, ask-tier-deny); the next live
+  # run settles it. The
   # multi-token-deny-under-allow pass feeds no record (ADR-7); ASSUME-014 records it.
   # shell-opener has no producer and stays unverified.
   deny_under_allow:

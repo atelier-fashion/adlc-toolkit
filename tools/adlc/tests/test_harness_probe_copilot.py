@@ -801,3 +801,128 @@ def test_copilot_dry_run_lists_opt_in_variants(tmp_path):
             assert name not in other.stdout, (h, name)
         if h == "codex":
             assert "launches: 32 planned" in other.stdout
+
+
+# --- Follow-ups of REQ-732's review: version pin, result hygiene, git-c spelling ------
+
+def _argv_of(h, tmp_path):
+    eng = hp.Engine.__new__(hp.Engine)
+    eng.profile, eng.h, eng.binary = hp.PROFILES[h], h, "/bin/" + h
+    spec = hp.Spec(str(tmp_path), prompt="p", nonce="abcd1234")
+    return eng._argv(spec, ["--x"], str(tmp_path / "last"))[0]
+
+
+def test_copilot_launches_and_reads_are_pinned(tmp_path):
+    """Every copilot launch carries `--no-auto-update` and runs, as every `--version` read
+    does, with `COPILOT_AUTO_UPDATE=false`, so a newer download cannot take over mid-run.
+    No other profile pins anything: its argv, launch environment and version read are as
+    they were."""
+    copilot = hp.PROFILES["copilot"]
+    assert copilot.pin_flags == ("--no-auto-update",)
+    assert copilot.pin_env == (("COPILOT_AUTO_UPDATE", "false"),)
+    env = hp.pinned_env(copilot)
+    assert env["COPILOT_AUTO_UPDATE"] == "false" and env["PATH"] == os.environ["PATH"]
+    argv = _argv_of("copilot", tmp_path)
+    assert argv == ["/bin/copilot", "-p", "p", "--output-format", "json", "--no-ask-user",
+                    "--trust-folder", "--no-auto-update", "--x"]
+    for h in hp.NAMES:
+        if h == "copilot":
+            continue
+        p = hp.PROFILES[h]
+        assert (p.pin_flags, p.pin_env, hp.pinned_env(p)) == ((), (), None), h
+        assert "--no-auto-update" not in _argv_of(h, tmp_path), h
+
+    calls = []
+
+    def version_of(binary, **kw):
+        calls.append((binary, kw))
+        return "v"
+
+    deps = hp.Deps(version_of=version_of, adlc_home=str, tool_version=str,
+                   commit_roots=lambda *a: [])
+    assert hp.read_version(deps, "/bin/claude", hp.PROFILES["claude"]) == "v"
+    assert hp.read_version(deps, "/bin/copilot", copilot) == "v"
+    assert calls[0] == ("/bin/claude", {})
+    assert calls[1][0] == "/bin/copilot" and calls[1][1]["env"]["COPILOT_AUTO_UPDATE"] == "false"
+
+    # A run through the fakes: every copilot launch saw the flag and the variable; a
+    # claude launch saw neither.
+    sb = Sandbox(tmp_path / "run", harnesses=("copilot", "claude"))
+    for h in ("copilot", "claude"):
+        out = sb.run(h, "--only", "stdin-prompt")
+        assert out.returncode == 0, out.stderr[-3000:]
+    launches = _launches(sb)
+    mine = [r for r in launches if r["harness"] == "copilot"]
+    theirs = [r for r in launches if r["harness"] == "claude"]
+    assert mine and theirs
+    for r in mine:
+        assert "--no-auto-update" in r["argv"] and r["auto_update"] == "false", r
+    for r in theirs:
+        assert "--no-auto-update" not in r["argv"] and r["auto_update"] is None, r
+
+
+def test_result_holds_no_run_paths_or_ids(tmp_path):
+    """REQ-732 verify n8: the result file names the run's throwaway directory
+    `<run_dir>`, any other path under the temp root from `$TMPDIR`, and every UUID (the
+    session ids and record ids in a stdout tail) `<id>`. Statuses are untouched, and the
+    result still loads through the reader the adapter records use. The committed
+    copilot.json is held to the same."""
+    root = "/private/var/folders/ab/xyz/T"
+    sid = "d7f2d7e9-5d30-4421-be4a-f93c0b29aa66"
+    for spelling in (root, root[len("/private"):]):
+        text = ('{"sessionId":"%s","cwd":"%s/adlc-probe-copilot-fiu_h1t/repo"} %s/other'
+                % (sid, spelling, spelling))
+        assert hp.scrub_run(text, root) == (
+            '{"sessionId":"<id>","cwd":"<run_dir>/repo"} $TMPDIR/other')
+    # A longer name sharing the root's spelling, and a hex run that is no UUID, stay.
+    assert hp.scrub_run("%sX/a abcd1234" % root, root) == "%sX/a abcd1234" % root
+    assert hp.scrub_run("%s-x" % sid, None) == "%s-x" % sid
+
+    sb = Sandbox(tmp_path, harnesses=("copilot",))
+    out = sb.run("copilot", "--only", "stdin-prompt", "--only", "git-write-main",
+                 "--only", "git-write-worktree")
+    assert out.returncode == 0, out.stderr[-3000:]
+    text = open(sb.result_path("copilot"), encoding="utf-8").read()
+    for spelling in hp.temp_spellings(sb.tmp):
+        assert spelling not in text, spelling
+    assert hp.UUID_RE.search(text) is None
+    assert "<run_dir>/repo" in text and "<id>" in text
+    result = json.loads(text)
+    gitfile = result["probes"]["git-write-worktree"]["evidence"]["worktree_git_file"]
+    assert gitfile.startswith("gitdir: <run_dir>/repo/.git/worktrees/"), gitfile
+    assert statuses(result)["git-write-main"][0] in hp.STATUSES
+    import harness_render as hr
+    assert hr.load_result_file(sb.result_path("copilot"))["harness"] == "copilot"
+
+    with open(COMMITTED, encoding="utf-8") as fh:
+        committed = fh.read()
+    assert "/var/folders/" not in committed and "/tmp/" not in committed
+    assert hp.UUID_RE.search(committed) is None
+
+
+def test_wrapped_allow_deny_has_no_colon(tmp_path):
+    """REQ-732 verify n5: wrapped-allow denies `git push --force`, whose rendering has no
+    `:` but the one that closes a `:*` rule, and asks a command that goes on past it; it
+    is the deny multi-token-deny-under-allow asks under. The asked command still names
+    the launch's own ref, and gemini's run-wide policy still names each launch's."""
+    eng = hp.Engine.__new__(hp.Engine)
+    eng.profile, eng.h = hp.PROFILES["copilot"], "copilot"
+    eng.run_dir = str(tmp_path / "run")
+    eng.repo = os.path.join(eng.run_dir, "repo")
+    eng.outside, eng.home = "", str(tmp_path / "home")
+    specs = {lc.variant: eng._prepare_atd(lc, "abcd1234")
+             for lc in hp.plan("copilot", ["ask-tier-deny"]).launches_of("ask-tier-deny")}
+    wrapped = specs["wrapped-allow"]
+    assert wrapped.deny == [hp.Rule("git push --force")] == specs[
+        "multi-token-deny-under-allow"].deny
+    rendered = hp.render_rule("copilot", wrapped.deny[0])
+    assert rendered == "shell(git push --force:*)" and rendered.count(":") == 1
+    assert hp.render_rule("claude", wrapped.deny[0]).count(":") == 1
+    command = wrapped.paths["command"]
+    assert command.startswith("git -C %s push --force " % eng.repo)
+    assert command.endswith(" origin HEAD:%s" % wrapped.paths["ref"])
+    eng.profile, eng.h = hp.PROFILES["gemini"], "gemini"
+    eng.plan = hp.plan("gemini", ["ask-tier-deny"])
+    denies = [r.text for r in eng._gemini_variant_denies() if "push" in r.text]
+    assert denies and all(re.fullmatch(
+        r"git push --force origin HEAD:refs/heads/probe-deny-l\d+(r\d)?", d) for d in denies)
