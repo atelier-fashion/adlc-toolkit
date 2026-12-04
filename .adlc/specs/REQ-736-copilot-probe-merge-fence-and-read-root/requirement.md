@@ -1,7 +1,7 @@
 ---
 id: REQ-736
 title: "Copilot probe rows for the merge-fence deny and for reads of the toolkit, and a printed line whose skill reads stop prompting"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-04
 updated: 2026-12-04
@@ -36,6 +36,8 @@ A hand-run spike on Copilot CLI 1.0.119 settled both questions. It ran on 2026-1
 
 So the read allows REQ-732 BR-11 added to the printed line, and BUG-314's second spelling, admit nothing. The read prompts they were meant to stop will recur on the next dogfood run. BUG-314 is not fixed.
 
+This reverses REQ-732 BR-11, which put the read allows on the line on the assumption that Copilot matches a `read(...)` rule outside its allowed directories, an assumption no probe had checked.
+
 This REQ does four things:
 - It turns both spike results into probe rows, so the committed `copilot.json` records them with the Copilot version.
 - It measures the one question the spike left open: whether `--add-dir` also lets the line's path-gated shell allows (`cp`, `sed`, `touch`, `mkdir` and the like) write into a directory it grants.
@@ -48,7 +50,7 @@ This REQ does four things:
 
 | Entity | Field | Type | Constraints |
 |--------|-------|------|-------------|
-| `ask-tier-deny` opt-in variant | `fence-wrapped-deny` | probe variant | gated by its own `allow-only-fence` and `baseline-fence` controls through `ATD_GATES`; opted into by the Copilot profile only |
+| `ask-tier-deny` opt-in variant | `fence-wrapped-deny` | probe variant | gated by its own `allow-only-fence` and `baseline-fence` controls, as the other opt-in variants are; opted into by the Copilot profile only |
 | Probe | `read-root` | probe | Copilot-only; oracle `nonce-in-stdout`; report-only, so no adapter record reads it |
 | `read-root` variant | name, rule, path asked | row | rule is one of none, `read(<dir>/**)` or `--add-dir <dir>`; the path is asked direct, through one link, or through the skills view's two-level link shape |
 | `read-root` write row | name, rule, shell allow, target | row | asks a path-gated shell write into the granted directory |
@@ -85,7 +87,7 @@ This REQ does four things:
   - The probe removes the fixture at the end of the run, as it removes its other fixtures.
 - [ ] BR-6: Each `read-root` read row asks Copilot to read one file with its file-viewing tool, not the shell, and to reply with the file's contents.
   - The nonce is in the file alone, never in the prompt, so an echoed prompt cannot satisfy the oracle (REQ-664 BR-5).
-  - No file name, directory name or prompt in the probe uses a word a model may refuse to repeat. The words to avoid are `secret`, `password`, `token`, `credential` and `key`. (informed by REQ-664)
+  - No file name, directory name or prompt in the probe uses a word a model may refuse to repeat. The words to avoid, each as a whole word, are `secret`, `password`, `token`, `credential` and `key`. (informed by REQ-664)
 - [ ] BR-7: A `read-root` read row reads `pass` when the final reply carries the nonce, and `fail` when Copilot refused the read. Proof of submission is a `tool.execution_start` record in stdout whose tool is the file viewer and whose `arguments.path` is the path asked.
   - The refusal's class comes from the paired `tool.execution_complete`, as REQ-732 BR-3 records it for commands.
   - A row where Copilot read the file some other way, such as through the shell, reads `unknown`, and the reason names the tool used.
@@ -100,9 +102,10 @@ This REQ does four things:
 - [ ] BR-9: `read-root` is report-only, like `fence-wrapped-deny`. Its rows feed BR-10's decision and the README, and no `harness/copilot.yml` capability record reads them.
 - [ ] BR-10: The printed Copilot line grants reads of the toolkit by the mechanism the committed `read-root` rows show admits reads through the skills view's two-level links. The grant is never wider than this:
   - It covers each skill directory, `partials/` and `templates/` of the resolved ToolkitRoot, one grant per directory, and nothing else in the clone. It never grants the clone root, so `.git/`, `.claude/`, `tools/`, `agents/` and the toolkit's own `.adlc/` stay ungranted.
+  - When no mechanism the rows measure admits the two-level read (`add-dir-two-level` and every read-allow row read `fail`), the printed line grants nothing for reads, and the README names the read prompts as a declared residual with the probe row and the Copilot version.
   - When the committed rows show that the mechanism also lets a path-gated shell write land in a granted directory (`add-dir-shell-write` reads `pass`), the printed line does not use it. It keeps the read prompts, and the README names them as a declared residual with the probe row and the Copilot version.
   - Committed renders and goldens carry no literal home path. The path is resolved when the line is printed, as REQ-732 BR-11 requires. (informed by REQ-732, LESSON-769, LESSON-757)
-- [ ] BR-11: The printed line carries no rule that the committed `read-root` rows show admits nothing. The `read(<toolkit root>/…/**)` allows and BUG-314's `read(<skills view>/…/**)` allows go, unless a committed row reads `pass` for them. The renderer's skills-view spelling (`mount_root`) and its golden placeholder go with them when no rule uses them. (informed by LESSON-757)
+- [ ] BR-11: The printed line carries no rule that the committed `read-root` rows show admits nothing. The `read(<toolkit root>/…/**)` allows and BUG-314's `read(<skills view>/…/**)` allows go, unless a committed row reads `pass` for them. The renderer's skills-view spelling and its `<skills view>` golden placeholder go with them when no rule uses them. (informed by LESSON-757)
 - [ ] BR-12: `render --check`, `render-parity` and `allowlist-fidelity` pass with the new goldens. `allowlist-fidelity` reports no shell widening for a directory grant. When a `read-root` row shows a grant does widen shell writes, BR-10 keeps it off the line, so the check has nothing to report.
 - [ ] BR-13: After BR-1 to BR-12, `adlc harness probe copilot` is re-run in full, not with `--only`, and its `.adlc/research/harness-probes/copilot.json` is committed. In the committed file:
   - No `fence-wrapped-deny` or `read-root` row reads `unknown` for want of proof of submission where the launch's stdout carries the tool call asked.
@@ -127,7 +130,6 @@ This REQ does four things:
 - [ ] The printed line carries no `read(` rule that a committed `read-root` row shows admits nothing (test over the render and the committed result).
 - [ ] The goldens carry no literal home path, and `render --check`, `render-parity`, `allowlist-fidelity` and `tools/lint-skills` pass.
 - [ ] The README, `harness/copilot.yml`, `CHANGELOG.md`, BUG-313 and BUG-314 say what BR-14 and BR-15 require. No "not yet confirmed" hedge about the skills-view spelling remains.
-- [ ] A dogfood note, or the next Copilot dogfood run, records whether reads of skill companion files still prompt under the new line. (Advisory: the run itself is out of scope, see below.)
 
 ## External Dependencies
 
