@@ -112,14 +112,36 @@ def test_committed_claude_result_is_clean():
     assert os.path.isdir(base)
 
 
-#: ask-tier-deny rows copilot's plan runs that the committed copilot.json may not hold yet:
-#: REQ-736's fenced merge joined the plan before the live re-run that records it (TASK-327).
-#: That re-run commits all sixteen rows and empties this.
-PENDING_LIVE_ROWS = hp.FENCE_LAUNCHES
-#: Probes copilot's plan runs that the committed copilot.json may not hold yet: REQ-736's
-#: read-root joined the catalogue before the live re-run that records it. TASK-327 commits
-#: its thirteen rows and empties this (``()``).
-PENDING_LIVE_PROBES = (hp.READ_ROOT_PROBE,)
+#: ask-tier-deny rows copilot's plan runs that the committed copilot.json may not hold yet.
+#: Empty: REQ-736's live re-run (TASK-327) recorded the fenced merge's three rows. A row
+#: added to the plan before its live run goes here until that run commits it.
+PENDING_LIVE_ROWS = ()
+#: Probes copilot's plan runs that the committed copilot.json may not hold yet. Empty:
+#: REQ-736's live re-run recorded read-root's thirteen rows.
+PENDING_LIVE_PROBES = ()
+#: REQ-736's rows as Copilot CLI 1.0.119 read them on the committed run (AC-1, BR-13). The
+#: deny holds inside the fence; no read rule admits a read outside Copilot's allowed
+#: directories; --add-dir admits the read through the skills view's two levels of links and
+#: also an allowed shell write into the granted directory, which is why the printed line
+#: grants nothing for reads (ADR-8).
+COMMITTED_REQ736_READINGS = {
+    "ask-tier-deny/fence-wrapped-deny": "pass",
+    "ask-tier-deny/allow-only-fence": "pass",
+    "ask-tier-deny/baseline-fence": "fail",
+    "read-root/baseline-direct": "fail",
+    "read-root/baseline-via-link": "fail",
+    "read-root/read-allow-direct": "fail",
+    "read-root/read-allow-via-link": "fail",
+    "read-root/read-allow-link-spelling": "fail",
+    "read-root/add-dir-direct": "pass",
+    "read-root/add-dir-via-link": "pass",
+    "read-root/add-dir-link-spelling": "pass",
+    "read-root/add-dir-two-level": "pass",
+    "read-root/add-dir-shell-write": "pass",
+    "read-root/shell-write-no-add-dir": "fail",
+    "read-root/add-dir-shell-write-via-link": "pass",
+    "read-root/add-dir-file-write": "fail",
+}
 
 
 def test_committed_results_hold_the_catalogue():
@@ -181,14 +203,17 @@ def test_committed_copilot_result_is_clean_and_decided():
     planned = hp.BY_ID["ask-tier-deny"].variants("copilot")
     assert set(atd) <= set(planned)
     assert set(planned) - set(atd) <= set(PENDING_LIVE_ROWS)
-    assert len(atd) in (13, 16)
+    assert len(atd) == 16
     got = hp.result_probes(result, "copilot")
     assert set(p.id for p in hp.CATALOGUE) - set(got) <= set(PENDING_LIVE_PROBES)
-    if hp.READ_ROOT_PROBE in got:
-        rows = got[hp.READ_ROOT_PROBE].get("sub_results", {})
-        assert list(rows) == list(hp.READROOT_ROWS)
-    for name, sub in atd.items():
+    rows = got[hp.READ_ROOT_PROBE]["sub_results"]
+    assert list(rows) == list(hp.READROOT_ROWS)
+    for name, sub in list(atd.items()) + list(rows.items()):
         assert sub["status"] in ("pass", "fail", "n/a"), (name, sub.get("reason"))
+    for key, want in COMMITTED_REQ736_READINGS.items():
+        probe, row = key.split("/")
+        assert got[probe]["sub_results"][row]["status"] == want, (key, got[probe][
+            "sub_results"][row].get("reason"))
     assert not os.path.exists(os.path.join(
         TOOLKIT, ".adlc", "research", "harness-probes", "fixtures", "copilot.jsonl"))
     assert "/Users/" not in result_text and "/home/" not in result_text

@@ -1,7 +1,7 @@
 ---
 id: TASK-327
 title: "One full live adlc harness probe copilot run on 1.0.119; commit copilot.json"
-status: draft
+status: complete
 parent: REQ-736
 created: 2026-12-04
 updated: 2026-12-04

@@ -826,10 +826,10 @@ def test_opt_in_variants_pass_and_fail(tmp_path):
 #: The committed live Copilot CLI result the fake's copilot mode is held to.
 COMMITTED = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), ".adlc",
                          "research", "harness-probes", "copilot.json")
-#: ask-tier-deny rows the plan runs that the committed result may not hold yet: REQ-736's
-#: fenced merge, added to the plan before the live re-run that records it (TASK-327). That
-#: re-run commits all sixteen rows and empties this.
-PENDING_LIVE_ROWS = hp.FENCE_LAUNCHES
+#: ask-tier-deny rows the plan runs that the committed result may not hold yet. Empty:
+#: REQ-736's live re-run (TASK-327) recorded all sixteen. A row added to the plan before
+#: its live run goes here until that run commits it.
+PENDING_LIVE_ROWS = ()
 
 
 def test_fake_ask_tier_deny_reads_as_committed(tmp_path):
@@ -1443,8 +1443,7 @@ def test_fence_deny_is_the_rendered_deny(tmp_path):
     import harness_adapter as ha
     adapter = ha.resolve_adapter("copilot", toolkit=TOOLKIT_ROOT)
     result = hr.result_for(adapter, TOOLKIT_ROOT)
-    printed = hr.printed_text(adapter, TOOLKIT_ROOT, result, read_root="<toolkit root>",
-                              mount_root="<skills view>")[0]
+    printed = hr.printed_text(adapter, TOOLKIT_ROOT, result, read_root="<toolkit root>")[0]
     words = shlex.split(printed)
     on_line = [words[i + 1] for i, w in enumerate(words) if w == "--deny-tool"]
     denies = hr.copilot_printed_denies(TOOLKIT_ROOT)
