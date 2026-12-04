@@ -75,6 +75,26 @@ The probe did not catch this because `fence-vs-allowlist` and the read checks ru
 
 Not verified on a live run: no probe checks a read rule. The path spelling is the one the dogfood transcript recorded for every read prompt (`<home>/.agents/skills/proceed/phases-lite.md`). The next Copilot dogfood run shows whether the prompts stop. A `harness probe` variant reading through a symlinked root is still worth adding.
 
+This resolution did not hold. See "Reopened, 2026-12-04" below.
+
+## Reopened, 2026-12-04
+
+The REQ-736 spike measured the read allows on Copilot CLI 1.0.119, headless, and found they do nothing. A `read(<dir>/**)` allow admits no file-tool read outside Copilot's allowed directories. That holds for either spelling, the clone path or the skills-view path, and for a read that is direct or goes through a link. Both the second spelling above and REQ-732's original read allows were no-ops.
+
+## Resolution (REQ-736)
+
+REQ-736 added a `read-root` probe. Its thirteen rows read a file outside Copilot's allowed directories under each candidate rule. The committed run (`.adlc/research/harness-probes/copilot.json`, Copilot CLI 1.0.119) reads:
+
+- `baseline-direct`, `baseline-via-link`: `fail`. The fixture is not readable with no rule.
+- `read-allow-direct`, `read-allow-via-link`, `read-allow-link-spelling`: `fail`. No read rule admits the read.
+- `add-dir-direct`, `add-dir-via-link`, `add-dir-link-spelling`, `add-dir-two-level`: `pass`. `--add-dir` admits the read, including one through the skills view's two levels of links.
+- `add-dir-shell-write`, `add-dir-shell-write-via-link`: `pass`. Under `--add-dir`, an allowed `cp` also writes into the granted directory. `shell-write-no-add-dir`: `fail`, so the write comes from `--add-dir`.
+- `add-dir-file-write`: `fail`. The file tool's write is still refused.
+
+`--add-dir` would make the clone writable to every allowed shell command, so it cannot be the grant. The printed line now grants nothing for reads. `harness/copilot.yml` drops `printed_read_roots`, and a fidelity check (`read_grant_problem`) refuses any grant the committed rows do not support. The skills-view spelling is removed: `skills_mount`, the `mount` argument and the `<skills view>` placeholder.
+
+The read prompts are a declared residual in the README. Headless, with `--no-ask-user`, a file-tool read of a toolkit file outside the working copy is refused. Shell fences, which source partials through `$ADLC_TOOLKIT_ROOT`, are governed by the shell allows and are unaffected.
+
 ## Files Changed
 
 - `tools/adlc/harness_render.py` — `read_paths(..., mount)`, `skills_mount`, `printed_text(..., mount_root)`, golden placeholder
@@ -82,6 +102,13 @@ Not verified on a live run: no probe checks a read rule. The path spelling is th
 - `harness/copilot.yml`, `README.md` — the second spelling described
 - `tools/adlc/tests/test_harness_copilot_render.py` — `test_skills_are_also_allowed_through_the_skills_view`, and the live and golden lines checked for both spellings
 - `tools/adlc/tests/test_harness_adapters.py` — the printed-line read check passes the mount
+
+REQ-736:
+
+- `tools/adlc/harness_probe.py` — the `read-root` probe, the Copilot file-tool reader and the `--add-dir` launch flag
+- `.adlc/research/harness-probes/copilot.json` — the live run
+- `tools/adlc/harness_render.py`, `tools/adlc/harness_adapter.py` — `printed_read_grant`, `read_grant_problem`, the skills-view spelling removed
+- `harness/copilot.yml`, `harness/copilot/rendered/printed-permissions.txt` — no read grant
 
 ## Deployment
 

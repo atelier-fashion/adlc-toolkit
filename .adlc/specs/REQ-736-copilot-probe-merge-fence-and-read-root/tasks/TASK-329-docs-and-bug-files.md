@@ -1,7 +1,7 @@
 ---
 id: TASK-329
 title: "README, CHANGELOG, tools/adlc/README, BUG-313, BUG-314 and LESSON-937 state the observed results"
-status: draft
+status: complete
 parent: REQ-736
 created: 2026-12-04
 updated: 2026-12-04

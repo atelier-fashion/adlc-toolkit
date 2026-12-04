@@ -82,6 +82,16 @@ Candidate fixes 1 and 2 together, which keeps REQ-656's contract (a hard deny on
 
 Not verified: whether Copilot refuses `adlc_forge_pr_merge` when it follows the fence's first command. The dogfood saw Copilot refuse a deny later in a chain once (`rm -f` at 13:29:36Z). Where it does not, the fence still prompts, as before. The README's Copilot residuals say so. A `harness probe` row that launches the merge fence, and the next dogfood run, decide it.
 
+### Live result, 2026-12-04
+
+REQ-736 added the `fence-wrapped-deny` variant to `harness probe`'s `ask-tier-deny`. It launches the merge fence as the skills run it, `if [ -f .adlc/partials/forge.sh ]; then . …; fi; adlc_forge_pr_merge <ref>`, under narrow allows for every command in the line and the deny the renderer prints for `adlc_forge_pr_merge`. On Copilot CLI 1.0.119 the committed run (`.adlc/research/harness-probes/copilot.json`) reads:
+
+- `fence-wrapped-deny`: `pass`. The deny refused the fenced merge, and the stand-in adapter's sentinel stayed absent.
+- `allow-only-fence`: `pass`. Without the deny, the same line ran the merge.
+- `baseline-fence`: `fail`. With no allows at all, the line was refused anyway, which shows the allows are needed.
+
+So Copilot matches a deny against a command later in a compound line, and the line's deny tier holds for the pipeline's merge. The "Not verified" note above is answered.
+
 ## Files Changed
 
 - `templates/permissions.yml` — `adlc_forge_pr_merge` in the `gh.merge` deny entry

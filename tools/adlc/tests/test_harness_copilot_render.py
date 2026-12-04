@@ -787,14 +787,36 @@ def test_readme_warns_against_dont_ask_again():
         assert "`%s`" % base in warning, base
     assert "outside the toolkit's render" in warning
     assert "`X=1 git push --force`" in warning and committed_version() in warning
-    # The printed line's read allows are named where the line is described (BR-11), with
-    # what they leave out and the clone they name.
-    assert "`read(<ToolkitRoot>/<skill>/**)`" in section
-    assert "`read(<ToolkitRoot>/partials/**)`" in section
-    assert "`read(<ToolkitRoot>/templates/**)`" in section
-    assert "read(<toolkit root>/**)" not in section and "`read(<ToolkitRoot>/**)`" not in section
-    assert "a read of `.git/`, `.claude/`, `tools/`" in section
-    assert "the clone `~/.agents/skills` links into" in section
+
+
+def test_readme_states_read_grant_and_merge_deny():
+    """REQ-736 BR-14, AC-12: the README states what the printed line grants for reads (on
+    1.0.119, nothing) with the read-root rows that decide it, and the merge deny's live
+    result inside the fence, each with the Copilot version. The old read-allow text, its
+    second spelling and its "no probe yet" hedge are gone."""
+    section = copilot_section()
+    version = committed_version()
+    start = section.index("Every flag on the line is a `shell(…)` allow or deny.")
+    grant = section[start:section.index("The full line and its fidelity report", start)]
+    assert "The line grants nothing for reads." in grant and version in grant
+    for row in ("`read-root`", "`add-dir-two-level`", "`add-dir-shell-write`",
+                "`shell-write-no-add-dir`", "`--add-dir`"):
+        assert row in grant, row
+    assert "`capabilities.printed_read_grant`" in grant
+    alias = section[section.index('alias copilot="'):]
+    alias = alias[:alias.index("\n")]
+    assert "read(" not in alias and "--add-dir" not in alias
+    assert "--deny-tool 'shell(adlc_forge_pr_merge:*)'" in alias
+    residuals = section[section.index("**Declared residuals.**"):]
+    merge = next(line for line in residuals.splitlines() if "`adlc_forge_pr_merge`" in line)
+    assert "`fence-wrapped-deny` reads `pass`" in merge and version in merge
+    assert "`allow-only-fence` reads `pass`" in merge
+    assert "no probe has launched the merge fence" not in section
+    assert any("File-tool reads of toolkit files" in line and version in line
+               for line in residuals.splitlines())
+    for gone in ("<skills view>", "No probe checks a read rule", "`read(<ToolkitRoot>/",
+                 "The second spelling is there"):
+        assert gone not in section, gone
 
 
 def test_readme_loss_block_states_the_measured_results():

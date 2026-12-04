@@ -10,8 +10,8 @@ req: REQ-656
 created: 2026-12-04
 updated: 2026-12-04
 kind: process
-evidence: "BUG-313: the 2026-12-03 Copilot dogfood merged atelier-fashion#1701 (14:08:15Z) and #1702 (14:22:54Z) through `adlc_forge_pr_merge` with `--deny-tool 'shell(gh pr merge:*)'` on the line; test_bug_313_the_forge_merge_entry_point_is_in_the_deny_tier"
-confidence: medium
+evidence: "BUG-313: the 2026-12-03 Copilot dogfood merged atelier-fashion#1701 (14:08:15Z) and #1702 (14:22:54Z) through `adlc_forge_pr_merge` with `--deny-tool 'shell(gh pr merge:*)'` on the line; test_bug_313_the_forge_merge_entry_point_is_in_the_deny_tier; REQ-736 harness probe on Copilot CLI 1.0.119 (.adlc/research/harness-probes/copilot.json): ask-tier-deny/fence-wrapped-deny pass (the deny on adlc_forge_pr_merge refused the fenced merge) against allow-only-fence pass (the same line ran it with no deny)"
+confidence: high
 enforcement: "test:tools/adlc/tests/test_harness_adapters.py"
 generalizes: []
 supersedes: []
@@ -19,7 +19,7 @@ supersedes: []
 
 ## What Happened
 
-REQ-656 made `gh pr merge` a hard deny on Copilot's printed line. REQ-520 had already moved every merge in the skills behind `adlc_forge_pr_merge`, a shell function that runs `gh pr merge` inside it. A harness matches its rules against the command text it is shown, so the deny never saw either of the dogfood's two merges. They reached a prompt only because the partial-sourcing fence around them had no allow. BUG-313 added `adlc_forge_pr_merge` to the `gh.merge` deny entry and told every merge site to hand a refused merge to the operator.
+REQ-656 made `gh pr merge` a hard deny on Copilot's printed line. REQ-520 had already moved every merge in the skills behind `adlc_forge_pr_merge`, a shell function that runs `gh pr merge` inside it. A harness matches its rules against the command text it is shown, so the deny never saw either of the dogfood's two merges. They reached a prompt only because the partial-sourcing fence around them had no allow. BUG-313 added `adlc_forge_pr_merge` to the `gh.merge` deny entry and told every merge site to hand a refused merge to the operator. REQ-736's `fence-wrapped-deny` probe row then launched the merge fence as the skills run it, on Copilot CLI 1.0.119: the wrapper's deny refused it, and the same line with no deny ran it.
 
 ## Lesson
 

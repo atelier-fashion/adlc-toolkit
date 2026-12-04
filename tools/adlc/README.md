@@ -500,6 +500,12 @@ grant, if any: an `add-dir` grant needs `add-dir-two-level` to pass and both `ad
 shell-write rows to fail, and a `read-rule` grant needs both read-allow rows to pass
 (architecture ADR-8).
 
+On Copilot CLI 1.0.119 the committed run reads every read-allow row `fail` and every
+`add-dir` read row `pass`, `add-dir-two-level` included. Both `add-dir` shell-write rows
+also read `pass`: an allowed `cp` writes into the granted directory. Neither grant is
+supported, so the printed line grants nothing for reads, and `read_grant_problem` refuses
+either one being declared.
+
 ### Verdicts
 
 `pass` and `fail` mean the harness exited 0 and the oracle was positive or
@@ -904,8 +910,9 @@ Each row an adapter declares without a `fact` is a check of its own in `adlc doc
 
 **The Copilot CLI and Cursor adapters (REQ-656).** Their facts are the vendor docs as read
 on 2026-10-30. Copilot's `deny_under_allow` records come from the committed probe result,
-`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.119, re-run 2026-12-03 with
-the version pinned; the 1.0.120 run of 2026-12-02 read the same, REQ-732), and its
+`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.119, re-run 2026-12-04 with
+the version pinned for REQ-736's `fence-wrapped-deny` and `read-root` rows; every row the
+2026-12-03 run held read the same, as the 1.0.120 run of 2026-12-02 had, REQ-732), and its
 dogfood is recorded in REQ-656's `dogfood.md`. Cursor has had no run, and its end-to-end
 check is owed (the spec's Deferred section). Every value no probe has decided is unverified.
 
