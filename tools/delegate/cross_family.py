@@ -27,9 +27,11 @@ module owns what can be tested without a shell (architecture
         is ever run (LESSON-718), so no test runner is.
     check-dispositions --state FILE --worktree DIR
         Exit 1, listing them, when any ``cross-family`` finding in
-        ``verify.findings`` has no disposition, a ``declined`` one whose
-        reason fails ``check-decline``, or a ``deferred`` one that is Critical
-        or must-fix (BR-8, ADR-5, Step C).
+        ``verify.findings`` has no disposition, a ``declined`` one without
+        the arbiter's ``refuted`` verdict or whose reason fails
+        ``check-decline``, an ``unresolved`` one the arbiter did not hold in
+        pass 2, or a ``deferred`` one that is Critical or must-fix (BR-8,
+        ADR-5, Step C; REQ-723 BR-7, BR-10).
     pr-section --state FILE
         Print the PR body's ``## Cross-family review`` section (BR-5).
     question
@@ -78,7 +80,9 @@ SEVERITIES = ("Critical", "Major", "Minor", "Nit")
 RULE_MARKS = ("met", "partial", "unmet")
 #: Worst first: a rule marked twice keeps its worst mark.
 _MARK_RANK = {"unmet": 0, "partial": 1, "met": 2}
-DISPOSITIONS = ("fixed", "deferred", "declined")
+#: ``unresolved`` is REQ-723's (ADR-7): a finding the arbiter held in pass 2 that
+#: pass 2's one fix pass did not fix; :func:`held_in_pass_two` bounds it.
+DISPOSITIONS = ("fixed", "deferred", "declined", "unresolved")
 #: The ``source`` value this reviewer's findings carry (BR-7).
 SOURCE = "cross-family"
 #: The class of a finding made from a ``RULE`` line (ADR-4, LESSON-330).
@@ -152,28 +156,41 @@ class UsageError(Exception):
 
 # --- the model family (REQ-722 TASK-278) -------------------------------------
 
-_model_family_cache = []
+_sibling_cache = {}
 
 
-def _model_family():
-    """The sibling ``model_family`` module, loaded by path on first use.
+def _load_sibling(name):
+    """A sibling module (``model_family``, ``arbiter``), loaded by path on first use.
 
     By path, not ``import``, so a caller that loads this file by path (for
     :data:`SKIP_REASONS`) needs nothing on ``sys.path``, and nothing on
     ``sys.path`` can shadow it (``_machine_config._model_family``'s reason).
     """
-    # One of four by-path loaders, kept alike: _machine_config._model_family,
-    # run_outcome._sibling and tools/adlc/harness_adapter.py's _model_family.
-    # A fix to how one loads (or fails to) belongs in all four.
-    if _model_family_cache:
-        return _model_family_cache[0]
+    # One of five by-path loaders, kept alike: _machine_config._model_family,
+    # run_outcome._sibling, arbiter._sibling and tools/adlc/harness_adapter.py's
+    # model_families. A fix to how one loads (or fails to) belongs in all five.
+    if name in _sibling_cache:
+        return _sibling_cache[name]
     import importlib.util
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "model_family.py")
-    spec = importlib.util.spec_from_file_location("model_family", path)
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name if name == "model_family" else "adlc_cf_" + name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    _model_family_cache.append(module)
+    _sibling_cache[name] = module
     return module
+
+
+def _model_family():
+    return _load_sibling("model_family")
+
+
+def _arbiter_module():
+    """``arbiter.py``, for :func:`deferrable`'s use of ``arbiter.effective``.
+
+    ``arbiter.py`` loads this module by path at import, so the two load each other;
+    loading here is lazy (first :func:`deferrable` call) and cached, which ends the
+    cycle after one copy of each."""
+    return _load_sibling("arbiter")
 
 
 def _family(value):
@@ -793,17 +810,85 @@ def _js_truthy(value):
 def deferrable(finding):
     """Step C: only a finding that is neither Critical nor must-fix may be
     ``deferred``. A severity outside :data:`SEVERITIES` cannot be shown not to
-    be Critical, so it is not deferrable either."""
+    be Critical, so it is not deferrable either. A stood ``downgraded`` verdict
+    is judged at the severity it left (REQ-723 BR-7): ``arbiter.effective``,
+    so this check and ``arbiter.py check`` read one rule. A stood ``refuted``
+    verdict leaves the finding non-blocking, so ``deferred`` is legal for it as
+    ``declined`` is; the PR body's arbiter section lists the refutation either way."""
     severity = finding.get("severity")
-    return severity in SEVERITIES and severity != "Critical" and not _js_truthy(finding.get("mustFix"))
+    if severity not in SEVERITIES:
+        return False
+    after = _arbiter_module().effective(finding, _arbiter_verdict(finding))
+    return after["severity"] in SEVERITIES and not after["blocking"]
+
+
+#: The problems REQ-723 adds; ``arbiter.py check`` reports them in the same words.
+NOT_REFUTED = "declined without an arbiter refutation"
+NOT_HELD_IN_PASS_TWO = "unresolved without a pass-2 upheld or downgraded verdict"
+#: The one pass after which a held finding may stay unfixed (REQ-723 BR-10).
+UNRESOLVED_PASS = 2
+
+
+def _arbiter_verdict(finding):
+    verdict = finding.get("verdict")
+    return verdict if isinstance(verdict, dict) else None
+
+
+def refuted(finding):
+    """True when the arbiter's recorded verdict on ``finding`` is ``refuted``
+    and stood (REQ-723 BR-7): ``arbiter.py record`` stores a rejected or
+    missing one as ``upheld``, and one marked ``rejected`` or ``missing``
+    refutes nothing either way. The only way a finding is ``declined``."""
+    verdict = _arbiter_verdict(finding)
+    return (verdict is not None and verdict.get("verdict") == "refuted"
+            and "rejected" not in verdict and "missing" not in verdict)
+
+
+#: The pass-2 skips that make a pass-1 verdict final: its reply was unusable, or
+#: the re-verify left nothing to judge. A run that cannot dispatch the arbiter
+#: (``subagent-mode``, ``no-subagents``) or has no consolidated record
+#: (``no-consolidation``) has not shown the finding past one fix, so the finding
+#: is fixed, never ``unresolved``. Mirrored by the workflow engine's
+#: ``ARBITER_FINAL_SKIPS``.
+FINAL_SKIPS = ("invalid-output", "no-blocking-findings")
+
+
+def _pass_two_skipped_final(state):
+    """True when the state's pass-2 record is skipped for one of :data:`FINAL_SKIPS`."""
+    record = state.get("arbiter") if isinstance(state, dict) else None
+    passes = record.get("passes") if isinstance(record, dict) else None
+    if not (isinstance(passes, list) and len(passes) >= UNRESOLVED_PASS):
+        return False
+    second = passes[UNRESOLVED_PASS - 1]
+    return isinstance(second, dict) and second.get("status") == "skipped" and second.get("reason") in FINAL_SKIPS
+
+
+def held_in_pass_two(finding, state=None):
+    """True when the arbiter held ``finding`` real and pass 2 is behind it: its
+    recorded verdict is ``upheld`` (``cannot-decide``, rejected and missing
+    included) or ``downgraded``, and either that verdict is pass 2's, or pass 2
+    was skipped for one of :data:`FINAL_SKIPS` so the pass-1
+    verdict is final (REQ-723 BR-9, BR-10, ADR-7). The only case ``unresolved``
+    may record, so it never becomes a way to skip a finding; a skip never makes
+    a finding without a verdict ``unresolved``."""
+    verdict = _arbiter_verdict(finding)
+    if verdict is None or verdict.get("verdict") not in ("upheld", "downgraded"):
+        return False
+    if type(verdict.get("pass")) is not int:
+        return False
+    if verdict["pass"] == UNRESOLVED_PASS:
+        return True
+    return verdict["pass"] == 1 and _pass_two_skipped_final(state)
 
 
 def outstanding(state, checker):
     """``[(problem, finding)]`` for every cross-family finding without a
     disposition BR-8 accepts. A disposition, when there is one, decides (as
     ``run_outcome._is_fixed`` reads it); without one, ``fixed: true`` (the R3
-    record's own flag) counts as ``fixed``. A ``declined`` one needs a
-    qualifying ``declineReason``; a ``deferred`` one must be :func:`deferrable`."""
+    record's own flag) counts as ``fixed``. A ``declined`` one needs the
+    arbiter's :func:`refuted` verdict (REQ-723 BR-7) and a qualifying
+    ``declineReason``, and fails on each it lacks; an ``unresolved`` one must
+    be :func:`held_in_pass_two`; a ``deferred`` one must be :func:`deferrable`."""
     problems = []
     found = cross_family_findings(state)
     # A review that ran and found something, with no cross-family finding recorded in
@@ -820,9 +905,14 @@ def outstanding(state, checker):
     for finding in found:
         disposition = finding.get("disposition")
         if disposition == "declined":
+            if not refuted(finding):
+                problems.append((NOT_REFUTED, finding))
             ok, detail = checker.verdict(finding.get("declineReason"))
             if not ok:
                 problems.append(("declined without a qualifying reason (%s)" % detail, finding))
+        elif disposition == "unresolved":
+            if not held_in_pass_two(finding, state):
+                problems.append((NOT_HELD_IN_PASS_TWO, finding))
         elif disposition == "deferred":
             if not deferrable(finding):
                 problems.append(("deferred, but a Critical or must-fix finding is never deferred", finding))

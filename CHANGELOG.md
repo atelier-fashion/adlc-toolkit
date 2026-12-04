@@ -80,6 +80,17 @@ is cut per `RELEASING.md`.
   carries `outside_reads`. The pre-run line, `--dry-run` and `launches.ceiling` give the
   most launches a run can make. Every rule is tested against the fake harness, and no real
   harness was launched.
+- **An arbiter adjudicates Phase-5 findings on evidence (REQ-723).** After Step B a
+  read-only `arbiter` agent judges every blocking finding and every decline the fixer
+  proposes: `upheld`, `downgraded`, `refuted` or `cannot-decide`, each with evidence
+  that `tools/delegate/arbiter.py` checks statically at HEAD before the verdict counts.
+  A refutation retires a finding; anything unproven stays blocking. A REQ-722 decline
+  now needs a `refuted` verdict, there are at most two passes, and Phase 6 refuses to
+  start while a verdict is not acted on. A solo run gains a fifth halt, when the fixer
+  disputes an `upheld` verdict (`arbiter-dispute`). Verdicts are recorded in
+  `pipeline-state.json`, counted on the run-outcome line, and listed in the PR body's
+  `## Arbiter` section; the workflow engine records them the same way. New:
+  `agents/arbiter.md`, `tools/delegate/arbiter.py`, `proceed/phases-arbiter.md`.
 - **A cross-family reviewer on the `/proceed` Phase-5 panel (REQ-722).** One reviewer per
   touched repo, served by the delegate endpoint, whose model family must differ from the
   implementer's. Families are declared (`delegate.family`, harness `model_family`) and

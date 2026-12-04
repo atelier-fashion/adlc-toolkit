@@ -137,6 +137,9 @@ Add the following entries to the project's `.gitignore` (create it if it doesn't
 # ADLC session sidecars (per-session transcript pointers written by a hook, per-worktree)
 .adlc/.session/
 
+# /proceed Phase-5 arbiter replies and proposed declines (REQ-723): raw model output, kept for a resume
+.adlc/specs/*/arbiter-*.json
+
 # ADLC ID counters are global (${ADLC_HOME:-$HOME/.claude}/.global-next-req, .global-next-bug and .global-next-lesson) — not per-project
 # Legacy per-project counters (deprecated, no longer read/written — ignored if present)
 .adlc/.next-bug

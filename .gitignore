@@ -10,6 +10,8 @@
 
 # ADLC pipeline state (ephemeral, per-worktree)
 .adlc/specs/*/pipeline-state.json
+# REQ-723: the arbiter's proposed declines and replies, kept beside the state file for a resume
+.adlc/specs/*/arbiter-*.json
 
 # ADLC session sidecars (per-session transcript pointers written by a hook, per-worktree)
 .adlc/.session/

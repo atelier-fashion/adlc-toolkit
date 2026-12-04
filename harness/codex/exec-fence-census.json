@@ -498,6 +498,82 @@
       ]
     },
     {
+      "id": "proceed/phases-arbiter.md#1:d48716c1",
+      "route": "runner",
+      "placeholders": [
+        "declines",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#2:647b6b64",
+      "route": "runner",
+      "placeholders": [
+        "pass",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#3:c546583d",
+      "route": "runner",
+      "placeholders": [
+        "pass",
+        "reply",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#4:7fe3f507",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#5:4153f93f",
+      "route": "runner",
+      "placeholders": [
+        "pass",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#6:47f68730",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#7:4d70d00d",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
       "id": "wrapup/SKILL.md#1:7e155d18",
       "route": "runner",
       "reach": [

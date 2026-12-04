@@ -120,12 +120,19 @@ with one disposition, recorded with R3 as `disposition` (BR-8):
   Step C item 2, a should-fix Minor whose fix would be a significant refactor, noted
   as a follow-up; under item 3, a Nit left unfixed. A Critical or must-fix finding
   is never deferred, and the Phase 6 check refuses one recorded `deferred`.
-- **`declined`** — only with a `declineReason` that cites the code contradicting the
-  finding: a `path:line` or `path:start-end` in a tracked file, or a
-  `test:<path>::<name>` naming a test, defined in a tracked test file, that exercises
-  the claimed failure and passes. The check reads the tree at `HEAD` and runs
-  nothing, so it confirms the citation exists; that the test passes is yours to
-  know. Check the reason with the fence below before recording it.
+- **`declined`** — only for a finding the arbiter refuted (REQ-723), with a
+  `declineReason` built from the `refuted` verdict's evidence and reason
+  (`proceed/phases-arbiter.md` "Step C"). Your own citation is not a decline: it is a
+  proposal you send to the arbiter at the end of Step B, and the arbiter's verdict
+  decides. The reason must still cite the code contradicting the finding: a
+  `path:line` or `path:start-end` in a tracked file, or a `test:<path>::<name>` naming
+  a test, defined in a tracked test file, that exercises the claimed failure and
+  passes. The check reads the tree at `HEAD` and runs nothing, so it confirms the
+  citation exists; that the test passes is the arbiter's claim, which the PR body
+  shows. Check the reason with the fence below before recording it.
+- **`unresolved`** — only after arbiter pass 2, for a blocking finding the arbiter
+  upheld there that its one fix pass did not fix (`proceed/phases-arbiter.md`
+  "Step D"). It is listed in the PR body and never halts.
 
 This fence does not run on reading this file. It needs the reason you intend to
 record and a checkout of the primary worktree; `<worktree>` is the primary worktree,
@@ -137,9 +144,10 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/cross_family.py" check-dec
 ```
 
 Exit 0 (`qualifies: …`) lets you record `disposition: declined` with that
-`declineReason`. Any other exit means the reason does not qualify, and a decline
-without a qualifying reason counts as no disposition: fix the finding under the
-severity rules instead. A finding is never dropped silently. A declined finding
+`declineReason` on a finding the arbiter refuted; without a `refuted` verdict, Phase
+6's checks refuse the decline whatever its reason. Any other exit means the reason
+does not qualify, and a decline without a qualifying reason counts as no disposition:
+fix the finding under the severity rules instead. A finding is never dropped silently. A declined finding
 stays in `verify.findings` and is listed in the PR body under its own heading.
 In cross-repo mode the citation is checked in the primary worktree, so a sibling
 repo's finding is fixed or deferred, not declined.
@@ -181,11 +189,11 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/cross_family.py" check-dis
 
 - **Exit 0** (`cross-family dispositions: none outstanding`): continue with Phase 6.
 - **Exit 1**: one `cross-family finding <problem>: …` line per finding with no
-  disposition, declined without a qualifying reason, or deferred though it is
-  Critical or must-fix. Go back to Phase 5 Step C for
+  disposition, declined without an arbiter refutation or without a qualifying reason,
+  or deferred though it is Critical or must-fix. Go back to Phase 5 Step C for
   exactly those findings, record them again with R3, and run this check again. This
-  is not a halt point, and no question goes to the user: the Autonomous Execution
-  Contract keeps its four (ADR-5). The loop runs under Phase 6's gate, so leave
+  is not a halt point, and no question goes to the user: this loop adds none to the
+  Autonomous Execution Contract (ADR-5). The loop runs under Phase 6's gate, so leave
   `currentPhase` and `completedPhases` as they are; a resume at Phase 6 runs this
   check first and decides from the state file, not from memory (LESSON-719).
 - **Exit 2**: the state file could not be read. That is never a pass: correct

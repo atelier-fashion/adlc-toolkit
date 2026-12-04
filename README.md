@@ -61,7 +61,7 @@ The plugin's design rests on how Claude Code loads plugins. A claim marked **ver
 | Claim | Status |
 |---|---|
 | `"skills": "./"` in `plugin.json` exposes all 17 root-level `<skill>/SKILL.md` directories | verified, 2.1.258 |
-| With no `agents` field, the default `agents/` scan exposes all 19 agents | verified, 2.1.258 |
+| With no `agents` field, the default `agents/` scan exposes every agent in `agents/` (19 when this was verified) | verified, 2.1.258 |
 | `claude plugin validate . --strict` and `claude plugin validate .claude-plugin/plugin.json --strict` both pass. A `CLAUDE.md` at the plugin root fails the second, so the toolkit keeps its own at `.claude/CLAUDE.md`, which Claude Code loads as project instructions from a checkout | verified, 2.1.258 |
 | An install copies the plugin to `~/.claude/plugins/cache/<marketplace>/<plugin>/<version>/`, with no `.git`. Earlier versions stay on disk after `claude plugin update` | verified, 2.1.258, through a git marketplace (the clone-then-cache path a GitHub source takes). The two commands above against this GitHub repo are **unverified** until the first release check |
 | `${CLAUDE_PLUGIN_ROOT}` is substituted in skill text: prose, fenced shell and `!` lines, before a `!` line runs. The `${CLAUDE_PLUGIN_ROOT:-…}` default form is **not** substituted | verified, 2.1.258 |
@@ -718,7 +718,7 @@ Then run `/init --harness codex` (`/adlc:init --harness codex` on the plugin ins
 | Allowlist granularity | subcommand prefix (`token-prefix` in the adapter): a `prefix_rule` admits every argument after its tokens, and an exact entry widens (`git config user.email`, `npm ci`, `pwd`) |
 | Deny-tier rendering | the `deny` tier renders as `prompt` in the committed file, so a one-way move is a human confirmation for plain invocations; `forbidden` is the exec engine's (REQ-662) |
 | Shared-base fail-closed | `git push:*`, `git branch:*` and the `git -C` prefix are omitted unconditionally and no result restores them, because a token prefix cannot name `--force`, `+refspec` or `-D` at any position. Omitted does not mean a prompt here: see the unmatched row |
-| Read-only reviewers | honour-system: Codex has no per-agent tool list, so seventeen rendered agents carry a restraint sentence and nothing enforces it |
+| Read-only reviewers | honour-system: Codex has no per-agent tool list, so nineteen rendered agents carry a restraint sentence and nothing enforces it |
 | ETHOS in subagents | the ETHOS read line in every rendered agent, plus `SubagentStart`, which reaches a subagent once reviewed (recorded) |
 | Subagent nesting depth | undocumented; the pipeline runner stays flat |
 | `/sprint` workflow engine | unavailable |

@@ -453,6 +453,8 @@ created mode 0600. Unlike the delegation tools these need only the system
 `blocked_reason` is empty, or one of `validation-exhausted`,
 `reflector-questions`, `merge-conflict`, `merge-unverified`, `close-out-failed`,
 `cross-family-dispositions` (the workflow engine's Phase-6 disposition refusal, REQ-722),
+`arbiter-dispute` (a solo run's halt #5, the fixer disputing an `upheld` arbiter verdict, REQ-723),
+`arbiter-verdicts` (the workflow engine's Phase-6 hold when `arbiter.py check` refuses, REQ-723),
 `setup-error`, `no-worktree`, `no-pr`, `aborted` and `other`. Only the exec
 engine writes `rejected` (a person declined the PR at its merge gate) and
 `aborted` (its `abort` verb ended the run, with `terminal` `failed`) (REQ-719):

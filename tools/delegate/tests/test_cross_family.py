@@ -7,6 +7,8 @@ membership checks run for real (BR-6, AC-8). ``check-decline`` and
 ``check-dispositions`` pin BR-8 and AC-9, each with a must-not-fire case;
 ``check-decline`` is static, so a hostile tree under review is never run
 (LESSON-718), and ``deferred`` is refused on a Critical or must-fix finding.
+Under REQ-723 a ``declined`` finding also needs the arbiter's ``refuted``
+verdict (AC-12), and ``unresolved`` needs a pass-2 verdict that held it.
 ``pr-section`` pins byte stability and that every repo, status, reason and both
 families are named (BR-5).
 """
@@ -596,7 +598,7 @@ class TestCheckDecline:
                                    "--worktree", str(repo["root"])], cwd=str(repo["root"]),
                                   capture_output=True, text=True)
             assert proc.returncode == rc, proc.stdout + proc.stderr
-        state = _state(repo["tmp"], [_finding(disposition="declined",
+        state = _state(repo["tmp"], [_finding(disposition="declined", verdict=_verdict("refuted"),
                                               declineReason="test:tests/test_app.py::test_guard")])
         proc = subprocess.run([sys.executable, str(SCRIPT), "check-dispositions", "--state", str(state),
                                "--worktree", str(repo["root"])], cwd=str(repo["root"]),
@@ -683,6 +685,15 @@ def _finding(**extra):
     return base
 
 
+def _verdict(kind, n=1, **extra):
+    """An arbiter verdict as ``arbiter.py record`` stores it on a ``verify`` entry (REQ-723)."""
+    value = {"verdict": kind, "severity": "Major", "evidence": ["src/app.py:3"],
+             "reason": "the bound is checked", "arbiterFamily": "anthropic", "pass": n,
+             "at": "2026-12-02T00:00:00Z"}
+    value.update(extra)
+    return value
+
+
 def _state(tmp_path, findings=None, **extra):
     data = {"req": "REQ-001"}
     if findings is not None:
@@ -715,15 +726,16 @@ class TestCheckDispositions:
         ]
 
     def test_decline_without_reason_is_undisposed(self, repo):
-        """AC-9: a decline with no qualifying reason is no disposition."""
+        """AC-9: a decline with no qualifying reason is no disposition, even one the
+        arbiter refuted."""
         for reason in (None, "", "trust me", "../etc/passwd:1", "src/app.py:99"):
-            extra = {"disposition": "declined"}
+            extra = {"disposition": "declined", "verdict": _verdict("refuted")}
             if reason is not None:
                 extra["declineReason"] = reason
             proc = _dispositions(repo, _state(repo["tmp"], [_finding(**extra)]))
             assert proc.returncode == 1, reason
             assert "declined without a qualifying reason" in proc.stdout
-        ok = _state(repo["tmp"], [_finding(disposition="declined",
+        ok = _state(repo["tmp"], [_finding(disposition="declined", verdict=_verdict("refuted"),
                                            declineReason="src/app.py:3 bounds the loop")])
         proc = _dispositions(repo, ok)
         assert proc.returncode == 0, proc.stdout
@@ -732,7 +744,9 @@ class TestCheckDispositions:
         state = _state(repo["tmp"], [
             _finding(disposition="fixed"), _finding(disposition="deferred"),
             _finding(fixed=True),
-            _finding(disposition="declined", declineReason="see src/util.py:1-3"),
+            _finding(disposition="declined", declineReason="see src/util.py:1-3",
+                     verdict=_verdict("refuted")),
+            _finding(disposition="unresolved", verdict=_verdict("upheld", 2)),
         ])
         proc = _dispositions(repo, state)
         assert (proc.returncode, proc.stdout) == (0, "cross-family dispositions: none outstanding\n")
@@ -766,15 +780,107 @@ class TestCheckDispositions:
             assert proc.stdout.startswith(
                 "cross-family finding deferred, but a Critical or must-fix finding is never deferred: ")
 
+    @pytest.mark.parametrize("extra,verdict,ok", [
+        ({"severity": "Critical"}, ("downgraded", "Minor"), True),
+        ({"severity": "Major", "mustFix": True}, ("downgraded", "Minor"), True),
+        ({"severity": "Critical", "mustFix": True}, ("downgraded", "Major"), False),
+        ({"severity": "Critical"}, ("downgraded", "Major"), True),
+        ({"severity": "Critical"}, ("upheld", "Critical"), False),
+        ({"severity": "Major", "mustFix": True}, ("downgraded", "Major"), False),
+        ({"severity": "Critical"}, ("refuted", "Critical"), True),
+    ], ids=["critical-to-minor", "must-fix-major-to-minor", "must-fix-critical-to-major",
+            "critical-to-major", "upheld-critical", "downgrade-not-lower", "refuted-critical"])
+    def test_deferral_reads_the_severity_a_downgrade_left(self, repo, extra, verdict, ok):
+        """REQ-723 BR-7 (Phase-5 fix): a stood ``downgraded`` verdict is handled at its
+        new severity, so a finding it leaves non-blocking may be ``deferred``; one it
+        leaves blocking, or an upheld one, may not. ``arbiter.py check`` reads the same rule."""
+        kind, severity = verdict
+        finding = _finding(disposition="deferred", verdict=_verdict(kind, severity=severity), **extra)
+        proc = _dispositions(repo, _state(repo["tmp"], [finding]))
+        assert proc.returncode == (0 if ok else 1), proc.stdout
+
     def test_critical_and_must_fix_pass_when_fixed_or_declined(self, repo):
         """Must-not-fire neighbour: only ``deferred`` is refused on them."""
         state = _state(repo["tmp"], [
             _finding(severity="Critical", disposition="fixed"),
             _finding(severity="Major", mustFix=True, fixed=True),
-            _finding(severity="Critical", disposition="declined", declineReason="src/app.py:3"),
+            _finding(severity="Critical", disposition="declined", declineReason="src/app.py:3",
+                     verdict=_verdict("refuted", severity="Critical")),
         ])
         proc = _dispositions(repo, state)
         assert proc.returncode == 0, proc.stdout
+
+    @pytest.mark.parametrize("verdict,ok", [
+        (None, False),
+        (_verdict("upheld"), False),
+        (_verdict("downgraded", severity="Minor"), False),
+        (_verdict("upheld", proposed="refuted", rejected="no evidence"), False),
+        (_verdict("refuted", rejected="no evidence"), False),
+        (_verdict("refuted", missing=True), False),
+        ("refuted", False),
+        ({"verdict": "Refuted"}, False),
+        (_verdict("refuted"), True),
+        (_verdict("refuted", 2), True),
+    ], ids=["no-verdict", "upheld", "downgraded", "rejected-refutation", "refuted-marked-rejected",
+            "refuted-marked-missing", "verdict-not-an-object", "verdict-off-enum", "refuted",
+            "refuted-pass-two"])
+    def test_decline_needs_refuted_verdict(self, repo, verdict, ok):
+        """AC-12 (REQ-723 BR-7): a decline with a qualifying ``declineReason`` still
+        needs the arbiter's ``refuted`` verdict; one the arbiter refuted passes."""
+        extra = {"disposition": "declined", "declineReason": "src/app.py:3 bounds the loop"}
+        if verdict is not None:
+            extra["verdict"] = verdict
+        proc = _dispositions(repo, _state(repo["tmp"], [_finding(**extra)]))
+        if ok:
+            assert (proc.returncode, proc.stdout) == (0, "cross-family dispositions: none outstanding\n")
+        else:
+            assert (proc.returncode, proc.stdout) == (
+                1, "cross-family finding declined without an arbiter refutation: Major src/app.py:3 loop bound\n")
+
+    def test_decline_lacking_both_names_both(self, repo):
+        """Each rule a decline fails is its own line, in the existing format."""
+        proc = _dispositions(repo, _state(repo["tmp"], [_finding(disposition="declined",
+                                                                 declineReason="trust me")]))
+        assert proc.returncode == 1
+        assert proc.stdout.splitlines() == [
+            "cross-family finding declined without an arbiter refutation: Major src/app.py:3 loop bound",
+            "cross-family finding declined without a qualifying reason (no citation (a tracked path:line, "
+            "or a test:<path>::<name>)): Major src/app.py:3 loop bound",
+        ]
+
+    @pytest.mark.parametrize("verdict,ok", [
+        (_verdict("upheld", 2), True),
+        (_verdict("upheld", 2, proposed="cannot-decide"), True),
+        (_verdict("upheld", 2, proposed="refuted", rejected="no evidence"), True),
+        (_verdict("downgraded", 2, severity="Minor"), True),
+        (None, False),
+        (_verdict("upheld", 1), False),
+        (_verdict("refuted", 2), False),
+        (_verdict("upheld", "2"), False),
+        (_verdict("upheld", 2.0), False),
+        (_verdict("upheld", 3), False),
+        ("upheld", False),
+    ], ids=["upheld-pass-two", "cannot-decide-pass-two", "rejected-pass-two", "downgraded-pass-two",
+            "no-verdict", "upheld-pass-one", "refuted-pass-two", "pass-as-string", "pass-as-float",
+            "pass-three", "verdict-not-an-object"])
+    def test_unresolved_only_on_a_pass_two_held_verdict(self, repo, verdict, ok):
+        """REQ-723 BR-10, ADR-7: ``unresolved`` is accepted only on a finding the
+        arbiter held in pass 2, so it never becomes a general way to skip one."""
+        extra = {"severity": "Critical", "disposition": "unresolved"}
+        if verdict is not None:
+            extra["verdict"] = verdict
+        proc = _dispositions(repo, _state(repo["tmp"], [_finding(**extra)]))
+        if ok:
+            assert proc.returncode == 0, proc.stdout
+        else:
+            assert (proc.returncode, proc.stdout) == (
+                1, "cross-family finding unresolved without a pass-2 upheld or downgraded verdict: "
+                   "Critical src/app.py:3 loop bound\n")
+
+    def test_unresolved_is_a_disposition(self):
+        assert CF.DISPOSITIONS == ("fixed", "deferred", "declined", "unresolved")
+        stored = RO.finding_extras({"source": ["cross-family"], "disposition": "unresolved"})
+        assert stored["disposition"] == "unresolved"
 
     @pytest.mark.parametrize("findings", [None, [], [{"severity": "Major", "file": "a.js",
                                                       "title": "t", "class": "x", "fixed": False}]])

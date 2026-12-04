@@ -446,9 +446,10 @@ def test_prepass_section_unchanged():
 
 def test_phase6_checks_dispositions_without_halt(tmp_path):
     skill = _read("proceed/SKILL.md")
-    assert "exactly **four** legitimate halt points" in skill
+    # REQ-723 BR-7 added the arbiter dispute as the fifth halt; this check adds none.
+    assert "exactly **five** legitimate halt points" in skill
     contract = _between(skill, "## Autonomous Execution Contract", "## Ethos")
-    assert len(re.findall(r"^\d\. \*\*", contract, re.M)) == 4
+    assert len(re.findall(r"^\d\. \*\*", contract, re.M)) == 5
     phase6 = _between(skill, "### Phase 6: Create Pull Request(s)", "### Phase 7:")
     assert phase6.index("check-dispositions") < phase6.index("Push each touched repo")
     assert "back to Phase 5 Step C for the findings it lists; it is not a halt point" in phase6
@@ -462,7 +463,7 @@ def test_phase6_checks_dispositions_without_halt(tmp_path):
     section = _companion_section("## Phase 6 — the disposition check, then the PR section")
     assert "is not a halt point, and no question goes to the user" in section
     assert "deferred though it is Critical or must-fix" in " ".join(section.split())
-    assert "Contract keeps its four" in section
+    assert "this loop adds none to the Autonomous Execution Contract" in " ".join(section.split())
     for text in (section, _read(COMPANION)):
         assert not re.search(r"(?i)\bfifth halt|halt #5|legitimate halt", text)
     fence = _fence_with(section, "check-dispositions")

@@ -1,6 +1,7 @@
 {
   "adversary.agent.md": "read, search, execute",
   "api-cost-scanner.agent.md": "read, search, execute",
+  "arbiter.agent.md": "read, search",
   "architecture-mapper.agent.md": "read, search",
   "architecture-reviewer.agent.md": "read, search, execute",
   "code-quality-auditor.agent.md": "read, search, execute",

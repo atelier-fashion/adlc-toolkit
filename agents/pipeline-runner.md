@@ -66,6 +66,8 @@ Since you cannot dispatch review agents, run these checklists yourself:
 
 **First, the cross-family record (REQ-722, full lane).** You cannot reach the delegate, so the cross-family reviewer does not run in your context. Before the checklists, run the record-only fence in `proceed/phases-cross-family.md` "Subagent mode" once per touched repo, with that repo's id and worktree from `pipeline-state.json`: it records `skipped` / `subagent-mode` for the repo and sends nothing, so the PR body says the panel was single-family rather than omitting the record (BR-12). At Phase 6, run that file's "Phase 6" section too, as `/proceed` Phase 6 says.
 
+**Then the arbiter record (REQ-723, full lane).** You cannot dispatch the arbiter, and you never judge your own findings in its place: an inline arbiter is the session judging its own work (BR-17). Before the checklists, run the record-only fence in `proceed/phases-arbiter.md` "Subagent mode" once, with `<state>` the primary-path `pipeline-state.json`: it records the arbiter `skipped` / `subagent-mode` for pass 1 and sends nothing. So you decline nothing: every Critical and must-fix Major is fixed, whatever you believe about it, and there is no dispute halt, because no operator is present (BUG-207). At Phase 6, run that file's "Phase 6" section too, beside the cross-family one.
+
 ### Reflection Checklist
 - Does the code do what the requirement specifies?
 - Are all acceptance criteria met?
@@ -93,7 +95,7 @@ Since you cannot dispatch review agents, run these checklists yourself:
 - Mock completeness
 - API response format compliance
 
-After running all checklists, run `/proceed` Phase 5 Step B's acknowledgement check (`adlc_lessons ack-check`) and list its lines as Info findings; they never block. Then fix Critical and Major issues inline. Commit fixes with `fix(scope): address verify finding [REQ-xxx]`.
+After running all checklists, run `/proceed` Phase 5 Step B's acknowledgement check (`adlc_lessons ack-check`) and list its lines as Info findings; they never block. Then fix every Critical and must-fix Major inline (none is declined: the arbiter did not run), and record each disposition with R3. Commit fixes with `fix(scope): address verify finding [REQ-xxx]`.
 
 **On the lite lane** none of the checklists above run. Run the single checklist in `agents/lite-reviewer.md` instead: five dimensions, a met / partial / unmet row for every BR and AC in the spec, and a `reversals:` section. Then run the lane check (`proceed/phases-lite.md` "The lane check").
 

@@ -753,7 +753,7 @@ def test_agents_copy_render(tmp_path, sandbox):
                                                     "PATH": SYSTEM_PATH}).returncode == 0
     assert subprocess.run(["git", "-C", TOOLKIT, "diff", "--quiet", "--", "agents/"]).returncode == 0
     texts, _p = _render_fake(tmp_path)
-    assert len(texts) == 20
+    assert len(texts) == 21                # REQ-723 added agents/arbiter.md
     no_tools = {"task-implementer", "pipeline-runner"}
     for name, text in texts.items():
         fm, body = hr.split_agent(text)
@@ -794,7 +794,7 @@ def test_agents_copy_render(tmp_path, sandbox):
                           env={"HOME": os.environ["HOME"], "ADLC_HOME": os.environ["ADLC_HOME"],
                                "PATH": SYSTEM_PATH})
     assert proc.returncode == 0, proc.stderr
-    assert len(os.listdir(os.path.join(os.environ["HOME"], ".fake", "agents"))) == 20
+    assert len(os.listdir(os.path.join(os.environ["HOME"], ".fake", "agents"))) == 21
     assert os.listdir(str(proj)) == [".git"]
 
 

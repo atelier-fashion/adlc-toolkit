@@ -31,9 +31,10 @@ import sys
 # map exists only as the adopter's override lever; with no config every agent
 # resolves to its individually-shipped value below. Agents added after REQ-516
 # take an existing agent's tier and model: ``lite-reviewer`` (REQ-652 ADR-7)
-# matches ``correctness-reviewer``.
+# and ``arbiter`` (REQ-723) match ``correctness-reviewer``.
 _SHIPPED_DEFAULTS = {
     "adversary": ("reviewer", "opus"),
+    "arbiter": ("reviewer", "opus"),
     "correctness-reviewer": ("reviewer", "opus"),
     "lite-reviewer": ("reviewer", "opus"),
     "reflector": ("reviewer", "opus"),
