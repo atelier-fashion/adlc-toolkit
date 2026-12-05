@@ -1,7 +1,7 @@
 ---
 id: REQ-736
 title: "Copilot probe rows for the merge-fence deny and for reads of the toolkit, and a printed line whose skill reads stop prompting"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-04
 updated: 2026-12-04
