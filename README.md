@@ -700,7 +700,7 @@ Then run `/init --harness claude,cursor` (`/adlc:init --harness claude,cursor` o
 
 ### Codex CLI
 
-The adapter is `harness/codex.yml` (REQ-655). Its facts are `codex-cli 0.166.0` as run on 2026-10-31: `adlc harness probe codex`, and a by-hand gate through the real TUI, recorded in the REQ-655 spec. No lite REQ has been run end to end on Codex yet, and that dogfood is owed.
+The adapter is `harness/codex.yml` (REQ-655). Its facts are `codex-cli 0.166.0` as run on 2026-10-31: `adlc harness probe codex`, and a by-hand gate through the real TUI, recorded in the REQ-655 spec. A lite REQ ran end to end in the TUI on 2026-12-05, recorded in the spec's `dogfood.md`. During that run Codex's managed app-server daemon updated itself to 0.174.0, so `codex --version` can name a version other than the one running the session.
 
 ```bash
 ./install.sh                              # mounts the skills at ~/.agents/skills
