@@ -3,7 +3,7 @@
 # Source this partial, then call adlc_lane_check WITHIN THE SAME fenced block, after the
 # fence's ToolkitRoot root line (conventions.md "Bash in skills"):
 #   if [ -f .adlc/partials/lane-check.sh ]; then . .adlc/partials/lane-check.sh; else . "$ADLC_TOOLKIT_ROOT/partials/lane-check.sh"; fi
-#   git -C "$wt" fetch origin "+refs/heads/$ib:refs/remotes/origin/$ib" "+refs/heads/$br:refs/remotes/origin/$br"
+#   git -C "$wt" fetch origin "+refs/heads/${ib}:refs/remotes/origin/${ib}" "+refs/heads/${br}:refs/remotes/origin/${br}"
 #   adlc_lane_check "$wt" "origin/$ib"; rc=$?
 #   case $rc in
 #     0) : ;;                     # pass — the change stayed inside the lite lane

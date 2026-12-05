@@ -865,6 +865,16 @@ is cut per `RELEASING.md`.
 
 ### Fixed
 
+- **The lane check and Phase 7 fetch on zsh (BUG-315).** REQ-719's fetch refspec,
+  `"+refs/heads/$ib:refs/remotes/origin/$ib"`, is read by zsh, the shell the Bash tool
+  runs on macOS, as the `:r` modifier: the fetch asked for
+  `refs/heads/mainefs/remotes/origin/main` and failed. Phase 7 printed `pr_diff=error`
+  and the lite lane check could only end in `check-error`. The refspecs in
+  `proceed/phases-lite.md`, `proceed/phases-6-8-ship.md` and `partials/lane-check.md`
+  are braced, `${ib}:`, and a new lint check, `zsh-modifier`, fails an unbraced
+  `$name:` followed by a letter in any shell fence or partial script (LESSON-436). The
+  two fences' census ids change, so both exec census goldens are regenerated.
+
 - **The pipeline's own merge is in the deny tier (BUG-313).** Every skill merges through
   `adlc_forge_pr_merge`, and a harness matches its rules against the command it is shown,
   so the `gh pr merge` deny never saw the merge: on the 2026-12-03 Copilot dogfood both

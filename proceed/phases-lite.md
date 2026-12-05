@@ -221,7 +221,7 @@ if [ "$(pwd -P)" != "$(cd "$wt" && pwd -P)" ]; then
   printf 'lane_check=error\ntrigger=check-error\ndetail=run the check from the worktree itself, %s\n' "$wt"; rc=2
 elif [ -n "$(git -C "$wt" status --porcelain --untracked-files=normal)" ]; then
   printf 'lane_check=error\ntrigger=check-error\ndetail=the worktree has uncommitted changes\n'; rc=2
-elif ! git -C "$wt" fetch origin "+refs/heads/$ib:refs/remotes/origin/$ib" "+refs/heads/$br:refs/remotes/origin/$br"; then
+elif ! git -C "$wt" fetch origin "+refs/heads/${ib}:refs/remotes/origin/${ib}" "+refs/heads/${br}:refs/remotes/origin/${br}"; then
   printf 'lane_check=error\ntrigger=check-error\ndetail=fetch of origin/%s or origin/%s failed\n' "$ib" "$br"; rc=2
 elif [ "$(git -C "$wt" rev-parse HEAD)" != "$(git -C "$wt" rev-parse "origin/$br")" ]; then
   printf 'lane_check=error\ntrigger=check-error\ndetail=HEAD is not origin/%s, push first: the PR merges the remote head\n' "$br"; rc=2

@@ -121,7 +121,7 @@ Do all the steps below **for every touched repo's PR**:
 1. Review the full PR diff, read from the local repository: the PR merges the pushed branch into the integration branch, so its diff is the three-dot, rename-aware diff from `origin/<integrationBranch>` to `HEAD`, once both refs are fetched and `HEAD` is the pushed head. Run this fence from that repo's worktree, with the literal values from state (`<worktree>` is `repos[<id>].worktree`, `<branch>` its branch). They sit inside single quotes, so write any `'` in a value as `'\''`:
    ```sh
    wt='<worktree>'; ib='<integrationBranch>'; br='<branch>'
-   if ! git -C "$wt" fetch origin "+refs/heads/$ib:refs/remotes/origin/$ib" "+refs/heads/$br:refs/remotes/origin/$br"; then
+   if ! git -C "$wt" fetch origin "+refs/heads/${ib}:refs/remotes/origin/${ib}" "+refs/heads/${br}:refs/remotes/origin/${br}"; then
      printf 'pr_diff=error\ndetail=fetch of origin/%s or origin/%s failed\n' "$ib" "$br"; rc=2
    elif [ "$(git -C "$wt" rev-parse HEAD)" != "$(git -C "$wt" rev-parse "origin/$br")" ]; then
      printf 'pr_diff=error\ndetail=HEAD is not origin/%s, push first: the PR shows the remote head\n' "$br"; rc=2
