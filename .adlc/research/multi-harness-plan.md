@@ -435,8 +435,10 @@ catalogue.
 7. **Skill discovery with the clone root mounted** at `~/.agents/skills`:
    confirm Codex, Gemini and Cursor ignore non-skill directories; otherwise
    point that one symlink at a generated skills-only view.
-   *Probe:* not probed — answered structurally by REQ-654's skills-only view, so
-   no harness ever sees the clone root.
+   *Probe:* `read-root` (Copilot only, REQ-736). The clone-root half is answered
+   structurally by REQ-654's skills-only view, so no harness ever sees the clone root;
+   `read-root` measures what is left, which Copilot rule admits a file-tool read
+   through the view's links, and whether that rule admits writes too.
 8. **Hooks in headless mode after per-run trust**, on each harness: does the
    `sessionStart` context reach the model, and does writing trust into the
    user config (Codex, Gemini) take effect for a `-p` run started immediately

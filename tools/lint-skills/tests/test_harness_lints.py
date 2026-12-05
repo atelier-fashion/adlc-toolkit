@@ -50,6 +50,12 @@ def test_render_parity_reports_drift(tmp_path):
         shutil.copytree(REPO_ROOT / d, tmp_path / d)
     shutil.copytree(REPO_ROOT / "tools" / "adlc", tmp_path / "tools" / "adlc",
                     ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    # The committed results too: the printed Copilot line keeps its read grant only where
+    # they support it (REQ-736 ADR-8).
+    probes = Path(".adlc") / "research" / "harness-probes"
+    (tmp_path / probes).mkdir(parents=True)
+    for result in (REPO_ROOT / probes).glob("*.json"):
+        shutil.copy(result, tmp_path / probes / result.name)
     golden = tmp_path / "harness/claude/rendered/settings.json"
     doc = json.loads(golden.read_text())
     doc["permissions"]["ask"].remove("Bash(gh pr merge:*)")

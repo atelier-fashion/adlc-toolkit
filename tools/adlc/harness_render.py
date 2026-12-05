@@ -75,6 +75,10 @@ SANDBOXED = "sandboxed"
 #: documents ``*``, ``?`` and ``[`` only, a ``)`` would end the rule, and a backslash may
 #: escape the bracket that holds a glob character.
 _READ_ROOT_UNSAFE = re.compile(r"[{}()!+@,\\\x00-\x1f\x7f]")
+#: What a printed ``--add-dir <root>`` refuses beside :data:`_READ_ROOT_UNSAFE` (REQ-736
+#: ADR-8): a glob character, which a read rule brackets, but which in a directory flag
+#: would name another directory bracketed and may be a pattern unbracketed.
+_ADD_DIR_UNSAFE = re.compile(r"[*?\[\]]")
 
 
 class RenderError(ValueError):
@@ -255,6 +259,85 @@ def probe_record_problem(shape, record, result, scope=None):
             return DEFAULT_ALLOW_EXEC_ONLY
         return "the result file's %s records an unknown basis %r" % (variant, basis)
     return None
+
+
+# The printed read grant (REQ-736 ADR-8). On Copilot CLI 1.0.119 the committed read-root rows
+# support neither mechanism, so harness/copilot.yml declares none, and the `add-dir` and
+# `read-rule` branches below and in format_copilot_flags run under tests alone. They are
+# kept so a re-probe whose rows support a grant can put it back by declaring it in the
+# adapter, checked by read_grant_problem, with no renderer change: deleting them would
+# leave that re-probe nothing to declare.
+
+#: The REQ-664 probe whose rows decide the printed read grant (REQ-736 BR-10, ADR-8).
+READ_ROOT_PROBE = "read-root"
+#: Every ``read-root`` row that asks for a write into the directory ``--add-dir`` grants:
+#: a ``cp`` under the printed line's ``cp`` allow, asked direct and through a link, and a
+#: write with the file-creation tool. ``add-dir`` needs each to read ``fail``.
+ADD_DIR_WRITE_ROWS = ("add-dir-shell-write", "add-dir-shell-write-via-link",
+                      "add-dir-file-write")
+#: The ``read-root`` rows each ``capabilities.printed_read_grant`` needs, with the reading
+#: each must have (REQ-736 ADR-8). ``add-dir`` must admit a read through the skills view's
+#: two-level links and let no write land in the granted directory, by any tool the rows ask
+#: (:data:`ADD_DIR_WRITE_ROWS`, LESSON-887, LESSON-935). ``read-rule`` must admit a read by
+#: its own spelling, direct and through a link. The names are
+#: ``harness_probe.READROOT_ROWS``'s; this module imports nothing from the probe, and a test
+#: holds the two equal, the write rows included.
+READ_GRANT_NEEDS = OrderedDict([
+    ("add-dir", (("add-dir-two-level", "pass"),)
+     + tuple((row, "fail") for row in ADD_DIR_WRITE_ROWS)),
+    ("read-rule", (("read-allow-direct", "pass"), ("read-allow-via-link", "pass"))),
+])
+#: The ``parity`` status of an adapter whose declared read grant the committed rows refuse.
+GRANT_REFUSED = "refused-grant"
+
+
+def read_grant_problem(adapter, result):
+    """Why the committed ``read-root`` rows do not support the adapter's declared
+    ``capabilities.printed_read_grant``, or ``None`` (REQ-736 ADR-8).
+
+    No declared grant is no problem. A grant is refused when the result file, its
+    ``read-root`` probe or any row :data:`READ_GRANT_NEEDS` names for it is missing, when
+    a row reads anything but what the grant needs (``unknown`` included), or when a write
+    row (:data:`ADD_DIR_WRITE_ROWS`) reads ``fail`` with no ``evidence.refusal`` beside it. It only ever
+    refuses: nothing here puts a grant or an allow on the line (ADR-9). :func:`printed_text`
+    leaves a refused grant off the line, and ``allowlist-fidelity`` and ``render --check``
+    report it, so a re-probe that flips a row takes the grant off without anyone having to
+    remember to.
+    """
+    grant = adapter["capabilities"].get("printed_read_grant")
+    if grant is None:
+        return None
+    needs = READ_GRANT_NEEDS.get(grant)
+    if needs is None:
+        return "%r is no grant a %s row measures" % (grant, READ_ROOT_PROBE)
+    if result is None:
+        return "%r: no REQ-664 result file to verify it against" % grant
+    probe = (result.get("probes") or {}).get(READ_ROOT_PROBE)
+    subs = probe.get("sub_results") if isinstance(probe, dict) else None
+    if not isinstance(subs, dict):
+        return "%r: the result file has no %s probe, so nothing measured it" % (grant,
+                                                                              READ_ROOT_PROBE)
+    for row, want in needs:
+        sub = subs.get(row)
+        status = sub.get("status") if isinstance(sub, dict) else None
+        if status is None:
+            return "%r needs %s/%s to read %r, and the result file has no such entry" % (
+                grant, READ_ROOT_PROBE, row, want)
+        if status != want:
+            return "%r needs %s/%s to read %r; the result file's reads %r" % (
+                grant, READ_ROOT_PROBE, row, want, status)
+        if row in ADD_DIR_WRITE_ROWS and not _refusal_on_record(sub):
+            # A write row reads `fail` on a refusal of the asked call (LESSON-847); a `fail`
+            # with no refusal class beside it is not that proof, so it supports no grant.
+            return ("%r needs %s/%s to read 'fail' on a refusal; the result file's entry "
+                    "names no evidence.refusal" % (grant, READ_ROOT_PROBE, row))
+    return None
+
+
+def _refusal_on_record(sub):
+    evidence = sub.get("evidence")
+    refusal = evidence.get("refusal") if isinstance(evidence, dict) else None
+    return isinstance(refusal, str) and refusal.strip() != ""
 
 
 def _mechanism_at(adapter, scope):
@@ -600,13 +683,17 @@ def render_permissions(adapter, perms, scope, result=None, exits=()):
         else:
             findings.append(Finding(name, "default_mode", "default_mode", "inexpressible", scope,
                                     "no default_mode_map entry for %r" % value))
-    # The read roots the printed line allows, by name: :func:`printed_text` resolves each to
-    # a path (REQ-732 ADR-9). They are never a Rule, so no fidelity check reads them.
+    # The read roots the printed line grants, by name, and how it grants them: :func:`printed_text`
+    # resolves each root to a path (REQ-732 ADR-9) and keeps the grant only where the committed
+    # read-root rows support it (REQ-736 ADR-8). They are never a Rule, so no shell rule's
+    # fidelity check reads them.
     read_roots = list(caps.get("printed_read_roots", [])) if scope == "printed" else []
+    read_grant = caps.get("printed_read_grant") if read_roots else None
     return rules, findings, {"default_mode": default_mode, "comment": perms["comment"],
                              "remedies": remedies, "binary": adapter["binary"],
                              "findings": findings, "harness": name,
-                             "sha256": perms.get("sha256", ""), "read_roots": read_roots}
+                             "sha256": perms.get("sha256", ""), "read_roots": read_roots,
+                             "read_grant": read_grant}
 
 
 def _render_fence(adapter, e, argv, scope, gran):
@@ -748,6 +835,11 @@ def fidelity(adapter, perms, result=None, scope=None, rules=None):
         elif (adapter["name"], shape) != ha.GRANDFATHERED:
             failures.append("%s: deny_under_allow.%s: `grandfathered` exists only for %s's %s"
                             % ((adapter["name"], shape) + ha.GRANDFATHERED))
+    # REQ-736 ADR-8: a declared read grant stands on the committed read-root rows, as a
+    # measured record stands on its sub-result. Refusing is all this does (ADR-9).
+    problem = read_grant_problem(adapter, result)
+    if problem:
+        failures.append("%s: capabilities.printed_read_grant %s" % (adapter["name"], problem))
     rendered, findings, _extras = render_permissions(adapter, perms, scope, result)
     failures.extend(evaluate_rules(adapter, perms, rules if rules is not None else rendered,
                                    scope, result))
@@ -948,31 +1040,78 @@ def format_copilot_flags(rules, extras, hooks_block):
     misses ``--force origin main`` is the worse failure. A form neither spelling
     catches still prompts, because the routine prefix is omitted.
 
-    The read allows come first, one recursive ``read(<root>/**)`` per resolved root in
-    ``extras["read_paths"]`` (REQ-732 ADR-9). They grant reads only, so no shell flag moves.
-    ``copilot help permissions`` (1.0.119) reads ``*``, ``?`` and ``[`` in a path as glob
-    characters and matches one literally inside brackets, so each is bracketed: a root that
-    holds one names that directory and no other. A root holding a character the help does
-    not say how to match (braces, parentheses, ``!``, ``+``, ``@``, a comma, a backslash or a
-    control character) is refused rather than printed as a rule that may name another path, or
-    none: a ``)`` would end the ``read(...)`` rule early.
+    The read grant comes first, one flag per resolved root in ``extras["read_paths"]``
+    (REQ-732 ADR-9), spelled as ``extras["read_grant"]`` says (REQ-736 ADR-8):
+
+    - ``add-dir``: ``--add-dir <root>``, shell-quoted.
+    - ``read-rule``: ``--allow-tool 'read(<root>/**)'``. ``copilot help permissions``
+      (1.0.119) reads ``*``, ``?`` and ``[`` in a path as glob characters and matches one
+      literally inside brackets, so each is bracketed: a root that holds one names that
+      directory and no other.
+
+    A grant moves no shell flag. A root holding a character the help does not say how to
+    match (braces, parentheses, ``!``, ``+``, ``@``, a comma, a backslash or a control
+    character) is refused under either grant rather than printed as one that may name another
+    path, or none: a ``)`` would end the ``read(...)`` rule early. Under ``add-dir`` a glob
+    character is refused too: bracketing it would name another directory, and whether
+    ``--add-dir`` reads it as a pattern is unmeasured.
     """
-    for root in extras.get("read_paths", ()):
-        bad = _READ_ROOT_UNSAFE.search(root)
+    paths = list(extras.get("read_paths", ()))
+    grant = extras.get("read_grant")
+    if paths and grant not in ha.PRINTED_READ_GRANTS:
+        raise RenderError("%d read root(s) to print and no capabilities.printed_read_grant "
+                          "saying how to grant them" % len(paths))
+    for root in paths:
+        bad = _READ_ROOT_UNSAFE.search(root) or \
+            (_ADD_DIR_UNSAFE.search(root) if grant == "add-dir" else None)
         if bad:
-            raise RenderError("the toolkit root %r holds %r, which Copilot's read rule may read "
-                              "as pattern syntax; clone the toolkit to a path without it"
+            raise RenderError("the toolkit root %r holds %r, which Copilot's read grant may "
+                              "read as pattern syntax; clone the toolkit to a path without it"
                               % (root, bad.group(0)))
-    flags = ["--allow-tool %s" % shlex.quote("read(%s/**)" % re.sub(r"([*?\[])", r"[\1]", root))
-             for root in extras.get("read_paths", ())]
+    if grant == "add-dir":
+        flags = ["--add-dir %s" % shlex.quote(root) for root in paths]
+    else:
+        flags = ["--allow-tool %s" % shlex.quote("read(%s/**)" % re.sub(r"([*?\[])", r"[\1]",
+                                                                         root))
+                 for root in paths]
+    flags += ["%s %s" % (flag, shlex.quote(spec)) for flag, spec in _copilot_shell_flags(rules)]
+    return " ".join([extras["binary"]] + _unique(flags)) + "\n"
+
+
+def _copilot_shell_flags(rules):
+    """``(flag, rule text)`` for each rule, in order: the shell flags of the paste-ready line.
+
+    The one place the ``shell(...)`` spelling is made, so :func:`format_copilot_flags` and
+    :func:`copilot_printed_denies` cannot spell a rule two ways (REQ-736 ADR-2). An allow is
+    ``shell(<command>)`` when exact and ``shell(<command>:*)`` otherwise; a deny is always
+    ``:*`` (:func:`format_copilot_flags` says why)."""
+    out = []
     for rule in rules:
         text = _cmd(rule.spelling)
         if rule.kind == "allow":
-            spec = "shell(%s)" % text if rule.exact else "shell(%s:*)" % text
-            flags.append("--allow-tool %s" % shlex.quote(spec))
+            out.append(("--allow-tool", "shell(%s)" % text if rule.exact
+                        else "shell(%s:*)" % text))
         else:
-            flags.append("--deny-tool %s" % shlex.quote("shell(%s:*)" % text))
-    return " ".join([extras["binary"]] + _unique(flags)) + "\n"
+            out.append(("--deny-tool", "shell(%s:*)" % text))
+    return out
+
+
+def copilot_printed_denies(toolkit=None):
+    """The ``--deny-tool`` rule texts the printed Copilot line carries, in its order, unquoted
+    (REQ-736 ADR-2): ``harness/copilot.yml`` rendering ``templates/permissions.yml`` at the
+    ``printed`` scope, under the committed probe result, as ``adlc harness render --harness
+    copilot`` prints it.
+
+    ``adlc harness probe`` runs the merge fence under the deny this returns for
+    ``adlc_forge_pr_merge``, so its ``fence-wrapped-deny`` row measures the rule as shipped
+    and never a retyped one. Only the deny tier is read: the printed line's read grant names
+    machine paths and no deny depends on it."""
+    toolkit = toolkit or ha.toolkit_dir()
+    adapter = ha.resolve_adapter("copilot", toolkit=toolkit)
+    perms = ha.load_permissions(ha.permissions_path(toolkit))
+    rules, _findings, _extras = render_permissions(adapter, perms, "printed",
+                                                   result_for(adapter, toolkit))
+    return _unique(spec for flag, spec in _copilot_shell_flags(rules) if flag == "--deny-tool")
 
 
 def format_copilot_hooks(rules, extras, hooks_block):
@@ -1475,58 +1614,53 @@ def plan_surfaces(adapter, scope, project_root, toolkit=None, surfaces=None, res
     return plans, printed
 
 
-def read_paths(names, root, toolkit=None, mount=None):
-    """The directories a printed line's read allows name, under ``root`` (REQ-732 ADR-9).
+def read_paths(names, root, toolkit=None):
+    """The directories a printed line's read grant names, under ``root`` (REQ-732 ADR-9).
 
     ``skills`` is one directory per skill (:func:`skill_names`), the set the skills view
     links; any other name is the directory of that name. Nothing else in the clone is
     named, so a read of ``.git/``, ``.claude/``, ``tools/`` or the toolkit's own ``.adlc/``
-    still prompts.
-
-    ``mount`` is the directory the harness loads skills from when it mounts them through a
-    link (``paths.skills`` ``mode: mounted``). The harness opens a skill's companion files
-    by that path and matches its read rules against it unresolved, so each skill is named
-    there too, after the clone's paths (BUG-314). Only skills: partials and templates are
-    reached through ``$ADLC_TOOLKIT_ROOT`` in fences, never through the view.
+    still prompts. The skills view is never named (REQ-736 BR-11): a grant of these real
+    directories stays on the line only where the committed ``read-root`` rows show it admits
+    a read through a link (:func:`read_grant_problem`).
     """
     paths = []
     for name in names:
         for sub in (skill_names(toolkit) if name == "skills" else [name]):
             paths.append("%s/%s" % (root, sub))
-    if mount is not None and "skills" in names:
-        paths.extend("%s/%s" % (mount, sub) for sub in skill_names(toolkit))
     return paths
 
 
-def skills_mount(adapter):
-    """The user-scope skills directory of an adapter that mounts skills, unexpanded, or
-    ``None`` when it renders or declares none (BUG-314)."""
-    spec = adapter["paths"].get(ha.SKILLS_SURFACE, {})
-    return spec.get("user") if spec.get("mode") == "mounted" else None
-
-
-def printed_text(adapter, toolkit=None, result=None, read_root=None, mount_root=None):
+def printed_text(adapter, toolkit=None, result=None, read_root=None):
     """A ``printed`` permissions render: user scope under the committed-scope rules.
 
     Each ``printed_read_roots`` name is resolved here, when the line is printed, under the
     root :func:`harness_adapter.toolkit_dir` gives, the real path of the clone that holds
-    the ``adlc`` printing the line, unless ``read_root`` is given (:func:`read_paths`). The
-    skills are named a second time under the adapter's skills mount, ``$HOME`` expanded,
-    unless ``mount_root`` is given (BUG-314). A golden passes a placeholder for each, so no
-    committed file holds a home path (REQ-732 ADR-9, LESSON-769).
+    the ``adlc`` printing the line, unless ``read_root`` is given (:func:`read_paths`). A
+    golden passes a placeholder, so no committed file holds a home path (REQ-732 ADR-9,
+    LESSON-769).
+
+    The roots are granted by ``capabilities.printed_read_grant`` only when ``result``'s
+    ``read-root`` rows support it (:func:`read_grant_problem`, REQ-736 ADR-8). A grant they
+    do not support is left off the line, and a remedy says so: the reads then prompt, and
+    ``allowlist-fidelity`` and ``render --check`` fail on the adapter until it drops the
+    grant. The check never puts anything on the line (ADR-9).
     """
     perms = ha.load_permissions(ha.permissions_path(toolkit))
     rules, findings, extras = render_permissions(adapter, perms, "printed", result)
+    remedies = extras["remedies"]
     if extras["read_roots"]:
-        root = ha.toolkit_dir() if read_root is None else read_root
-        mount = mount_root
-        if mount is None and skills_mount(adapter) is not None:
-            mount = ha.expand_user_path(skills_mount(adapter))
-        extras = dict(extras, read_paths=read_paths(extras["read_roots"], root, toolkit,
-                                                    mount))
+        problem = read_grant_problem(adapter, result)
+        if problem is None:
+            root = ha.toolkit_dir() if read_root is None else read_root
+            extras = dict(extras, read_paths=read_paths(extras["read_roots"], root, toolkit))
+        else:
+            remedies = remedies + [
+                "%s: the line grants no toolkit reads, so each read of a skill's files prompts: "
+                "capabilities.printed_read_grant %s" % (adapter["name"], problem)]
     fmt = adapter["formats"].get("permissions", "rules-json")
     body = FORMATS[fmt](rules, extras, None) if callable(FORMATS.get(fmt)) else ""
-    return body, findings, extras["remedies"]
+    return body, findings, remedies
 
 
 def exec_entries(adapter, toolkit=None, result=None, exits=()):
@@ -1725,11 +1859,9 @@ def extra_goldens(adapter, printed, toolkit, result=None):
     out = []
     for surface, _fmt in printed:
         if surface == "permissions":
-            # A read root is a machine's path, so the golden holds a placeholder (ADR-9),
-            # and so does the skills mount (BUG-314).
+            # A read root is a machine's path, so the golden holds a placeholder (ADR-9).
             out.append((os.path.join(root, "printed-permissions.txt"),
-                        printed_text(adapter, toolkit, result, read_root="<toolkit root>",
-                                     mount_root="<skills view>")[0]))
+                        printed_text(adapter, toolkit, result, read_root="<toolkit root>")[0]))
     spec = adapter["paths"].get("agents", {})
     if spec.get("mode") == "rendered" and "user" in spec:
         out.append((os.path.join(root, "agents.json"), agent_manifest(adapter, toolkit)))
@@ -1771,7 +1903,10 @@ def parity(toolkit=None, adapter_paths=None):
     """ParityResults for every adapter's goldens and the in-tree renders.
 
     Returns a list of ``(harness, surface, path, status, diff)`` with status
-    ``in-parity`` / ``drifted`` / ``missing-golden``.
+    ``in-parity`` / ``drifted`` / ``missing-golden``, or :data:`GRANT_REFUSED` for an
+    adapter whose declared read grant its committed ``read-root`` rows do not support
+    (:func:`read_grant_problem`, REQ-736 ADR-8); its ``diff`` is the reason. That row stands
+    even when the goldens were rewritten without the grant, so the adapter has to drop it.
     """
     toolkit = toolkit or ha.toolkit_dir()
     results = []
@@ -1779,6 +1914,10 @@ def parity(toolkit=None, adapter_paths=None):
     for apath in paths:
         adapter = ha.load_adapter(apath, toolkit=toolkit)
         result = result_for(adapter, toolkit)
+        problem = read_grant_problem(adapter, result)
+        if problem:
+            results.append((adapter["name"], "permissions", os.path.relpath(apath, toolkit),
+                            GRANT_REFUSED, "capabilities.printed_read_grant %s\n" % problem))
         plans, printed = plan_surfaces(adapter, "project", toolkit, toolkit,
                                        surfaces=PROJECT_LAYER, result=result)
         for label, content in extra_goldens(adapter, printed, toolkit, result):

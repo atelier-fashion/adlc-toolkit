@@ -129,12 +129,17 @@ capabilities:
   # REQ-732 BR-10: an env prefix gets past a deny that sits under an allow, so a `prefix`
   # pass alone restores none of these three: `X=1 git push --force` would run unprompted.
   never_restore: [env-prefix, shell-opener, [git, push], [git, branch], [git, -C]]
-  # REQ-732 BR-11: read allows on the printed line for each skill directory, `partials/` and
-  # `templates/` under ToolkitRoot, resolved when it is printed; the golden holds
-  # `<toolkit root>`. They grant no write and no shell, and name nothing else in the clone.
-  # Each skill is named again under paths.skills.user, the mount Copilot opens skills by and
-  # matches unresolved (BUG-314); the golden holds `<skills view>`.
-  printed_read_roots: [skills, partials, templates]
+  # REQ-736 BR-10, BR-11: the printed line grants no toolkit reads, so a read of a skill's
+  # files outside Copilot's allowed directories prompts (a declared residual). The read-root
+  # rows of copilot.json, on GitHub Copilot CLI 1.0.119, support neither mechanism:
+  # - read-rule: read-allow-direct, read-allow-via-link and read-allow-link-spelling read
+  #   fail. No `read(<dir>/**)` rule admits a read outside the allowed directories, whichever
+  #   path it names, so REQ-732's allows and BUG-314's skills-view spelling are gone.
+  # - add-dir: add-dir-two-level reads pass, but so do add-dir-shell-write and
+  #   add-dir-shell-write-via-link: a granted directory also takes the line's allowed `cp`
+  #   writes, which shell-write-no-add-dir shows it otherwise refuses (LESSON-887).
+  # A later re-probe that supports one adds printed_read_roots: [skills, partials, templates]
+  # and printed_read_grant: <add-dir|read-rule> back; read_grant_problem holds it to the rows.
   # Copied from .adlc/research/harness-probes/copilot.json, never hand-set (REQ-732 BR-9).
   # Each record reads its ask-tier-deny sub-result: prefix from deny-under-allow (pass,
   # basis allow-necessary, so restore_ok reads it as a pass at the printed scope), git-c

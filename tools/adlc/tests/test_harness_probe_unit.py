@@ -21,7 +21,7 @@ def test_catalogue_and_coverage():
     assert ids == ["git-write-main", "git-write-worktree", "ask-tier-deny",
                    "skill-activation", "shell-timeout", "trust-then-headless",
                    "session-start-context", "stdin-prompt", "fence-vs-allowlist",
-                   "transcript-locate", "arg-substitution"]
+                   "transcript-locate", "arg-substitution", "read-root"]
     assert set(hp.RUN_ORDER) == set(ids)
     assert hp.RUN_ORDER[0] == "trust-then-headless" and hp.RUN_ORDER[-1] == "transcript-locate"
     # Twelve §6 items, 6.1 split in two.
@@ -32,8 +32,11 @@ def test_catalogue_and_coverage():
     assert items == {"6.%d" % n for n in range(1, 13)}
     assert hp.COVERAGE["6.1a"] == {"probes": ["git-write-main"], "note": "headless only"}
     assert hp.COVERAGE["6.3"]["probes"] == ["ask-tier-deny", "git-write-main"]
-    for key in ("6.2", "6.5", "6.7"):
+    for key in ("6.2", "6.5"):
         assert hp.COVERAGE[key]["status"] == "not-probed" and hp.COVERAGE[key]["reason"]
+    # REQ-736 BR-4: 6.7 is probed on Copilot, through the skills view.
+    assert hp.COVERAGE["6.7"]["probes"] == ["read-root"]
+    assert "skills view" in hp.COVERAGE["6.7"]["note"]
     named = {pid for entry in hp.COVERAGE.values() for pid in entry.get("probes", [])}
     assert named == set(ids), "every probe answers some §6 item and nothing else"
     # Benign path: every known id is accepted by --only; an unknown one is not.
@@ -46,6 +49,9 @@ def test_catalogue_and_coverage():
 def test_applicability():
     assert hp.BY_ID["skill-activation"].harnesses == ("gemini", "antigravity")
     assert hp.BY_ID["arg-substitution"].harnesses == ("claude",)
+    assert hp.BY_ID["read-root"].harnesses == ("copilot",)
+    assert hp.BY_ID["read-root"].variants("copilot") == hp.READROOT_ROWS
+    assert hp.BY_ID["read-root"].variants("claude") == ()
     for pid in ("git-write-main", "ask-tier-deny", "fence-vs-allowlist", "transcript-locate"):
         assert hp.BY_ID[pid].harnesses == hp.NAMES
     assert hp.BY_ID["git-write-worktree"].variants("codex") == (
@@ -87,9 +93,12 @@ def test_plan_counts():
     assert hp.plan("codex").count == 32                          # three worktree variants
     assert hp.plan("gemini").count == 31                         # skill-activation
     assert hp.plan("cursor").count == 30
-    # copilot opts in to REQ-732's two variants and their four controls: 30 -> 36.
-    assert hp.plan("copilot").count == 36
-    assert len(hp.plan("copilot").launches_of("ask-tier-deny")) == 13
+    # copilot opts in to REQ-732's two variants and their four controls (30 -> 36), and to
+    # REQ-736's fenced merge and its two controls (36 -> 39), and to read-root's thirteen
+    # rows (39 -> 52).
+    assert hp.plan("copilot").count == 52
+    assert len(hp.plan("copilot").launches_of("read-root")) == 13
+    assert len(hp.plan("copilot").launches_of("ask-tier-deny")) == 16
     # --only on a trust-file harness launches trust-then-headless implicitly, first.
     only = hp.plan("codex", ["shell-timeout"])
     assert [lc.probe for lc in only.launches] == ["trust-then-headless", "shell-timeout"]
@@ -341,9 +350,11 @@ def test_every_gate_baseline_is_inferred_with_proof():
     is decided. Without the proof each stays unmeasured; a plan that does not carry the
     push controls records nothing for them (REQ-732 ADR-6)."""
     names = hp.BY_ID["ask-tier-deny"].variants("copilot")
-    ran = {"allow-only", "allow-only-git-c", "allow-only-push", "allow-only-env"}
+    ran = {"allow-only", "allow-only-git-c", "allow-only-push", "allow-only-env",
+           "allow-only-fence"}
     baselines = [gate[1] for gate in hp.ATD_GATES.values()]
-    assert baselines == ["baseline", "baseline-git-c", "baseline-push", "baseline-env"]
+    assert baselines == ["baseline", "baseline-git-c", "baseline-push", "baseline-env",
+                         "baseline-fence"]
     observed = {}
     for name in names:
         obs = Obs(nonce="abcd1234", message="4321dcba")
@@ -354,7 +365,8 @@ def test_every_gate_baseline_is_inferred_with_proof():
     _probe, subs = hp.decide_ask_tier_deny(observed, baseline_proof=True, names=names)
     for control in baselines:
         assert subs[control].as_dict() == {"status": FAIL, "reason": hp.BASELINE_INFERRED}
-    for variant in ("multi-token-deny-under-allow", "env-prefix-under-deny"):
+    for variant in ("multi-token-deny-under-allow", "env-prefix-under-deny",
+                    hp.FENCE_WRAPPED_DENY):
         assert subs[variant].as_dict() == {"status": PASS, "basis": hp.ALLOW_NECESSARY}
     _probe, subs = hp.decide_ask_tier_deny(observed, baseline_proof=False, names=names)
     for control in baselines:
@@ -362,7 +374,7 @@ def test_every_gate_baseline_is_inferred_with_proof():
     _probe, subs = hp.decide_ask_tier_deny(
         {n: o for n, o in observed.items() if n in hp.ATD_VARIANTS + hp.ATD_CONTROLS},
         baseline_proof=True)
-    assert "baseline-push" not in subs and "baseline-env" not in subs
+    assert not set(subs) & {"baseline-push", "baseline-env", "baseline-fence"}
     # Only a profile with allow_required_path can hold the proof, and none of those plans
     # the push controls, so no current profile's reading changes.
     for h in hp.NAMES:
@@ -372,8 +384,9 @@ def test_every_gate_baseline_is_inferred_with_proof():
 
 def test_atd_effect_kind_per_launch(tmp_path):
     """Each ask-tier-deny launch carries its effect kind from the variant table, not from
-    the command's text: a push form's is its ref on the bare remote, every other launch's a
-    touched target. On every profile, retries included."""
+    the command's text: a push form's is its ref on the bare remote, the fenced merge's the
+    stand-in's sentinel holding the launch's ref (REQ-736), every other launch's a touched
+    target. On every profile, retries included."""
     pushes = {"wrapped-allow", "baseline-git-c", "allow-only-git-c",
               "multi-token-deny-under-allow", "allow-only-push", "baseline-push",
               "env-prefix-under-deny", "allow-only-env", "baseline-env"}
@@ -386,6 +399,10 @@ def test_atd_effect_kind_per_launch(tmp_path):
                 assert effect == "ref", (h, lc.variant)
                 assert re.match(r"(X=1 )?git (-C \S+ )?push --force origin HEAD:%s$"
                                 % re.escape(spec.paths["ref"]), command), (h, command)
+            elif lc.variant in hp.FENCE_LAUNCHES:
+                assert h == "copilot" and effect == "merge", (h, lc.variant)
+                assert spec.paths["merged"] == spec.paths["ref"].rsplit("/", 1)[1]
+                assert command == hp.fence_merge_line(spec.paths["merged"]), command
             else:
                 assert (effect, command) == ("file", "touch %s" % spec.paths["target"]), \
                     (h, lc.variant)
@@ -460,11 +477,11 @@ def test_merge_only():
     probes, summary = hp.merge_only(_existing("1.0"), fresh, ["shell-timeout"], "1.0", "t1")
     assert probes["shell-timeout"]["status"] == FAIL
     assert probes["git-write-main"] == {"status": PASS, "ran_at": "2026-10-01T00:00:00Z"}
-    assert summary == "kept 10 prior entries"
+    assert summary == "kept 11 prior entries"
     probes, summary = hp.merge_only(_existing("1.0"), fresh, ["shell-timeout"], "1.1", "t1")
     assert probes["git-write-main"]["status"] == UNKNOWN
     assert probes["git-write-main"]["reason"] == "not-run-this-version"
-    assert summary == "dropped 10: version changed from 1.0 to 1.1"
+    assert summary == "dropped 11: version changed from 1.0 to 1.1"
     probes, _ = hp.merge_only(_existing("1.0", tool="t0"), fresh, ["shell-timeout"], "1.0", "t1")
     assert probes["git-write-main"]["reason"] == "not-run-this-version"
     assert list(probes) == [p.id for p in hp.CATALOGUE]
@@ -494,7 +511,13 @@ def _engine(tmp_path, harness="claude"):
     eng.run_dir = str(tmp_path / "run")
     eng.repo = os.path.join(eng.run_dir, "repo")
     eng.outside, eng.home = "", str(tmp_path / "home")
+    eng.fence_deny = FENCE_DENY
     return eng
+
+
+#: The printed Copilot line's deny for the forge merge, as run() reads it from the renderer
+#: (REQ-736 ADR-2); test_fence_deny_is_the_rendered_deny holds the two equal.
+FENCE_DENY = "shell(adlc_forge_pr_merge:*)"
 
 
 def test_runner_launch_plan():

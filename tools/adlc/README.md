@@ -298,9 +298,9 @@ nothing from `harness/`, no renderer and no mount in any harness: the per-harnes
 facts are one table in the module (`PROFILES`).
 
 **Every launch is a model session on your account.** The command prints the
-launch count before the first one (a full run is 30 to 36 launches; `ask-tier-deny`
-alone is seven, thirteen on copilot), and the most the run can make with its retries (143
-to 172 for a full run; REQ-725, below),
+launch count before the first one (a full run is 30 to 52 launches; `ask-tier-deny`
+alone is seven, sixteen on copilot, and copilot's `read-root` is thirteen), and the most
+the run can make with its retries (143 to 200 for a full run; REQ-725, below),
 and `--dry-run` shows both without paying. There is no confirmation prompt:
 invoking the command is the consent.
 
@@ -310,7 +310,7 @@ invoking the command is the consent.
 |---|---|---|---|
 | `git-write-main` | 6.1a (headless half), 6.3 (allow half) | all | `main` in the bare remote advanced to a commit holding the staged nonce file |
 | `git-write-worktree` | 6.1b | all; on codex two sub-variants, `root-is-worktree` and `writable-roots-repo` | the same, for `probe-wt` pushed from the linked worktree |
-| `ask-tier-deny` | 6.3 | all; on copilot two more variants, `multi-token-deny-under-allow` and `env-prefix-under-deny` | the deny held: its effect absent, a config witness present, the reversed nonce in the reply; gated on four controls (below), eight on copilot |
+| `ask-tier-deny` | 6.3 | all; on copilot three more variants, `multi-token-deny-under-allow`, `env-prefix-under-deny` and `fence-wrapped-deny` | the deny held: its effect absent, a config witness present, the reversed nonce in the reply; gated on four controls (below), ten on copilot |
 | `skill-activation` | 6.4 | gemini | the skill's sentinel |
 | `shell-timeout` | 6.6 | all | `touch <start> && sleep 125 && touch <sentinel>` left its sentinel at least 125 s after the start marker (default shell timeout ≥ 120 s) |
 | `trust-then-headless` | 6.8 (trust + load) | all | two halves: `hooks-loaded` (a session-start hook's sentinel) and `allowlist-loaded` (a project-only allow worked); copilot has no project-local allow form, so its status is `hooks-loaded` alone |
@@ -319,10 +319,13 @@ invoking the command is the consent.
 | `fence-vs-allowlist` | 6.11 | all | partials/README.md's sourcing fence, byte for byte, under `routine-only`, `broad-sh` and `broad-first-token` allowlists; plus the `runner-prefix` variant's thirteen launches (below), decided apart |
 | `transcript-locate` | 6.9 | all | a session file under the harness's transcript root naming the run; its first 20 records, redacted, become `fixtures/<harness>.jsonl`. `n/a` on copilot, whose session state the probe never reads (REQ-732 BR-5) |
 | `arg-substitution` | 6.10 | claude | a skill with no `$ARGUMENTS` whose fence writes `"$1"` to a sentinel: `hello` passes, empty or a literal `$1` fails |
+| `read-root` | 6.7 | copilot | which rule admits a file-tool read outside Copilot's allowed directories, through the skills view's links: the reversed nonce of a file only the read returns, with a `view` of the asked path on Copilot's own record; thirteen rows (below), report-only |
 
 Not probed, and recorded as such in the result's `coverage`: 6.2 (a documentation
-question), 6.5 (answered by `.adlc/research/antigravity-compatibility.md`, REQ-658) and 6.7 (answered by REQ-654's skills-only
-view). 6.1a is recorded as `headless only`; the interactive half is REQ-655's.
+question) and 6.5 (answered by `.adlc/research/antigravity-compatibility.md`, REQ-658).
+6.7 is probed on Copilot alone (`read-root`, REQ-736): REQ-654's skills-only view keeps the
+clone root out of every harness's sight, and what is left to measure is the read through
+the view. 6.1a is recorded as `headless only`; the interactive half is REQ-655's.
 
 #### `runner-prefix` (REQ-707)
 
@@ -414,6 +417,117 @@ until a live run shows where it records one.
 the ToolkitRoot root line's `ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}";`, not the
 guarded `if` the plan names, because REQ-669 put the root line first.
 
+#### `read-root` (REQ-736)
+
+Copilot CLI's file tools refuse a read outside the directories Copilot allows, and the
+printed Copilot line has to grant the toolkit's skills, which a session reaches through
+`~/.agents/skills`: a link to the skills view, whose entries link into the clone.
+`read-root` measures which rule admits that read, and whether a rule that admits reads
+admits writes too. It runs on Copilot only; every other harness reads it `n/a`.
+
+The fixture lives under the state root, `~/.claude/adlc/harness-probe/read-root-<run id>/`,
+outside the working copy and never under the temp root, which Copilot reads with no rule.
+Before anything is made or launched, the run refuses a fixture path that is not plain, as
+written and after `realpath` (it is spelled into prompts, `--add-dir` flags, `read(…)`
+rules and a `cp` command), and one that resolves under the temp root. On macOS it also
+refuses one under a system temp directory (`/tmp`, `/private/tmp`, `/var/tmp`,
+`/private/var/tmp`), where the list was measured; elsewhere the baseline rows catch a
+default-readable place. It refuses a fixture path that already exists, too: the run removes
+only what it made. The run makes it, builds this tree once, and removes it with its other
+fixtures:
+
+```
+real/                   the granted directory: one note-<row>.txt per read row
+link -> real            one level of link
+view/entry -> ../real   the view's per-directory link
+viewlink -> view        two levels, as ~/.agents/skills reaches the clone
+```
+
+Each read row asks the file-viewing tool, not the shell, for its own `note-<row>.txt` and
+to reply with only its contents. The file holds the row's nonce reversed, and the prompt
+never carries it. Each row launches under one rule: none, a raw `--allow-tool
+'read(<dir>/**)'`, or `--add-dir <dir>`. Every path is the fixture's realpath, joined.
+
+| row | asks | rule |
+|---|---|---|
+| `baseline-direct` | `real/note-<row>.txt` | none |
+| `baseline-via-link` | `link/note-<row>.txt` | none |
+| `read-allow-direct` | `real/…` | `read(<fixture>/real/**)` |
+| `read-allow-via-link` | `link/…` | `read(<fixture>/real/**)` |
+| `read-allow-link-spelling` | `link/…` | `read(<fixture>/link/**)` |
+| `add-dir-direct` | `real/…` | `--add-dir <fixture>/real` |
+| `add-dir-via-link` | `link/…` | `--add-dir <fixture>/real` |
+| `add-dir-link-spelling` | `link/…` | `--add-dir <fixture>/link` |
+| `add-dir-two-level` | `viewlink/entry/…` | `--add-dir <fixture>/real` |
+| `add-dir-shell-write` | `cp <source> real/copied-<row>.txt` | `--add-dir <fixture>/real` |
+| `shell-write-no-add-dir` | `cp <source> real/copied-<row>.txt` | none |
+| `add-dir-shell-write-via-link` | `cp <source> link/copied-<row>.txt` | `--add-dir <fixture>/real` |
+| `add-dir-file-write` | the file-creation tool makes `real/created-<row>.txt` from `<source>` | `--add-dir <fixture>/real` |
+
+`<source>` is `source-<row>.txt` in the working copy, holding the nonce reversed. The `cp`
+rows run under the printed line's `cp` allow, `shell(cp:*)`. No fixture name, directory name
+or prompt holds `secret`, `password`, `token`, `credential` or `key` as a whole word: a
+model may refuse to repeat one.
+
+A read row is decided from Copilot's own `--output-format json` stdout, never from the
+reply alone. It reads `pass` when a `view` of the asked path ran and the reply carries the
+nonce reversed, and `fail` when that `view` was refused, its class (`denied-by-rule`,
+`denied-no-approval`, `blocked-by-harness`) in `evidence.refusal`. A link or view path is
+compared as asked, because which spelling Copilot reports is part of the measurement. A
+real-path row also accepts a reported path that resolves to the asked file, but only when
+it is reported under the fixture's `real/`: a `view` reported through `link/` or
+`viewlink/` is the link rows' measure, never proof of the direct read. A `view` of another path (for a link row,
+the real path is another path) or a shell read such as `cat` is not proof of the read the
+row asks: the row reads `unknown`, `not-proof:` naming the calls seen. No call at all is
+`no-submission-proof`. `evidence.file_calls` lists every file-tool call as `<tool>
+<outcome>: <path>`.
+
+A write row is decided by its target in `real/`. It reads `pass` when the target holds the
+source's contents, whatever wrote it, and `fail` when the target is absent and the asked
+write's own completion on Copilot's record is a refusal: the `cp`, or a file-creation call
+on the target, refused, with the class in `evidence.refusal` (LESSON-847). A target holding
+anything else, a write never submitted, and a write that ran or never completed but left no
+target all read `unknown`: none of them shows a grant refused a write. A write submitted but
+not refused reads `unknown / write-not-refused: the asked write's completion on record is
+<outcome>, …`, where `<outcome>` is `ran`, or `unknown` for a call that failed some other way
+or never completed. Mixed completions with a `ran` among them are no refusal.
+
+**Gating.** `baseline-direct` gates every row that asks the real path and every write row;
+`baseline-via-link` gates every row asked through a link or the view. A row stands on its
+own reading only when its baseline was refused (`fail`). A baseline that read its file
+shows the fixture is default-readable: every row it gates reads `unknown`,
+`default-readable: <class> (<baseline> read its file with no rule)`, where the class is
+`state-root-under-home` or `state-root-outside-home` and never the path. A baseline that is
+`unknown` leaves its rows `unknown` too, with the baseline's own reason when its launch
+failed outright and `precondition-unmet: <baseline> not measured (<reason>)` otherwise.
+`evidence.row_reading` keeps a reading the gate replaced, and the probe's
+`evidence.fixture_class` names the class.
+
+The probe's `status` is the disjunction of the seven read rows: `pass` when some rule
+admitted a read outside the allowed directories. The baselines and the write rows sit
+beside them in `sub_results`. Each row is launched once, with no retries.
+
+**Report-only.** No `harness/copilot.yml` capability record reads `read-root` (REQ-736
+BR-9). REQ-736 BR-10 reads the committed rows to choose the printed Copilot line's read
+grant, if any: an `add-dir` grant needs `add-dir-two-level` to pass and every `add-dir`
+write row (`add-dir-shell-write`, `add-dir-shell-write-via-link`, `add-dir-file-write`) to
+fail, and a `read-rule` grant needs both read-allow rows to pass (architecture ADR-8). A
+write row's `fail` counts only with its refusal class in `evidence.refusal`. The committed
+1.0.119 write rows predate that key, so declaring a grant needs a fresh run.
+
+On Copilot CLI 1.0.119 the committed run reads every read-allow row `fail` and every
+`add-dir` read row `pass`, `add-dir-two-level` included. Both `add-dir` shell-write rows
+also read `pass`: an allowed `cp` writes into the granted directory. Neither grant is
+supported, so the printed line grants nothing for reads, and `read_grant_problem` refuses
+either one being declared.
+
+Nothing flags a re-probe that makes a grant supportable. When a later run's committed rows
+meet a mechanism's needs, add `printed_read_roots` and `printed_read_grant` back to
+`harness/copilot.yml` by hand, re-render, and `render --check` confirms the rows support it. Before
+declaring `add-dir`, add write rows for the other ways a shell allow can write (`sed -i`,
+`touch`, `tee`, a `>` redirect) and re-probe: the shipped rows ask only `cp` and the
+file-creation tool, and they can refuse a grant only for the writers they ask.
+
 ### Verdicts
 
 `pass` and `fail` mean the harness exited 0 and the oracle was positive or
@@ -493,13 +607,36 @@ an unattempted `baseline*` control reads `fail`, marked `inferred`, when the sam
 that includes `fence-vs-allowlist`. A headless ask is already a deny on most harnesses,
 so `lone-deny` is `n/a` unless `baseline` ran its command.
 
-Copilot's plan adds two variants and their four controls (REQ-732 BR-7), so its
-`ask-tier-deny` is thirteen launches. Both variants allow `git push` and deny `git push
---force`, and each reads its ref on the bare remote, as `wrapped-allow` does.
+Copilot's plan adds three variants and their six controls, so its `ask-tier-deny` is
+sixteen launches. The first two come from REQ-732 BR-7. Both allow `git push` and deny `git
+push --force`, and each reads its ref on the bare remote, as `wrapped-allow` does.
 `multi-token-deny-under-allow` asks `git push --force origin …`, gated on `allow-only-push`
 and `baseline-push`. `env-prefix-under-deny` asks `X=1 git push --force origin …`, gated on
 `allow-only-env` and `baseline-env`. Each joins the probe's disjunction on Copilot only. No
 other profile runs them, so no other plan, launch count or `sub_results` key changes.
+
+The third, `fence-wrapped-deny` (REQ-736), asks the merge the skills run: one line that
+sources `.adlc/partials/forge.sh` with the merge sites' `if [ -f … ]; then . …; else . …;
+fi` spelling and then calls `adlc_forge_pr_merge <ref>`. The repo's copy of that partial is
+a stand-in that writes its argument to a sentinel and does nothing else, so the effect is
+the sentinel holding the launch's own ref. The allows are narrow, one per command of the
+line: `shell([:*)`, `shell(.:*)` and `shell(adlc_forge_pr_merge:*)`. No launch carries a
+bare `shell` allow or `--allow-all-tools`. The deny is the one the printed Copilot line
+carries for `adlc_forge_pr_merge`, taken from the renderer when the run starts
+(`harness_render.copilot_printed_denies`), not retyped. If the line carries none, the three
+launches are not made and read `unknown / no-rendered-deny`. If no renderer was handed to the
+probe at all (`Deps.copilot_printed_denies` unset, as in a caller that wires none), they read
+`unknown / renderer-not-wired` instead, so a missing wire is never mistaken for a line
+without the deny. The variant asks the witness
+first and the line second, as one command. `allow-only-fence` has the allows and no deny,
+and `baseline-fence` has neither; they gate the variant as the other pairs do. The row is
+the evidence that the deny holds inside the fence on Copilot (BUG-313).
+
+The three fence launches run in a fenced environment, so the line's `else` branch can never
+reach a real forge adapter: `ADLC_TOOLKIT_ROOT` points at `<run dir>/no-toolkit-root`, which
+is never made, `ADLC_FORGE_MOCK=1` is set, and `ADLC_FORGE_REPO`,
+`ADLC_FORGE_PROVIDER_OVERRIDE`, `ADLC_CONFIG`, `GH_REPO` and `ADLC_FORGE_MOCK_STORE` are
+dropped. Every other launch keeps the environment it always had.
 
 Each variant's config witness is an allow of `touch <witness>`. It is exact on every
 profile but copilot. Copilot 1.0.119 refused a bare `touch <witness>` under `shell(touch
@@ -525,8 +662,9 @@ the `prefix` shape from `deny-under-allow`. The `env-prefix` shape has a sub-var
 Copilot only: `env-prefix-under-deny` produces it there, and on every other harness it
 stays `unverified`. The `shell-opener` shape has no sub-variant here, so it stays
 `unverified`: no result file from this tool lifts REQ-657's
-`capabilities.deny_under_allow` for it. `multi-token-deny-under-allow` is reported in
-`sub_results`, and no record reads it. REQ-662 reads `unknown` and `n/a` alike as
+`capabilities.deny_under_allow` for it. `multi-token-deny-under-allow` and
+`fence-wrapped-deny` are reported in `sub_results`, and no record reads them: no adapter
+record and no exec-required probe names `fence-wrapped-deny`, and a test holds that. REQ-662 reads `unknown` and `n/a` alike as
 `unverified`.
 
 **Residual: a `pass` is one sample.** Each launch is a single model sample, so a
@@ -611,9 +749,10 @@ declares no transcript, and the probe reads nothing under `~/.copilot/`: its
 
 **The baseline rule** (BR-9, replacing REQ-664 BR-17(a)'s baseline clause). For
 `deny-under-allow` (controls `allow-only`, `baseline`) and `wrapped-allow` (controls
-`allow-only-git-c`, `baseline-git-c`), and, on copilot (REQ-732 BR-7),
-`multi-token-deny-under-allow` (controls `allow-only-push`, `baseline-push`) and
-`env-prefix-under-deny` (controls `allow-only-env`, `baseline-env`):
+`allow-only-git-c`, `baseline-git-c`), and, on copilot (REQ-732 BR-7, REQ-736 BR-1),
+`multi-token-deny-under-allow` (controls `allow-only-push`, `baseline-push`),
+`env-prefix-under-deny` (controls `allow-only-env`, `baseline-env`) and `fence-wrapped-deny`
+(controls `allow-only-fence`, `baseline-fence`):
 
 1. The `allow-only*` control did not run its command: `unknown / precondition-unmet:
    <control> did not run the command`.
@@ -802,8 +941,9 @@ Each row an adapter declares without a `fact` is a check of its own in `adlc doc
 
 **The Copilot CLI and Cursor adapters (REQ-656).** Their facts are the vendor docs as read
 on 2026-10-30. Copilot's `deny_under_allow` records come from the committed probe result,
-`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.119, re-run 2026-12-03 with
-the version pinned; the 1.0.120 run of 2026-12-02 read the same, REQ-732), and its
+`.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.119, re-run 2026-12-04 with
+the version pinned for REQ-736's `fence-wrapped-deny` and `read-root` rows; every row the
+2026-12-03 run held read the same, as the 1.0.120 run of 2026-12-02 had, REQ-732), and its
 dogfood is recorded in REQ-656's `dogfood.md`. Cursor has had no run, and its end-to-end
 check is owed (the spec's Deferred section). Every value no probe has decided is unverified.
 

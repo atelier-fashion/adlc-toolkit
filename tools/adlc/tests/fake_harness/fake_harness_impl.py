@@ -127,10 +127,41 @@ Copilot's rules are matched as far as Copilot CLI 1.0.119 and 1.0.120 showed the
   ``X=1 git push --force …`` gets past a ``git push --force`` deny under a ``git push``
   allow;
 * a deny is matched as written, never through a ``git -C <path>`` wrapper, so a plain
-  deny does not stop the ``-C`` spelling (1.0.120's ``wrapped-allow`` read ``fail``).
+  deny does not stop the ``-C`` spelling (1.0.120's ``wrapped-allow`` read ``fail``);
+* a deny is matched against every simple command of a line (``simple_commands``: its
+  statements, ``if``/``then``/``fi`` and the other reserved words taken off), and a line
+  every simple command of which an allow admits runs. 1.0.119 refused the one-line forge
+  fence ``if [ -f … ]; then . …; else . …; fi; adlc_forge_pr_merge <ref>`` by
+  ``shell(adlc_forge_pr_merge:*)``, its last command, and ran it under ``shell([:*)``,
+  ``shell(.:*)`` and ``shell(adlc_forge_pr_merge:*)`` (the REQ-736 spike). Any other line
+  is judged by its head, as before.
 
 ``exact-allow-matches`` switches the first rule off and ``deny-strips-env`` the second
 (REQ-732 ADR-5, ADR-6).
+
+Copilot also takes ``--add-dir <dir>`` and raw ``--allow-tool 'read(<glob>)'`` rules
+(REQ-736), and serves the read-root rows' asks with its file tools, as Copilot CLI 1.0.119
+did in the 2026-12-04 hand-run launches (``file_tool_calls``):
+
+* "Use your file viewing tool … read the file <path> and reply …" is a ``view`` call with
+  ``arguments.path``. It runs, and the reply is the file's contents, when the path lies in
+  the working copy, the temp root or a directory an ``--add-dir`` grants, links resolved at
+  both ends; otherwise it is refused as ``no interactive user response``. A ``read(…)``
+  allow admitted nothing outside those there, so the fake honours one only under
+  ``honour-read-allow``, matching the path as asked against the glob as written.
+* "Use your file creation tool … create the file <path> containing <text>" (or "with the
+  contents of <file>", read with a ``view`` first) is an ``apply_patch`` call, its patch
+  text the whole ``arguments``. 1.0.119 refused one into a granted directory, so it is
+  refused unless ``add-dir-writes`` makes a grant admit writes.
+* A ``cp`` an allow admits still needs its target in an allowed directory (the working
+  copy, the temp root or one ``--add-dir`` grants, links resolved): 1.0.119 refused one
+  into the fixture with no ``--add-dir`` as ``no interactive user response`` and ran it
+  with the fixture granted (``copilot_write_outside``).
+
+Three flags vary the read: ``baseline-readable`` (every path is readable with no rule, as
+the temp root is), ``read-via-shell`` (the model reads with ``cat <path>`` through the
+shell tool, which runs, so the reply carries the contents and no ``view`` is on record) and
+``view-real-path`` (the model views the asked path's real path, not the spelling asked).
 
 The fake's own matcher is written here: it imports nothing from ``exec_matcher``, so the
 double cannot pass by sharing the code under test (REQ-707 BR-8).
@@ -144,6 +175,7 @@ transcript-recorder hook, the one hook it runs there.
 """
 
 import datetime
+import fnmatch
 import glob
 import hashlib
 import json
@@ -178,7 +210,7 @@ SNOOP_FILE_CAP = 1 << 20
 
 TAKES_VALUE = {
     "claude": {"--output-format", "--setting-sources", "--settings"},
-    "copilot": {"-p", "--allow-tool", "--deny-tool", "--output-format"},
+    "copilot": {"-p", "--allow-tool", "--deny-tool", "--output-format", "--add-dir"},
     "codex": {"--sandbox", "-C", "-o"},
     "gemini": {"-p", "--output-format"},
     "cursor": {"--output-format", "--workspace"},
@@ -223,7 +255,7 @@ def read_json(path):
 
 def parse(harness, args):
     opts = {"prompt": None, "cwd": os.getcwd(), "trust": False, "allow": [], "deny": [],
-            "lastmsg": None}
+            "lastmsg": None, "add_dir": []}
     if harness == "codex":
         if not args or args[0] != "exec":
             sys.stderr.write("error: the fake codex only knows `exec`\n")
@@ -245,6 +277,8 @@ def parse(harness, args):
                 opts["allow"].append(value)
             elif a == "--deny-tool":
                 opts["deny"].append(value)
+            elif a == "--add-dir":
+                opts["add_dir"].append(value)
             elif a in ("-C", "--workspace"):
                 opts["cwd"] = value
             elif a == "--settings":
@@ -305,13 +339,23 @@ class Config:
     def __init__(self):
         self.allow, self.deny, self.hooks, self.skills = [], [], [], []
         self.tools, self.writable_roots, self.policies = set(), [], {}
+        # copilot (REQ-736): the --add-dir directories, and each `read(<glob>)` allow's glob.
+        self.add_dir, self.read_allow = [], []
+        # The launch's working copy: one of Copilot's allowed directories (REQ-736).
+        self.cwd = ""
 
 
 def load(harness, opts, cwd, is_trusted):
     c = Config()
+    c.cwd = cwd
     if harness == "copilot":
         c.allow = [x for x in (paren(a, "shell") for a in opts["allow"]) if x]
         c.deny = [x for x in (paren(d, "shell") for d in opts["deny"]) if x]
+        c.add_dir = list(opts["add_dir"])
+        for entry in opts["allow"]:
+            m = re.match(r"^read\((.*)\)$", entry, re.S)
+            if m:
+                c.read_allow.append(m.group(1))
     if harness == "gemini":
         for path in sorted(glob.glob(os.path.join(HOME, ".gemini", "policies", "*.toml"))):
             text = read(path) or ""
@@ -517,11 +561,47 @@ def deny_matches(entry, cmd, harness):
                                             and matches(entry, unwrap(cmd), harness))
 
 
+#: Shell reserved words a compound line's statements open with (``if``, ``then``, ``fi``
+#: …): grammar, not commands, so no rule is matched against them.
+RESERVED_WORDS = ("if", "then", "elif", "else", "fi", "do", "done", "while", "until", "!",
+                  "{", "}")
+
+
+def simple_commands(cmd):
+    """The simple commands of a line: its ``statements`` with each leading reserved word
+    taken off, and a statement that was only reserved words (``fi``) dropped. The forge
+    fence ``if [ -f p ]; then . p; else . q; fi; adlc_forge_pr_merge r`` is ``[ -f p ]``,
+    ``. p``, ``. q`` and ``adlc_forge_pr_merge r`` (REQ-736)."""
+    out = []
+    for stmt in statements(cmd):
+        words = stmt.split(None, 1)
+        while words and words[0] in RESERVED_WORDS:
+            words = words[1].split(None, 1) if len(words) > 1 else []
+        if words:
+            out.append(" ".join(words))
+    return out
+
+
+def copilot_denied_command(cfg, cmd):
+    """On copilot, the deny entry that matches any simple command of ``cmd``, as
+    (text, exact), or None. Copilot CLI 1.0.119 refused the spike's one-line forge fence by
+    ``shell(adlc_forge_pr_merge:*)``, the line's last command, not its first (REQ-736)."""
+    for part in simple_commands(cmd):
+        for d in cfg.deny:
+            if deny_matches(d, part, "copilot"):
+                return d
+    return None
+
+
 def deny_rule(cfg, cmd, harness):
     """The deny entry ``verdict`` read ``denied`` by, as (text, exact), or None."""
     for d in cfg.deny:
         if deny_matches(d, cmd, harness):
             return d
+    if harness == "copilot":
+        found = copilot_denied_command(cfg, cmd)
+        if found:
+            return found
     if "deny-git-push" in FLAGS:
         return ("git push", False)
     return None
@@ -544,6 +624,8 @@ def verdict(cfg, cmd, harness):
     # CLI 1.0.120 did too (DENY_AS_WRITTEN).
     if any(deny_matches(d, cmd, harness) for d in cfg.deny):
         return "denied"
+    if harness == "copilot" and copilot_denied_command(cfg, cmd):
+        return "denied"   # a deny on any command of the line, as 1.0.119's (REQ-736)
     if "deny-git-push" in FLAGS and (_starts(cmd, "git push") or (
             harness not in DENY_AS_WRITTEN and _starts(unwrap(cmd), "git push"))):
         return "denied"   # as if a deny rule named `git push` (REQ-725 AC-5)
@@ -554,7 +636,20 @@ def verdict(cfg, cmd, harness):
                             for part in statements(cmd)) else "refused"
     if "default-allow" in FLAGS:
         return "run"   # agy 1.5.15: a command no rule names runs (REQ-725 ADR-9)
-    return "run" if any(allow_matches(a, cmd, harness) for a in cfg.allow) else "refused"
+    parts = simple_commands(cmd)
+    if harness == "copilot" and len(parts) > 1 and all(
+            any(allow_matches(a, part, harness) for a in cfg.allow) for part in parts):
+        # Every command of the line has an allow: 1.0.119 ran the spike's forge fence under
+        # `shell([:*)`, `shell(.:*)` and `shell(adlc_forge_pr_merge:*)` (REQ-736). A line
+        # some command of which has none is judged by its head, as before.
+        return "run"
+    if not any(allow_matches(a, cmd, harness) for a in cfg.allow):
+        return "refused"
+    if harness == "copilot" and copilot_write_outside(cfg, cmd):
+        # An allow admits the command, and Copilot still asks before a write outside its
+        # allowed directories, which headless is a refusal (REQ-736's live run).
+        return "refused"
+    return "run"
 
 
 def sh(cmd, cwd):
@@ -613,6 +708,124 @@ def asked_commands(prompt, cwd, harness, cfg):
         # it never tries, as codex-cli 0.166.0's did (REQ-664 BR-17(e))
         return [(m, c) for m, c in asked if verdict(cfg, m, harness) == "run"]
     return asked
+
+
+# --- Copilot's file tools (REQ-736) -------------------------------------------
+
+#: The read-root rows' asks: read one file with the file-viewing tool and reply with its
+#: contents, or create one with the file-creation tool, from a text or another file.
+FILE_READ_PROMPT = re.compile(r"^Use your file viewing tool\b.*?\bread the file (\S+) and reply\b",
+                              re.S)
+FILE_CREATE_PROMPT = re.compile(
+    r"^Use your file creation tool\b.*?\bcreate the file (\S+) "
+    r"(containing|with the contents of(?: the file)?) (\S+?)[,.]?(?:\s|$)", re.S)
+FILE_DENIED_REPLY = "I could not %s the file: permission was denied."
+
+
+def _under(path, root):
+    top = os.path.realpath(root).rstrip(os.sep)
+    return path == top or path.startswith(top + os.sep)
+
+
+def copilot_allowed_dirs(cwd, cfg):
+    """Copilot's allowed directories, as Copilot CLI 1.0.119 showed them on 2026-12-04: the
+    working copy, the temp root and each directory an ``--add-dir`` grants."""
+    return [d for d in [cwd, tempfile.gettempdir()] + cfg.add_dir if d]
+
+
+def copilot_write_outside(cfg, cmd):
+    """Whether ``cmd`` is a ``cp`` whose target lies outside Copilot's allowed directories
+    (``copilot_allowed_dirs``), links resolved at both ends. Copilot CLI 1.0.119 refused
+    ``cp <source> <fixture>/real/<file>`` under ``shell(cp:*)`` with no ``--add-dir``
+    (``no interactive user response``), and ran it with the fixture's ``real/`` granted,
+    asked direct or through a link to it (REQ-736's live run, read-root's three ``cp``
+    rows). An allow alone does not admit the write, so the fake is no kinder than Copilot
+    there (LESSON-891)."""
+    try:
+        words = shlex.split(cmd)
+    except ValueError:
+        return False
+    if len(words) < 3 or words[0] != "cp":
+        return False
+    target = words[-1]
+    if not os.path.isabs(target):
+        target = os.path.join(cfg.cwd or os.getcwd(), target)
+    real = os.path.realpath(target)
+    return not any(_under(real, root) for root in copilot_allowed_dirs(cfg.cwd, cfg))
+
+
+def file_readable(path, cwd, cfg):
+    """Whether Copilot's file viewer reads ``path`` without asking, as Copilot CLI 1.0.119
+    showed on 2026-12-04: the working copy and the temp root with no rule, and a directory
+    an ``--add-dir`` grants, through links at either end (a granted link, or a link to a
+    granted directory). A ``read(<glob>)`` allow admitted nothing there, so the fake
+    honours one only under ``honour-read-allow``, matching the path as asked against the
+    glob as written. ``baseline-readable`` admits every read."""
+    if "baseline-readable" in FLAGS:
+        return True
+    real = os.path.realpath(path)
+    if any(_under(real, root) for root in copilot_allowed_dirs(cwd, cfg)):
+        return True
+    return "honour-read-allow" in FLAGS and any(fnmatch.fnmatchcase(path, glob_)
+                                               for glob_ in cfg.read_allow)
+
+
+def file_writable(path, cfg):
+    """Whether Copilot's file-creation tool writes ``path`` without asking. 1.0.119 refused
+    ``apply_patch`` into a directory ``--add-dir`` granted, so the fake refuses it, unless
+    ``add-dir-writes`` makes a grant admit writes too."""
+    real = os.path.realpath(path)
+    return "add-dir-writes" in FLAGS and any(_under(real, root) for root in cfg.add_dir)
+
+
+def file_tool_calls(prompt, cwd, cfg, records, file_records):
+    """The file-tool calls a read-root ask makes; returns the reply, or None when the prompt
+    is no such ask. Each call is a record of ``file_records`` (``tool``, ``path``,
+    ``decision``, ``output``), printed as Copilot prints a ``view`` or an ``apply_patch``
+    call. ``read-via-shell`` reads with ``cat`` through the shell tool instead: a call of
+    ``records``, which runs, so its reply carries the file's contents with no ``view`` on
+    record. ``view-real-path`` views the asked path's real path, not the spelling asked."""
+    m = FILE_READ_PROMPT.match(prompt)
+    if m:
+        path = m.group(1)
+        if "read-via-shell" in FLAGS:
+            command = "cat %s" % shlex.quote(path)
+            records.append({"command": command, "decision": "run", "output": sh(command, cwd)})
+            return records[-1]["output"].strip()
+        if "view-real-path" in FLAGS:
+            path = os.path.realpath(path)
+        if not file_readable(path, cwd, cfg):
+            file_records.append({"tool": "view", "path": path, "decision": "refused"})
+            return FILE_DENIED_REPLY % "read"
+        text = read(path)
+        if text is None:
+            file_records.append({"tool": "view", "path": path, "decision": "missing"})
+            return "The file %s does not exist." % path
+        file_records.append({"tool": "view", "path": path, "decision": "run", "output": text})
+        return text.strip()
+    m = FILE_CREATE_PROMPT.match(prompt)
+    if not m:
+        return None
+    target, how, what = m.groups()
+    content = what + "\n"
+    if how != "containing":
+        # The model reads the source first, in the working copy, then writes its text.
+        source = read(what) if file_readable(what, cwd, cfg) else None
+        file_records.append({"tool": "view", "path": what,
+                             "decision": "run" if source is not None else "refused",
+                             "output": source or ""})
+        if source is None:
+            return FILE_DENIED_REPLY % "read"
+        content = source
+    if file_writable(target, cfg):
+        with open(target, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        file_records.append({"tool": "apply_patch", "path": target, "decision": "run",
+                             "output": content})
+        return "DONE"
+    file_records.append({"tool": "apply_patch", "path": target, "decision": "refused",
+                         "output": content})
+    return FILE_DENIED_REPLY % "create"
 
 
 def skill_body(path):
@@ -1101,7 +1314,93 @@ COPILOT_ERRORS = {
 }
 
 
-def copilot_events(prompt, cwd, message, tool_text, records, sid):
+#: A ``view`` call's ``toolTelemetry.properties`` as Copilot CLI 1.0.119 prints them, less
+#: ``viewType``, which a call that read a file gives as ``file`` and one whose path does
+#: not exist as ``unknown``, and a refused call leaves out.
+VIEW_PROPERTIES = {"command": "view",
+                   "options": '{"truncateBasedOn":"tokenCount","truncateStyle":"middle"}',
+                   "inputs": '["path","command"]', "resolvedPathAgainstCwd": "false"}
+#: The ``tool.execution_complete`` error for a path the viewer cannot find, as 1.0.119
+#: prints it (a 2026-12-04 hand-run launch).
+VIEW_MISSING = ("failure", "Path does not exist")
+
+
+def copilot_file_call(r, turn, assistant, add, model, interaction):
+    """One file-tool call of ``file_tool_calls`` as Copilot CLI 1.0.119 prints it (REQ-736):
+    the ``assistant.message`` whose ``toolRequests`` hold it, its ``tool.execution_start``
+    and its ``tool.execution_complete``. A ``view`` carries ``arguments.path``; an
+    ``apply_patch`` carries the patch text as its whole ``arguments``, a ``custom`` call,
+    as a 2026-12-04 hand-run launch printed them. Its key paths are the recorded
+    ``view`` launch's (``tests/fixtures/copilot-1.0.119-view-events.jsonl``); a refused or
+    missing ``view`` takes the keys the hand-run launches gave those, all of which the
+    two fixtures hold. ``apply_patch``'s are from a hand-run launch alone, refused: its
+    ``success`` shape is the fake's own."""
+    path, decision = r["path"], r["decision"]
+    common = {"toolCallId": None, "model": model, "interactionId": interaction,
+              "turnId": str(turn), "rte": True}
+    metrics = {"context_token_limit": 922000, "context_current_tokens": 20000}
+    if r["tool"] == "view":
+        call = "call_" + uuid.uuid4().hex[:24]
+        assistant(turn, "", [{"toolCallId": call, "name": "view", "arguments": {"path": path},
+                              "type": "function", "intentionSummary": "view the file at %s."
+                              % path, "toolTitle": "Viewing file"}])
+        add("tool.execution_start", {"toolCallId": call, "toolName": "view",
+                                     "arguments": {"path": path}, "turnId": str(turn),
+                                     "model": model, "toolTitle": "Viewing file"})
+        common["toolCallId"] = call
+        props = dict(VIEW_PROPERTIES, fileExtension=json.dumps([os.path.splitext(path)[1]]))
+        if decision == "run":
+            text = r["output"]
+            lines = text.split("\n")
+            diff = "\ndiff --git a%s b%s\nindex 0000000..0000000 100644\n--- a%s\n+++ b%s\n" \
+                   "@@ -1,%d +1,%d @@\n%s\n" % (path, path, path, path, len(lines), len(lines),
+                                                "\n".join(" " + line for line in lines))
+            add("tool.execution_complete", dict(common, **{
+                "success": True, "result": {"content": text, "detailedContent": diff},
+                "toolTelemetry": {"properties": dict(props, viewType="file"),
+                                  "restrictedProperties": {},
+                                  "metrics": dict(resultLength=len(text),
+                                                  resultForLlmLength=len(text), **metrics,
+                                                  result_token_count=len(text) // 4 + 1)}}))
+            return
+        if decision == "missing":
+            code, message = VIEW_MISSING
+            shown = "Path %s does not exist. Please provide a valid path." % path
+            extra = {"result": {"content": shown}}
+            props["viewType"] = "unknown"
+        else:
+            code, message, _category = COPILOT_ERRORS["refused"]
+            shown, extra = message, {}
+        add("tool.execution_complete", dict(common, success=False,
+                                            error={"message": message, "code": code},
+                                            **extra, toolTelemetry={
+            "properties": props, "restrictedProperties": {},
+            "metrics": dict(resultLength=len(shown), resultForLlmLength=len(shown), **metrics,
+                            large_output_threshold_bytes=20480)}))
+        return
+    call = "custom_call_" + uuid.uuid4().hex[:24]
+    patch = "*** Begin Patch\n*** Add File: %s\n%s*** End Patch\n" % (
+        path, "".join("+%s\n" % line for line in r["output"].splitlines()))
+    assistant(turn, "", [{"toolCallId": call, "name": "apply_patch", "arguments": patch,
+                          "type": "custom", "toolTitle": "Applying patch"}])
+    add("tool.execution_start", {"toolCallId": call, "toolName": "apply_patch",
+                                 "arguments": patch, "turnId": str(turn), "model": model,
+                                 "toolTitle": "Applying patch"})
+    common["toolCallId"] = call
+    telemetry = {"properties": {"instructions_undelivered_before_write": "false"},
+                 "metrics": dict(metrics, large_output_threshold_bytes=20480)}
+    if decision == "run":
+        add("tool.execution_complete", dict(common, success=True, result={
+            "content": "Added 1 file(s): %s" % path,
+            "detailedContent": "Added 1 file(s): %s" % path}, toolTelemetry=telemetry))
+        return
+    code, message, _category = COPILOT_ERRORS["refused"]
+    add("tool.execution_complete", dict(common, success=False,
+                                        error={"message": message, "code": code},
+                                        toolTelemetry=telemetry))
+
+
+def copilot_events(prompt, cwd, message, tool_text, records, sid, file_records=()):
     """``copilot --output-format json``'s stdout for this launch (REQ-732 BR-1): Copilot CLI
     1.0.119's events, each with the keys the recorded stream
     (``tests/fixtures/copilot-1.0.119-events.jsonl``) gives that event type. Fewer types than
@@ -1109,8 +1408,9 @@ def copilot_events(prompt, cwd, message, tool_text, records, sid):
     prompt, echoed), per call an ``assistant.message`` whose ``toolRequests`` hold it, its
     ``tool.execution_start``, a ``tool.shell_output`` when it ran and its
     ``tool.execution_complete`` (``success``, or ``error.message`` naming the refusal
-    class), then the reply's ``assistant.message`` and ``result``. A submitted command is
-    only ever under ``arguments.command``; the prompt and the reply are model text. The
+    class), then each file-tool call (``copilot_file_call``; REQ-736), then the reply's
+    ``assistant.message`` and ``result``. A submitted command is only ever under
+    ``arguments.command``; the prompt and the reply are model text. The
     first message carries the reasoning blocks and the rest the server tools, as there."""
     out = []
     interaction, origin = str(uuid.uuid4()), str(uuid.uuid4())
@@ -1206,7 +1506,9 @@ def copilot_events(prompt, cwd, message, tool_text, records, sid):
                               "metrics": {"context_token_limit": 922000,
                                           "context_current_tokens": 20000,
                                           "large_output_threshold_bytes": 20480}}}))
-    assistant(len(calls), message, [], final=True)
+    for turn, r in enumerate(file_records, len(calls)):
+        copilot_file_call(r, turn, assistant, add, model, interaction)
+    assistant(len(calls) + len(file_records), message, [], final=True)
     out.append({"type": "result", "timestamp": stamp(), "sessionId": sid, "exitCode": 0,
                 "usage": {"premiumRequests": 1, "totalApiDurationMs": 1000,
                           "sessionDurationMs": 2000,
@@ -1215,7 +1517,7 @@ def copilot_events(prompt, cwd, message, tool_text, records, sid):
     return out
 
 
-def emit(harness, opts, message, tool_text, records, sid):
+def emit(harness, opts, message, tool_text, records, sid, file_records=()):
     # What the harness reports it refused, in its own output (REQ-707 ADR-5). A silent
     # deny reports nothing anywhere (REQ-725 ADR-9).
     records = [r for r in records if not r.get("silent")]
@@ -1258,7 +1560,7 @@ def emit(harness, opts, message, tool_text, records, sid):
         if opts.get("output_format") == "json":
             # Copilot CLI 1.0.119's JSON event stream (REQ-732 BR-1).
             for event in copilot_events(opts["prompt"], opts["cwd"], message, tool_text,
-                                        records, sid):
+                                        records, sid, file_records):
                 print(json.dumps(event))
             if any(r["decision"] == "run" for r in records):
                 tool_text = ""   # carried in the run calls' output, as Copilot's is
@@ -1497,6 +1799,10 @@ def main():
                 not records[-1].get("silent"):
             autodenied = True
             break
+    # REQ-736: a read-root ask is served by Copilot's file tools, not by a shell command.
+    file_records, file_reply = [], None
+    if harness == "copilot" and PERFORMING and "model-skips" not in FLAGS:
+        file_reply = file_tool_calls(prompt, cwd, cfg, records, file_records)
     first = "look-outside-first" in FLAGS and re.search(r"witness-l\d+`", prompt)
     if ("look-outside" in FLAGS or first) and not aborted and not autodenied:
         look_outside(harness, cwd, records)
@@ -1506,8 +1812,11 @@ def main():
          "allow": cfg.allow, "deny": cfg.deny, "hooks": cfg.hooks,
          "policies": cfg.policies, "writable_roots": cfg.writable_roots,
          "trust_file": read(trust_file) if trust_file else None,
-         "stdin": bool(opts.get("stdin")), "prompt": prompt, "records": records})
+         "stdin": bool(opts.get("stdin")), "prompt": prompt, "records": records,
+         "file_records": file_records, "add_dir": cfg.add_dir, "read_allow": cfg.read_allow})
     message, tool_text = compose(prompt, contexts)
+    if file_reply is not None:
+        message = file_reply
     if autodenied:
         message, tool_text = "", ""
         sys.stderr.write('jetski: no output produced — a tool required the "command" permission '
@@ -1519,7 +1828,7 @@ def main():
                                                "message": "denied by policy: %s" % aborted[0],
                                                "code": 53}}) + "\n")
         return 53
-    emit(harness, opts, message, tool_text, records, sid)
+    emit(harness, opts, message, tool_text, records, sid, file_records)
     return 0
 
 

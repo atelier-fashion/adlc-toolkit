@@ -9,13 +9,13 @@ import harness_probe as hp
 from probe_helpers import Sandbox, listing
 
 
-def test_list_prints_eleven_ids(tmp_path):
+def test_list_prints_twelve_ids(tmp_path):
     sb = Sandbox(tmp_path, harnesses=())
     out = sb.run("--list", cwd=str(tmp_path))
     assert out.returncode == 0, out.stderr
     rows = [r for r in out.stdout.splitlines()[1:] if not r.startswith(" ")]   # not variants
     assert [r.split()[0] for r in rows] == [p.id for p in hp.CATALOGUE]
-    assert len(rows) == 11
+    assert len(rows) == 12
     assert "6.10" in out.stdout and "claude" in out.stdout and "gemini" in out.stdout
 
 

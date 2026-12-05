@@ -347,6 +347,10 @@ def test_parity_fails_on_one_changed_byte(tmp_path):
     for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
                         ignore=shutil.ignore_patterns("tests", "__pycache__"))
+    # The committed results too: the printed Copilot line keeps its read grant only where
+    # they support it (REQ-736 ADR-8).
+    shutil.copytree(os.path.dirname(RESULT), str(tk / ".adlc" / "research" / "harness-probes"),
+                    ignore=shutil.ignore_patterns("fixtures", "*.md"))
     assert all(r[3] == "in-parity" for r in hr.parity(str(tk)))
     rendered = tk / "harness" / "antigravity" / "rendered"
     assert sorted(os.listdir(rendered)) == ["agents.json", "hooks.json",

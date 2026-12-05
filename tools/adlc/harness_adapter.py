@@ -51,7 +51,8 @@ import sandbox_roots  # noqa: E402
 #: cursor to a fifth version to carry one key would change their doctor and render. An
 #: absent key reads ``unknown``, which is what an older adapter means.
 #: ``capabilities.printed_read_roots`` (REQ-732) is read from version 2 with no bump, for the
-#: same reason: Copilot, the adapter that carries it, declares version 2.
+#: same reason: Copilot, the adapter that carries it, declares version 2. So is
+#: ``capabilities.printed_read_grant`` (REQ-736), which says how those roots are granted.
 KNOWN_SCHEMA_VERSIONS = (1, 2, 3, 4)
 
 SURFACES = ("agents", "permissions", "hooks", "instructions", "skills", "config")
@@ -76,6 +77,11 @@ MEASURED_DUA_RESULTS = ("pass", "fail")
 #: others are the directory of that name. Each is resolved to a path only when the line is
 #: printed, so no committed file carries a home path (REQ-732 ADR-9).
 PRINTED_READ_ROOTS = ("skills", "partials", "templates")
+#: How ``capabilities.printed_read_grant`` grants the printed read roots (REQ-736 ADR-8):
+#: ``add-dir`` prints one ``--add-dir <path>`` per resolved root, ``read-rule`` one
+#: ``--allow-tool 'read(<path>/**)'``. Which one a line may carry is decided by the committed
+#: ``read-root`` probe rows, never by the adapter alone (``harness_render.read_grant_problem``).
+PRINTED_READ_GRANTS = ("add-dir", "read-rule")
 #: The permissions formats whose printed line carries a read allow. A root on any other
 #: format would load, render and pass every check while granting nothing (LESSON-757).
 READ_ROOT_FORMATS = ("copilot-tool-flags",)
@@ -289,7 +295,7 @@ _CAP_KEYS = {"deny", "subagent_start_hook", "compact_rehook", "agent_tool_restri
              "allowlist_granularity", "committable_allowlist", "git_c_spelling",
              "never_restore", "deny_under_allow", "fence_broad_spelling",
              "readonly_marker", "unmatched_shapes", "unmatched_default",
-             "fence_unmatchable", "printed_read_roots"}
+             "fence_unmatchable", "printed_read_roots", "printed_read_grant"}
 _CAP_REQUIRED = ("deny", "subagent_start_hook", "compact_rehook", "agent_tool_restriction",
                  "allowlist_granularity", "committable_allowlist")
 _DUA_KEYS = ("mechanism", "result", "harness_version", "source")
@@ -1468,6 +1474,25 @@ def load_adapter(path, toolkit=None, agents_dir=None, table=None):
             _enum(src, "%s[%d]" % (field, k), root, PRINTED_READ_ROOTS)
             if root in roots[:k]:
                 raise AdapterError(src, "%s[%d]" % (field, k), "%r is given twice" % root)
+        if "printed_read_grant" not in caps:
+            raise AdapterError(src, "capabilities.printed_read_grant", "required with "
+                               "printed_read_roots: it says how the roots are granted (%s), "
+                               "and the committed read-root rows decide which (REQ-736 ADR-8)"
+                               % ", ".join(PRINTED_READ_GRANTS))
+    if "printed_read_grant" in caps:
+        # REQ-736 ADR-8: the mechanism of the printed read grant. Like the roots it is
+        # resolved only when the line is printed, and only a format that prints a grant
+        # may carry it; with no root to grant it would load and grant nothing (LESSON-757).
+        field = "capabilities.printed_read_grant"
+        _need_schema_2(src, field, data["schema_version"])
+        fmt = (data.get("formats") or {}).get("permissions")
+        if fmt not in READ_ROOT_FORMATS:
+            raise AdapterError(src, field, "formats.permissions %r prints no read grant; only "
+                               "%s does" % (fmt, ", ".join(READ_ROOT_FORMATS)))
+        if "printed_read_roots" not in caps:
+            raise AdapterError(src, field, "names how capabilities.printed_read_roots are "
+                               "granted, and there are none: it would grant nothing")
+        _enum(src, field, caps["printed_read_grant"], PRINTED_READ_GRANTS)
     if "fence_broad_spelling" in caps:
         fbs = _token_list(src, "capabilities.fence_broad_spelling", caps["fence_broad_spelling"])
         if len(fbs) == 1 and fbs[0] in FIRST_TOKEN_WILDCARDS:
