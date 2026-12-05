@@ -523,7 +523,10 @@ either one being declared.
 
 Nothing flags a re-probe that makes a grant supportable. When a later run's committed rows
 meet a mechanism's needs, add `printed_read_roots` and `printed_read_grant` back to
-`harness/copilot.yml` by hand, re-render, and `render --check` confirms the rows support it.
+`harness/copilot.yml` by hand, re-render, and `render --check` confirms the rows support it. Before
+declaring `add-dir`, add write rows for the other ways a shell allow can write (`sed -i`,
+`touch`, `tee`, a `>` redirect) and re-probe: the shipped rows ask only `cp` and the
+file-creation tool, and they can refuse a grant only for the writers they ask.
 
 ### Verdicts
 
