@@ -1,10 +1,10 @@
 ---
 id: BUG-315
 title: "Three skill fences fetch with an unbraced `$ib:refs` refspec, which zsh reads as a modifier"
-status: in-review
+status: resolved
 severity: high
 created: 2026-12-04
-updated: 2026-12-04
+updated: 2026-12-05
 component: "partials/lane-check"
 domain: "adlc"
 stack: ["zsh", "sh", "git", "python"]
@@ -80,7 +80,9 @@ Regression tests are off for this project (no `.adlc/config.yml`). The check's t
 
 ## Deployment
 
-No deploy target: the toolkit ships from `main`. Resolved when the fix PR merges. Consumers pick it up by re-syncing vendored copies (`/template-drift`).
+No deploy target: the toolkit ships from `main`. Merged 2026-12-05 as `e661532` (PR #397, squash of `7fc1dc7`). Consumers pick it up by re-syncing vendored copies (`/template-drift`).
+
+Regression gate: off for this project (no `.adlc/config.yml` on `main`), so Step 0 ran nothing.
 
 ## Lessons
 
