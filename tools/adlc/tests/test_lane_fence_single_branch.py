@@ -34,8 +34,8 @@ LITE = "proceed/phases-lite.md"
 #: The REQ's branch every case pushes.
 BRANCH = "feat/REQ-900-lane-fetch"
 #: ADR-2's line: the lane check fence, Phase 7's diff fence and the partial's docs carry it.
-EXPLICIT_FETCH = ('git -C "$wt" fetch origin "+refs/heads/$ib:refs/remotes/origin/$ib" '
-                  '"+refs/heads/$br:refs/remotes/origin/$br"')
+EXPLICIT_FETCH = ('git -C "$wt" fetch origin "+refs/heads/${ib}:refs/remotes/origin/${ib}" '
+                  '"+refs/heads/${br}:refs/remotes/origin/${br}"')
 #: The fetch the lane check fence ran before REQ-719, and that fence's id then.
 OLD_FETCH = 'git -C "$wt" fetch origin "$ib" "$br"'
 OLD_LANE_ID_SHA = "a75800ba"
