@@ -865,6 +865,19 @@ a general markdown linter and NOT a general shell linter.
     docs/launch-checklist.md)`), and on the real tree the test holds both pages
     read. Tests: `tests/test_newcomer_docs.py`.
 
+26. **zsh modifier (`zsh-modifier`)** (BUG-315, LESSON-436): an unbraced
+    `$name:` followed by a letter inside any shell fence is a finding, ` ```bash `
+    included: the label does not choose the shell that runs the block, and the
+    Bash tool runs zsh on macOS. zsh reads `$ib:r`, `:h`, `:t`, `:e`, … as a
+    modifier on the expansion, so the refspec
+    `"+refs/heads/$ib:refs/remotes/origin/$ib"` expands to
+    `+refs/heads/mainefs/remotes/origin/main`; sh and bash read it literally, so no
+    test under either sees it. Spell it `${ib}:`. A comment line, single-quoted
+    text, an escaped `\$` and `$$` are not expanded and are skipped. Walks the skill
+    units, `agents/*.md`, `partials/*.md` and, whole file, `partials/*.sh`. Tests:
+    `tests/test_zsh_modifier.py`, with the benign twin
+    `fixtures/zsh-modifier-braced.md`.
+
 ## REQ-657: the harness adapter framework's checks
 
 - **`allowlist-fidelity`** renders `templates/permissions.yml` at the scope each

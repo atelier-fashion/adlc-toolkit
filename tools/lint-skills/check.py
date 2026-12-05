@@ -230,6 +230,12 @@ The per-file checks (each a pure ``(text, rel) -> list[Finding]`` except
     companion carries no ``ARGUMENT_PLACEHOLDERS`` token, no ``$ARGUMENTS`` and
     no bang-backtick macro line outside a fence, because only ``SKILL.md`` is
     preprocessed. Companions only.
+16. ``check_zsh_modifier`` — ``zsh-modifier`` (BUG-315, LESSON-436): an unbraced
+    ``$name:`` followed by a letter in any shell fence, ``bash`` included. zsh,
+    which runs the fences on macOS, reads ``$ib:r`` as a modifier, so the refspec
+    ``"+refs/heads/$ib:refs/..."`` became ``mainefs/...``; spell it ``${ib}:``.
+    Comment lines and single-quoted text are skipped. Walks the skill units,
+    ``agents/*.md``, ``partials/*.md`` and, whole file, ``partials/*.sh``.
 
 **Skill units (REQ-661 ADR-6, ADR-7).** The walk is over skill UNITS
 (``find_skill_units``): a ``SKILL.md`` and its companions, ``<skill>/references/*.md``
@@ -588,6 +594,16 @@ GENERIC_DISPATCH_RE = re.compile(
 # awk fields alike. ${1} and $(1) contain no `$<digit>` substring and are the
 # safe spellings; (?<!\$) exempts `$$1` (PID followed by a digit).
 ARG_TEMPLATING_RE = re.compile(r"(?<!\$)\$[0-9]")
+
+# BUG-315 (LESSON-436): an unbraced parameter followed by a colon and a letter.
+# zsh, the shell the Bash tool runs on macOS, reads `$name:r`, `:h`, `:t`, `:e`,
+# ... as a modifier on the expansion, not as a literal colon, so
+# "+refs/heads/$ib:refs/remotes/origin/$ib" expands to
+# "+refs/heads/mainefs/remotes/origin/main". sh and bash read it literally, so no
+# test under either sees it. `${name}:` is the spelling every shell reads alike.
+# Matched only at a `$` that is not escaped, not part of `$$`, and not inside
+# single quotes (see ``_zsh_modifier_hits``).
+ZSH_MODIFIER_RE = re.compile(r"\$([A-Za-z_][A-Za-z0-9_]*|[0-9]):([A-Za-z])")
 
 # REQ-522 BR-5: a shell variable ASSIGNED in one fenced block and READ in a
 # DIFFERENT fenced block of the same SKILL.md. SKILL.md fenced blocks do not
@@ -1822,6 +1838,72 @@ def check_arg_templating(text: str, rel: str) -> list[Finding]:
                     rel, lineno, "arg-templating",
                     "bare $<digit> is clobbered by Skill argument templating "
                     "— use ${N} for shell positionals, $(N) for awk fields",
+                )
+            )
+    return findings
+
+
+def _zsh_modifier_hits(line: str) -> list[str]:
+    """The ``$name:<letter>`` spellings in ``line`` that a shell would expand:
+    outside single quotes, with the ``$`` neither backslash-escaped nor the
+    second of ``$$``. A line whose first non-blank character is ``#`` is a
+    comment and yields nothing. A single quote inside double quotes is literal,
+    so only an unquoted ``'`` opens a single-quoted span."""
+    if line.lstrip().startswith("#"):
+        return []
+    hits: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            if c == "'":
+                quote = ""
+        elif c == "\\":
+            i += 2
+            continue
+        elif c == "'" and quote == "":
+            quote = "'"
+        elif c == '"':
+            quote = "" if quote == '"' else '"'
+        elif c == "$":
+            if line.startswith("$$", i):
+                i += 2
+                continue
+            m = ZSH_MODIFIER_RE.match(line, i)
+            if m:
+                hits.append(m.group(0))
+                i = m.end()
+                continue
+        i += 1
+    return hits
+
+
+def check_zsh_modifier(text: str, rel: str, whole_file: bool = False) -> list[Finding]:
+    """BUG-315 (LESSON-436): flag an unbraced ``$name:`` followed by a letter in
+    a shell fence (``sh``, ``bash`` or ``shell``: the label does not choose the
+    shell that runs the block, and the Bash tool runs zsh on macOS). zsh applies
+    the letter as a modifier to the expansion (``:r`` drops an extension, ``:h``
+    takes the head, ...), so a git refspec ``"$ib:refs/..."`` is mangled; sh and
+    bash read the same text literally. ``${name}:`` is read alike by all three.
+
+    ``whole_file`` scans every line, for a ``partials/*.sh`` file, which has no
+    fences and is sourced into the same shell. Comment lines and single-quoted
+    text are skipped: neither is expanded.
+    """
+    if whole_file:
+        lines = list(enumerate(text.splitlines(), start=1))
+    else:
+        lines = [pair for _l, _i, _s, body in _iter_fences(text) for pair in body]
+    findings: list[Finding] = []
+    for lineno, line in lines:
+        for hit in _zsh_modifier_hits(line):
+            name = hit[1:hit.index(":")]
+            findings.append(
+                Finding(
+                    rel, lineno, "zsh-modifier",
+                    f"unbraced '{hit}' is a zsh modifier, not a literal colon "
+                    f"(LESSON-436) — spell it '${{{name}}}:{hit[-1]}'",
                 )
             )
     return findings
@@ -5248,6 +5330,7 @@ def run(root: Path) -> tuple[list[Finding], int]:
             findings.extend(unit_scoped.get("canonical", []))
             findings.extend(check_posix_fence(text, rel))
             findings.extend(check_arg_templating(text, rel))
+            findings.extend(check_zsh_modifier(text, rel))
             findings.extend(unit_scoped.get("cross-fence-fn", []))
             findings.extend(unit_scoped.get("cross-fence-var", []))
             findings.extend(check_forge_direct_gh(text, rel))
@@ -5278,6 +5361,7 @@ def run(root: Path) -> tuple[list[Finding], int]:
             continue
         findings.extend(check_read_bin_fallback(agent_text, agent_rel))
         findings.extend(check_unguarded_source(agent_text, agent_rel))
+        findings.extend(check_zsh_modifier(agent_text, agent_rel))
         # REQ-669 ADR-1: the root line is owed wherever a fence reads the root.
         findings.extend(check_toolkit_root_line(agent_text, agent_rel))
     # REQ-610 ADR-3: a third separate walk, `find_phase_files`: `proceed/phase*.md`
@@ -5305,6 +5389,7 @@ def run(root: Path) -> tuple[list[Finding], int]:
             continue
         findings.extend(check_unguarded_source(phase_text, phase_rel))
         findings.extend(check_toolkit_root_line(phase_text, phase_rel))
+        findings.extend(check_zsh_modifier(phase_text, phase_rel))
         # REQ-669 ADR-6: /proceed's Phase 4 and lite Phase 5 dispatch steps live
         # in its companion files, and a partials/*.md companion doc can carry a
         # dispatch step too, so the sentence is owed in both (conventions.md
@@ -5326,6 +5411,7 @@ def run(root: Path) -> tuple[list[Finding], int]:
             )
             continue
         findings.extend(check_unguarded_source(partial_text, partial_rel, whole_file=True))
+        findings.extend(check_zsh_modifier(partial_text, partial_rel, whole_file=True))
     # Per-root (not per-SKILL.md): agent model: drift vs the config render (BR-5).
     findings.extend(check_agent_model_drift(root))
     # Per-root (REQ-525 AC4): /init copy list vs /template-drift checked list parity.

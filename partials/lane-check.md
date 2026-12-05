@@ -31,7 +31,7 @@ The caller's fetch names each ref's destination (REQ-719 BR-6), with `$wt` the
 worktree, `$ib` the integration branch and `$br` the REQ's branch:
 
 ```sh
-git -C "$wt" fetch origin "+refs/heads/$ib:refs/remotes/origin/$ib" "+refs/heads/$br:refs/remotes/origin/$br"
+git -C "$wt" fetch origin "+refs/heads/${ib}:refs/remotes/origin/${ib}" "+refs/heads/${br}:refs/remotes/origin/${br}"
 ```
 
 A plain `git fetch origin "$ib" "$br"` writes a remote-tracking ref only where
