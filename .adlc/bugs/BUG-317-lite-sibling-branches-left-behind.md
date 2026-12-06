@@ -1,10 +1,10 @@
 ---
 id: BUG-317
 title: "A lite REQ in a cross-repo project leaves an empty feat/REQ-xxx branch in every sibling repo"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-05
-updated: 2026-12-05
+updated: 2026-12-06
 component: "proceed/phase-0-setup"
 domain: "adlc"
 stack: ["git", "markdown", "sh"]
@@ -89,3 +89,15 @@ Regression tests are off for this project (no `.adlc/config.yml`). The tests are
 - `tools/adlc/exec_prompt.py` — `_PHASE0_PAIRS`, `_VALIDATION_PAIRS`, `_LITE_PAIRS` anchors
 - `tools/adlc/tests/test_bug317_sibling_branch_prune.py` — new
 - `tools/adlc/tests/test_exec_prompt.py` — the changed-anchor case uses the new Phase 2 wording
+
+## Deployment
+
+No deploy target: the toolkit ships from `main`. Merged 2026-12-06 as `f871c5f` (PR #400, squash of `c6ddf54`). The repo runs no CI checks on PRs; the local suites listed in the PR passed. Consumers pick the fix up by re-syncing vendored copies (`/template-drift`).
+
+Regression gate: off for this project (no `.adlc/config.yml` on `main`), so Step 0 ran nothing.
+
+Not covered here: on a full-lane REQ, Step 0 item 8a still pushes each sibling's branch before Phase 2 knows which repos are used, so a pruned sibling's branch stays on origin. That is being fixed separately.
+
+## Lessons
+
+- `.adlc/knowledge/lessons/LESSON-940-teardown-must-undo-every-setup-artifact.md` — every early teardown site must undo the whole worktree-and-branch pair; read scope before creating per-repo resources
