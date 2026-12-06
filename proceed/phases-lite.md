@@ -81,14 +81,18 @@ any part already done.
    update, so the rule "the previous phase is in `completedPhases`" holds
    unchanged at Phase 4. Once `3` is recorded this item never runs again.
 6. **Lite setup: one repo.** A lite REQ is single-repo by definition
-   (a cross-repo REQ is always triaged `full`), but Step 0 item 3 (`proceed/phase-0-setup.md`) creates a
-   worktree in every configured repo before tasks exist, and Phase 2's
-   reconcile step, which normally prunes them, does not run. So for every
-   non-primary repo: set `touched: false`, remove its worktree with the absolute
-   path from state, and skip its draft PR; rebuild `mergeOrder` as the primary
-   alone. If an escalation's Phase 2 later puts a task in a sibling, Phase 2's
-   reconcile step marks it touched again; create its worktree then exactly as
-   Step 0 item 5 does.
+   (a cross-repo REQ is always triaged `full`), so on a fresh lite run Step 0
+   item 3 (`proceed/phase-0-setup.md`) makes the primary the only touched repo
+   and creates none in a sibling: no worktree, no branch (BUG-317). For every
+   non-primary repo: make sure state says `touched: false`, and skip its draft
+   PR; rebuild `mergeOrder` as the primary alone. A sibling that has a worktree
+   in state anyway (a run Step 0 began before BUG-317, or one whose lane Step 0
+   read as `full`) is pruned now with Phase 2's prune fence
+   (`proceed/phases-1-3-validation.md` Phase 2 item 3), which removes the
+   worktree and deletes the branch Step 0 cut for it: Phase 2 does not run on
+   this lane, and Phase 8 deletes branches only in touched repos. If an
+   escalation's Phase 2 later puts a task in a sibling, Phase 2's reconcile
+   step marks it touched again and creates its worktree then.
 
 ---
 

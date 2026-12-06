@@ -217,9 +217,19 @@ _TELEMETRY_PAIRS = (
 )
 
 _PHASE0_PAIRS = (
-    ("Post-Phase-2, untouched repos will be marked `touched: false` and their worktrees removed.",
+    ("Post-Phase-2, untouched repos will be marked `touched: false`, and Phase 2's prune removes "
+     "each one's worktree and its branch.",
      "Post-Phase-2, untouched repos will be marked `touched: false`, and the orchestrator "
      "removes their working copies at cleanup."),
+    # BUG-317: the orchestrator made every repo's working copy before launch, and removes each
+    # one and its branch at cleanup, so under exec a lite REQ's siblings are left in place.
+    ("and items 4 to 8a give it no worktree and no branch, no fetch and no draft PR. A lite REQ "
+     "is single-repo by definition (a cross-repo REQ is always triaged `full`), so a sibling "
+     "worktree here only becomes an empty `feat/REQ-xxx` branch the run never deletes. If an "
+     "escalation's Phase 2 later gives a sibling a task, Phase 2 creates its worktree then.",
+     "and item 8a opens no draft PR for it. The orchestrator made every repo's working copy "
+     "before launch: leave a sibling's in place, the orchestrator removes it and its branch at "
+     "cleanup."),
     ("`integrationBranch` is the value resolved in step 4 — Phase 6 (PR base) and Phase 8 "
      "(merge target) MUST read it from state, never re-derive or assume `main`.",
      "`integrationBranch` is the value resolved in step 4 — Phase 6 (PR base) MUST read it from "
@@ -227,10 +237,30 @@ _PHASE0_PAIRS = (
 )
 
 _VALIDATION_PAIRS = (
-    ("set `touched: false` and remove its worktree using the absolute path recorded in state: "
-     "`git -C <repo-path> worktree remove <repos[<id>].worktree>`.",
+    ("set `touched: false` and prune it with the fence below, which removes its worktree by the "
+     "absolute path recorded in state and then deletes its branch, unless the branch holds a "
+     "commit no `origin` branch has (BUG-317). Step 0 cut that branch for this REQ, and Phase 8 "
+     "deletes branches only in touched repos, so a prune that removes only the worktree leaves an "
+     "empty `feat/REQ-xxx` branch behind. `<repo-path>` is `repos[<id>].path`, `<worktree>` is "
+     "`repos[<id>].worktree` and `<branch>` is `repos[<id>].branch`, each substituted inside its "
+     "single quotes. The worktree remove refuses a worktree with uncommitted changes, and the "
+     "branch is then left whole. A `kept` line names a branch with work of its own: leave it, and "
+     "say so in the end-of-phase log.\n"
+     "     ```sh\n"
+     "     repo='<repo-path>'; wt='<worktree>'; br='<branch>'\n"
+     "     git -C \"${repo}\" worktree remove \"${wt}\" && if ! git -C \"${repo}\" rev-parse "
+     "--verify -q \"refs/heads/${br}\" >/dev/null; then\n"
+     "       printf 'pruned %s: no branch %s to delete\\n' \"${repo}\" \"${br}\"\n"
+     "     elif own=$(git -C \"${repo}\" rev-list -n 1 \"refs/heads/${br}\" --not "
+     "--remotes=origin) && [ -z \"${own}\" ]; then\n"
+     "       git -C \"${repo}\" branch -D \"${br}\"\n"
+     "     else\n"
+     "       printf 'kept %s in %s: it holds a commit no origin branch has\\n' \"${br}\" "
+     "\"${repo}\"\n"
+     "     fi\n"
+     "     ```",
      "set `touched: false` and rebuild `mergeOrder`; leave the working copy in place, the "
-     "orchestrator removes it at cleanup."),
+     "orchestrator removes it and its branch at cleanup."),
 )
 
 _SHIP_PAIRS = (
@@ -265,14 +295,22 @@ _LITE_PAIRS = (
      "| Immediately before `awaiting_approval` is written | always; it is cheap and idempotent |"),
     ("because Phase 8 merges the remote head and a check of anything else certifies",
      "because the orchestrator merges the remote head and a check of anything else certifies"),
-    ("non-primary repo: set `touched: false`, remove its worktree with the absolute\n"
-     "   path from state, and skip its draft PR; rebuild `mergeOrder` as the primary\n"
-     "   alone. If an escalation's Phase 2 later puts a task in a sibling, Phase 2's\n"
-     "   reconcile step marks it touched again; create its worktree then exactly as\n"
-     "   Step 0 item 5 does.",
-     "non-primary repo: set `touched: false`, leave its working copy in place, the\n"
-     "   orchestrator removes it at cleanup, and skip its draft PR; rebuild `mergeOrder`\n"
-     "   as the primary alone. If an escalation's Phase 2 later puts a task in a sibling,\n"
+    ("(a cross-repo REQ is always triaged `full`), so on a fresh lite run Step 0\n"
+     "   item 3 (`proceed/phase-0-setup.md`) makes the primary the only touched repo\n"
+     "   and creates none in a sibling: no worktree, no branch (BUG-317). For every\n"
+     "   non-primary repo: make sure state says `touched: false`, and skip its draft\n"
+     "   PR; rebuild `mergeOrder` as the primary alone. A sibling that has a worktree\n"
+     "   in state anyway (a run Step 0 began before BUG-317, or one whose lane Step 0\n"
+     "   read as `full`) is pruned now with Phase 2's prune fence\n"
+     "   (`proceed/phases-1-3-validation.md` Phase 2 item 3), which removes the\n"
+     "   worktree and deletes the branch Step 0 cut for it: Phase 2 does not run on\n"
+     "   this lane, and Phase 8 deletes branches only in touched repos. If an\n"
+     "   escalation's Phase 2 later puts a task in a sibling, Phase 2's reconcile\n"
+     "   step marks it touched again and creates its worktree then.",
+     "(a cross-repo REQ is always triaged `full`). For every non-primary repo: set\n"
+     "   `touched: false`, leave its working copy in place, the orchestrator removes it\n"
+     "   and its branch at cleanup, and skip its draft PR; rebuild `mergeOrder` as the\n"
+     "   primary alone. If an escalation's Phase 2 later puts a task in a sibling,\n"
      "   Phase 2's reconcile step marks it touched again."),
     ("### Phases 6–8 on the lite lane", "### Phases 6–7 on the lite lane"),
     ("- **Phase 8**: run **The lane check** immediately before the pre-merge\n"
