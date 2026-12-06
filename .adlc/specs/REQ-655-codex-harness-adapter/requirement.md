@@ -4,7 +4,7 @@ title: "Codex CLI harness adapter: `harness/codex.yml` and the Codex render targ
 status: in-progress
 deployable: false
 created: 2026-10-27
-updated: 2026-12-05
+updated: 2026-12-06
 component: "adlc/harness"
 domain: "adlc"
 stack: ["sh", "python", "toml", "starlark", "markdown"]
@@ -268,7 +268,7 @@ _Permissions: not applicable — single-user machine tooling; the only "permissi
 
 PR #238 merged as `b589039` on 2026-10-31 with AC-14's dogfood owed, on the operator's approval, so this REQ stays `in-progress` until the items below close (the same treatment as REQ-656).
 
-- **AC-14 and BR-14, the dogfood gate: run on 2026-12-05, `verdict: pass`, with one open finding.** `/spec` → `/proceed` (lite) → `/wrapup` ran end to end on Codex in `atelier-fashion` for REQ-737, which merged as [atelier-fashion#1704](https://github.com/atelier-fashion/atelier-fashion/pull/1704). The record is in [`dogfood.md`](dogfood.md), with the rollout's ETHOS injections and every git write's prompt outcome. AC-14 asked for the record in the PR body; PR #238 had merged long before, so it lives in that file. Open before this REQ completes: Codex's managed app-server daemon updated itself from 0.166.0 to 0.174.0 during the run, so the agent loop ran on a version `codex --version` does not report and the adapter does not pin (`dogfood.md` finding 1).
+- **AC-14 and BR-14, the dogfood gate: run on 2026-12-05, `verdict: pass`, and closed: its one finding was resolved on 2026-12-06.** `/spec` → `/proceed` (lite) → `/wrapup` ran end to end on Codex in `atelier-fashion` for REQ-737, which merged as [atelier-fashion#1704](https://github.com/atelier-fashion/atelier-fashion/pull/1704). The record is in [`dogfood.md`](dogfood.md), with the rollout's ETHOS injections and every git write's prompt outcome. AC-14 asked for the record in the PR body; PR #238 had merged long before, so it lives in that file. The run's one open finding is resolved: Codex's managed app-server daemon updated itself from 0.166.0 to 0.174.0 during the run, so the TUI's agent loop ran on a version `codex --version` does not report. On 2026-12-06 a `codex exec` launch recorded `cli_version` 0.166.0 while the daemon ran 0.174.0. So the exec engine, the only path whose verdict reads the version, runs on the version it checks, and nothing rendered for the interactive path depends on the version (`dogfood.md` finding 1). This item is closed. A guard that would notice if `codex exec` ever moves onto the daemon is not built.
 - **Live skill discovery: shown (2026-12-05).** With `~/.agents/skills` mounted, the TUI's skill picker listed the toolkit's skills, and `$adlc:spec` and `$adlc:proceed` ran them. None was reported dropped.
 - **Unverified: the user and project rules together.** Whether `~/.codex/rules/adlc.rules` loads alongside the project's `.codex/rules/adlc.rules` in a live session. The Assumption above stands until a run shows it (ASSUME-017). The 2026-12-05 dogfood had both files and did not show it: the user file holds only the three delegate allows.
 - **Automatic compaction: shown (2026-12-05) to fire `SessionStart`.** ETHOS was injected again straight after an automatic `compacted` record in the dogfood's rollout. Only a manual compaction had been measured before, and it did not fire it.
