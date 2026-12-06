@@ -1,0 +1,254 @@
+{
+  "req": "REQ-737",
+  "lessons": {
+    "step0": {
+      "query": {
+        "components": [
+          "API/utils"
+        ],
+        "domain": "developer-experience",
+        "stack": [
+          "javascript",
+          "markdown"
+        ],
+        "concerns": [
+          "documentation"
+        ],
+        "tags": [
+          "snake-case-converter",
+          "shared-utilities"
+        ]
+      },
+      "lessons": [
+        {
+          "id": "LESSON-164",
+          "title": "Drift workflows that share auth with terraform-plan.yml MUST also share its env block",
+          "path": ".adlc/knowledge/lessons/LESSON-164-tf-var-github-token-required-in-drift-workflows.md",
+          "score": 1
+        },
+        {
+          "id": "LESSON-165",
+          "title": "workflow_dispatch inputs need env-var pattern + regex validation, never inline shell interpolation",
+          "path": ".adlc/knowledge/lessons/LESSON-165-workflow-dispatch-inputs-need-env-var-pattern.md",
+          "score": 1
+        },
+        {
+          "id": "LESSON-166",
+          "title": "Pick the lowest-coordination alert destination \u2014 operational friction beats elegant design",
+          "path": ".adlc/knowledge/lessons/LESSON-166-pick-lowest-coordination-alert-destination.md",
+          "score": 1
+        },
+        {
+          "id": "LESSON-936",
+          "title": "Feature PRs must target dev before staging",
+          "path": ".adlc/knowledge/lessons/LESSON-936-feature-prs-must-target-dev-before-staging.md",
+          "component": "adlc/proceed",
+          "score": 1,
+          "confidence": "high",
+          "kind": "process"
+        },
+        {
+          "id": "LESSON-351",
+          "title": "Lowering an effective cap below its slow-path trigger leaves an unenforced band",
+          "path": ".adlc/knowledge/lessons/LESSON-351-degraded-rate-limit-cap-leaves-unenforced-band.md",
+          "component": "API/rate-limiting",
+          "score": 1
+        },
+        {
+          "id": "LESSON-353",
+          "title": "Re-validate an inherited AC's premise against current code before implementing it",
+          "path": ".adlc/knowledge/lessons/LESSON-353-inherited-ac-encodes-pre-refactor-premise.md",
+          "component": "API/rating",
+          "score": 1
+        },
+        {
+          "id": "LESSON-194",
+          "title": "Re-validate spec-cited CI/test escape hatches against current enforced policy",
+          "path": ".adlc/knowledge/lessons/LESSON-194-revalidate-spec-cited-ci-escape-hatches.md",
+          "component": "testing/snapshot",
+          "score": 1
+        },
+        {
+          "id": "LESSON-185",
+          "title": "Jest ESM mocks do not transit through re-exports",
+          "path": ".adlc/knowledge/lessons/LESSON-185-jest-esm-mocks-do-not-transit-through-re-exports.md",
+          "component": "API/services",
+          "score": 1
+        },
+        {
+          "id": "LESSON-153",
+          "title": "Global skill changes need their own commit + push to the canonical toolkit repo \u2014 capturing the diff in the consumer-project PR description is not propagation",
+          "path": ".adlc/knowledge/lessons/LESSON-153-toolkit-skill-changes-need-explicit-commit-push.md",
+          "component": "adlc/proceed",
+          "score": 1
+        },
+        {
+          "id": "LESSON-137",
+          "title": "ADLC spec phase must cross-check against prior implementation history",
+          "path": ".adlc/knowledge/lessons/LESSON-137-cross-check-spec-against-prior-impls.md",
+          "component": "adlc/spec",
+          "score": 1
+        }
+      ],
+      "cap": 10,
+      "retrievedAt": "2026-12-05T21:20:25Z"
+    }
+  },
+  "branch": "feat/REQ-737-document-snake-case-converter",
+  "startedAt": "2026-12-05T21:20:47Z",
+  "completed": true,
+  "currentPhase": 8,
+  "completedPhases": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "integrationBranch": "dev",
+  "phaseHistory": [
+    {
+      "phase": 0,
+      "name": "Lite Step 0",
+      "completedAt": "2026-12-05T21:21:54Z"
+    },
+    {
+      "phase": 1,
+      "name": "Validate Requirement Spec",
+      "completedAt": "2026-12-05T21:21:54Z",
+      "skipped": "lite"
+    },
+    {
+      "phase": 2,
+      "name": "Architect and Tasks",
+      "completedAt": "2026-12-05T21:21:54Z",
+      "skipped": "lite"
+    },
+    {
+      "phase": 3,
+      "name": "Validate Architecture and Tasks",
+      "completedAt": "2026-12-05T21:21:54Z",
+      "skipped": "lite"
+    },
+    {
+      "phase": 4,
+      "name": "Lite implementation",
+      "completedAt": "2026-12-05T21:26:20Z"
+    },
+    {
+      "phase": 5,
+      "name": "Lite review and lane check",
+      "completedAt": "2026-12-05T21:29:53Z",
+      "findings": 0,
+      "fixed": 0,
+      "laneCheck": "pass"
+    },
+    {
+      "phase": 6,
+      "name": "PR ready",
+      "completedAt": "2026-12-05T21:34:10Z"
+    },
+    {
+      "phase": 7,
+      "name": "PR cleanup and CI",
+      "completedAt": "2026-12-05T21:34:41Z",
+      "ci": "pass",
+      "checks": [
+        "build-test"
+      ]
+    },
+    {
+      "phase": 8,
+      "name": "Merge and wrap-up",
+      "completedAt": "2026-12-05T22:59:52Z",
+      "mergeCommit": "9e5e30a0393994495898b7135c1bad79df60ec30"
+    }
+  ],
+  "repos": {
+    "atelier-fashion": {
+      "primary": true,
+      "path": "~/GitHub/atelier-fashion",
+      "worktree": "~/GitHub/atelier-fashion/.worktrees/REQ-737",
+      "branch": "feat/REQ-737-document-snake-case-converter",
+      "integrationBranch": "dev",
+      "touched": true,
+      "prUrl": "https://github.com/atelier-fashion/atelier-fashion/pull/1704",
+      "merged": true,
+      "snapshotBranch": null,
+      "snapshotPR": null,
+      "prNumber": 1704,
+      "prCreatedAt": "2026-12-05T21:22:35Z"
+    },
+    "infrastructure": {
+      "primary": false,
+      "path": "~/GitHub/infrastructure",
+      "worktree": "~/GitHub/infrastructure/.worktrees/REQ-737",
+      "branch": "feat/REQ-737-document-snake-case-converter",
+      "integrationBranch": "main",
+      "touched": false,
+      "prUrl": null,
+      "merged": false,
+      "snapshotBranch": null,
+      "snapshotPR": null
+    },
+    "admin-api": {
+      "primary": false,
+      "path": "~/GitHub/admin-api",
+      "worktree": "~/GitHub/admin-api/.worktrees/REQ-737",
+      "branch": "feat/REQ-737-document-snake-case-converter",
+      "integrationBranch": "staging",
+      "touched": false,
+      "prUrl": null,
+      "merged": false,
+      "snapshotBranch": null,
+      "snapshotPR": null
+    },
+    "atelier-web": {
+      "primary": false,
+      "path": "~/GitHub/atelier-web",
+      "worktree": "~/GitHub/atelier-web/.worktrees/REQ-737",
+      "branch": "feat/REQ-737-document-snake-case-converter",
+      "integrationBranch": "staging",
+      "touched": false,
+      "prUrl": null,
+      "merged": false,
+      "snapshotBranch": null,
+      "snapshotPR": null
+    }
+  },
+  "mergeOrder": [
+    "atelier-fashion"
+  ],
+  "phase4": {
+    "currentTask": null,
+    "completedTasks": [],
+    "failedTasks": []
+  },
+  "conflictsResolved": [],
+  "lane": {
+    "initial": "lite",
+    "current": "lite",
+    "forced": false,
+    "skippedPhases": [
+      1,
+      2,
+      3
+    ],
+    "escalations": [],
+    "overrides": []
+  },
+  "harness": {
+    "version": "5.4.0",
+    "sha": "ad6733c"
+  },
+  "verify": {
+    "findings": [],
+    "loops": 0,
+    "consolidatedAt": "2026-12-05T21:29:13Z"
+  },
+  "lessonsWritten": "NO_ENTRY"
+}
