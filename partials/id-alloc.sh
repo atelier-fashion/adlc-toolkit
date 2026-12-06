@@ -687,11 +687,45 @@ adlc_alloc_id() {
       echo "ERROR: $LOCK is a symlink — refusing (TOCTOU risk). Inspect manually." >&2
       exit 1
     fi
-    for _ in $(seq 50); do mkdir "$LOCK" 2>/dev/null && break; sleep 0.1; done
-    # Hard-fail if we never acquired the lock (50 retries × 0.1s = ~5s budget).
-    # Without this guard, a contended lock would silently fall through to the
-    # critical section unguarded — defeating mutual exclusion (REQ-416 verify C1).
-    [ -d "$LOCK" ] || { echo "ERROR: failed to acquire $LOCK after 50 retries — aborting to avoid duplicate id" >&2; exit 1; }
+    # BUG-316: a lock that can never be created is not contention. Fail at once,
+    # naming the directory, instead of spending the retry budget and blaming another
+    # allocator (Codex's workspace-write sandbox keeps the home read-only).
+    if [ ! -w "$LOCKPARENT" ]; then
+      echo "ERROR: cannot create the $KIND id lock $LOCK: $LOCKPARENT is not writable. This is a permission failure, not lock contention — allocate where $LOCKPARENT is writable (outside a sandbox that keeps it read-only)." >&2
+      exit 1
+    fi
+    # Only a lock that EXISTS is retried (50 × 0.1s = ~5s budget). LOCKED records that
+    # THIS allocator's mkdir created it: the old guard tested that the lock existed,
+    # which a lock held by another allocator also passes, so a contended lock fell
+    # through to the critical section unguarded and its rmdir freed the holder's lock
+    # (BUG-316; REQ-416 verify C1 is the mutual exclusion this restores). The parent
+    # may look writable while mkdir is refused anyway (a sandbox denies the call
+    # itself), so mkdir's own error decides once no lock is there. LC_ALL=C keeps the
+    # EEXIST text matchable; the match only picks the message — LOCKED is the guard.
+    # The case patterns open with "(": bash 3.2 (macOS /bin/sh) reads a bare
+    # pattern's ")" inside this $( ) as the end of the substitution.
+    LOCKED=0
+    for _ in $(seq 50); do
+      LOCKERR=$(LC_ALL=C mkdir "$LOCK" 2>&1) && { LOCKED=1; break; }
+      if [ -L "$LOCK" ]; then
+        echo "ERROR: $LOCK is a symlink — refusing (TOCTOU risk). Inspect manually." >&2
+        exit 1
+      fi
+      if [ ! -d "$LOCK" ] && [ -e "$LOCK" ]; then
+        echo "ERROR: $LOCK exists and is not a directory (a REQ-663 lock tombstone, or a stray file) — refusing to allocate; inspect it (adlc doctor reports tombstones)." >&2
+        exit 1
+      fi
+      if [ ! -d "$LOCK" ]; then
+        case "$LOCKERR" in
+          (*"File exists"*) ;;   # the holder released between our mkdir and this look
+          (*)
+            echo "ERROR: cannot create the $KIND id lock $LOCK: $LOCKPARENT is not writable here (${LOCKERR##*: }). This is a permission failure, not lock contention — allocate where $LOCKPARENT is writable (outside a sandbox that keeps it read-only)." >&2
+            exit 1 ;;
+        esac
+      fi
+      sleep 0.1
+    done
+    [ "$LOCKED" = 1 ] || { echo "ERROR: failed to acquire $LOCK after 50 retries — another allocator holds it; aborting to avoid duplicate id. If no allocator is running the lock is stale: rmdir it and allocate again." >&2; exit 1; }
 
     # Counter read inside lock. If the counter is ABSENT, bootstrap-seed it from the
     # local filesystem scan (same as today). If it exists but is unreadable/empty mid
