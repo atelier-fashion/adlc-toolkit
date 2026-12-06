@@ -865,6 +865,21 @@ is cut per `RELEASING.md`.
 
 ### Fixed
 
+- **The id allocator tells an unwritable lock from a held one (BUG-316).**
+  `adlc_alloc_id`'s `mkdir` lock loop threw away `mkdir`'s error, so a home it could not
+  write (Codex's workspace-write sandbox keeps `~/.claude` outside the writable area)
+  spent the whole ~5s retry budget and then reported lock contention. It now fails at
+  once, naming the directory and saying it is a permission failure, when the lock's
+  parent is not writable or a lock `mkdir` fails (EACCES, EPERM, EROFS) with no lock
+  there; a file at the lock path (a REQ-663 tombstone) is refused at once too. Only a
+  lock that exists is retried. The old acquisition guard tested that the lock existed,
+  which another allocator's held lock also passes, so a lock held past the budget let
+  allocation run unlocked and freed the holder's lock; the allocator now records that
+  its own `mkdir` succeeded, and a lock still held after the budget aborts with no id
+  and the lock left in place. A stale lock left by a killed allocator, which the old guard
+  ran past unlocked, now stops allocation until it is removed; the message says so.
+  Consumers re-sync `.adlc/partials/id-alloc.sh` with
+  `/template-drift`.
 - **The lane check and Phase 7 fetch on zsh (BUG-315).** REQ-719's fetch refspec,
   `"+refs/heads/$ib:refs/remotes/origin/$ib"`, is read by zsh, the shell the Bash tool
   runs on macOS, as the `:r` modifier: the fetch asked for

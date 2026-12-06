@@ -135,6 +135,111 @@ else
 fi
 cleanup
 
+# --- BUG-316: a lock mkdir that fails for any reason but a held lock is not contention --
+# The old loop threw mkdir's error away, retried EACCES/EPERM for the full ~5s budget and
+# then blamed contention; and its guard tested that the lock EXISTED, so a lock held by
+# another allocator for the whole budget let this one in unlocked. Each case runs the
+# allocator in $CWDREPO with stderr captured, and times it with whole seconds: "fast" is
+# well under the 5s retry budget.
+BUG316_REAL_MKDIR=$(command -v mkdir)
+bug316_shim() { # bug316_shim <mode>: a mkdir on PATH that fails the lock mkdir
+  mkdir -p "$SBX/shim"
+  {
+    echo '#!/bin/sh'
+    echo 'for a in "$@"; do case "$a" in -p) exec "'"$BUG316_REAL_MKDIR"'" "$@" ;; esac; done'
+    echo 'for a in "$@"; do case "$a" in *.lock.d)'
+    case "$1" in
+      # Codex's sandbox: the directory is writable by its mode, the kernel refuses anyway.
+      eperm) echo '  echo "mkdir: $a: Operation not permitted" >&2; exit 1 ;;' ;;
+      # The holder released between this mkdir failing and the allocator's look: the
+      # first lock mkdir says EEXIST with no lock left behind, the next one succeeds.
+      race) echo '  if [ ! -e "$BUG316_STATE" ]; then : > "$BUG316_STATE"; echo "mkdir: $a: File exists" >&2; exit 1; fi ;;' ;;
+    esac
+    echo 'esac; done'
+    echo 'exec "'"$BUG316_REAL_MKDIR"'" "$@"'
+  } > "$SBX/shim/mkdir"
+  chmod +x "$SBX/shim/mkdir"
+}
+bug316_run() { # bug316_run [<PATH prefix>] — sets N, RC, ELAPSED; stderr in $SBX/err
+  BUG316_T0=$(date +%s); RC=0
+  N=$( cd "$CWDREPO"; [ -z "${1-}" ] || PATH="$1:$PATH"; . "$PARTIALS/id-alloc.sh"; adlc_alloc_id req 2>"$SBX/err" ) || RC=$?
+  ELAPSED=$(( $(date +%s) - BUG316_T0 ))
+}
+bug316_err_has() { # bug316_err_has <desc> <fixed string>
+  if grep -qF -- "$2" "$SBX/err"; then pass "$1"; else fail "$1 (stderr: $(cat "$SBX/err"))"; fi
+}
+bug316_err_lacks() {
+  if grep -qF -- "$2" "$SBX/err"; then fail "$1 (stderr: $(cat "$SBX/err"))"; else pass "$1"; fi
+}
+
+# case_bug316_unwritable_home: the home's mode forbids creating the lock.
+new_sandbox
+echo 300 > "$HOME/.claude/.global-next-req"
+if [ "$(id -u)" = 0 ]; then
+  echo "SKIP: case_bug316_unwritable_home — root ignores directory modes"
+else
+  chmod 555 "$HOME/.claude"
+  bug316_run
+  chmod 755 "$HOME/.claude"
+  check "case_bug316_unwritable_home: no id" "" "$N"
+  if [ "$RC" -ne 0 ]; then pass "case_bug316_unwritable_home: non-zero (rc $RC)"; else fail "case_bug316_unwritable_home: returned 0"; fi
+  if [ "$ELAPSED" -le 2 ]; then pass "case_bug316_unwritable_home: fails fast (${ELAPSED}s)"; else fail "case_bug316_unwritable_home: took ${ELAPSED}s — the retry budget was spent"; fi
+  bug316_err_has "case_bug316_unwritable_home: names the unwritable path" "$HOME/.claude is not writable"
+  bug316_err_has "case_bug316_unwritable_home: says it is not contention" "not lock contention"
+  bug316_err_lacks "case_bug316_unwritable_home: no contention message" "after 50 retries"
+  check "case_bug316_unwritable_home: counter untouched" "300" "$(cat "$HOME/.claude/.global-next-req")"
+fi
+cleanup
+
+# case_bug316_sandbox_eperm: the mode says writable, mkdir still fails (Codex's sandbox).
+new_sandbox
+echo 300 > "$HOME/.claude/.global-next-req"
+bug316_shim eperm
+bug316_run "$SBX/shim"
+check "case_bug316_sandbox_eperm: no id" "" "$N"
+if [ "$ELAPSED" -le 2 ]; then pass "case_bug316_sandbox_eperm: fails fast (${ELAPSED}s)"; else fail "case_bug316_sandbox_eperm: took ${ELAPSED}s — the retry budget was spent"; fi
+bug316_err_has "case_bug316_sandbox_eperm: names the unwritable path" "$HOME/.claude is not writable"
+bug316_err_has "case_bug316_sandbox_eperm: carries mkdir's reason" "Operation not permitted"
+bug316_err_lacks "case_bug316_sandbox_eperm: no contention message" "after 50 retries"
+check "case_bug316_sandbox_eperm: counter untouched" "300" "$(cat "$HOME/.claude/.global-next-req")"
+cleanup
+
+# case_bug316_release_race: EEXIST with no lock left is a release, not a permission failure.
+new_sandbox
+echo 300 > "$HOME/.claude/.global-next-req"
+bug316_shim race
+BUG316_STATE="$SBX/shim/state"; export BUG316_STATE
+bug316_run "$SBX/shim"
+unset BUG316_STATE
+check "case_bug316_release_race: allocates after the release" "300" "$N"
+check "case_bug316_release_race: the race was exercised" "present" "$([ -e "$SBX/shim/state" ] && echo present || echo absent)"
+check "case_bug316_release_race: lock released" "absent" "$([ -e "$HOME/.claude/.global-next-req.lock.d" ] && echo present || echo absent)"
+cleanup
+
+# case_bug316_held_lock: another allocator holds the lock for the whole budget.
+new_sandbox
+echo 300 > "$HOME/.claude/.global-next-req"
+mkdir "$HOME/.claude/.global-next-req.lock.d"
+bug316_run
+check "case_bug316_held_lock: no id while the lock is held" "" "$N"
+if [ "$RC" -ne 0 ]; then pass "case_bug316_held_lock: non-zero (rc $RC)"; else fail "case_bug316_held_lock: returned 0"; fi
+check "case_bug316_held_lock: the holder's lock is left alone" "present" "$([ -d "$HOME/.claude/.global-next-req.lock.d" ] && echo present || echo absent)"
+check "case_bug316_held_lock: counter untouched" "300" "$(cat "$HOME/.claude/.global-next-req")"
+bug316_err_has "case_bug316_held_lock: says another allocator holds it" "another allocator holds it"
+bug316_err_lacks "case_bug316_held_lock: not a permission message" "not writable"
+cleanup
+
+# case_bug316_lock_not_a_dir: a file at the lock path (REQ-663's tombstone) is not a lock.
+new_sandbox
+echo 300 > "$HOME/.claude/.global-next-req"
+echo tombstone > "$HOME/.claude/.global-next-req.lock.d"
+bug316_run
+check "case_bug316_lock_not_a_dir: no id" "" "$N"
+if [ "$ELAPSED" -le 2 ]; then pass "case_bug316_lock_not_a_dir: fails fast (${ELAPSED}s)"; else fail "case_bug316_lock_not_a_dir: took ${ELAPSED}s"; fi
+bug316_err_has "case_bug316_lock_not_a_dir: says it is not a directory" "is not a directory"
+check "case_bug316_lock_not_a_dir: the file is left alone" "tombstone" "$(cat "$HOME/.claude/.global-next-req.lock.d")"
+cleanup
+
 # --- case: remote-unreachable — degraded warning + local-only success ---------------
 new_sandbox
 # A repo whose origin points at a non-existent path => ls-remote fails (unreachable).
