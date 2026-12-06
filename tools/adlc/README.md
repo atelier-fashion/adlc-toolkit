@@ -921,7 +921,7 @@ sequences and mappings, plain / single- / double-quoted scalars, integers, `|` a
 document markers, `?` keys and a key given twice (in any spelling) are loud errors
 naming the line (LESSON-716).
 
-**The Codex CLI adapter (REQ-655).** Its facts are `codex-cli 0.166.0` as run on 2026-10-31.
+**The Codex CLI adapter (REQ-655).** Its facts are `codex-cli 0.166.0` as run on 2026-10-31. The version check reads `codex --version`, which is the version `codex exec` runs on. The interactive TUI runs on Codex's self-updating app-server daemon instead, and that version can differ (REQ-655 `dogfood.md`, finding 1).
 
 | Verb | What `--harness codex` does |
 |---|---|

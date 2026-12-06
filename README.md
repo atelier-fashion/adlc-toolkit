@@ -700,7 +700,7 @@ Then run `/init --harness claude,cursor` (`/adlc:init --harness claude,cursor` o
 
 ### Codex CLI
 
-The adapter is `harness/codex.yml` (REQ-655). Its facts are `codex-cli 0.166.0` as run on 2026-10-31: `adlc harness probe codex`, and a by-hand gate through the real TUI, recorded in the REQ-655 spec. A lite REQ ran end to end in the TUI on 2026-12-05, recorded in the spec's `dogfood.md`. During that run Codex's managed app-server daemon updated itself to 0.174.0, so `codex --version` can name a version other than the one running the session.
+The adapter is `harness/codex.yml` (REQ-655). Its facts are `codex-cli 0.166.0` as run on 2026-10-31: `adlc harness probe codex`, and a by-hand gate through the real TUI, recorded in the REQ-655 spec. A lite REQ ran end to end in the TUI on 2026-12-05, recorded in the spec's `dogfood.md`. During that run Codex's managed app-server daemon updated itself to 0.174.0. The TUI runs its agent loop in that daemon, so `codex --version` can name a version other than the one running an interactive session. To see the daemon's version, look at the newest directory under `~/.codex/packages/app-server-daemon/releases/`. The 0.174.0 daemon also lists a `daemon_updates` feature, which presumably turns the update off; that is not verified. `codex exec` is not affected: it runs in its own process, on the version `codex --version` reports (measured 2026-12-06), so the exec verdict reads the right version.
 
 ```bash
 ./install.sh                              # mounts the skills at ~/.agents/skills
