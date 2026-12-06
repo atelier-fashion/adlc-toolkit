@@ -42,8 +42,18 @@ See `proceed/phases-lite.md`.
 1. Invoke the `/architect` skill with the REQ ID. In cross-repo mode, also pass the configured repo ids (from `pipeline-state.json` `repos`) and require that every generated task's frontmatter include a `repo:` field naming one of those ids.
 2. This handles: reading context, designing architecture, creating task files with dependencies, and updating requirement status.
 3. **Reconcile touched repos**: after `/architect` returns, scan all task files for distinct `repo:` values. Update `pipeline-state.json`:
-   - For each configured repo with at least one task, ensure `touched: true`.
-   - For each configured repo with no tasks (and not primary), set `touched: false` and remove its worktree using the absolute path recorded in state: `git -C <repo-path> worktree remove <repos[<id>].worktree>`.
+   - For each configured repo with at least one task, ensure `touched: true`. A touched repo that has no worktree in state (a REQ that started on the lite lane, whose Step 0 created none, BUG-317) gets one now, exactly as Step 0 items 4, 4b and 5 make one (`proceed/phase-0-setup.md`), with its draft PR as item 8a opens it; record its `worktree`, `branch` and `integrationBranch` in state.
+   - For each configured repo with no tasks (and not primary), set `touched: false` and prune it with the fence below, which removes its worktree by the absolute path recorded in state and then deletes its branch, unless the branch holds a commit no `origin` branch has (BUG-317). Step 0 cut that branch for this REQ, and Phase 8 deletes branches only in touched repos, so a prune that removes only the worktree leaves an empty `feat/REQ-xxx` branch behind. `<repo-path>` is `repos[<id>].path`, `<worktree>` is `repos[<id>].worktree` and `<branch>` is `repos[<id>].branch`, each substituted inside its single quotes. The worktree remove refuses a worktree with uncommitted changes, and the branch is then left whole. A `kept` line names a branch with work of its own: leave it, and say so in the end-of-phase log.
+     ```sh
+     repo='<repo-path>'; wt='<worktree>'; br='<branch>'
+     git -C "${repo}" worktree remove "${wt}" && if ! git -C "${repo}" rev-parse --verify -q "refs/heads/${br}" >/dev/null; then
+       printf 'pruned %s: no branch %s to delete\n' "${repo}" "${br}"
+     elif own=$(git -C "${repo}" rev-list -n 1 "refs/heads/${br}" --not --remotes=origin) && [ -z "${own}" ]; then
+       git -C "${repo}" branch -D "${br}"
+     else
+       printf 'kept %s in %s: it holds a commit no origin branch has\n' "${br}" "${repo}"
+     fi
+     ```
    - Rebuild `mergeOrder` filtered to touched repos, preserving the configured order.
 4. **Backfill missing `repo:` fields**: if any task omits `repo:`, default it to the primary repo id and write the field into its frontmatter. In single-repo mode this is the only valid value and can be set silently.
 

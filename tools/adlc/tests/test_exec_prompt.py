@@ -135,8 +135,8 @@ def test_prompt_is_stable_bytes():
 def test_a_changed_anchor_refuses_the_build(install):
     path = install / "proceed" / "phases-1-3-validation.md"
     text = path.read_text(encoding="utf-8")
-    path.write_text(text.replace("set `touched: false` and remove its worktree",
-                                 "set `touched: false` and drop its worktree"), encoding="utf-8")
+    path.write_text(text.replace("set `touched: false` and prune it with the fence below",
+                                 "set `touched: false` and drop it with the fence below"), encoding="utf-8")
     with pytest.raises(ep.PromptBuildError, match="phases-1-3-validation"):
         pipeline(str(install))
 
