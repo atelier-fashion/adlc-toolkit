@@ -1,7 +1,7 @@
 ---
 id: BUG-318
 title: "A full-lane cross-repo REQ leaves a pushed feat/REQ-xxx branch on the origin of every sibling no task touches"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-06
 updated: 2026-12-06
@@ -86,3 +86,13 @@ The project's `bugfix.regression_test` mode is `off` (no `.adlc/config.yml`), so
 - `proceed/phases-1-3-validation.md`: Phase 2 item 3 pushes a confirmed sibling, opens its draft PR and republishes its footprint. The prune names a branch a pre-fix run pushed.
 - `tools/adlc/exec_prompt.py`: the `_VALIDATION_PAIRS` prune anchor follows the new text.
 - `tools/adlc/tests/test_bug318_sibling_push_deferred.py`: the regression test, covering the skill text, the exec view, and the deferral run against throwaway repos.
+
+## Deployment
+
+No deploy target: the toolkit ships from `main`. Merged 2026-12-06 as `4173fc2` (PR #404, squash of `140b1e6`, merge pinned to that head). Consumers pick it up by re-syncing vendored copies (`/template-drift`).
+
+Regression gate: off for this project (no `.adlc/config.yml` on `main`), so Step 0 ran nothing.
+
+## Lessons
+
+- `.adlc/knowledge/lessons/LESSON-941-no-remote-footprint-on-assumed-scope.md`: create no remote footprint for a unit whose scope is still assumed, because an automatic prune undoes only local state.
