@@ -1,7 +1,7 @@
 ---
 id: BUG-316
 title: "adlc_alloc_id reports an unwritable lock directory as 50 retries of lock contention"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-05
 updated: 2026-12-06
@@ -130,3 +130,9 @@ see Resolution.
   path; guard the critical section on `LOCKED`, not on the lock existing.
 - `partials/tests/id-alloc.test.sh` — the five `case_bug316_*` cases.
 - `CHANGELOG.md` — Fixed entry; consumers re-sync with `/template-drift`.
+
+## Deployment
+
+Merged as 8ba91e4 (PR #401) on 2026-12-06. No deploy targets: the toolkit ships through
+its install and the consumers' `/template-drift` re-sync of `.adlc/partials/id-alloc.sh`.
+Lesson captured: LESSON-939.
