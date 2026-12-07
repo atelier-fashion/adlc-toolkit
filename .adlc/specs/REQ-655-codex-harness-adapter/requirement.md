@@ -4,7 +4,7 @@ title: "Codex CLI harness adapter: `harness/codex.yml` and the Codex render targ
 status: in-progress
 deployable: false
 created: 2026-10-27
-updated: 2026-12-06
+updated: 2026-12-07
 component: "adlc/harness"
 domain: "adlc"
 stack: ["sh", "python", "toml", "starlark", "markdown"]
@@ -274,7 +274,7 @@ PR #238 merged as `b589039` on 2026-10-31 with AC-14's dogfood owed, on the oper
 - **Automatic compaction: shown (2026-12-05) to fire `SessionStart`.** ETHOS was injected again straight after an automatic `compacted` record in the dogfood's rollout. Only a manual compaction had been measured before, and it did not fire it.
 - **AC-8's full installer run.** The installer's Codex block ran under bash, zsh, `/bin/sh` and dash (`partials/tests/codex-install.test.sh`). A whole `tools/delegate/install.sh` run, with its venv and pip step, has not been made in a sandbox.
 - **REQ-664 follow-ups, recorded and not fixed.** `ask-tier-deny` read `unknown` because the model refused the `allow-only` control's command without calling it, so the probe says nothing about `forbidden` on Codex. `trust-then-headless` cannot tell an unreviewed hook from an unread hook file.
-- **A flaky test.** `tools/adlc/tests/test_harness_probe_e2e.py::test_fresh_state_per_launch`: its `l\d\d` regex over the Gemini policy text can match a random temp path. It failed once in a full run and passed three of three alone. REQ-655 did not touch it.
+- **A flaky test: fixed 2026-12-07.** `tools/adlc/tests/test_harness_probe_e2e.py::test_fresh_state_per_launch` read launch ids with a bare `l\d\d` over the Gemini policy text, which also carries the sandbox's temp path, so a path such as `…/xl99/…` added a launch id. A `--basetemp` holding `l99` failed it every time. It now reads the id only after `target-` or `probe-deny-`. `test_gemini_deny_policy_covers_retries` had the opposite flaw, a bare substring check the temp path could satisfy, and now anchors the same way.
 
 ## Out of Scope
 
