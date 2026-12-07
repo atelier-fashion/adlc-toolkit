@@ -1,10 +1,10 @@
 ---
 id: ASSUME-017
 title: "Codex loads `~/.codex/rules/adlc.rules` alongside a project's `.codex/rules/adlc.rules`"
-status: unresolved
+status: validated
 req: REQ-655
 created: 2026-10-31
-resolved:
+resolved: 2026-12-07
 ---
 
 ## Assumption
@@ -23,4 +23,15 @@ other, the delegation rules move to the project file and the doctor row follows.
 
 ## Resolution
 
-Open. Owed by the live run listed in REQ-655's `## Deferred`.
+Validated on 2026-12-07, `codex-cli` 0.166.0, by one live `codex exec --sandbox read-only`
+session in a throwaway git repo. The repo was trusted by a `[projects."<path>"]` entry added
+to `~/.codex/config.toml` for the run, then restored and `cmp`-verified. The user file was the
+real `~/.codex/rules/adlc.rules`, a current render with the three delegate allows. The
+project's `.codex/rules/adlc.rules` held one `allow` for `touch`. In the one session, `touch`
+wrote outside the sandbox (project rule), `extract-chat -o` wrote outside it (user rule), and
+an un-allowed `cp` control was contained. Both layers loaded, and the shared file name
+shadowed neither. The delegation rules stay in the user file, and the doctor row is unchanged.
+
+A trust given only by `-c 'projects."<path>".trust_level="trusted"'` loaded neither the
+project's rules nor its config, so a run trusted that way cannot test this (LESSON-944).
+The record is in REQ-655's `## Deferred`.
