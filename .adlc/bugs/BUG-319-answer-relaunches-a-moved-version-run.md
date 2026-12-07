@@ -1,7 +1,7 @@
 ---
 id: BUG-319
 title: "sprint-exec `answer` relaunches a run whose last session ran on a moved or unconfirmed version"
-status: in-review
+status: resolved
 severity: medium
 created: 2026-12-07
 updated: 2026-12-07
@@ -79,3 +79,11 @@ Regression tests: off for this project (no `.adlc/config.yml`). A contrast was s
 
 - `python3 -m pytest tools/adlc/tests/test_req738_session_version.py -k answer_after_a_straggler` without the fix: the moved case fails, `Failed: DID NOT RAISE <class 'sprint_exec.Refused'>`; the matching case passes. With the fix: both pass.
 - `-k rebase_never` with the `_rebase_held` check disabled: `AssertionError: assert [('REQ-901', 'REQ-902')] == []`. With it: both pass.
+
+## Deployment
+
+Merged into `main` as `2778e4c` ([atelier-fashion/adlc-toolkit#410](https://github.com/atelier-fashion/adlc-toolkit/pull/410)) on 2026-12-07. The toolkit has no deploy target: the fix reaches a machine when its install is updated from `main`.
+
+## Lessons
+
+- LESSON-943: a carve-out that keeps a refused run alive as `blocked` reopens every verb `blocked` allows.
