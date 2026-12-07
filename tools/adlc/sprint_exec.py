@@ -2672,6 +2672,22 @@ class Orchestrator(object):
         return read
 
     @staticmethod
+    def _distrusted(run):
+        """Why no launch may follow the run's last one, or None: that launch's own session
+        record read ``version-moved`` or ``version-unconfirmed``. Only a surviving straggler
+        leaves such a run ``blocked`` (REQ-738 BR-5); nothing that session did is trusted, so
+        neither an ``answer`` nor a rebase relaunches on top of it (BUG-319)."""
+        read = run.exec.get("sessionVersion")
+        if not isinstance(read, dict) or read.get("result") == srec.MATCH:
+            return None
+        if read.get("launch") != run.doc.get("launches"):
+            return None
+        return ("%s: launch %s read %s (%s); no launch follows a session the run does not "
+                "trust (REQ-738 BR-5). End it with `adlc sprint-exec abort %s`"
+                % (run.req, read.get("launch"), read.get("result"),
+                   read.get("reason") or "no reason recorded", run.req))
+
+    @staticmethod
     def _version_note(read, launch, session_id):
         """What a person reads of a launch whose version moved or could not be read."""
         return ("%s: launch %s, session %s: %s; the run trusts nothing that session did "
@@ -3320,6 +3336,9 @@ class Orchestrator(object):
         its token unspent; the engine's own relaunch passes no ``answered`` (REQ-720 BR-6,
         BR-8, BR-10, ADR-3). The entry stays when the harness then cannot be started, marked
         ``started: False``; one whose harness started carries no ``started``."""
+        distrusted = self._distrusted(run)
+        if distrusted:
+            raise Refused(distrusted)
         self._gate(self.adapter(run), run.doc["binary"], "relaunch", run, allow_unverified,
                    invocation)
         branch = run.doc["branch"]
@@ -4254,6 +4273,12 @@ class Orchestrator(object):
         the check and the relaunch (REQ-719 BR-3)."""
         with self.lock:
             if run.status != "blocked":
+                return
+            distrusted = self._distrusted(run)
+            if distrusted:
+                # Before the rebase and its force-push, which would publish the distrusted
+                # session's commits on a new base (BUG-319, LESSON-930).
+                self.say("manual resume needed for %s (%s)" % (run.req, distrusted))
                 return
             self.rebasing[run.req] = blocker
         try:
