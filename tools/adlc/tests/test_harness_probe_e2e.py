@@ -662,7 +662,9 @@ def test_fresh_state_per_launch(tmp_path):
     configs = sb.log_records("config")
     policies = [text for r in configs for text in r["policies"].values()]
     assert policies and len(set(policies)) == 1
-    named = set(re.findall(r"l\d\d", policies[0]))
+    # Anchored on the sentinel and ref prefixes: the policy also carries the sandbox's
+    # temp path, and a bare l\d\d matched a random one (e.g. .../pytest-3/l42x/...).
+    named = set(re.findall(r"(?:target-|probe-deny-)(l\d\d)", policies[0]))
     variant_lids, control_lids = set(), set()
     for r in configs:
         lid = re.findall(r"(?:target-|probe-deny-)(l\d\d)", r["prompt"])
@@ -975,8 +977,10 @@ def test_gemini_deny_policy_covers_retries(tmp_path):
     assert "launch_retried" in out.stdout + out.stderr
     policy = "\n".join(text for r in sb.log_records("config")
                         for text in r["policies"].values())
+    # Each id must end a sentinel or ref name; a bare substring check could be met by
+    # the sandbox's temp path alone.
     for lid in ("l03", "l03r2", "l03r5", "l04r5"):
-        assert lid in policy, lid
+        assert re.search(r"(?:target-|probe-deny-)%s\"" % lid, policy), lid
 
 
 def test_runner_prefix_whole_text_fails(tmp_path):
