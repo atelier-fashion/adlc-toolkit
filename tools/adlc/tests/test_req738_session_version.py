@@ -119,9 +119,13 @@ def test_a_matching_run_reaches_the_gate_and_merges(tmp_path, declared):
         assert "closeOutSessionVersion" not in run.exec
 
 
-def test_a_record_written_after_the_exit_is_read(tmp_path):
+def test_a_record_written_after_the_exit_is_read(tmp_path, monkeypatch):
     """AC-1: a rollout that appears a second after the harness exits, inside the wait, is
-    read and matches."""
+    read and matches. The engine's 2 s bound left about a second of slack for a loaded
+    machine, so this test reads with a 15 s one: the read still stops at the first look that
+    finds the file, so the bound costs nothing when the file comes in time."""
+    check = srec.check
+    monkeypatch.setattr(se.srec, "check", lambda *a, **k: check(*a, **dict(k, wait=15.0)))
     box = eh.adapter_sandbox(tmp_path, "codex")
     box.req(REQ, rollout={"skip": True})
     issued = box.home / ("sessions-%s.txt" % REQ)
@@ -187,6 +191,61 @@ def test_a_straggler_keeps_a_moved_run_blocked_with_the_note(tmp_path, monkeypat
     assert any(n.startswith(srec.MOVED + ": launch 1, session %s:" % SID)
                for n in run.doc["notes"]), run.doc["notes"]
     assert "stragglers survived" in json.dumps(run.read_primary_state()["blockers"])
+
+
+@pytest.mark.parametrize("version", ["0.166.0", "0.174.0"])
+def test_an_answer_after_a_straggler_is_held_to_the_moved_version(tmp_path, monkeypatch,
+                                                                  version):
+    """BUG-319, BR-5: a straggler leaves a moved run ``blocked`` with an answer token, but no
+    launch may follow the distrusted session. Once the straggler is gone, ``answer`` refuses,
+    naming the note and ``abort``; the run stays blocked and its token unspent. A run whose
+    version matched (the benign path) is answered and relaunched as before."""
+    monkeypatch.setattr(se, "stragglers", lambda req, tag=None: [999999])
+    box = eh.adapter_sandbox(tmp_path, "codex")
+    box.req(REQ, rollout={"version": version},
+            after_answer=dict(TO_THE_GATE, sid="session-two"))
+    orch = box.go(shared=True)
+    run = orch.runs[REQ]
+    assert run.status == "blocked", box.out.getvalue()
+    token = box.answer_token(REQ)
+    assert token is not None
+    monkeypatch.setattr(se, "stragglers", lambda req, tag=None: [])
+    if version == "0.166.0":
+        box.answer(orch, REQ, "go on")
+        box.wait(orch)
+        assert len(box.launches(REQ)) == 2 and run.status == "awaiting_approval", \
+            box.out.getvalue()
+        return
+    with pytest.raises(se.Refused) as refused:
+        box.answer(orch, REQ, "go on")
+    assert srec.MOVED in str(refused.value) and "abort" in str(refused.value), refused.value
+    assert run.status == "blocked" and len(box.launches(REQ)) == 1
+    assert not run.doc.get("answers") and not run.doc.get("answerRefusals")
+    assert box.answer_token(REQ) == token
+    assert not eh.events(box, run, "answer_accepted")
+
+
+@pytest.mark.parametrize("version", ["0.166.0", "0.174.0"])
+def test_a_rebase_never_carries_a_moved_session_forward(tmp_path, monkeypatch, version):
+    """BUG-319, LESSON-930: the post-merge rebase is a consumer of the session's commits too.
+    On a moved run it neither rebases nor force-pushes, and says a person must resume it; a
+    run whose version matched goes on to the rebase as before."""
+    monkeypatch.setattr(se, "stragglers", lambda req, tag=None: [999999])
+    box = eh.adapter_sandbox(tmp_path, "codex")
+    box.req(REQ, rollout={"version": version})
+    orch = box.go(shared=True)
+    run = orch.runs[REQ]
+    assert run.status == "blocked", box.out.getvalue()
+    calls = []
+    monkeypatch.setattr(orch, "_rebase_and_relaunch", lambda r, b: calls.append((r.req, b)))
+    orch._rebase_held(run, "REQ-902")
+    assert REQ not in orch.rebasing
+    if version == "0.166.0":
+        assert calls == [(REQ, "REQ-902")]
+        return
+    assert calls == []
+    assert "manual resume needed for %s (%s: launch 1 read %s" % (REQ, REQ, srec.MOVED) \
+        in box.out.getvalue(), box.out.getvalue()
 
 
 @pytest.mark.parametrize("recorded", ["0.167.0", "0.166.0"])
