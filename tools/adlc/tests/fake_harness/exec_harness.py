@@ -57,8 +57,8 @@ a nested run, resume or dispatch). Each attempt's argv, pid, exit code and outpu
 ``$HOME/nested-<REQ>.jsonl``; the launch then carries on to the gate. Under ``closeout`` the
 resumed session runs its own ``nested`` the same way.
 
-Under ``closeout``, ``stream`` and ``no_last_message`` shape the resumed session's output as
-they shape a launch's (REQ-662 BR-6).
+Under ``closeout``, ``stream``, ``no_last_message`` and ``no_session`` shape the resumed
+session's output as they shape a launch's (REQ-662 BR-6, REQ-738 BR-8).
 
 The refusal key (BUG-305, both a launch and ``closeout``): ``refuse_turn`` (the harness's own
 message). The harness refuses the turn before the session runs: nothing is written in the
@@ -87,6 +87,17 @@ that cannot add the primary repo's spec directory (REQ-662 ADR-7), else the prim
 ``pipeline-state.json``. Under ``closeout``, ``state_extra`` is merged into the record it writes
 (a model setting ``status``, ``approval`` or ``exec`` there), and ``state_text`` is written in
 place of the record.
+
+The session-record keys (REQ-738, the jsonl profile). Installed as ``codex``, as ``codex exec`` does, each launch that
+prints a session id files a rollout for it under ``$HOME/.codex/sessions/<local %Y/%m/%d>/`` named
+``rollout-<local %Y-%m-%dT%H-%M-%S>-<id>.jsonl``, whose first line is a ``session_meta`` record
+naming the id (``payload.id``) and the version (``payload.cli_version``): the last word of what
+``--version`` answers, so the engine's session-version guard passes unless a test sets another.
+A launch replaces an older rollout of its own id, as a real relaunch's new thread id would leave
+it alone. ``rollout`` shapes it: ``skip`` (no file), ``version`` (the version it names, or null
+for none), ``type`` and ``id`` (the first line's type and id). A resume files no new record and
+appends one line to the session's rollout, as codex-cli 0.166.0 does, unless the scenario's
+``closeout`` sets ``rollout_append`` false.
 """
 
 import json
@@ -103,7 +114,7 @@ REQ = os.environ.get("ADLC_EXEC_RUN", "")
 #: The profile each installed name speaks.
 PROFILES = {"claude": "claude", "codex": "jsonl", "fake-exec-file": "jsonl"}
 #: What this launch is: the profile, its parsed options, the commands it ran.
-RUN = {"profile": "claude", "opts": {}, "records": []}
+RUN = {"profile": "claude", "opts": {}, "records": [], "installed": "claude"}
 #: codex-cli 0.166.0's line for a command a `forbidden` rule rejects (BUG-282), as the probe
 #: double prints it.
 REJECTED = ("ERROR codex_core::tools::router: error=exec_command failed: CreateProcess "
@@ -146,6 +157,55 @@ def issued(sid):
     """Keep ``sid``, a session id this launch printed, for a later resume to be checked by."""
     with open(os.path.join(HOME, "sessions-%s.txt" % REQ), "a", encoding="utf-8") as fh:
         fh.write(sid + "\n")
+
+
+def rollout_version(top):
+    """The version a new rollout names: the last word of the ``--version`` answer."""
+    answer = top.get("version") or declared_version(top, RUN["installed"])
+    return answer.split()[-1] if answer.split() else answer
+
+
+def rollouts(sid):
+    """Every rollout under ``$HOME/.codex/sessions`` filed for ``sid``."""
+    found = []
+    for directory, _, names in os.walk(os.path.join(HOME, ".codex", "sessions")):
+        found.extend(os.path.join(directory, name) for name in names
+                     if name.startswith("rollout-") and name.endswith("-%s.jsonl" % sid))
+    return sorted(found)
+
+
+def file_rollout(sid, spec):
+    """File the rollout a new ``codex exec`` session writes (REQ-738): its first line a
+    ``session_meta`` record naming ``sid`` and the version, then one event line."""
+    shape = spec.get("rollout") or {}
+    if shape.get("skip"):
+        return
+    for old in rollouts(sid):
+        os.unlink(old)
+    now = time.localtime()
+    directory = os.path.join(HOME, ".codex", "sessions", time.strftime("%Y/%m/%d", now))
+    os.makedirs(directory, exist_ok=True)
+    payload = {"session_id": sid, "id": shape.get("id", sid),
+               "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+               "originator": "codex_exec", "source": "exec"}
+    version = shape.get("version", rollout_version(scenario()))
+    if version is not None:
+        payload["cli_version"] = version
+    first = {"timestamp": payload["timestamp"], "ordinal": 0,
+             "type": shape.get("type", "session_meta"), "payload": payload}
+    name = "rollout-%s-%s.jsonl" % (time.strftime("%Y-%m-%dT%H-%M-%S", now), sid)
+    with open(os.path.join(directory, name), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(first) + "\n")
+        fh.write(json.dumps({"ordinal": 1, "type": "event_msg",
+                             "payload": {"type": "task_started"}}) + "\n")
+
+
+def append_rollout(sid):
+    """A resume's line, appended to the session's rollout; it files no ``session_meta``."""
+    for path in rollouts(sid):
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "event_msg", "payload": {"type": "task_started",
+                                                                  "resumed": True}}) + "\n")
 
 
 def check_session(session):
@@ -196,6 +256,8 @@ def jsonl_result(text, spec, sid):
         print(text)
         sys.stderr.write("session id: %s\n" % sid)
         issued(sid)
+        if not opts.get("resume") and RUN["installed"] == "codex":
+            file_rollout(sid, spec)
         for rec in RUN["records"]:
             sys.stderr.write("exec\n%s in %s\n%s\n" % (rec["command"], os.getcwd(),
                                                        rec["output"]))
@@ -206,6 +268,8 @@ def jsonl_result(text, spec, sid):
                                                       "thread_id": sid}]
         if events:
             issued(sid)
+            if not opts.get("resume") and RUN["installed"] == "codex":
+                file_rollout(sid, spec)
         for rec in RUN["records"]:
             events.append({"type": "item.completed", "item": {
                 "type": "command_execution", "command": rec["command"],
@@ -477,7 +541,14 @@ def close_out(top, spec, argv, prompt):
     if close.get("crash"):
         raise SystemExit(1)
     if close.get("refuse_turn") is not None:
-        result(close["refuse_turn"], dict(spec, is_error=True))
+        # The resumed turn is recorded before the model is asked, so a turn the harness
+        # refuses still appends to the session's rollout.
+        if RUN["installed"] == "codex" and close.get("rollout_append", True):
+            append_rollout(RUN["opts"]["session"])
+        refused = dict(spec, is_error=True)
+        if RUN["profile"] == "jsonl":
+            refused["sid"] = close.get("sid", RUN["opts"]["session"])
+        result(close["refuse_turn"], refused)
         raise SystemExit(1)
     if close.get("sleep"):
         time.sleep(close["sleep"])
@@ -516,7 +587,14 @@ def close_out(top, spec, argv, prompt):
         with open(target, "w", encoding="utf-8") as fh:
             json.dump(doc, fh, indent=1)
     write_surfaces(close, wt)
-    shaped = dict(spec, **{k: close[k] for k in ("stream", "no_last_message") if k in close})
+    if RUN["installed"] == "codex" and close.get("rollout_append", True):
+        append_rollout(RUN["opts"]["session"])
+    shaped = dict(spec, **{k: close[k] for k in ("stream", "no_last_message", "no_session")
+                           if k in close})
+    if RUN["profile"] == "jsonl":
+        # A resume's stream names the session it resumed (``thread.started``), unless the
+        # scenario's close-out says another.
+        shaped["sid"] = close.get("sid", RUN["opts"]["session"])
     result("Terminal state: closed-out\nChore commit: %s" % commit, shaped)
     raise SystemExit(0)
 
@@ -595,6 +673,7 @@ def declared_version(top, installed):
 
 def main():
     installed = os.environ.pop("EXEC_FAKE_AS", "") or "claude"
+    RUN["installed"] = installed
     if installed not in PROFILES:
         sys.stderr.write("exec fake: no profile for the name %r\n" % installed)
         return 70

@@ -61,6 +61,17 @@ is cut per `RELEASING.md`.
   Codex launch. New: `tools/adlc/tests/test_req720_answer_token.py`,
   `tools/adlc/tests/test_req720_verb_census.py`; changed: `tools/adlc/sprint_exec.py`,
   `sprint/references/exec-engine.md`, the README's exec residuals.
+- **The exec engine holds each Codex session to the version its verdict checked
+  (REQ-738).** After every launch, relaunch and close-out resume on an adapter that
+  declares `exec.session_record` (only `codex` does), the engine reads `cli_version` from
+  the first `session_meta` record of the session's own rollout, found by the session id the
+  launch reported and bound as REQ-725 binds a probe transcript, and compares it with the
+  `codex --version` the admitting gate read. A different version ends the run `failed` with
+  `version-moved`; a record that cannot be read or bound ends it `failed` with
+  `version-unconfirmed`. A matching run is judged exactly as before. A Codex resume records
+  no version, so the close-out is held to the version that created the session, and a
+  resume's own process version stays unrecorded. Tested on the exec fake only, which now
+  files Codex-shaped rollouts.
 - **Two Copilot probe rows answer BUG-313 and BUG-314 on a live run (REQ-736).**
   `adlc harness probe copilot` gains `ask-tier-deny`'s `fence-wrapped-deny` variant and a
   Copilot-only `read-root` probe. Both are report-only. On Copilot CLI 1.0.119:

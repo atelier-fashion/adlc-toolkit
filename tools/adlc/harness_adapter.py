@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import harness_yaml  # noqa: E402
 import sandbox_roots  # noqa: E402
+import session_record  # noqa: E402
 
 #: The schema versions this loader reads. A bump adds optional fields; a field
 #: every adapter must carry is added to ``harness/claude.yml`` by the bumping REQ.
@@ -201,7 +202,7 @@ _EXEC_KEYS = set(_EXEC_REQUIRED) | {
     "exec_schema_version", "trust_notice", "resume", "add_dir_flag", "allow_tools",
     "allow_extra", "allow_extra_exact", "auth_env", "config_isolation",
     "config_isolation_help", "sandbox_refuse", "residuals", "file_rules", "probes",
-    "operator_flags", "denied_stderr", "sandbox_write", "exits"} | {
+    "operator_flags", "denied_stderr", "sandbox_write", "exits", "session_record"} | {
     key for _form, required, optional in _EXEC_FORM_KEYS for key in required + optional}
 _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: Where the parsed output holds each field. ``denials`` is the list a run's refusals land in.
@@ -757,6 +758,56 @@ def _exec_sandbox_write(src, block, data):
                               block.get("harness_version")))
 
 
+#: ``exec.session_record``'s keys, every one required (REQ-738 BR-1): where a harness files a
+#: session's record, and which field of its first line names the version that created it.
+SESSION_RECORD_KEYS = session_record.KEYS
+_SESSION_DIRS_RE = re.compile(r"^%[Ymd](/?%[Ymd])*$")
+_SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9_.*{}-]+$")
+
+
+def _exec_session_record(src, block):
+    """``session_record: {root, dirs, name, record_type, id_key, version_key, reported_as}``
+    (REQ-738 BR-1). Optional: an adapter without it launches and is judged as before. With it,
+    the engine reads the version from each launch's own record after the launch, and a record
+    is looked for only under ``root``, in the dated directory ``dirs`` names, by the file name
+    ``name`` gives the launch's session id: no other file is ever opened for it."""
+    if "session_record" not in block:
+        return
+    field = "exec.session_record"
+    spec = _need_map(src, field, block["session_record"])
+    _unknown(src, field + ".", spec, set(SESSION_RECORD_KEYS))
+    for key in SESSION_RECORD_KEYS:
+        if key not in spec:
+            raise AdapterError(src, "%s.%s" % (field, key), "is required")
+        _need_str(src, "%s.%s" % (field, key), spec[key])
+    root = spec["root"]
+    rest = root[len("$HOME/"):]
+    if not root.startswith("$HOME/") or not rest or "$" in rest \
+            or {"", ".", ".."} & set(rest.split("/")):
+        raise AdapterError(src, field + ".root", "%r must be a path under $HOME/, with no `..` "
+                           "and no other variable" % root)
+    if not _SESSION_DIRS_RE.match(spec["dirs"]):
+        raise AdapterError(src, field + ".dirs", "%r must be a strftime pattern of %%Y, %%m, "
+                           "%%d and `/` only" % spec["dirs"])
+    name = spec["name"]
+    stripped = name.replace("{session_id}", "")
+    if not _SESSION_NAME_RE.match(name) or name.count("{session_id}") != 1 \
+            or "{" in stripped or "}" in stripped or name.count("*") > 1:
+        raise AdapterError(src, field + ".name", "%r must hold {session_id} once, at most one "
+                           "`*`, and otherwise letters, digits, `.`, `_` and `-`" % name)
+    if not _EVENT_TYPE_RE.match(spec["record_type"]):
+        raise AdapterError(src, field + ".record_type", "%r is not a record type"
+                           % spec["record_type"])
+    for key in ("id_key", "version_key"):
+        if not _KEY_PATH_RE.match(spec[key]):
+            raise AdapterError(src, "%s.%s" % (field, key), "%r is not a dotted key path"
+                               % spec[key])
+    if spec["reported_as"].count("{version}") != 1 \
+            or _ROOT_PLACEHOLDER_RE.search(spec["reported_as"].replace("{version}", "")):
+        raise AdapterError(src, field + ".reported_as", "%r must hold {version} once and no "
+                           "other placeholder" % spec["reported_as"])
+
+
 def _routine_commands(src, field, toolkit):
     """Every routine-tier command of ``templates/permissions.yml``, as argv tuples."""
     try:
@@ -1026,6 +1077,7 @@ def _exec_block(src, block, data, toolkit=None):
             raise AdapterError(src, "exec.denied_stderr", "is not a regular expression: %s"
                                % exc)
     _exec_output(src, block)
+    _exec_session_record(src, block)
     for i, item in enumerate(block.get("allow_tools", [])):
         if item in EXEC_FILE_TOOLS:
             raise AdapterError(src, "exec.allow_tools[%d]" % i,

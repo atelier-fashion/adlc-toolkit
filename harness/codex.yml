@@ -369,6 +369,23 @@ exec:
     # holds `error.message`); no raw failed stream was kept to check them against.
     failed_event: turn.failed
     error_message: {event: turn.failed, key: error.message}
+  # Where Codex files each session's rollout, and the field of its first line that names the
+  # version of the process that created the session (REQ-738). The engine reads it after every
+  # launch, relaunch and close-out resume, and refuses the run when it is not the version the
+  # verdict checked through `codex --version`. Real (2026-12-06, codex-cli 0.166.0): a `codex
+  # exec` launch's first record reads `type: session_meta`, `payload.id` the thread id
+  # `thread.started` printed, `payload.cli_version: 0.166.0` and `originator: codex_exec`, in
+  # `~/.codex/sessions/<local date>/rollout-<local time>-<id>.jsonl`, while the app-server
+  # daemon served 0.174.0. A `codex exec resume` appends to that file and writes no
+  # `session_meta` of its own, so a resume is held to the creating launch's version.
+  session_record:
+    root: $HOME/.codex/sessions
+    dirs: "%Y/%m/%d"
+    name: "rollout-*-{session_id}.jsonl"
+    record_type: session_meta
+    id_key: payload.id
+    version_key: payload.cli_version
+    reported_as: "codex-cli {version}"
   # The harness's own refusal line for a `forbidden` rule, on stderr (deny-under-allow, launch
   # l06). Read from the harness's stderr only, never from the model's text (LESSON-847).
   denied_stderr: "rejected: policy forbids commands starting with"
