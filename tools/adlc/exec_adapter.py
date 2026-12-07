@@ -22,7 +22,7 @@ EXEC_ADAPTERS_REQ = "REQ-662"
 #: Refused at launch whatever an adapter says (BR-8).
 ENGINE_FORBIDDEN_FLAGS = ha.ENGINE_FORBIDDEN_FLAGS
 
-_SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\Z")
 _CLAIM_RE = re.compile(r"^Terminal state: ([a-z_-]+)\s*$")
 _EXTRA_RE = re.compile(r"^[A-Za-z0-9_./=+:@%,*-]+$")
 #: The fence runner's resolved path: one a prefix rule matches unquoted (probe row 6), so no
@@ -232,6 +232,13 @@ class ExecAdapter(object):
     def output(self):
         """Where the harness's output holds each result field (REQ-662 ADR-6)."""
         return self.block["output"]
+
+    @property
+    def session_record(self):
+        """Where the harness files each session's record and which field names the version
+        that created it (REQ-738), or None when the adapter declares none and no launch's
+        version is read after it."""
+        return self.block.get("session_record")
 
     def template(self, name):
         """The ``launch`` or ``resume`` template: the whole argv after the binary, placeholders

@@ -741,6 +741,11 @@ def test_no_session_means_no_close_out(tmp_path, harness):
     box.req(no_session=True)
     orch = box.go(shared=True)
     run = orch.runs[REQ]
+    if box.adapter().session_record:
+        # A launch with no session id has no record to read, so on an adapter with the
+        # session-version guard it never reaches the gate (REQ-738 BR-6).
+        assert run.status == "failed" and len(box.argvs()) == 1, box.out.getvalue()
+        return
     box.approve(orch)
     state = run.read_primary_state()
     assert state["closeOut"]["reason"] == "no session id" and state["repos"]["widgets"]["merged"]

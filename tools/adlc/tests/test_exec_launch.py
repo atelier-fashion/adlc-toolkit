@@ -578,6 +578,13 @@ def test_no_session_id(shipped):
     box.req(no_session=True)
     orch = box.go(shared=True)
     run = orch.runs["REQ-901"]
+    if box.adapter().session_record:
+        # The session-version guard reads no record without an id, and an unread version is
+        # never a match: the run ends failed instead of halting (REQ-738 BR-6).
+        assert run.status == "failed", box.out.getvalue()
+        assert any(n.startswith("version-unconfirmed: launch 1, session none:")
+                   for n in run.doc["notes"]), run.doc["notes"]
+        return
     assert run.status == "awaiting_approval"
     assert "resume: impossible" in box.out.getvalue()
 

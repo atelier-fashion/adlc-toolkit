@@ -18,3 +18,4 @@ hand. No file holds a credential or an absolute home path.
 | `codex-exec.empty.derived.last-message.txt` | parse failure: the final message is empty |
 | `not-json.synthetic.stdout.txt` | parse failure under either format: stdout is not JSON |
 | `claude-json.synthetic.stdout.json` | parses under `format: json` |
+| `codex-exec-rollout.0.166.0.session-meta.derived.jsonl` | the first line of a real `codex exec` rollout (`~/.codex/sessions/2026/12/06/rollout-…-<id>.jsonl`, 2026-12-06, codex-cli 0.166.0, launched while the app-server daemon served 0.174.0), trimmed by hand to its scalar keys: `base_instructions`, `cwd`, `runtime_workspace_roots`, the creator ids and `context_window` are dropped. The exec fake's rollout record is held to its keys (REQ-738 BR-11) |

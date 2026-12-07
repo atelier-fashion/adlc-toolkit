@@ -1030,6 +1030,7 @@ never reads: `allow_flag`, `shell_rule` and `settings_keys` (and optionally
 | `engine_deny` | denies that belong to this engine, never in `templates/permissions.yml`: among them the orchestrator's own verbs, `approve` included, so the model cannot clear the gate itself |
 | `forbidden_flags`, `operator_flags` | the engine-wide vocabulary plus the harness's own bypass flags, a lint backstop (`exec-no-bypass`) to the closed-world argv check; and the flag names an operator's `--harness-flag` may add |
 | `exit_codes`, `output`, `denied_stderr` | raw code to `ok`, `denied`, `timeout`, `error`, an unmapped code being `error` with the code kept. `output` is `{format: json \| jsonl-stream, source: stdout \| file, final_message, session_id}`, plus `terminal_event`, required under `jsonl-stream` and refused under `json`: a truncated stream, a line that is not JSON or an empty final message is `error` with the parser's message in `notes`. The optional `failed_event` (`jsonl-stream` only) names the event a stream ends with when the harness ended the turn itself, and `error_message` where the harness's own message is: such a stream is whole, its result `is_error`, and the run is blocked, or the close-out failed, quoting that message (BUG-305, BUG-309). A run with no terminal claim is `denied` on the result's denial list or on a stderr line matching `denied_stderr`, read from the harness's own output and never from the model's text. A run that claims `blocked` or `failed` after such a refusal keeps its terminal and gains a dashboard note quoting what the harness recorded (BUG-290). A line over 300 characters is cut in the middle, keeping what the pattern matched |
+| `session_record` | REQ-738, optional: where the harness files each session's record and which field of its first line names the version of the process that created the session: `{root, dirs, name, record_type, id_key, version_key, reported_as}`, all required. `root` is a `$HOME/…` path with no `..` and no other variable; `dirs` a `strftime` pattern of `%Y`, `%m`, `%d` and `/`; `name` holds `{session_id}` once and at most one `*`, and otherwise letters, digits, `.`, `_` and `-`; `id_key` and `version_key` are dotted key paths; `reported_as` holds `{version}` once and formats the record's version as `<binary> --version` prints it. Only `codex` declares it. An adapter without it launches and is judged as before |
 | `env_passthrough`, `auth_env` | the only variables a child inherits, beside the ones the engine sets (`ADLC_EXEC_RUN`, `ADLC_EXEC_RUN_TAG`, the child's forge credentials) |
 | `config_surfaces`, `bypass_config_keys`, `rules_reload` | every working-copy path the harness reads once trusted, each rendered whole or absent; the keys, per config file, that relax approval or sandboxing; and whether the harness re-reads a rule file mid-run (`startup`, `live`, or `unknown`, read as `live`) |
 | `shell_timeout_s` | `{value, verified, delegate}`. `delegate: supported` needs a verified value of at least 120 s; otherwise the engine sets `ADLC_DISABLE_DELEGATE=1` in the child |
@@ -1485,6 +1486,39 @@ replaces each of the four sentences with `ENGINE_FETCH_NOTE`: in the pipeline pr
 the engine's child environment holds `ADLC_EXEC_UNMATCHED_DEFAULT=sandbox`. That variable
 chooses words only. Claude gets neither the call, the variable nor the words. `OPEN` holds the
 two commands still without a route, both older than REQ-726 and on every exec adapter.
+
+**What REQ-738 adds to the engine.** The verdict is evidence for the version
+`<binary> --version` reports, and only while that version runs the session. `_gate` keeps the
+version it read as `exec.checkedVersion` on every run it admits a launch for. On an adapter
+that declares `exec.session_record`, after every launch, relaunch and close-out resume, once the
+harness has exited, the engine reads the version the session's own record names
+(`session_record.py`) and compares it, formatted through `reported_as`, with that value.
+The record is bound to the launch as REQ-725 BR-6 binds a probe transcript: the session id
+is the one the launch's own output reported and must match `^[A-Za-z0-9-]{1,64}$`; the file
+is looked for only in the dated directories `dirs` names for every date the launch's start
+and the read have in some time zone (UTC-12 to UTC+14), and exactly one may match; its real path lies inside the
+real path of `root`; it is a regular file, opened without following a link; it was written
+at or after the launch started (`exec.launchStarted`, taken before the harness starts); and
+only its first line is read, at most 1 MiB. A record absent at exit, or whose first line is
+not yet complete, is looked for again for 2 s, and the file is never written. A read that
+raises is `version-unconfirmed`, never a crash of the supervisor. `match` changes nothing. `version-moved` (the versions
+differ) and `version-unconfirmed` (any condition fails, or the gate read no version) end the
+run `failed`, reason `other`, with a note naming the result, the launch, the session and the
+condition: never at the gate and never `blocked` for an `answer`. A surviving straggler
+still leaves the run `blocked`, with the note added, and the next launch is read again. The
+close-out reads the record of the launch that created the session, because a Codex resume
+records no version: it searches that launch's dates too, since the file stays where the
+session was first filed, takes the close-out's start as the floor, so a resume that
+appended nothing is not bound, and requires the resume's own output to name the session it
+resumed; a non-match fails the close-out before anything is carried back or
+pushed. A resume's own process version stays unrecorded, so a resume routed through another
+version while the record stays as it was is not caught, and neither is a session that
+rewrites its own record from outside the sandbox (an exit, or a user rule that allows the
+write): the guard catches the harness routing a launch through another version, not a
+session working against it. The run record keeps each read as
+`exec.sessionVersion` and `exec.closeOutSessionVersion`, with the record path written
+`~`-relative, and the log as `session_version_read`. A run refused here can be started
+again once `<binary> --version` names the version the sessions run on.
 
 ## `adlc agents render` (REQ-516)
 

@@ -47,6 +47,7 @@ import fence_run as fr  # noqa: E402
 import harness_adapter as ha  # noqa: E402
 import launch_record as lr  # noqa: E402
 import sandbox_roots as sr  # noqa: E402
+import session_record as srec  # noqa: E402
 import toolkit_root  # noqa: E402
 
 MAX_CONCURRENT = 5
@@ -2263,8 +2264,16 @@ class Orchestrator(object):
         for its own pre-flight and starts, an `answer`'s for its relaunch, and nothing for the
         close-out or a relaunch an `approve` drains (REQ-662 BR-18). A flag this supervisor's
         `run` received never reaches a launch another invocation asks for."""
-        verdict = ev.recompute(self._judged(adapter, run), self.toolkit, binary, self.environ)
+        judged = self._judged(adapter, run)
+        installed = ev.installed_version(binary, self.environ)
+        verdict = ev.verdict(judged, ev.read_result(judged, self.toolkit), installed)
         self.verdicts[adapter.name] = verdict
+        if run is not None:
+            # The version this verdict was made for, which the launch it admits is held to by
+            # its own session record (REQ-738 BR-4). Stored, so an exit read by a later
+            # supervisor compares with what this gate read.
+            run.exec["checkedVersion"] = installed
+            run.save()
         if verdict.verified:
             return verdict
         if where == "approve" or not allow_unverified:
@@ -2348,12 +2357,16 @@ class Orchestrator(object):
         except ea.ExecRefused as exc:
             raise Refused(str(exc))
         run.doc["launches"] = launch
+        # Taken before the harness starts: its session record must be written at or after it
+        # (REQ-738 BR-3).
+        started = time.time()
         proc = self._spawn(run, argv, run.file(prompt_name), run.wc, stem)
         self.children[run.req] = proc
         # `launchedAt` is this launch's start; `startedAt` stays the run's first (BUG-291).
         run.exec.update({"pid": proc.pid, "pidStart": None, "promptPath": prompt_name,
                          "logPath": stem + ".json", "exitCode": None, "exitClass": None,
-                         "sessionId": None, "stalledAt": None, "launchedAt": el.now()})
+                         "sessionId": None, "stalledAt": None, "launchedAt": el.now(),
+                         "launchStarted": started})
         run.status = "running"
         run.save()
         # Saved with the pid first, so a nested launch finds it at once (REQ-662 BR-18).
@@ -2526,6 +2539,12 @@ class Orchestrator(object):
         if notice:
             run.doc.setdefault("notes", []).append("harness said: %s" % notice)
         self.box(run).log("exec_exit", [str(rc), klass, str(claim)], run.wc, rc)
+        # The version the session ran on, by its own record, against the one its verdict was
+        # made for (REQ-738 BR-2). Read before anything below decides from the session's work.
+        read = self._session_version(run, result["session_id"], self._launch_started(run),
+                                     "sessionVersion", run.doc["launches"])
+        moved = None if read is None or read["result"] == srec.MATCH else \
+            self._version_note(read, run.doc["launches"], result["session_id"])
         # A surface or the policy folder changed while the harness ran is a Rule B violation
         # like any other exit check's: the run is blocked, never halted (REQ-662 BR-15).
         surface_hits = self.verify_surfaces(run, self._working_copies(run), "exit")
@@ -2550,6 +2569,8 @@ class Orchestrator(object):
             hits.append(str(exc))
         except eg.GateError as exc:
             run.doc.setdefault("notes", []).append(str(exc))
+            if moved:
+                run.doc["notes"].append(moved)
             self._terminal(run, "failed", "setup-error", state)
             return
         for hit in hits:
@@ -2557,7 +2578,17 @@ class Orchestrator(object):
         if claim in ("merged", "pr-ready"):
             run.violation("the harness claimed %s; an exec run stops at the merge gate" % claim)
         if left:
+            if moved:
+                # A live process is a person's to see: blocked, as on every exit, with the
+                # version named, and the next launch is read again (REQ-738 BR-5).
+                run.doc.setdefault("notes", []).append(moved)
             self._block(run, state, "stragglers survived the sweep: %s" % left)
+        elif moved:
+            # The verdict that admitted this launch was made for a version that did not run
+            # it: nothing the session did is trusted, and no launch follows (REQ-738 BR-5, BR-6).
+            run.doc.setdefault("notes", []).append(moved)
+            self.say("%s refused: %s" % (run.req, moved))
+            self._terminal(run, "failed", "other", state, note=moved)
         elif hits or surface_hits:
             self._block(run, state, "%s: %s" % (PROTOCOL, "; ".join(hits + surface_hits)))
         elif adapter.exit_denied(rc):
@@ -2591,6 +2622,60 @@ class Orchestrator(object):
             self._refusal_note(run, result, adapter.refusal_line(stderr))
             self._sandboxed_git_note(run, stem)
             self._terminal(run, "failed", "other", state, note=last)
+
+    def _launch_started(self, run):
+        """The launch's start in epoch seconds: the one taken before the harness started, or,
+        for a run record written before REQ-738, its whole-second ``launchedAt``."""
+        started = run.exec.get("launchStarted")
+        if isinstance(started, (int, float)):
+            return started
+        stamp = run.exec.get("launchedAt") or run.exec.get("startedAt")
+        try:
+            return calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+        except (TypeError, ValueError):
+            return time.time()
+
+    def _session_version(self, run, session_id, started, key, launch, created=None,
+                         resume=False, reported=None):
+        """REQ-738: the version a launch's own session record names, read and compared with the
+        version the gate that admitted the launch read (``exec.checkedVersion``), recorded under
+        ``run.exec[key]`` and in the engine's log. None on an adapter that declares no
+        ``session_record``, whose launches are judged as before. ``created`` is the start of
+        the launch that created a resumed session. For a ``resume``, ``reported`` is the session
+        id its own output named, which must be the one it resumed: no id is not that id."""
+        spec = self.adapter(run).session_record
+        if not spec:
+            return None
+        checked = run.exec.get("checkedVersion")
+        if resume and reported is None:
+            read = {"result": srec.UNCONFIRMED, "version": None, "record": None,
+                    "reason": "the resume's output named no session"}
+        elif resume and reported != session_id:
+            read = {"result": srec.UNCONFIRMED, "version": None, "record": None,
+                    "reason": "the resume reported session %s, not the session it resumed"
+                              % (reported if srec.SESSION_ID_RE.match(str(reported))
+                                 else "(not an id)")}
+        else:
+            try:
+                read = srec.check(spec, session_id, started, checked, self.environ.get("HOME"),
+                                  created=created)
+            except Exception as exc:  # noqa: BLE001 — an unreadable record is never a match
+                read = {"result": srec.UNCONFIRMED, "version": None, "record": None,
+                        "reason": "the record could not be read: %s"
+                                  % type(exc).__name__}
+        run.exec[key] = dict(read, checked=checked, launch=launch)
+        run.save()
+        self.box(run).log("session_version_read", [read["result"]], run.wc, None,
+                          detail={"req": run.req, "launch": launch, "sessionId": session_id,
+                                  "version": read["version"], "checked": checked,
+                                  "result": read["result"], "reason": read["reason"]})
+        return read
+
+    @staticmethod
+    def _version_note(read, launch, session_id):
+        """What a person reads of a launch whose version moved or could not be read."""
+        return ("%s: launch %s, session %s: %s; the run trusts nothing that session did "
+                "(REQ-738)" % (read["result"], launch, session_id or "none", read["reason"]))
 
     @staticmethod
     def _refusals(result, refusal):
@@ -3964,6 +4049,7 @@ class Orchestrator(object):
             self.revoke_trust(run, path)
             self._close_out_failed(run, "failed", str(exc))
             return
+        started = time.time()
         try:
             proc = self._spawn(run, argv, run.file("close-out-prompt.txt"), path, "close-out")
         except StoreChanged as exc:
@@ -4002,6 +4088,18 @@ class Orchestrator(object):
             # so nothing it wrote is carried back and its chore PR is not gated or merged. The
             # REQ's merge stands (REQ-662 BR-15).
             self._close_out_failed(run, "failed", "%s: %s" % (PROTOCOL, "; ".join(surface_hits)))
+            return
+        # A resume records no version of its own, so the session's record holds it to the
+        # version that created it, and the record must show this resume appended to it (REQ-738
+        # BR-8). A mismatch fails the close-out before anything it wrote is carried or pushed.
+        # The file is the one the session was filed under on its first launch's date, so that
+        # launch's start is searched too; the close-out's start is the floor its write must
+        # clear. The resume's own output must name the session it resumed.
+        read = self._session_version(run, sid, started, "closeOutSessionVersion", "close-out",
+                                     created=self._launch_started(run), resume=True,
+                                     reported=result["session_id"])
+        if read is not None and read["result"] != srec.MATCH:
+            self._close_out_failed(run, "failed", self._version_note(read, "close-out", sid))
             return
         if carried is not None:
             self._carry_close_out(run, path)
