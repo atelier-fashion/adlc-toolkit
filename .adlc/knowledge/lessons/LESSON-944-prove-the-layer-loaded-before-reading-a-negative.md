@@ -36,8 +36,12 @@ When a test's negative result could mean either "the rule lost to another layer"
 never loaded", run a positive control for the layer itself in the same session first. Put an
 inert, observable key in that layer (here a project `model_reasoning_effort` that the rollout's
 `turn_context` reports) and confirm it took effect before reading anything else from the run.
-On Codex, trust a project only through the user config's `[projects."<path>"]` table, never
-through `-c`. Add the entry for the run and restore the file byte for byte (`cmp`) afterwards.
+Give the test a negative control as well, aimed at a target outside every writable root.
+Under `workspace-write`, Codex can write to `/tmp` and `$TMPDIR`. A later TUI run put its
+target under `/tmp`, the un-allowed `cp` control succeeded as well, and the run proved
+nothing until the target moved under `$HOME`. On Codex, trust a project only through the user
+config's `[projects."<path>"]` table, never through `-c`. Add the entry for the run and
+restore the file byte for byte (`cmp`) afterwards.
 
 ## Why It Matters
 
