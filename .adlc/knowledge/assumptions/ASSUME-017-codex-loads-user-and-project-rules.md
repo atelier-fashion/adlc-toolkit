@@ -32,6 +32,11 @@ wrote outside the sandbox (project rule), `extract-chat -o` wrote outside it (us
 an un-allowed `cp` control was contained. Both layers loaded, and the shared file name
 shadowed neither. The delegation rules stay in the user file, and the doctor row is unchanged.
 
+The same held the same day in the interactive TUI (`originator: codex-tui`, `cli_version`
+0.174.0), under the project's own `workspace-write` and `on-request` config. Both rules took
+their commands outside the sandbox to a directory under `$HOME`, the `cp` control was refused,
+and no approval prompt appeared.
+
 A trust given only by `-c 'projects."<path>".trust_level="trusted"'` loaded neither the
 project's rules nor its config, so a run trusted that way cannot test this (LESSON-944).
 The record is in REQ-655's `## Deferred`.
