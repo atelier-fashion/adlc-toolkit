@@ -12,7 +12,9 @@ or bound to the launch is ``version-unconfirmed``. Neither is ever a match.
 The record is bound to the launch the way REQ-725 BR-6 binds a probe transcript: the
 session id is the one the launch's own stdout reported and must match ``SESSION_ID_RE``; the
 file is looked for only in the dated directories the declaration names, for the dates of the
-launch's start and of the read; exactly one file may match; its real path lies inside the
+launch's start and of the read (the root itself where it names none), or, where the harness
+files each session in a directory of its own (REQ-662 ADR-12), only in the sub-directories of
+those whose name the declaration gives the session id; exactly one file may match; its real path lies inside the
 real path of the declared root; it is a regular file, opened without following a link; it was
 modified at or after the launch started; and only its first line is read, at most
 ``SESSION_RECORD_READ_CAP`` bytes. The file is never written, moved or deleted.
@@ -79,7 +81,10 @@ def dated_dirs(spec, root, instants):
     """The dated directories under ``root`` for each instant: its local date and every date it
     has in some time zone (UTC-12 to UTC+14), de-duplicated in first-seen order, so a harness
     whose zone is not the engine's is still found (the declared ``dirs`` is a ``strftime``
-    pattern of ``%Y``, ``%m``, ``%d`` and ``/``)."""
+    pattern of ``%Y``, ``%m``, ``%d`` and ``/``). An empty ``dirs`` names no dated directory:
+    the records sit under ``root`` itself, whatever the instants (REQ-662 ADR-12)."""
+    if not spec["dirs"]:
+        return [root]
     out = []
     for instant in instants:
         for stamp in (time.localtime(instant), time.gmtime(instant),
@@ -90,34 +95,64 @@ def dated_dirs(spec, root, instants):
     return out
 
 
+def layout(spec):
+    """The declared ``name`` as ``(session directory, file name)``. The session directory is
+    the part before the one ``/`` a per-session layout holds (REQ-662 ADR-12), whose name
+    carries ``{session_id}``, or ``""`` when the record is a file of the dated directory."""
+    directory, _, name = spec["name"].rpartition("/")
+    return directory, name
+
+
+def _part_regex(text, session_id):
+    """``text`` as a full-match pattern: ``{session_id}`` is ``session_id``, ``*`` is a run of
+    letters, digits and ``_.:+-`` (``_STAR``), and everything else is literal."""
+    def part(bit_text):
+        return _STAR.join(re.escape(bit) for bit in bit_text.split("*"))
+    return re.compile("^%s$" % re.escape(session_id).join(
+        part(piece) for piece in text.split("{session_id}")))
+
+
 def name_regex(spec, session_id):
     """The file name the declaration names for ``session_id``: ``*`` is a run of letters,
-    digits and ``_.:+-`` (``_STAR``); everything else is literal."""
-    head, _, tail = spec["name"].partition("{session_id}")
+    digits and ``_.:+-`` (``_STAR``); everything else is literal. Under a per-session layout
+    this is the file inside the session directory (:func:`layout`)."""
+    return _part_regex(layout(spec)[1], session_id)
 
-    def part(text):
-        return _STAR.join(re.escape(bit) for bit in text.split("*"))
-    return re.compile("^%s%s%s$" % (part(head), re.escape(session_id), part(tail)))
+
+def _listing(directory):
+    try:
+        return sorted(os.listdir(directory))
+    except OSError:
+        return []
 
 
 def candidates(spec, root, session_id, instants):
-    """Every file in the dated directories whose name matches, by real path, de-duplicated."""
+    """Every file in the dated directories whose name matches, by real path, de-duplicated.
+    Under a per-session layout the file is looked for only in the dated directory's
+    sub-directories whose name the declaration gives ``session_id``."""
+    session_dir, _ = layout(spec)
     pattern = name_regex(spec, session_id)
+    dir_pattern = _part_regex(session_dir, session_id) if session_dir else None
     found = []
-    inside = os.path.realpath(root) + os.sep
+    real_root = os.path.realpath(root)
+    inside = real_root + os.sep
     for directory in dated_dirs(spec, root, instants):
-        if not os.path.realpath(directory).startswith(inside):
+        real = os.path.realpath(directory)
+        if not (real.startswith(inside) or (not spec["dirs"] and real == real_root)):
             # A dated directory linked out of the root is not listed (BR-3).
             continue
-        try:
-            names = sorted(os.listdir(directory))
-        except OSError:
-            continue
-        for name in names:
-            if pattern.match(name):
-                path = os.path.join(directory, name)
-                if os.path.realpath(path) not in [os.path.realpath(p) for p in found]:
-                    found.append(path)
+        places = [directory]
+        if dir_pattern is not None:
+            # A session directory linked out of the root is not listed either.
+            places = [os.path.join(directory, name) for name in _listing(directory)
+                      if dir_pattern.match(name)
+                      and os.path.realpath(os.path.join(directory, name)).startswith(inside)]
+        for place in places:
+            for name in _listing(place):
+                if pattern.match(name):
+                    path = os.path.join(place, name)
+                    if os.path.realpath(path) not in [os.path.realpath(p) for p in found]:
+                        found.append(path)
     return found
 
 

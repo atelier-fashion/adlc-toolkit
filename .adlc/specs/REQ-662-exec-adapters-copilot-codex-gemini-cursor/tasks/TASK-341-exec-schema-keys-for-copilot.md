@@ -1,7 +1,7 @@
 ---
 id: TASK-341
 title: "Adapter schema: the keys a flag-trust, no-sandbox adapter needs"
-status: draft
+status: complete
 parent: REQ-662
 repo: adlc-toolkit
 created: 2026-12-08
@@ -25,12 +25,12 @@ Teach the adapter loader the keys stage 2's design adds (architecture ADR-12 to 
 
 ## Acceptance Criteria
 
-- [ ] Every new key is in its closed set, and an unknown key still refuses the whole adapter.
-- [ ] Each refusal listed above has a test naming the key and the reason in the error.
-- [ ] `harness/claude.yml`, `harness/codex.yml` and `harness/antigravity.yml` load unchanged and read the same defaults as before (`version_lookup` `[--version]`, `fence_runner_env refused`, `denial_continues false`); Codex's `session_record` reads as before.
-- [ ] `fence_runner_env: admitted` loads on an adapter with no `unmatched_default` and is refused, naming the sandbox, on one whose `unmatched_default` is `sandbox`.
-- [ ] A `session_record` name with two `/`, a `..` segment, or `{session_id}` absent is refused; `{session_id}/events.jsonl` with empty `dirs` loads.
-- [ ] `pytest` passes for each touched test file, one file per call.
+- [x] Every new key is in its closed set, and an unknown key still refuses the whole adapter.
+- [x] Each refusal listed above has a test naming the key and the reason in the error.
+- [x] `harness/claude.yml`, `harness/codex.yml` and `harness/antigravity.yml` load unchanged and read the same defaults as before (`version_lookup` `[--version]`, `fence_runner_env refused`, `denial_continues false`); Codex's `session_record` reads as before.
+- [x] `fence_runner_env: admitted` loads on an adapter with no `unmatched_default` and is refused, naming the sandbox, on one whose `unmatched_default` is `sandbox`.
+- [x] A `session_record` name with two `/`, a `..` segment, or `{session_id}` absent is refused; `{session_id}/events.jsonl` with empty `dirs` loads.
+- [x] `pytest` passes for each touched test file, one file per call.
 
 ## Verification
 

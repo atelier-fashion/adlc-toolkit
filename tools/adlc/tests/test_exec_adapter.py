@@ -1626,3 +1626,373 @@ def test_bug287_child_env_carries_the_outcomes_log_and_the_mock_store(harness):
         assert env[name] == environ[name], name
     # The list stays closed: a name it does not hold is still dropped (REQ-659 BR-22).
     assert "ADLC_FORGE_MOCK_UNLISTED" not in env and "XDG_STATE_HOME" not in env
+
+
+# ------------------------------------------- REQ-662 stage 2: the Copilot keys (TASK-341)
+#: The exec keys stage 2 adds (architecture ADR-12 to ADR-16), each optional, and the one top
+#: level key. Nothing in the engine reads them yet: these tests hold the loader alone.
+STAGE2_EXEC_KEYS = ("env_set", "forbidden_env", "fence_runner_env", "trust_watch",
+                    "denial_continues")
+COPILOT_TRUST_WATCH = "{path: $HOME/.copilot/config.json, format: json-comments, key: trustedFolders}"
+COPILOT_VERSION_LOOKUP = ('version_lookup: {argv: [--no-auto-update, --version], '
+                          'env: {COPILOT_AUTO_UPDATE: "false"}}')
+COPILOT_FORBIDDEN_ENV = ("[COPILOT_ALLOW_ALL, COPILOT_ASSISTED_APPROVAL, COPILOT_HOME, "
+                         "COPILOT_SKILLS_DIRS, COPILOT_CUSTOM_INSTRUCTIONS_DIRS, "
+                         "COPILOT_PROVIDER_API_KEY_COMMAND]")
+COPILOT_ENV_SET = '{COPILOT_AUTO_UPDATE: "false", COPILOT_DISABLE_RESUME_AUTO_CD: "1"}'
+STREAM_DENIALS = ("    denials: {event: tool.execution_complete, key: data.error.message, "
+                  'match: ["denied due to the following rules", "no interactive user response '
+                  'was available"]}\n')
+
+
+def _top(text, line):
+    """``text`` with a top-level ``line`` after ``binary:``."""
+    lines = text.split("\n")
+    at = next(i for i, item in enumerate(lines) if item.startswith("binary:"))
+    lines.insert(at + 1, line)
+    return "\n".join(lines)
+
+
+def _apply(base, steps):
+    """``base``'s source with each step applied in turn: ``("add", line)``, ``("put", key,
+    value)``, ``("drop", key)`` (the :func:`_edit` edits of one exec key), ``("top", line)``
+    (:func:`_top`) or ``("sub", old, new)``, a replacement of text found exactly once."""
+    text = _source(base)
+    for step in steps:
+        if step[0] == "add":
+            text = _edit(text, add=step[1])
+        elif step[0] == "put":
+            text = _edit(text, put=(step[1], step[2]))
+        elif step[0] == "drop":
+            text = _edit(text, drop=[step[1]])
+        elif step[0] == "top":
+            text = _top(text, step[1])
+        else:
+            assert text.count(step[1]) == 1, step[1]
+            text = text.replace(step[1], step[2])
+    return text
+
+
+def _refusal(tmp_path, base, steps):
+    with pytest.raises(ha.AdapterError) as exc:
+        ha.load_adapter(_write(tmp_path, base, _apply(base, steps)), toolkit=TOOLKIT)
+    return exc.value
+
+
+def _stream_denials(match_line=STREAM_DENIALS):
+    """The step that gives fake-exec-file's jsonl-stream output a ``denials`` collector."""
+    return ("sub", "    terminal_event: turn.completed\n",
+            "    terminal_event: turn.completed\n" + match_line)
+
+
+#: A flags-form block (``trust_grant: flag``, no sandbox) declaring every stage-2 key as the
+#: Copilot block will (ADR-12 to ADR-18), its output aside: fake-exec-flags reads ``json``.
+COPILOT_SHAPED = [
+    ("top", COPILOT_VERSION_LOOKUP),
+    ("add", "env_set: " + COPILOT_ENV_SET),
+    ("add", "forbidden_env: " + COPILOT_FORBIDDEN_ENV),
+    ("add", "fence_runner_env: admitted"),
+    ("add", "denial_continues: true"),
+    ("put", "trust_watch", COPILOT_TRUST_WATCH),
+    ("put", "settings_keys", "{}"),
+    ("put", "bypass_config_keys", '{"$HOME/.copilot/settings.json": [hooks, allowedUrls, '
+                                  'sandbox.enabled], "$HOME/.copilot/permissions-config.json": '
+                                  '[{map: locations, entry: tool_approvals, covers: ancestor}]}'),
+]
+
+
+def test_stage2_keys_join_the_closed_exec_schema(tmp_path):
+    """REQ-662 BR-1 (stage 2): every key ADR-12 to ADR-16 adds is in its closed set, none is
+    required, a block declaring them all loads whole and reads what it declares, and an
+    unknown key beside them still refuses the whole adapter."""
+    assert set(STAGE2_EXEC_KEYS) <= ha._EXEC_KEYS
+    assert not set(STAGE2_EXEC_KEYS) & set(ha._EXEC_REQUIRED)
+    assert "version_lookup" in ha._TOP_KEYS and "version_lookup" not in ha._REQUIRED_TOP
+    loaded = ha.load_adapter(_write(tmp_path, "fake-exec-flags",
+                                    _apply("fake-exec-flags", COPILOT_SHAPED)), toolkit=TOOLKIT)
+    block = loaded["exec"]
+    assert ha.version_lookup(loaded) == {"argv": ["--no-auto-update", "--version"],
+                                         "env": {"COPILOT_AUTO_UPDATE": "false"}}
+    assert block["env_set"] == {"COPILOT_AUTO_UPDATE": "false",
+                                "COPILOT_DISABLE_RESUME_AUTO_CD": "1"}
+    assert "COPILOT_HOME" in block["forbidden_env"] and len(block["forbidden_env"]) == 6
+    assert ha.fence_runner_env(loaded) == "admitted"
+    assert ha.denial_continues(loaded) is True
+    assert block["trust_watch"] == {"path": "$HOME/.copilot/config.json",
+                                    "format": "json-comments", "key": "trustedFolders"}
+    assert block["settings_keys"] == {}
+    assert block["bypass_config_keys"]["$HOME/.copilot/permissions-config.json"] == [
+        {"map": "locations", "entry": "tool_approvals", "covers": "ancestor"}]
+    # A copy, so a reader's change reaches no other reader.
+    ha.version_lookup(loaded)["argv"].append("x")
+    assert ha.version_lookup(loaded)["argv"] == ["--no-auto-update", "--version"]
+    # The denials collector, on the stream form.
+    stream = ha.load_adapter(_write(tmp_path, "fake-exec-file", _apply(
+        "fake-exec-file", [_stream_denials(), ("add", "denial_continues: false")])),
+        toolkit=TOOLKIT)
+    assert stream["exec"]["output"]["denials"]["match"][0] == \
+        "denied due to the following rules"
+    assert ha.denial_continues(stream) is False
+    # An unknown key still refuses the whole adapter, at either level.
+    assert _refusal(tmp_path, "fake-exec-flags",
+                    COPILOT_SHAPED + [("add", "surprise: 1")]).field == "exec.surprise"
+    assert _refusal(tmp_path, "fake-exec-flags",
+                    COPILOT_SHAPED + [("top", "version_lookups: {argv: [-v]}")]).field == \
+        "version_lookups"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "antigravity"])
+def test_shipped_adapters_read_the_stage2_defaults(harness):
+    """REQ-662 TASK-341 AC-3: no shipped adapter declares a stage-2 key yet; each loads, and
+    the readers give the defaults that are today's behaviour: `<binary> --version` with no
+    variable set, an env-prefixed fence runner refused, and a denial that ends the run."""
+    loaded = ha.resolve_adapter(harness, None, TOOLKIT)
+    assert "version_lookup" not in loaded
+    assert not set(STAGE2_EXEC_KEYS) & set(loaded.get("exec") or {})
+    assert ha.version_lookup(loaded) == {"argv": ["--version"], "env": {}}
+    assert ha.fence_runner_env(loaded) == "refused"
+    assert ha.denial_continues(loaded) is False
+
+
+#: ``(id, base, steps, field, reason)``: each stage-2 refusal of the task list but the env
+#: names, the sandbox rule and the bypass map, which have tests of their own below.
+STAGE2_REFUSALS = [
+    ("version_lookup not a map", "claude", [("top", "version_lookup: [--version]")],
+     "version_lookup", "must be a mapping"),
+    ("version_lookup unknown key", "claude",
+     [("top", "version_lookup: {argv: [--version], shell: sh}")], "version_lookup.shell",
+     "unknown key"),
+    ("version_lookup without argv", "claude", [("top", "version_lookup: {env: {}}")],
+     "version_lookup.argv", "is required"),
+    ("version_lookup empty argv", "claude", [("top", "version_lookup: {argv: []}")],
+     "version_lookup.argv", "must not be empty"),
+    ("version_lookup shell text", "claude", [("top", "version_lookup: {argv: ['--version; id']}")],
+     "version_lookup.argv[0]", "shell text"),
+    ("version_lookup env name", "claude",
+     [("top", 'version_lookup: {argv: [--version], env: {auto_update: "false"}}')],
+     "version_lookup.env.auto_update", "not a variable name"),
+    ("version_lookup engine variable", "claude",
+     [("top", 'version_lookup: {argv: [--version], env: {ADLC_EXEC_RUN: "x"}}')],
+     "version_lookup.env.ADLC_EXEC_RUN", "ADLC_"),
+    ("version_lookup env value", "claude",
+     [("top", "version_lookup: {argv: [--version], env: {AUTO_UPDATE: 0}}")],
+     "version_lookup.env.AUTO_UPDATE", "must be a string"),
+    ("fence_runner_env value", "fake-exec-flags", [("add", "fence_runner_env: sometimes")],
+     "exec.fence_runner_env", "is not one of admitted, refused"),
+    ("denial_continues value", "fake-exec-flags", [("add", "denial_continues: yes")],
+     "exec.denial_continues", "is not one of true, false"),
+    ("denial_continues number", "fake-exec-flags", [("add", "denial_continues: 1")],
+     "exec.denial_continues", "is not one of true, false"),
+    ("trust_watch missing under flag", "fake-exec-flags", [("drop", "trust_watch")],
+     "exec.trust_watch", "is required with trust_grant: flag"),
+    ("trust_watch under none", "claude", [("add", "trust_watch: " + COPILOT_TRUST_WATCH)],
+     "exec.trust_watch", "read only with trust_grant: flag, and this block declares none"),
+    ("trust_watch under user-config-entry", "codex",
+     [("add", "trust_watch: " + COPILOT_TRUST_WATCH)], "exec.trust_watch",
+     "this block declares user-config-entry"),
+    ("trust_watch not a map", "fake-exec-flags",
+     [("put", "trust_watch", "$HOME/.copilot/config.json")], "exec.trust_watch",
+     "must be a mapping"),
+    ("trust_watch unknown key", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json-comments, key: t, lock: x}")],
+     "exec.trust_watch.lock", "unknown key"),
+    ("trust_watch without key", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json-comments}")],
+     "exec.trust_watch.key", "is required"),
+    ("trust_watch relative path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: .copilot/config.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "absolute path or start with $HOME/"),
+    ("trust_watch tilde path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: ~/.copilot/config.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "absolute path or start with $HOME/"),
+    ("trust_watch climbing path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: $HOME/../c.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "`..`"),
+    ("trust_watch bare home", "fake-exec-flags",
+     [("put", "trust_watch", "{path: $HOME/, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "absolute path or start with $HOME/"),
+    ("trust_watch other variable", "fake-exec-flags",
+     [("put", "trust_watch", "{path: $HOME/$XDG/c.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "no other variable"),
+    ("trust_watch format", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json, key: t}")],
+     "exec.trust_watch.format", "is not one of json-comments"),
+    ("trust_watch key path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json-comments, key: a..b}")],
+     "exec.trust_watch.key", "not a dotted key path"),
+    ("denials.match under json", "fake-exec-flags",
+     [("sub", "    denials: denied\n", "    denials: {event: e, key: k, match: [x]}\n")],
+     "exec.output.denials.match", "jsonl-stream only"),
+    ("denials.match empty", "fake-exec-file",
+     [_stream_denials("    denials: {event: e, key: k, match: []}\n")],
+     "exec.output.denials.match", "must not be empty"),
+    ("denials.match not a list", "fake-exec-file",
+     [_stream_denials("    denials: {event: e, key: k, match: denied}\n")],
+     "exec.output.denials.match", "must be a list"),
+    ("denials.match empty substring", "fake-exec-file",
+     [_stream_denials('    denials: {event: e, key: k, match: [x, ""]}\n')],
+     "exec.output.denials.match[1]", "non-empty string"),
+    ("match on another field", "fake-exec-file",
+     [("sub", "session_id: {event: thread.started, key: thread_id}",
+       "session_id: {event: thread.started, key: thread_id, match: [x]}")],
+     "exec.output.session_id.match", "unknown key"),
+    ("empty settings_keys with {settings}", "claude", [("put", "settings_keys", "{}")],
+     "exec.config_isolation[3]", "{settings} is not a placeholder this block declares"),
+    ("empty settings_keys with {settings} in launch", "fake-exec-flags",
+     [("put", "settings_keys", "{}"),
+      ("put", "launch", '[-s, --output-format, json, --no-ask-user, "--settings={settings}"]')],
+     "exec.launch[4]", "exec.settings_keys is empty"),
+]
+
+
+@pytest.mark.parametrize("base, steps, field, reason", [row[1:] for row in STAGE2_REFUSALS],
+                         ids=[row[0] for row in STAGE2_REFUSALS])
+def test_stage2_key_refusals_name_the_key(tmp_path, base, steps, field, reason):
+    """REQ-662 TASK-341 AC-1, AC-2: each malformed spelling of a stage-2 key refuses the whole
+    adapter, naming the key and the reason; a key for the wrong form is refused (ADR-1)."""
+    error = _refusal(tmp_path, base, steps)
+    assert error.field == field, str(error)
+    assert reason in str(error), str(error)
+
+
+def test_empty_settings_keys_loads_where_no_template_names_settings(tmp_path):
+    """REQ-662 ADR-13, the must-not-refuse case: a flags-form harness with no settings document
+    declares `settings_keys: {}`, and loads while no template holds `{settings}`. Claude's
+    map, with `{settings}` in its isolation flags, loads as before."""
+    loaded = _loads(tmp_path, "fake-exec-flags", put=("settings_keys", "{}"))
+    assert loaded["exec"]["settings_keys"] == {}
+    assert ea.ExecAdapter(loaded, TOOLKIT).settings_document(["a"], ["d"]) == {}
+    assert ea.load("claude", TOOLKIT).block["settings_keys"]
+
+
+def test_env_set_refuses_engine_and_passthrough_names(tmp_path):
+    """REQ-662 BR-13, ADR-12: `env_set` names are `^[A-Z][A-Z0-9_]*$`, never the engine's
+    `ADLC_` prefix, never also passed through or an auth variable, and their values are
+    strings; a `forbidden_env` name is refused in `env_passthrough`, `auth_env`, `env_set`
+    and the version lookup's `env`. Copilot's declarations load."""
+    loaded = _loads(tmp_path, "fake-exec-flags", add="env_set: " + COPILOT_ENV_SET)
+    assert loaded["exec"]["env_set"]["COPILOT_DISABLE_RESUME_AUTO_CD"] == "1"
+    assert _loads(tmp_path, "fake-exec-flags", add="env_set: {}")["exec"]["env_set"] == {}
+    cases = [
+        ("fake-exec-flags", [("add", "env_set: [COPILOT_AUTO_UPDATE]")], "exec.env_set",
+         "must be a mapping"),
+        ("fake-exec-flags", [("add", 'env_set: {copilot_auto_update: "false"}')],
+         "exec.env_set.copilot_auto_update", "not a variable name"),
+        ("fake-exec-flags", [("add", 'env_set: {1COPILOT: "false"}')],
+         "exec.env_set.1COPILOT", "not a variable name"),
+        ("fake-exec-flags", [("add", 'env_set: {ADLC_EXEC_RUN: "REQ-1"}')],
+         "exec.env_set.ADLC_EXEC_RUN", "the prefix of the engine's own variables"),
+        ("fake-exec-flags", [("add", 'env_set: {ADLC_DISABLE_DELEGATE: "0"}')],
+         "exec.env_set.ADLC_DISABLE_DELEGATE", "ADLC_"),
+        ("fake-exec-flags", [("add", 'env_set: {PATH: "/usr/bin"}')], "exec.env_set.PATH",
+         "is also in exec.env_passthrough"),
+        ("fake-exec-file", [("add", 'env_set: {FAKE_EXEC_FILE_API_KEY: "k"}')],
+         "exec.env_set.FAKE_EXEC_FILE_API_KEY", "is also in exec.auth_env"),
+        ("fake-exec-flags", [("add", "env_set: {COPILOT_AUTO_UPDATE: false}")], None, None),
+        ("fake-exec-flags", [("add", "env_set: {COPILOT_AUTO_UPDATE: 0}")],
+         "exec.env_set.COPILOT_AUTO_UPDATE", "must be a string"),
+        ("fake-exec-flags", [("add", "forbidden_env: COPILOT_HOME")], "exec.forbidden_env",
+         "must be a list"),
+        ("fake-exec-flags", [("add", "forbidden_env: [copilot_home]")],
+         "exec.forbidden_env[0]", "not a variable name"),
+        ("fake-exec-flags", [("add", "forbidden_env: [COPILOT_HOME, COPILOT_HOME]")],
+         "exec.forbidden_env[1]", "listed twice"),
+        ("fake-exec-flags", [("add", "forbidden_env: [PATH]")], "exec.env_passthrough[1]",
+         "PATH is in exec.forbidden_env"),
+        ("fake-exec-file", [("add", "forbidden_env: [FAKE_EXEC_FILE_API_KEY]")],
+         "exec.auth_env[0]", "FAKE_EXEC_FILE_API_KEY is in exec.forbidden_env"),
+        ("fake-exec-flags", [("add", 'env_set: {COPILOT_HOME: "/x"}'),
+                             ("add", "forbidden_env: [COPILOT_HOME]")],
+         "exec.env_set.COPILOT_HOME", "COPILOT_HOME is in exec.forbidden_env"),
+        ("fake-exec-flags", [("top", 'version_lookup: {argv: [--version], '
+                                     'env: {COPILOT_HOME: "/x"}}'),
+                             ("add", "forbidden_env: [COPILOT_HOME]")],
+         "version_lookup.env.COPILOT_HOME", "COPILOT_HOME is in exec.forbidden_env"),
+    ]
+    for base, steps, field, reason in cases:
+        if field is None:
+            # A bare `false` reads as the string the loader reads every boolean as.
+            text = _apply(base, steps)
+            assert ha.load_adapter(_write(tmp_path, base, text), toolkit=TOOLKIT)
+            continue
+        error = _refusal(tmp_path, base, steps)
+        assert error.field == field, (steps, str(error))
+        assert reason in str(error), (steps, str(error))
+    # Copilot's six forbidden names beside its own passthrough, env_set and version lookup.
+    loaded = ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+        "fake-exec-flags", COPILOT_SHAPED)), toolkit=TOOLKIT)
+    assert not set(loaded["exec"]["forbidden_env"]) & (
+        set(loaded["exec"]["env_passthrough"]) | set(loaded["exec"]["env_set"]))
+
+
+def test_fence_runner_env_admitted_is_refused_on_a_sandboxing_adapter(tmp_path):
+    """REQ-662 BR-3, ADR-14: `admitted` loads on an adapter with no `unmatched_default` and is
+    refused, naming the sandbox, on one whose `unmatched_default` is `sandbox`, where the
+    runner's allow is the exit from it (LESSON-887). `refused` loads on both."""
+    for base in ("fake-exec-flags", "claude"):
+        loaded = _loads(tmp_path, base, add="fence_runner_env: admitted")
+        assert not ha.sandboxes_unmatched(loaded)
+        assert ha.fence_runner_env(loaded) == "admitted"
+    codex = ea.load("codex", TOOLKIT).adapter
+    assert ha.sandboxes_unmatched(codex)
+    error = _refused(tmp_path, "codex", add="fence_runner_env: admitted")
+    assert error.field == "exec.fence_runner_env"
+    assert "unmatched_default is sandbox" in str(error) and "exit from the sandbox" in str(error)
+    assert ha.fence_runner_env(_loads(tmp_path, "codex", add="fence_runner_env: refused")) == \
+        "refused"
+
+
+PERMISSIONS_CONFIG = "$HOME/.copilot/permissions-config.json"
+_BYPASS_MAP = "{map: locations, entry: tool_approvals, covers: %s}"
+
+
+def _bypass(items):
+    """fake-exec-flags' ``bypass_config_keys`` with Copilot's saved-approvals file as ``items``
+    beside its own surface file."""
+    return ("put", "bypass_config_keys", '{"%s": %s, ".fake-exec-flags/mcp.json": [autoApprove]}'
+            % (PERMISSIONS_CONFIG, items))
+
+
+def test_bypass_config_keys_path_keyed_map_form_and_its_refusals(tmp_path):
+    """REQ-662 BR-16, ADR-18: a file's list is all dotted-key strings, as before, or exactly one
+    path-keyed map `{map, entry, covers}`. A list mixing the two, two maps, or a map with a
+    missing or unknown key or a bad `covers` is refused naming the file; the file-path rule is
+    unchanged for either form."""
+    field = "exec.bypass_config_keys." + PERMISSIONS_CONFIG
+    for covers in ha.BYPASS_COVERS:
+        loaded = ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+            "fake-exec-flags", [_bypass("[%s]" % (_BYPASS_MAP % covers))])), toolkit=TOOLKIT)
+        assert loaded["exec"]["bypass_config_keys"][PERMISSIONS_CONFIG] == [
+            {"map": "locations", "entry": "tool_approvals", "covers": covers}]
+    # The dotted form loads as it did.
+    assert ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+        "fake-exec-flags", [_bypass("[locations, allowedUrls]")])), toolkit=TOOLKIT)
+    cases = [
+        ("[allowedUrls, %s]" % (_BYPASS_MAP % "ancestor"), field, "mixes dotted keys"),
+        ("[%s, allowedUrls]" % (_BYPASS_MAP % "ancestor"), field, "mixes dotted keys"),
+        ("[%s, %s]" % (_BYPASS_MAP % "ancestor", _BYPASS_MAP % "exact"), field,
+         "lists 2 path-keyed maps"),
+        ("[{map: locations, entry: tool_approvals}]", field + "[0].covers", "is required"),
+        ("[{map: locations, covers: exact}]", field + "[0].entry", "is required"),
+        ("[{entry: tool_approvals, covers: exact}]", field + "[0].map", "is required"),
+        ("[{map: locations, entry: tool_approvals, covers: exact, split: dots}]",
+         field + "[0].split", "unknown key"),
+        ("[{map: locations, entry: tool_approvals, covers: below}]", field + "[0].covers",
+         "is not one of ancestor, exact"),
+        ('[{map: "", entry: tool_approvals, covers: exact}]', field + "[0].map",
+         "non-empty string"),
+        ("[{map: locations, entry: [tool_approvals], covers: exact}]", field + "[0].entry",
+         "non-empty string"),
+        ("[]", field, "must not be empty"),
+        ("[[locations]]", field + "[0]", "non-empty string"),
+    ]
+    for items, want, reason in cases:
+        error = _refusal(tmp_path, "fake-exec-flags", [_bypass(items)])
+        assert error.field == want, (items, str(error))
+        assert reason in str(error) and PERMISSIONS_CONFIG in str(error), (items, str(error))
+    # The file-path rule is the same for a map: a working-copy file outside every surface.
+    error = _refusal(tmp_path, "fake-exec-flags", [(
+        "put", "bypass_config_keys", '{".other/permissions.json": [%s]}'
+        % (_BYPASS_MAP % "exact"))])
+    assert error.field == "exec.bypass_config_keys..other/permissions.json"
+    assert "neither a user path" in str(error)
