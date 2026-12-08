@@ -246,7 +246,7 @@ them has not yet landed in this project. The two lists MUST stay in agreement:
 - `partials` — `cp "$ADLC_TOOLKIT_ROOT/partials"/*.sh .adlc/partials/`
 - `agents` — `cp "$ADLC_TOOLKIT_ROOT/agents"/*.md .adlc/agents/`
 - `workflow-runtime` — `cp "$ADLC_TOOLKIT_ROOT/workflows"/*.workflow.js` + `README.md` → `.adlc/workflows/`
-- `harness-config` — `adlc harness render --harness <name>` → each named harness's project layer (Step 8; `claude`: `.claude/settings.json`; `copilot`: `.github/hooks/adlc.json`; `cursor`: `.cursor/cli.json`, `.cursor/permissions.json`)
+- `harness-config` — `adlc harness render --harness <name>` → each named harness's project layer (Step 8; `claude`: `.claude/settings.json`; `copilot`: `.github/hooks/adlc.json`)
 <!-- /sync-surfaces -->
 
 (Note: `/template-drift` checks one additional surface — `workflow-test-landmine`, a stale
@@ -297,6 +297,13 @@ if [ ! -f "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" ]; then
 fi
 harnesses='<harnesses>'
 [ -n "$harnesses" ] || harnesses=claude
+# Check every name before the first render, so a bad name later in the list writes nothing.
+printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
+  case "$harness" in
+    ''|*[!a-z]*) continue ;;
+  esac
+  python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" harness check-name "$harness" || { echo "Stopped before writing anything: '$harness' has no adapter to render."; exit 2; }
+done || exit 2
 printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
   case "$harness" in
     ''|*[!a-z]*) echo "Skipping '$harness': not a harness name." ; continue ;;
@@ -305,12 +312,11 @@ printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
 done
 ```
 
+The fence checks every name with `adlc harness check-name` before it renders the first one, so a name with no shipped adapter stops it with nothing written. That includes a harness `adlc harness detect` lists but no adapter ships for, such as `gemini`, and one the toolkit has retired (REQ-739). Show the user the refusal verbatim: for a retired harness it says how to remove that harness's old files by hand. Run the fence again only with a corrected list the user gives you.
+
 The render prints one line per file (`written`, `unchanged` or `kept`), and on stderr every allowlist entry the harness cannot express, what will prompt because of it, and the user-level remedy where one exists. When `CLAUDE.md` kept its lines, tell the user the follow-up: harness-neutral lines belong in `AGENTS.md`, and `CLAUDE.md` keeps only the Claude-specific ones below its `@AGENTS.md` line.
 
-**Copilot CLI and Cursor (REQ-656).** Each is rendered only when the flag names it. Neither writes a second instruction file: `AGENTS.md` is the one both read.
-
-- `copilot` writes `.github/hooks/adlc.json` and **prints** one `copilot --allow-tool … --deny-tool …` line, because Copilot has no committed allowlist. Show that line to the user verbatim and tell them to paste it into a shell alias or profile, and say which commands will prompt: the report names them. A line labelled "WIDENING, not applied" is a separate remedy; never add it to the paste-ready line. The rendered agents are user-level, so this step does not write them: the render prints the command that does (`adlc harness install --harness copilot`).
-- `cursor` writes `.cursor/cli.json` and `.cursor/permissions.json`. Cursor reads its agents and hooks from Claude Code's paths, so a project needs `.claude/settings.json` too: use `--harness claude,cursor`. `--harness cursor` alone leaves that surface unserved, and the session starts without the ETHOS hook. Tell the user `git` and `gh` will prompt, and that a denied one-way move (`rm`, `terraform`, `./deploy.sh`) is run from their own shell.
+**Copilot CLI (REQ-656).** It is rendered only when the flag names it, and it writes no second instruction file: `AGENTS.md` is the one it reads. `copilot` writes `.github/hooks/adlc.json` and **prints** one `copilot --allow-tool … --deny-tool …` line, because Copilot has no committed allowlist. Show that line to the user verbatim and tell them to paste it into a shell alias or profile, and say which commands will prompt: the report names them. A line labelled "WIDENING, not applied" is a separate remedy; never add it to the paste-ready line. The rendered agents are user-level, so this step does not write them: the render prints the command that does (`adlc harness install --harness copilot`).
 
 **Codex CLI (REQ-655).** `--harness codex` writes the adapter's rules, hooks and config into the project's Codex directory, and `AGENTS.md`. The config is merged: a key you own stays, and a project that already says `danger-full-access` or `approval_policy = "never"`, or a config file the merge cannot classify, is left alone and the render exits non-zero, because the deny-tier `prompt` rules then provide nothing. Report that line to the user verbatim. Tell the user two steps remain, both theirs: **trust the project** in their Codex user config (the project table the render's report names), or the whole layer is ignored; then **review the hooks** with `/hooks` in the Codex TUI, or no ETHOS reaches a session, because `codex exec` skips an unreviewed hook without a word. The review is per hook and per absolute path, so a fresh clone or a linked worktree needs it again. Never write that approval yourself. The rendered agents are user-level, so run `adlc harness install --harness codex` for them. When the render prints a `[sandbox_workspace_write]` stanza, show it; it goes in the user config, by `adlc harness install --harness codex --writable-root <path>`, never in the committed file.
 

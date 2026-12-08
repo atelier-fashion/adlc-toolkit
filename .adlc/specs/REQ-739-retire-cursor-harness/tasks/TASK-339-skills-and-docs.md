@@ -1,7 +1,7 @@
 ---
 id: TASK-339
 title: "Skills and docs: /init preflight, template-drift, README, tools READMEs, context docs, CHANGELOG"
-status: draft
+status: complete
 parent: REQ-739
 created: 2026-12-08
 updated: 2026-12-08
@@ -30,9 +30,9 @@ The README gets the hand-cleanup note (BR-9). CHANGELOG gets a `### Removed` ent
 
 ## Acceptance Criteria
 
-- [ ] `/init --harness claude,cursor` stops before writing any file and shows the retirement message (fence run against a scratch project)
-- [ ] No skill or doc offers `--harness cursor`
-- [ ] `sh tools/lint-skills/check.sh` passes; the skill-text and README lint tests pass
+- [x] `/init --harness claude,cursor` stops before writing any file and shows the retirement message (fence run against a scratch project)
+- [x] No skill or doc offers `--harness cursor`
+- [x] `sh tools/lint-skills/check.sh` passes; the skill-text and README lint tests pass
 
 ## Verification
 

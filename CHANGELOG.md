@@ -1489,6 +1489,32 @@ Found by the REQ-669 Phase 5 review, before this release shipped.
   `state=`. Step 8b now also deletes the local branch after removing the worktree.
   Tested by `partials/tests/forge.test.sh` §7c against a real worktree.
 
+### Removed
+
+- **The Cursor harness is retired (REQ-739).** Cursor was renamed Grok Build on
+  2026-11-30, and on 2026-12-08 the toolkit decided not to support Grok Build. The Cursor
+  support REQ-656 and REQ-665 added, which no run had exercised, is removed:
+  `harness/cursor.yml` and its goldens, the `cursor-cli-json` and
+  `cursor-terminal-allowlist` render formats, the `.cursor-plugin/` manifest, the probe
+  tool's `cursor` profile and the fake harness's Cursor behaviour, and
+  `extract-chat --format cursor`. `adlc harness detect` no longer looks for `agent` or
+  `cursor-agent`. The name `cursor` is refused, not just unknown: `adlc harness render`,
+  `install`, `doctor` and `drift` with `--harness cursor`, `adlc harness probe cursor` and
+  an `/init` whose `--harness` list names it write nothing and print why and how to clean
+  up, from one `RETIRED` entry in `tools/adlc/harness.py`. A new read-only verb,
+  `adlc harness check-name <name>...`, lets `/init` check every name of its list before it
+  writes the first file. The `.cursor/**` and `.cursorrules` lane-check globs stay, and
+  REQ-662's Cursor exec stage is withdrawn by amendment.
+
+  **Migration:** in each consumer project, run `/template-drift` to resync the vendored
+  `partials/session-record.sh` and `partials/session-transcript.sh`, which drop `cursor`
+  from their harness lists. `adlc doctor`'s `consumer-sync` check reports the project
+  stale until then. A project rendered for Cursor keeps `.cursor/cli.json` and
+  `.cursor/permissions.json`. Nothing reads or checks them now and no toolkit command
+  deletes them, so delete them by hand if nothing else uses them
+  (`rm .cursor/cli.json .cursor/permissions.json`). A script that passes
+  `--harness claude,cursor` now stops before writing anything: drop `cursor` from it.
+
 ### Reversed decisions (REQ-666 BR-6)
 
 None of the five harnesses the toolkit now targets classifies shell provenance, so

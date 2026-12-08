@@ -324,12 +324,12 @@ adlc harness detect                  # which agent harnesses are installed, and 
 
 ### Other agent harnesses: `~/.agents/skills`
 
-Copilot CLI, Codex, Gemini CLI and Cursor read user-level skills from `~/.agents/skills`. `install.sh` mounts a **skills-only view** of the clone there: a directory under `~/.claude/adlc/skills-view/` holding one link per directory that has a `SKILL.md`, so those harnesses never see `tools/`, `partials/`, `templates/` or `.adlc/`. Claude Code's own mount, `~/.claude/skills`, stays a link to the whole clone.
+Copilot CLI, Codex and Gemini CLI read user-level skills from `~/.agents/skills`. `install.sh` mounts a **skills-only view** of the clone there: a directory under `~/.claude/adlc/skills-view/` holding one link per directory that has a `SKILL.md`, so those harnesses never see `tools/`, `partials/`, `templates/` or `.adlc/`. Claude Code's own mount, `~/.claude/skills`, stays a link to the whole clone.
 
-- An edit to an existing skill reaches every harness at once, as it always has. A skill directory you **add or remove** reaches the four other harnesses at the next `./install.sh` run; `adlc doctor`'s `skills-view` check says when the view is behind.
+- An edit to an existing skill reaches every harness at once, as it always has. A skill directory you **add or remove** reaches these harnesses at the next `./install.sh` run; `adlc doctor`'s `skills-view` check says when the view is behind.
 - If `~/.agents/skills` is absent, it becomes a link to the view. If it is already a directory of your own, `install.sh` adds one link per toolkit skill inside it and touches nothing else: a skill name you already use there is skipped and reported, never overwritten. `--dry-run` names what it found and what it would do.
 - `adlc harness detect` (`--json` for scripts) prints, for each known harness, whether its binary is on `PATH`, the version it reports, and whether its skills directory reaches this toolkit. Nothing about discovery on the non-Claude harnesses has been verified yet; the mount is the structural half of that.
-- The skill **text** is written for all five (REQ-666): the argument is described in prose rather than as `$ARGUMENTS`, context loads through one fence the model runs first, every agent dispatch says what to do on a harness without subagents (run the checklist inline from the project's `.adlc/agents/`, which `/init` vendors), and no skill names a harness home path. What is lost until the per-harness adapters ship:
+- The skill **text** is written for every harness (REQ-666): the argument is described in prose rather than as `$ARGUMENTS`, context loads through one fence the model runs first, every agent dispatch says what to do on a harness without subagents (run the checklist inline from the project's `.adlc/agents/`, which `/init` vendors), and no skill names a harness home path. What is lost until the per-harness adapters ship:
 
   | On a non-Claude harness | Effect |
   |---|---|
@@ -345,7 +345,7 @@ The `~/.agents/skills` mount follows the clone, so a harness lists every commit 
 
 It is a **catalog mount**, not a third install route. It pins what the harness lists, and a skill's shell still needs a Claude Code install route on the same machine. So the pin covers the skill text only: the partials, engines and `adlc` CLI a skill runs are whatever that route has installed, at its version. A tag can also be moved, so note `git -C adlc-toolkit rev-parse HEAD` if you need the exact commit. The vendor does not document `CLAUDE_PLUGIN_ROOT` for a skill's shell, so a skill finds ToolkitRoot through `~/.claude/skills` or `~/.claude/adlc/plugin-root`.
 
-Every claim below about Cursor, Copilot CLI and Gemini CLI is **unverified**. Nothing here has run on a real install: `.adlc/research/harness-probes/` holds no `cursor.json` or `gemini.json` probe result, and `copilot.json` measures Copilot's permissions and hooks, not a plugin install. Each subsection names the vendor docs its claims come from, read on 2026-10-30. The full record is [`.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md`](.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md).
+Every claim below about Copilot CLI and Gemini CLI is **unverified**. Nothing here has run on a real install: `.adlc/research/harness-probes/` holds no `gemini.json` probe result, and `copilot.json` measures Copilot's permissions and hooks, not a plugin install. Each subsection names the vendor docs its claims come from, read on 2026-10-30. The full record is [`.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md`](.adlc/specs/REQ-665-plugin-manifests-alternative-install/verification.md).
 
 #### Copilot CLI (pinned plugin)
 
@@ -407,7 +407,7 @@ the recorded head, runs the declared deploy, resumes the harness session once fo
 lesson drafting, pushes the session's close-out commit and opens, gates and merges the chore
 PR, and cleans up. Two adapters ship: `claude`, the
 default, and `codex` (`--harness codex`), the first stage of REQ-662, described in "Codex CLI
-under `/sprint --exec`" below. Copilot CLI, Cursor and Antigravity CLI are later stages of
+under `/sprint --exec`" below. Copilot CLI and Antigravity CLI are later stages of
 REQ-662: their adapters have no exec block yet, and the engine refuses each by name. A GitHub
 repo only: `--exec` on Azure DevOps is refused until a merge can be pinned there.
 
@@ -560,11 +560,11 @@ Three things the toolkit depends on have no cross-harness standard: agent defini
 | Source | What it holds | What `claude` renders it into |
 |---|---|---|
 | `templates/permissions.yml` | the **routine** tier (what may be pre-approved) and the **deny** tier (the one-way moves: force-push, `gh pr merge`, `rm -rf`, deploys, `terraform`) | `.claude/settings.json` `allow`, and `ask` for the deny tier, so a person confirms each one-way move |
-| `templates/hooks.yml` | `ethos-inject` (prints `.adlc/ETHOS.md` at session start and after compaction) and `session-record` (writes the gitignored session sidecar `.adlc/.session/<id>`, which `/wrapup` reads first when it finds the session transcript, then flattens with `extract-chat --format <harness>`) | the `hooks` block of `.claude/settings.json`, which Copilot CLI and Cursor also read |
+| `templates/hooks.yml` | `ethos-inject` (prints `.adlc/ETHOS.md` at session start and after compaction) and `session-record` (writes the gitignored session sidecar `.adlc/.session/<id>`, which `/wrapup` reads first when it finds the session transcript, then flattens with `extract-chat --format <harness>`) | the `hooks` block of `.claude/settings.json`, which Copilot CLI also reads |
 | `agents/*.md` | the agent checklists | stamped in place (`model:`); copy harnesses get rendered copies |
 | `templates/instructions/` | `AGENTS.md`, the instruction file every harness reads | `CLAUDE.md` gains an `@AGENTS.md` import and keeps its own lines |
 
-The `claude`, `copilot`, `cursor`, `codex` and `antigravity` adapters ship; Gemini CLI has none. What a harness cannot express is reported, never silently widened: `allowlist-fidelity` lists every entry per harness, and an adapter has to accept each gap in writing. On Claude Code, the partial-sourcing fence is not pre-approved in a committed file, and the allowlist applies only in a trusted workspace. The allowlist is a convenience for the routine tier, not a gate: the structural gates are the orchestrator's (`tools/lint-skills/README.md`, "Declared residuals"). `adlc harness render --check` and the `render-parity` lint keep the committed renders equal to what the renderer writes; `/template-drift` reports a project whose rendered settings are behind as `harness-config` drift.
+The `claude`, `copilot`, `codex` and `antigravity` adapters ship; Gemini CLI has none. What a harness cannot express is reported, never silently widened: `allowlist-fidelity` lists every entry per harness, and an adapter has to accept each gap in writing. On Claude Code, the partial-sourcing fence is not pre-approved in a committed file, and the allowlist applies only in a trusted workspace. The allowlist is a convenience for the routine tier, not a gate: the structural gates are the orchestrator's (`tools/lint-skills/README.md`, "Declared residuals"). `adlc harness render --check` and the `render-parity` lint keep the committed renders equal to what the renderer writes; `/template-drift` reports a project whose rendered settings are behind as `harness-config` drift.
 
 ### Copilot CLI
 
@@ -625,6 +625,12 @@ The full line and its fidelity report come from `adlc harness render --harness c
 - The dogfood notes record the prompt count (REQ-656 BR-13).
 - The allowlist is not the gate: REQ-659's structural halt is.
 <!-- /harness-loss: copilot -->
+
+### Cursor (retired)
+
+The toolkit no longer supports Cursor (REQ-739). Cursor was renamed Grok Build on 2026-11-30, and on 2026-12-08 the toolkit retired it rather than support Grok Build. Its adapter, its renders and its plugin manifest are gone. `adlc harness render`, `install`, `doctor` and `drift` with `--harness cursor`, `adlc harness probe cursor`, and an `/init` whose `--harness` list names it each refuse with that reason and write nothing.
+
+A project rendered for it keeps `.cursor/cli.json` and `.cursor/permissions.json`. Nothing reads them now: `/template-drift` and `adlc doctor` no longer compare them, and no toolkit command deletes them. If nothing else uses them, delete them by hand from the project root with `rm .cursor/cli.json .cursor/permissions.json`.
 
 ### Codex CLI
 
