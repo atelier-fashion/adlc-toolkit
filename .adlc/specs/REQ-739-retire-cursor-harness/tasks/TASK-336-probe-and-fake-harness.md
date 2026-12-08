@@ -1,7 +1,7 @@
 ---
 id: TASK-336
 title: "Probe tool and fake harness drop Cursor; probe refuses it through Deps"
-status: draft
+status: complete
 parent: REQ-739
 created: 2026-12-08
 updated: 2026-12-08
@@ -27,10 +27,10 @@ handed in through `Deps` (ADR-2).
 
 ## Acceptance Criteria
 
-- [ ] `adlc harness probe cursor` exits non-zero with the RETIRED text, identical to the four CLI verbs'
-- [ ] `adlc harness probe nosuch` keeps its unknown-harness message; `--list` and a remaining harness's dry run are unchanged
-- [ ] No probe or fake-harness test that covered shared behaviour was deleted without a replacement
-- [ ] The probe and fake-harness tests pass
+- [x] `adlc harness probe cursor` exits non-zero with the RETIRED text, identical to the four CLI verbs'
+- [x] `adlc harness probe nosuch` keeps its unknown-harness message; `--list` and a remaining harness's dry run are unchanged
+- [x] No probe or fake-harness test that covered shared behaviour was deleted without a replacement
+- [x] The probe and fake-harness tests pass
 
 ## Verification
 

@@ -38,7 +38,8 @@ text.
 ``adlc harness probe`` (REQ-664) lives in ``harness_probe.py``, which is pure
 standard library and imports nothing from the toolkit (its AC-14). This module
 hands it the toolkit services it needs as a :class:`harness_probe.Deps` value:
-the version lookup above, ``ADLC_HOME``, and the tool's own version.
+the version lookup above, ``ADLC_HOME``, the tool's own version, and :data:`RETIRED`'s
+text, so ``adlc harness probe <retired name>`` refuses as the other verbs do.
 """
 
 import argparse
@@ -344,7 +345,8 @@ def probe_deps():
     return harness_probe.Deps(version_of=_version, adlc_home=adlc_home.adlc_home,
                               tool_version=_probe_tool_version,
                               commit_roots=sandbox_roots.sandbox_commit_roots,
-                              copilot_printed_denies=harness_render.copilot_printed_denies)
+                              copilot_printed_denies=harness_render.copilot_printed_denies,
+                              retired={n: retired_message(n) for n in RETIRED})
 
 
 def _cmd_probe(argv) -> int:

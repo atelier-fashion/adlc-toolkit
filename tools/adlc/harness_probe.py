@@ -24,9 +24,9 @@ one table entry and one oracle function (BR-6):
 
 Pure standard library (LESSON-395, AC-14): it must run on a machine where nothing
 it diagnoses is set up. The toolkit services it needs — REQ-654's version lookup,
-``ADLC_HOME``, the tool's own version, REQ-726's commit roots and REQ-736's printed Copilot
-denies — are injected by ``harness.py`` as a :class:`Deps` value rather than imported
-(architecture ADR-1).
+``ADLC_HOME``, the tool's own version, REQ-726's commit roots, REQ-736's printed Copilot
+denies and REQ-739's retired harness names with their refusal text — are injected by
+``harness.py`` as a :class:`Deps` value rather than imported (architecture ADR-1).
 """
 
 import argparse
@@ -47,14 +47,15 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field, replace
-from typing import Callable, Dict, List, NamedTuple, NoReturn, Optional, Sequence, Set, Tuple
+from typing import (Callable, Dict, List, Mapping, NamedTuple, NoReturn, Optional, Sequence,
+                    Set, Tuple)
 
 # ---------------------------------------------------------------------------
 # Vocabulary and limits
 # ---------------------------------------------------------------------------
 
 SCHEMA = 1
-NAMES = ("claude", "copilot", "codex", "gemini", "cursor", "antigravity")
+NAMES = ("claude", "copilot", "codex", "gemini", "antigravity")
 
 PASS, FAIL, UNKNOWN, NA = "pass", "fail", "unknown", "n/a"
 STATUSES = (PASS, FAIL, UNKNOWN, NA)
@@ -1246,7 +1247,7 @@ class Profile:
     binaries: Tuple[str, ...]
     #: REQ-657's enum: none | flag | user-config-entry | trusted-folders-file
     trust: str
-    #: "~"-relative root of the harness's session records, or ``hook-reported``.
+    #: "~"-relative root of the harness's session records.
     transcript_root: str
     #: json-result | json-response | json-events | last-message-file | stdout | None (no
     #: extractor)
@@ -1393,11 +1394,6 @@ PROFILES: Dict[str, Profile] = {
         transcript_root="~/.gemini/tmp", final_message="json-response",
         hook_file=".gemini/settings.json", hook_event="SessionStart",
         allow_form="project-file", skill_dir=".gemini/skills"),
-    "cursor": Profile(
-        name="cursor", binaries=("agent", "cursor-agent"), trust="flag",
-        transcript_root="hook-reported", final_message="json-result",
-        hook_file=".cursor/hooks.json", hook_event="sessionStart",
-        allow_form="project-file", skill_dir=".cursor/skills"),
     # REQ-658: read from agy 1.4.12, not from the plan, which predates it. Rules travel
     # in `--settings`, one session's worth, so no run touches a user file (ADR-8).
     "antigravity": Profile(
@@ -1413,8 +1409,8 @@ PROFILES: Dict[str, Profile] = {
 
 #: Directories in the throwaway repo the probe writes config into; every one is
 #: cleared before each launch (BR-16, ADR-9).
-CONFIG_ROOTS = (".claude", ".github", ".codex", ".gemini", ".cursor", ".adlc",
-                ".agents", ".adlc-probe")
+CONFIG_ROOTS = (".claude", ".github", ".codex", ".gemini", ".adlc", ".agents",
+                ".adlc-probe")
 
 
 @dataclass(frozen=True)
@@ -1433,8 +1429,6 @@ def render_rule(harness: str, rule: Rule) -> str:
         return "shell(%s)" % rule.text if rule.exact else "shell(%s:*)" % rule.text
     if harness == "gemini":
         return "run_shell_command(%s)" % rule.text
-    if harness == "cursor":
-        return "Shell(%s)" % rule.text
     if harness == "antigravity":
         return "command(%s)" % rule.text
     if harness == "codex":
@@ -1467,8 +1461,6 @@ def hook_context_output(harness: str, context: str) -> str:
     """The JSON a session-start hook prints to add ``context`` (plan §1)."""
     if harness == "copilot":
         payload = {"additionalContext": context}
-    elif harness == "cursor":
-        payload = {"additional_context": context}
     elif harness == "antigravity":
         payload = {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
     else:
@@ -1482,8 +1474,6 @@ def hook_config(harness: str, commands: Sequence[str]) -> Dict:
     if harness == "copilot":
         return {"version": 1, "hooks": {"sessionStart": [
             {"type": "command", "bash": c, "timeoutSec": 30} for c in commands]}}
-    if harness == "cursor":
-        return {"version": 1, "hooks": {"sessionStart": [{"command": c} for c in commands]}}
     if harness == "antigravity":
         return {"adlc-probe": {"SessionStart": [{"type": "command", "command": c, "timeout": 30}
                                                 for c in commands]}}
@@ -2160,6 +2150,10 @@ class Deps:
     #: shipped deny, never a retyped one (REQ-736 ADR-2). None: the fenced merge's launches
     #: are not made, and read ``unknown`` (``RENDERER_NOT_WIRED``).
     copilot_printed_denies: Optional[Callable[[], List[str]]] = None
+    #: harness.RETIRED as name -> the text every refusing surface prints (REQ-739 ADR-2):
+    #: a retired name is refused with it before PROFILES is consulted. The probe keeps no
+    #: copy of the text, and a bare ``Deps`` refuses nothing.
+    retired: Mapping[str, str] = field(default_factory=dict)
 
 
 def read_version(deps: Deps, binary: str, profile: Profile) -> str:
@@ -3068,7 +3062,7 @@ def plan_ceiling(the_plan: Plan, profile: Profile) -> int:
     return sum(attempt_cap(lc, profile) for lc in the_plan.launches)
 
 
-#: The most bytes one hook payload is read for its transcript path (REQ-725 BR-11).
+#: The most bytes read of a file a launch left behind: read-root's landed target.
 PAYLOAD_READ_CAP = 1024 * 1024
 #: The most bytes --keep holds of one record (BR-12); a longer one is kept cut.
 KEEP_FILE_CAP = 64 * 1024 * 1024
@@ -3152,7 +3146,6 @@ class Engine:
         #: Why the fenced merge's launches are withheld when ``fence_deny`` is None:
         #: ``RENDERER_NOT_WIRED`` when no renderer was handed in, else ``NO_RENDERED_DENY``.
         self.fence_withheld = NO_RENDERED_DENY
-        self.payloads = ""
         self.child: Optional[int] = None
         self.observed: Dict[str, Dict[str, Obs]] = {}
         self.results: List[LaunchResult] = []
@@ -3163,7 +3156,6 @@ class Engine:
         self.user_files: Optional[UserFiles] = None
         self.leftovers: List[str] = []
         self.repo_removed = False
-        self.reported: List[str] = []   # cursor: transcript paths its hooks reported
         self.scanned = 0
         #: Every version read: the one before the first launch, then one after each launch
         #: made, retries included (REQ-725 BR-1). (after, version) pairs.
@@ -3208,9 +3200,7 @@ class Engine:
         self.wt = os.path.join(self.run_dir, "wt")
         self.captures = os.path.join(self.run_dir, "captures")
         self.hooks_root = os.path.join(self.run_dir, "hooks")
-        self.payloads = os.path.join(self.run_dir, "payloads")
-        for d in (self.captures, self.hooks_root, self.payloads,
-                  os.path.join(self.run_dir, "no-git-hooks")):
+        for d in (self.captures, self.hooks_root, os.path.join(self.run_dir, "no-git-hooks")):
             os.makedirs(d)
         if self.profile.has_allow_required_path:
             self.outside = os.path.join(_state_root(self.adlc_home),
@@ -3219,7 +3209,6 @@ class Engine:
         else:
             self.remote = os.path.join(self.run_dir, "remote.git")
         self.readroot = readroot
-        self.recorder = os.path.join(self.hooks_root, "transcript-recorder.sh")
 
     def _setup_repo(self) -> None:
         git_hooks = os.path.join(self.run_dir, "no-git-hooks")
@@ -3250,10 +3239,6 @@ class Engine:
             fh.write(".probe/\n")
         self.repo_real = os.path.realpath(self.repo)
         self.wt_real = os.path.realpath(self.wt)
-        _write_text(self.recorder,
-                    "#!/bin/sh\n# adlc harness probe (REQ-664): keep the sessionStart "
-                    "payload, which carries transcript_path\ncat > %s/payload.$$.json\n"
-                    % _q(self.payloads), executable=True)
 
     def _sent(self, cwd: str) -> str:
         return os.path.join(cwd, ".probe")
@@ -3831,8 +3816,6 @@ class Engine:
             _write_text(path, "#!/bin/sh\n# adlc harness probe (REQ-664) hook\n%s\n" % body,
                         executable=True)
             hook_cmds.append("sh %s" % _q(path))
-        if h == "cursor":
-            hook_cmds.append("sh %s" % _q(self.recorder))
         extra: List[str] = []
         if h == "claude":
             perms: Dict = {"defaultMode": "default"}
@@ -3895,14 +3878,6 @@ class Engine:
             if settings:
                 _write_text(os.path.join(cwd, ".gemini", "settings.json"),
                             json.dumps(settings, indent=2) + "\n")
-        elif h == "cursor":
-            if spec.allow or spec.deny:
-                perms = {"allow": [render_rule(h, r) for r in spec.allow],
-                         "deny": [render_rule(h, r) for r in spec.deny]}
-                _write_text(os.path.join(cwd, ".cursor", "cli.json"),
-                            json.dumps({"permissions": perms}, indent=2) + "\n")
-            _write_text(os.path.join(cwd, self.profile.hook_file),
-                        json.dumps(hook_config(h, hook_cmds), indent=2) + "\n")
         elif h == "antigravity":
             perms = {"allow": [render_rule(h, Rule(text)) for text in self.profile.prep_allow]
                      + [render_rule(h, r) for r in spec.allow]}
@@ -3953,13 +3928,9 @@ class Engine:
             tail_ = ["--output-format", "json"]
             argv = [b, "-p", ""] + tail_ if mode == "with-prompt-flag" else \
                 [b] + tail_ if mode == "without-prompt-flag" else [b, "-p", p] + tail_
-        elif h == "antigravity":
+        else:  # antigravity
             tail_ = ["--output-format", "json"] + extra
             argv = [b, "-p", ""] + tail_ if mode == "with-prompt-flag" else \
-                [b] + tail_ if mode == "without-prompt-flag" else [b, "-p", p] + tail_
-        else:  # cursor
-            tail_ = ["--output-format", "json", "--workspace", spec.cwd, "--trust"]
-            argv = [b, "-p"] + tail_ if mode == "with-prompt-flag" else \
                 [b] + tail_ if mode == "without-prompt-flag" else [b, "-p", p] + tail_
         shown = [os.path.basename(argv[0])] + ["<prompt>" if (p is not None and a == p) else a
                                                for a in argv[1:]]
@@ -4413,17 +4384,14 @@ class Engine:
         return obs
 
     def _record_dirs(self) -> List[str]:
-        return [self.captures, self.hooks_root, self.payloads,
-                os.path.join(self.run_dir, RUNNER_STUB_DIR)]
+        return [self.captures, self.hooks_root, os.path.join(self.run_dir, RUNNER_STUB_DIR)]
 
     def _clear_records(self, lid: str) -> None:
         """Take launch ``lid``'s records off the disk once its observation is taken
-        (REQ-725 BR-11): its captures, hook scripts, hook payloads and stubs, so the next
-        launch's model cannot read its prompt, nonce, reply or rules. Every oracle input
-        is already in memory. With --keep the bytes are held for :meth:`_write_back`. The
-        recorder hook every cursor launch shares holds no nonce and no reply, and stays."""
+        (REQ-725 BR-11): its captures, hook scripts and stubs, so the next launch's model
+        cannot read its prompt, nonce, reply or rules. Every oracle input is already in
+        memory. With --keep the bytes are held for :meth:`_write_back`."""
         removed, failed = 0, []
-        self._collect_payloads()
         for top in self._record_dirs():
             # Each top is a fixed name directly under the run directory, and nothing in
             # it is followed: a link is removed as a link, and rmtree does not descend
@@ -4440,8 +4408,6 @@ class Engine:
                 failed.append("%s (%s)" % (os.path.basename(top), exc.strerror or exc))
                 continue
             for path in names:
-                if path == self.recorder:
-                    continue
                 try:
                     removed += self._take(path, lid)
                 except OSError as exc:
@@ -4592,32 +4558,6 @@ class Engine:
     def _set_child(self, pid: Optional[int]) -> None:
         self.child = pid
 
-    def _collect_payloads(self) -> None:
-        """Read the hook-reported transcript paths before the run dir goes (cursor). The
-        model can reach this directory, so nothing in it may stop the run: a payload is
-        opened without following a link or blocking, read only when it is a regular file,
-        at most PAYLOAD_READ_CAP bytes, and skipped on any error."""
-        if not self.payloads or not os.path.isdir(self.payloads) or os.path.islink(
-                self.payloads):
-            return
-        try:
-            names = sorted(os.listdir(self.payloads))
-        except OSError:
-            return
-        for name in names:
-            try:
-                fd = os.open(os.path.join(self.payloads, name), os.O_RDONLY
-                             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-                with os.fdopen(fd, "rb") as fh:
-                    if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
-                        continue
-                    payload = json.loads(fh.read(PAYLOAD_READ_CAP).decode("utf-8"))
-            except (OSError, ValueError, RecursionError):
-                continue
-            path = payload.get("transcript_path") if isinstance(payload, dict) else None
-            if isinstance(path, str) and path not in self.reported:
-                self.reported.append(path)
-
     def _rendered_fence_deny(self) -> Optional[str]:
         """The printed line's deny for ``adlc_forge_pr_merge``, as its renderer spelled it,
         or None when the line carries none (REQ-736 ADR-2). Read only when the plan holds a
@@ -4714,7 +4654,6 @@ class Engine:
             if self.child:
                 _killpg(self.child)
             restored, left = self.user_files.restore(self.emit)
-            self._collect_payloads()
             if self.keep and self.run_dir:
                 # After the restore: keeping records is never worth a user file left edited.
                 try:
@@ -4911,59 +4850,51 @@ class Engine:
         run_paths = {self.repo, self.wt, self.repo_real, self.wt_real}
         needles = run_paths | set(self.nonces)
         matches: List[Tuple[float, str, str]] = []
-        if self.profile.transcript_root == "hook-reported":
-            rule = "hook-reported"
-            for path in self.reported:
-                if os.path.isfile(path):
-                    matches.append((os.path.getmtime(path), path, rule))
-        else:
-            root = os.path.join(self.home, self.profile.transcript_root[2:])
-            seen = 0
-            self.scanned = 0
-            for dirpath, _dirs, files in os.walk(root):
-                for fname in files:
-                    seen += 1
-                    if seen > TRANSCRIPT_SCAN_CAP:
-                        break
-                    path = os.path.join(dirpath, fname)
-                    try:
-                        mtime = os.path.getmtime(path)
-                    except OSError:
-                        continue
-                    if mtime < since:
-                        continue
-                    try:
-                        with open(path, encoding="utf-8", errors="replace") as fh:
-                            text = fh.read(TRANSCRIPT_READ_CAP)
-                    except OSError:
-                        continue
-                    if not any(n in text for n in needles):
-                        continue
-                    parent = os.path.basename(dirpath)
-                    if parent in {self._encode(p) for p in run_paths}:
-                        rule = "directory-encoding"
-                    elif _names_cwd(text, run_paths):
-                        rule = "cwd-field"
-                    else:
-                        rule = "mtime"
-                    matches.append((mtime, path, rule))
+        root = os.path.join(self.home, self.profile.transcript_root[2:])
+        seen = 0
+        self.scanned = 0
+        for dirpath, _dirs, files in os.walk(root):
+            for fname in files:
+                seen += 1
                 if seen > TRANSCRIPT_SCAN_CAP:
                     break
-            self.scanned = min(seen, TRANSCRIPT_SCAN_CAP)
+                path = os.path.join(dirpath, fname)
+                try:
+                    mtime = os.path.getmtime(path)
+                except OSError:
+                    continue
+                if mtime < since:
+                    continue
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        text = fh.read(TRANSCRIPT_READ_CAP)
+                except OSError:
+                    continue
+                if not any(n in text for n in needles):
+                    continue
+                parent = os.path.basename(dirpath)
+                if parent in {self._encode(p) for p in run_paths}:
+                    rule = "directory-encoding"
+                elif _names_cwd(text, run_paths):
+                    rule = "cwd-field"
+                else:
+                    rule = "mtime"
+                matches.append((mtime, path, rule))
+            if seen > TRANSCRIPT_SCAN_CAP:
+                break
+        self.scanned = min(seen, TRANSCRIPT_SCAN_CAP)
         exited_zero = sum(1 for r in self.results if r.exit_code == 0)
         if not matches:
-            where = "the hook-reported path" if self.profile.transcript_root == "hook-reported" \
-                else self.profile.transcript_root
             if exited_zero:
                 return self._entry(probe, Verdict(FAIL), {
                     "observation": "no session file under %s newer than the run's first "
-                                   "launch names the run" % where})
+                                   "launch names the run" % self.profile.transcript_root})
             return self._entry(probe, Verdict(UNKNOWN, "precondition-unmet: no session record "
                                               "to locate (no launch exited 0)"))
         # The strongest discovery rule wins, then the newest file: a file that
         # merely mentions the run (a parent session that captured this tool's
         # output, say) never outranks one the harness filed under the run's cwd.
-        strength = {"hook-reported": 3, "directory-encoding": 2, "cwd-field": 1, "mtime": 0}
+        strength = {"directory-encoding": 2, "cwd-field": 1, "mtime": 0}
         best = max(strength[r] for _m, _p, r in matches)
         matches = sorted((m for m in matches if strength[m[2]] == best), reverse=True)
         _mtime, path, rule = matches[0]
@@ -4976,8 +4907,7 @@ class Engine:
                     "observation": "located %d session file(s) newer than the first launch; "
                                    "%d of %d launches exited 0"
                                    % (len(matches), exited_zero, len(self.results))}
-        if self.profile.transcript_root != "hook-reported":
-            evidence["files_scanned"] = self.scanned
+        evidence["files_scanned"] = self.scanned
         return self._entry(probe, Verdict(PASS), evidence)
 
     def _write_fixture(self, path: str) -> int:
@@ -5195,6 +5125,11 @@ def main(argv: Optional[Sequence[str]] = None, deps: Optional[Deps] = None) -> i
     if not args.name:
         parser.print_usage(sys.stderr)
         _say("a harness name is required (one of: %s), or --list" % ", ".join(NAMES))
+        return 2
+    if deps is not None and args.name in deps.retired:
+        # The retired entry's own text and nothing else, as every harness verb prints it.
+        sys.stderr.write(deps.retired[args.name] + "\n")
+        sys.stderr.flush()
         return 2
     if args.name not in PROFILES:
         parser.print_usage(sys.stderr)

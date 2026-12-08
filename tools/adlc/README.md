@@ -778,17 +778,17 @@ harness `deny-under-allow` can pass its gate. REQ-657's record check reads the b
 reads `unverified` at `user`, `project` and `printed`, where a session may prompt.
 
 **No launch can read another launch's records.** Once a launch's observation is taken, its
-captures (`<launch>.out`, `.err`, `.stdin`, `.settings.json`, `.lastmsg`), hook scripts, hook
-payloads and runner stubs are removed from disk; the oracles read them from memory. With
+captures (`<launch>.out`, `.err`, `.stdin`, `.settings.json`, `.lastmsg`), hook scripts
+and runner stubs are removed from disk; the oracles read them from memory. With
 `--keep` they are written back at the paths they had once the last harness process has
 ended and your files are restored, on a stopped or interrupted run too. The runner stubs
 share one directory, `tk/`, which holds the last runner launch's; each earlier launch's are
 in `tk.<launch>/`. A record that cannot be written back is named in a warning, and the
 run's exit is unchanged. A record that cannot be removed stops the run before the next
-launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`). Four run-level things stay where a later launch
-can reach them: the throwaway repositories, where an earlier commit can remain as an
-unreachable git object; the one transcript-recorder hook every `cursor` launch shares (no
-nonce, no reply); the deny policy a `gemini` run writes under your home, which names
+launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`).
+Three run-level things stay where a later launch can reach them: the throwaway
+repositories, where an earlier commit can remain as an unreachable git object; the
+deny policy a `gemini` run writes under your home, which names
 every `ask-tier-deny` launch's paths; and Copilot's own session state, which Copilot keeps
 for every launch under `~/.copilot/session-state/`, outside the run directory, so a later
 Copilot launch can reach an earlier launch's session. The probe reads, writes, moves and

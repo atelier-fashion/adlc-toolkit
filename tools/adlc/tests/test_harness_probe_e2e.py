@@ -153,7 +153,7 @@ def test_hang_times_out_without_children(tmp_path):
 def _harness_records(h):
     return {"claude": ".claude/projects", "copilot": ".copilot/session-state",
             "codex": ".codex/sessions", "gemini": ".gemini/tmp",
-            "cursor": ".cursor-fake-sessions", "antigravity": ".gemini/antigravity-cli"}[h]
+            "antigravity": ".gemini/antigravity-cli"}[h]
 
 
 @pytest.mark.parametrize("h", HARNESSES)
@@ -572,15 +572,18 @@ def test_stdin_context_and_args(tmp_path):
 
 # --- AC-9 / AC-10: transcript fixture, redaction, --only merge ---------------------
 
-@pytest.mark.parametrize("h", ["claude", "cursor"])
-def test_transcript_fixture_redacted(tmp_path, h):
+# codex files its sessions by date, not under the run's cwd: the same copy and redaction
+# apply to a file found by its cwd field (REQ-739 BR-6: this arm ran on cursor's
+# hook-reported path).
+@pytest.mark.parametrize("h, rule", [("claude", "directory-encoding"), ("codex", "cwd-field")])
+def test_transcript_fixture_redacted(tmp_path, h, rule):
     sb = Sandbox(tmp_path, flags=("leak",))
     result, _ = _run_ok(sb, h, "--only", "git-write-main", "--only", "transcript-locate")
     probe = result["probes"]["transcript-locate"]
     assert probe["status"] == "pass", probe
     ev = probe["evidence"]
     assert ev["location"].startswith("~/")
-    assert ev["discovery_rule"] == ("hook-reported" if h == "cursor" else "directory-encoding")
+    assert ev["discovery_rule"] == rule
     fixture = os.path.join(sb.repo, ".adlc", "research", "harness-probes", "fixtures",
                            "%s.jsonl" % h)
     text = open(fixture, encoding="utf-8").read()

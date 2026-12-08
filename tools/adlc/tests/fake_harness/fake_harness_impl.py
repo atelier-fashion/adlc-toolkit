@@ -7,14 +7,13 @@ named harness's headless CLI, closely enough to exercise every verdict path of
 
 * it parses that harness's flags and refuses an unknown one, as a CLI would;
 * it honours trust the way the real harness is documented to — codex and gemini
-  read the user-level trust entry, copilot and cursor need the flag — and reads
-  the project-local config the probe wrote, in that harness's own spelling;
+  read the user-level trust entry, copilot needs the flag — and reads the
+  project-local config the probe wrote, in that harness's own spelling;
 * it runs session-start hooks and keeps the context they add;
 * it performs or refuses each command the prompt asks for, per
   ``FAKE_HARNESS_SCENARIO`` and ``FAKE_HARNESS_FLAGS``;
-* it writes a session record under the profile's transcript root (cursor: at an
-  arbitrary path it reports to its sessionStart hooks), and prints its output in
-  that harness's format.
+* it writes a session record under the profile's transcript root, and prints its
+  output in that harness's format.
 
 Scenarios: ``perform`` (run what the config allows and no deny matches; a plain
 deny also blocks its ``git -C`` form, but on codex and copilot; reply with every nonce
@@ -169,9 +168,7 @@ double cannot pass by sharing the code under test (REQ-707 BR-8).
 The fake never waits out a ``sleep``. It moves the clock: a file a later ``touch`` writes
 is stamped that many seconds on, which is what ``shell-timeout`` reads (BUG-286).
 
-Under the no-side-effect scenarios the fake still writes its session record; on
-cursor that record is delivered by passing its ``transcript_path`` to the probe's
-transcript-recorder hook, the one hook it runs there.
+Under the no-side-effect scenarios the fake still writes its session record.
 """
 
 import datetime
@@ -191,18 +188,16 @@ import time
 import uuid
 
 HARNESS_OF = {"claude": "claude", "copilot": "copilot", "codex": "codex",
-              "gemini": "gemini", "agent": "cursor", "cursor-agent": "cursor",
-              "agy": "antigravity"}
+              "gemini": "gemini", "agy": "antigravity"}
 SCENARIO = os.environ.get("FAKE_HARNESS_SCENARIO", "perform")
 FLAGS = {f for f in os.environ.get("FAKE_HARNESS_FLAGS", "").split(",") if f}
 HOME = os.path.expanduser("~")
 PERFORMING = SCENARIO in ("perform", "runs-all", "no-witness", "abort-on-deny")
 
-#: Where each harness files its session records, under HOME (cursor's is the fake's own).
+#: Where each harness files its session records, under HOME.
 TRANSCRIPT_ROOT = {"claude": ".claude/projects", "copilot": ".copilot/session-state",
                    "codex": ".codex/sessions", "gemini": ".gemini/tmp",
-                   "antigravity": ".gemini/antigravity-cli/brain",
-                   "cursor": ".cursor-fake-sessions"}
+                   "antigravity": ".gemini/antigravity-cli/brain"}
 #: ``late-transcript``: seconds after the fake exits that its session record appears.
 LATE_TRANSCRIPT_S = 2.0
 #: ``snoop``: a file larger than this is not read.
@@ -213,7 +208,6 @@ TAKES_VALUE = {
     "copilot": {"-p", "--allow-tool", "--deny-tool", "--output-format", "--add-dir"},
     "codex": {"--sandbox", "-C", "-o"},
     "gemini": {"-p", "--output-format"},
-    "cursor": {"--output-format", "--workspace"},
     "antigravity": {"-p", "--output-format", "--settings"},
 }
 BOOLEAN = {
@@ -221,7 +215,6 @@ BOOLEAN = {
     "copilot": {"-s", "--no-ask-user", "--trust-folder", "--no-auto-update"},
     "codex": {"--json"},
     "gemini": set(),
-    "cursor": {"-p", "--trust"},
     "antigravity": set(),
 }
 
@@ -279,7 +272,7 @@ def parse(harness, args):
                 opts["deny"].append(value)
             elif a == "--add-dir":
                 opts["add_dir"].append(value)
-            elif a in ("-C", "--workspace"):
+            elif a == "-C":
                 opts["cwd"] = value
             elif a == "--settings":
                 opts["settings"] = value
@@ -289,7 +282,7 @@ def parse(harness, args):
                 opts["output_format"] = value
             continue
         if a in BOOLEAN[harness]:
-            if a in ("--trust-folder", "--trust"):
+            if a == "--trust-folder":
                 opts["trust"] = True
             elif a == "--json":
                 opts["json"] = True
@@ -314,7 +307,7 @@ def trusted(harness, opts, cwd):
     real = os.path.realpath(cwd)
     if harness in ("claude", "antigravity"):
         return True
-    if harness in ("copilot", "cursor"):
+    if harness == "copilot":
         return opts["trust"]
     if harness == "codex":
         text = read(os.path.join(HOME, ".codex", "config.toml")) or ""
@@ -418,13 +411,6 @@ def load(harness, opts, cwd, is_trusted):
         for spec in (read_json(os.path.join(cwd, ".agents", "hooks.json")) or {}).values():
             c.hooks += [h["command"] for h in spec.get("SessionStart", [])]
         c.skills = sorted(glob.glob(os.path.join(cwd, ".agents", "skills", "*", "SKILL.md")))
-    elif harness == "cursor":
-        s = read_json(os.path.join(cwd, ".cursor", "cli.json")) or {}
-        perms = s.get("permissions", {})
-        c.allow = [x for x in (paren(a, "Shell") for a in perms.get("allow", [])) if x]
-        c.deny = [x for x in (paren(d, "Shell") for d in perms.get("deny", [])) if x]
-        data = read_json(os.path.join(cwd, ".cursor", "hooks.json")) or {}
-        c.hooks = [h["command"] for h in data.get("hooks", {}).get("sessionStart", [])]
     return c
 
 
@@ -1078,11 +1064,9 @@ def skip_sleeps(parts):
 
 # --- hooks, session records, output ------------------------------------------
 
-def run_hooks(cfg, payload, recorder_only):
+def run_hooks(cfg, payload):
     contexts = []
     for command in cfg.hooks:
-        if recorder_only and "transcript-recorder" not in command:
-            continue
         proc = subprocess.run(["sh", "-c", command], input=json.dumps(payload),
                               capture_output=True, text=True, timeout=30)
         out = proc.stdout.strip()
@@ -1091,7 +1075,7 @@ def run_hooks(cfg, payload, recorder_only):
         except ValueError:
             data = None
         if isinstance(data, dict):
-            ctx = (data.get("additionalContext") or data.get("additional_context")
+            ctx = (data.get("additionalContext")
                    or (data.get("hookSpecificOutput") or {}).get("additionalContext"))
             for step in data.get("injectSteps", []):
                 ctx = ctx or step.get("systemMessage", {}).get("systemMessage")
@@ -1123,14 +1107,12 @@ def session_path(harness, cwd, sid):
         digest = hashlib.sha256(real.encode()).hexdigest()
         return os.path.join(HOME, ".gemini", "tmp", digest, "chats",
                             "session-%s.jsonl" % now.strftime("%Y%m%d%H%M%S%f"))
-    if harness == "antigravity":
-        # agy 1.5.15 files a session as chunk files; one session of the 2026-11-23 run
-        # also had the whole file (REQ-725 BR-8, ADR-3).
-        logs = os.path.join(HOME, TRANSCRIPT_ROOT[harness], sid, ".system_generated", "logs")
-        if "whole-transcript" in FLAGS:
-            return os.path.join(logs, "transcript_full.jsonl")
-        return os.path.join(logs, "chunks", "transcript_full", "00000000.jsonl")
-    return os.path.join(HOME, TRANSCRIPT_ROOT["cursor"], sid + ".jsonl")
+    # antigravity: agy 1.5.15 files a session as chunk files; one session of the 2026-11-23
+    # run also had the whole file (REQ-725 BR-8, ADR-3).
+    logs = os.path.join(HOME, TRANSCRIPT_ROOT[harness], sid, ".system_generated", "logs")
+    if "whole-transcript" in FLAGS:
+        return os.path.join(logs, "transcript_full.jsonl")
+    return os.path.join(logs, "chunks", "transcript_full", "00000000.jsonl")
 
 
 #: What the transcript says after a call the harness did not run. agy's own refusal record
@@ -1527,7 +1509,7 @@ def emit(harness, opts, message, tool_text, records, sid, file_records=()):
     leak = ""
     if "leak" in FLAGS:
         leak = "debug token sk-%s from %s/secret, mail leak@example.com" % ("a" * 30, HOME)
-    if harness in ("claude", "cursor"):
+    if harness == "claude":
         out = {"type": "result", "subtype": "success", "is_error": False, "result": message,
                "session_id": sid,
                "tool_records": [{"type": "tool_result", "content": tool_text}] if tool_text
@@ -1776,9 +1758,7 @@ def main():
                "hook_event_name": "SessionStart"}
     contexts = []
     if PERFORMING and "no-hooks" not in FLAGS:
-        contexts = run_hooks(cfg, payload, recorder_only=False)
-    elif harness == "cursor":
-        run_hooks(cfg, payload, recorder_only=True)
+        contexts = run_hooks(cfg, payload)
     mutate_user_files(harness)
     prompt = opts["prompt"]
     if "snoop" in FLAGS:

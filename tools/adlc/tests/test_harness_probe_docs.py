@@ -260,10 +260,12 @@ def test_req725_docs_and_amendments():
     """REQ-725 BR-17, AC-17: the README items, the CHANGELOG entry and the amendments."""
     integrity = _probe_section().split("### Run integrity (REQ-725)")[1].split("\n### ")[0]
     for item in ("version_checks", "(not recorded)", "submission_transcript",
-                 "transcript_full", "unreachable git object", "transcript-recorder hook",
+                 "transcript_full", "unreachable git object", "Three run-level things",
                  "deny policy", "`outside_reads`", "cannot be raised by a harness that records no command",
                  "launches.ceiling", "at most M with retries", "exec` scope only"):
         assert item in integrity, item
+    # REQ-739 retired cursor, and with it the run-level recorder hook its launches shared.
+    assert "transcript-recorder" not in integrity and "cursor" not in integrity
     assert "(REQ-725)" in _read("CHANGELOG.md").split("\n## [")[1]
     req664 = _read(".adlc", "specs", "REQ-664-harness-capability-probes", "requirement.md")
     amendments = req664.split("\n## Amendments\n")[1].split("\n## ")[0]

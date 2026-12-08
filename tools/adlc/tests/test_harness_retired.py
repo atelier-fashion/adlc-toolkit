@@ -22,6 +22,7 @@ import checks
 import exec_adapter as ea
 import harness
 import harness_adapter as ha
+import harness_probe
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADLC = os.path.join(os.path.dirname(HERE), "adlc.py")
@@ -30,9 +31,12 @@ SYSTEM_PATH = "/usr/bin:/bin"
 RETIRED_NAME = "cursor"
 
 #: Every CLI surface that refuses a retired harness name, as argv after `adlc`, each with
-#: ``{name}`` where the name goes. REQ-739 AC-2 holds them to one text.
-#: TASK-336 adds the probe arm here: ``["harness", "probe", "{name}"]``.
+#: ``{name}`` where the name goes. REQ-739 AC-2 holds them to one text. The probe reads it
+#: from ``harness_probe.Deps.retired``, which ``harness.probe_deps()`` fills (ADR-2).
 REFUSING_SURFACES = [
+    ["harness", "probe", "{name}"],
+    ["harness", "probe", "{name}", "--dry-run"],
+    ["harness", "probe", "{name}", "--recover"],
     ["harness", "render", "--harness", "{name}"],
     ["harness", "render", "--harness", "{name}", "--scope", "exec"],
     ["harness", "render", "--harness", "{name}", "--scope", "user"],
@@ -184,6 +188,39 @@ def test_unknown_name_keeps_its_error(sandbox, verb, rc):
     assert "a test-only adapter loads only with --adapter-path" in out
     assert entry.reason not in out and entry.cleanup not in out
     assert "Grok Build" not in out
+
+
+def test_probe_unknown_name_keeps_its_error(sandbox, capsys):
+    """AC-3 on the probe (must not fire): a name that was never a harness gets the probe's
+    own unknown-harness error, and `--list` and a remaining harness's dry run say nothing
+    of the retirement. The text comes in through ``Deps.retired`` (ADR-2): a ``Deps`` built
+    without it refuses nothing by name, so the probe holds no copy."""
+    home, proj = sandbox
+    entry = harness.RETIRED[RETIRED_NAME]
+    before = (snapshot(proj), snapshot(home))
+    proc = run_cli(["harness", "probe", "nosuch"], proj, home)
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+    assert "unknown harness 'nosuch' (one of: claude, copilot, codex, gemini, antigravity)" \
+        in proc.stderr
+    listing = run_cli(["harness", "probe", "--list"], proj, home)
+    assert listing.returncode == 0 and "transcript-locate" in listing.stdout, listing.stderr
+    dry = run_cli(["harness", "probe", "claude", "--dry-run"], proj, home)
+    assert dry.returncode == 0 and dry.stdout.startswith("harness: claude"), dry.stderr
+    for done in (proc, listing, dry):
+        out = done.stdout + done.stderr
+        assert entry.reason not in out and entry.cleanup not in out
+        assert "Grok Build" not in out
+    assert RETIRED_NAME not in listing.stdout
+    assert (snapshot(proj), snapshot(home)) == before
+
+    assert harness.probe_deps().retired == {RETIRED_NAME: harness.retired_message(RETIRED_NAME)}
+    bare = harness_probe.Deps(version_of=lambda *a, **k: "9.9.9", adlc_home=lambda: str(home),
+                              tool_version=lambda: "-", commit_roots=lambda *a: [])
+    assert bare.retired == {}
+    capsys.readouterr()
+    assert harness_probe.main([RETIRED_NAME], bare) == 2
+    err = capsys.readouterr().err
+    assert "unknown harness %r" % RETIRED_NAME in err and "Grok Build" not in err
 
 
 # --------------------------------------------------------------------------- ADR-3 / AC-4
