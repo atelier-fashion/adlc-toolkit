@@ -14,8 +14,8 @@ there is no top-level `bin/`.
 Fixture trees live under `fixtures/plugin-manifest/<name>/`. Their skill files
 are stored as `SKILL.fixture.md` and renamed to `SKILL.md` when a tree is staged
 into `tmp_path`, so the real-repo lint walk (which counts every `SKILL.md`) and
-the plugin loader never see fixture skills. Only `ok` holds the Cursor and Copilot
-manifests: `_stage` overlays them onto every other tree, carrying that tree's
+the plugin loader never see fixture skills. Only `ok` holds the Copilot
+manifest: `_stage` overlays it onto every other tree, carrying that tree's
 `VERSION`, so each fixture still breaks one rule. Every scan asserts that it read
 at least one manifest, so a fixture path that went wrong fails instead of passing
 vacuously (LESSON-019).
@@ -35,7 +35,7 @@ LINT_DIR = REPO_ROOT / "tools" / "lint-skills"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "plugin-manifest"
 SKILL_STAND_IN = "SKILL.fixture.md"
 # The manifests a fixture other than `ok` takes from `ok` when `_stage` copies it.
-OVERLAID_MANIFESTS = (".cursor-plugin/plugin.json", ".github/plugin/plugin.json")
+OVERLAID_MANIFESTS = (".github/plugin/plugin.json",)
 
 sys.path.insert(0, str(LINT_DIR))
 import check  # noqa: E402
@@ -116,7 +116,7 @@ def test_fixture_set_matches_the_tree_on_disk():
 def test_every_fixture_scans_every_manifest(tmp_path, name):
     root = _stage(tmp_path, name)
     findings, scanned = check.scan_plugin_manifest(root)
-    assert scanned == 4
+    assert scanned == 3
     assert len(findings) == FIXTURE_EXPECTED[name], [f.format() for f in findings]
 
 
@@ -124,11 +124,11 @@ def test_every_fixture_scans_every_manifest(tmp_path, name):
 
 def test_repo_root_and_ok_fixture_are_clean(tmp_path):
     repo_findings, repo_scanned = check.scan_plugin_manifest(REPO_ROOT)
-    assert repo_scanned == 4
+    assert repo_scanned == 3
     assert repo_findings == [], [f.format() for f in repo_findings]
     ok = _stage(tmp_path, "ok")
     ok_findings, ok_scanned = check.scan_plugin_manifest(ok)
-    assert ok_scanned == 4
+    assert ok_scanned == 3
     assert ok_findings == []
     # The ok fixture is a real plugin root: two skills, two agents, no agents field.
     assert check._plugin_root_skill_dirs(ok) == ["alpha", "beta"]
@@ -300,12 +300,12 @@ def test_unparseable_manifest_is_one_finding(tmp_path, bad_text, needle):
 
 def test_missing_manifests_are_findings_once_armed(tmp_path):
     # VERSION plus a root-level skill arms the check, so deleting the manifest
-    # directory is two findings, not a silent skip (LESSON-019). The Cursor and
-    # Copilot manifests are still read.
+    # directory is two findings, not a silent skip (LESSON-019). The Copilot
+    # manifest is still read.
     root = _stage(tmp_path, "ok")
     shutil.rmtree(root / ".claude-plugin")
     findings, scanned = check.scan_plugin_manifest(root)
-    assert scanned == 2
+    assert scanned == 1
     assert sorted(f.file for f in findings) == [check.MARKETPLACE_MANIFEST, check.PLUGIN_MANIFEST]
     assert all("missing" in f.message for f in findings)
 
@@ -314,7 +314,7 @@ def test_one_missing_manifest_is_one_finding(tmp_path):
     root = _stage(tmp_path, "ok")
     (root / check.MARKETPLACE_MANIFEST).unlink()
     findings, scanned = check.scan_plugin_manifest(root)
-    assert scanned == 3
+    assert scanned == 2
     assert [f.file for f in findings] == [check.MARKETPLACE_MANIFEST]
 
 

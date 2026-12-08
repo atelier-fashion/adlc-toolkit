@@ -33,10 +33,9 @@ import check  # noqa: E402
 from .test_plugin_manifest import SKILL_STAND_IN, _name_rules, _read, _write  # noqa: E402
 
 CLAUDE = ".claude-plugin/plugin.json"
-CURSOR = ".cursor-plugin/plugin.json"
 COPILOT = ".github/plugin/plugin.json"
-EVERY_MANIFEST = (CLAUDE, CURSOR, COPILOT)
-EMPTY_ENTRIES = (CURSOR, COPILOT)
+EVERY_MANIFEST = (CLAUDE, COPILOT)
+EMPTY_ENTRIES = (COPILOT,)
 # BR-7's rule names, each with a firing test below.
 BR7_RULES = {
     "set-incomplete", "unparseable", "name-mismatch", "version-mismatch",
@@ -45,7 +44,7 @@ BR7_RULES = {
 }
 ENTRIES = {entry.path: entry for entry in check.MANIFEST_REGISTRY}
 # One path key each manifest documents.
-PATH_KEY_SAMPLES = [(CLAUDE, "commands"), (CURSOR, "rules"), (COPILOT, "commands")]
+PATH_KEY_SAMPLES = [(CLAUDE, "commands"), (COPILOT, "commands")]
 
 
 def _ok(tmp_path: Path) -> Path:
@@ -112,7 +111,6 @@ def test_registry_is_the_set():
             for e in check.MANIFEST_REGISTRY]
     assert rows == [
         ("claude", CLAUDE, (check.MARKETPLACE_MANIFEST,), "canonical", "default", True),
-        ("cursor", CURSOR, (), "empty", "empty", False),
         ("copilot", COPILOT, (), "empty", "empty", False),
     ]
     assert check.PLUGIN_MANIFEST_CHECK == "manifest-parity"
@@ -132,7 +130,7 @@ def test_committed_manifests_are_clean(tmp_path):
         assert manifest["version"] == version
         assert manifest["skills"] == "./"
         assert not re.search(r"/Users|/home|\$HOME", (REPO_ROOT / rel).read_text(encoding="utf-8"))
-    # Exactly these keys, in both new manifests (BR-3, BR-4 and the task's list).
+    # Exactly these keys, in the Copilot manifest (BR-3, BR-4 and the task's list).
     for rel in EMPTY_ENTRIES:
         assert _read(REPO_ROOT, rel) == {
             "name": "adlc",
@@ -147,7 +145,7 @@ def test_committed_manifests_are_clean(tmp_path):
         }
         assert "Claude Code" not in _read(REPO_ROOT, rel)["description"]
     assert not os.path.lexists(REPO_ROOT / "skills")
-    assert check.scan_plugin_manifest(REPO_ROOT) == ([], 4)
+    assert check.scan_plugin_manifest(REPO_ROOT) == ([], 3)
 
 
 # --- BR-7(a), (g): set-incomplete, path-missing -------------------------------
@@ -158,13 +156,13 @@ def test_set_incomplete_and_path_missing(tmp_path):
         root = _checkout_copy(tmp_path / entry.harness)
         (root / entry.path).unlink()
         findings, scanned = check.scan_plugin_manifest(root)
-        assert scanned == 3
+        assert scanned == 2
         assert [(_rule(f), f.file) for f in findings] == [("set-incomplete", entry.path)]
         assert "missing" in findings[0].message and entry.path in findings[0].message
 
     # Every manifest gone from a versioned skills root: never a silent pass (LESSON-019).
     root = _checkout_copy(tmp_path / "every")
-    for directory in (".claude-plugin", ".cursor-plugin", ".github"):
+    for directory in (".claude-plugin", ".github"):
         shutil.rmtree(root / directory)
     assert check.is_plugin_root(root)
     findings, scanned = check.scan_plugin_manifest(root)
@@ -178,7 +176,7 @@ def test_set_incomplete_and_path_missing(tmp_path):
     (consumer / "docs").mkdir(parents=True)
     (consumer / "README.md").write_text("# a consumer repo\n", encoding="utf-8")
     assert check.scan_plugin_manifest(consumer) == ([], 0)
-    # So is one with a Cursor or Copilot plugin of its own: neither directory arms it.
+    # So is one with a Copilot plugin of its own: that directory does not arm it.
     for rel in EMPTY_ENTRIES:
         (consumer / rel).parent.mkdir(parents=True)
         (consumer / rel).write_text('{"name": "theirs"}\n', encoding="utf-8")
@@ -186,10 +184,10 @@ def test_set_incomplete_and_path_missing(tmp_path):
 
     # A key pointing at nothing, and a missing companion.
     root = _checkout_copy(tmp_path / "paths")
-    _edit(root, CURSOR, {"commands": "./no-such-commands"})
+    _edit(root, COPILOT, {"commands": "./no-such-commands"})
     (root / check.MARKETPLACE_MANIFEST).unlink()
     findings = _rules(root, "path-missing")
-    assert sorted(f.file for f in findings) == sorted([check.MARKETPLACE_MANIFEST, CURSOR])
+    assert sorted(f.file for f in findings) == sorted([check.MARKETPLACE_MANIFEST, COPILOT])
     assert len(_scan(root)) == 2
 
 
@@ -202,11 +200,28 @@ def test_set_incomplete_remediation_restores_the_file(tmp_path):
            "-c", "commit.gpgsign=false"]
     for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "sandbox"]):
         subprocess.run(git + args, cwd=root, env=env, check=True)
-    (root / CURSOR).unlink()
+    (root / COPILOT).unlink()
     finding, = _rules(root, "set-incomplete")
     command = re.search(r"`(git checkout [^`]+)`", finding.message).group(1)
     subprocess.run(command.split(), cwd=root, env=env, check=True)
     assert _scan(root) == []
+
+
+def test_a_stray_cursor_manifest_draws_no_check(tmp_path):
+    """REQ-739 AC-7: Cursor left the registry, so a `.cursor-plugin/` that an older
+    checkout or a consumer repo still holds is not read, whatever it holds."""
+    stray = ".cursor-plugin/plugin.json"
+    assert stray not in ENTRIES
+    root = _checkout_copy(tmp_path / "toolkit")
+    (root / stray).parent.mkdir()
+    (root / stray).write_text('{"name": "other", "name": "x", "version": "0.0.0", '
+                              '"rules": "/opt/no-such"}\n', encoding="utf-8")
+    assert check.scan_plugin_manifest(root) == ([], 3)
+    # Nor does it arm a root that has no manifest of the set.
+    consumer = tmp_path / "consumer"
+    (consumer / stray).parent.mkdir(parents=True)
+    (consumer / stray).write_text("[]\n", encoding="utf-8")
+    assert check.scan_plugin_manifest(consumer) == ([], 0)
 
 
 _PATH_CASES = [(e.path, key) for e in check.MANIFEST_REGISTRY
@@ -241,13 +256,13 @@ def test_path_outside_the_checkout_or_without_its_prefix(tmp_path, rel, key, val
 
 def test_a_nul_in_a_path_is_a_finding_not_a_traceback(tmp_path):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"rules": "./a\x00b"})
+    _edit(root, COPILOT, {"commands": "./a\x00b"})
     assert [_rule(f) for f in _scan(root)] == ["path-missing"]
 
 
 def test_a_url_stands_in_for_a_path_on_an_image_key_only(tmp_path):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"logo": "https://example.com/logo.png"})
+    _edit(root, CLAUDE, {"icon": "https://example.com/icon.png"})
     assert _scan(root) == []
 
 
@@ -280,8 +295,7 @@ def test_a_skill_directory_through_a_symlink_out_of_the_checkout(tmp_path):
     assert _rule(finding) == "skill-extra" and finding.file == "gamma/"
 
 
-@pytest.mark.parametrize("rel, key", [(CURSOR, "hooks"), (CURSOR, "agents"),
-                                      (COPILOT, "hooks"), (COPILOT, "agents")])
+@pytest.mark.parametrize("rel, key", [(COPILOT, "hooks"), (COPILOT, "agents")])
 def test_the_shape_rule_alone_reads_a_path_on_an_empty_key(tmp_path, rel, key):
     # `add that path` would point the harness at what BR-3 and BR-4 forbid.
     root = _ok(tmp_path)
@@ -299,21 +313,21 @@ def test_path_through_a_symlink_out_of_the_checkout(tmp_path):
 
 def test_a_manifest_that_is_a_symlink_out_of_the_checkout(tmp_path):
     root = _ok(tmp_path)
-    (tmp_path / "plugin.json").write_text((root / CURSOR).read_text(encoding="utf-8"),
+    (tmp_path / "plugin.json").write_text((root / COPILOT).read_text(encoding="utf-8"),
                                           encoding="utf-8")
-    (root / CURSOR).unlink()
-    (root / CURSOR).symlink_to(tmp_path / "plugin.json")
+    (root / COPILOT).unlink()
+    (root / COPILOT).symlink_to(tmp_path / "plugin.json")
     finding, = _scan(root)
-    assert _rule(finding) == "unparseable" and finding.file == CURSOR
+    assert _rule(finding) == "unparseable" and finding.file == COPILOT
 
 
 @pytest.mark.parametrize("depth", [600, 900, 5000])
 def test_a_deep_manifest_is_a_result_not_a_traceback(tmp_path, depth):
     root = _ok(tmp_path)
-    text = (root / CURSOR).read_text(encoding="utf-8").rstrip()
+    text = (root / COPILOT).read_text(encoding="utf-8").rstrip()
     deep = '"metadata": ' + "[" * depth + "]" * depth
-    (root / CURSOR).write_text(text[:-1] + ", " + deep + "}\n", encoding="utf-8")
-    assert {f.file for f in _scan(root)} == {CURSOR}
+    (root / COPILOT).write_text(text[:-1] + ", " + deep + "}\n", encoding="utf-8")
+    assert {f.file for f in _scan(root)} == {COPILOT}
 
 
 @pytest.mark.parametrize("value", [
@@ -515,7 +529,7 @@ def test_no_skills_field_on_every_manifest(tmp_path, rel):
 @pytest.mark.parametrize("value", [7, {"path": "./"}, ["./alpha", 7]])
 def test_skills_of_the_wrong_type(tmp_path, value):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"skills": value})
+    _edit(root, COPILOT, {"skills": value})
     finding, = _scan(root)
     assert _rule(finding) == "skill-missing" and "path string" in finding.message
 
@@ -539,7 +553,7 @@ def test_entry_outside_the_skill_set_is_skill_extra(tmp_path, nested):
     root = _ok(tmp_path)
     (root / nested / "SKILL.md").parent.mkdir(parents=True)
     (root / nested / "SKILL.md").write_text("# not in the set\n", encoding="utf-8")
-    _edit(root, CURSOR, {"skills": ["./alpha", "./beta", nested]})
+    _edit(root, COPILOT, {"skills": ["./alpha", "./beta", nested]})
     assert [_rule(f) for f in _scan(root)] == ["skill-extra"]
 
 
@@ -558,7 +572,7 @@ def test_dangling_entry_in_either_form_with_or_without_skills(tmp_path, value):
 def test_entry_the_loader_refuses_is_still_read(tmp_path):
     # `zeta` has no `./`, so it reaches nothing, and naming no directory it dangles.
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"skills": ["./alpha", "./beta", "zeta"]})
+    _edit(root, COPILOT, {"skills": ["./alpha", "./beta", "zeta"]})
     assert [_rule(f) for f in _scan(root)] == ["dangling-entry"]
 
 
@@ -567,14 +581,14 @@ def test_entry_the_loader_refuses_is_still_read(tmp_path):
 def test_an_entry_the_loader_refuses_beside_its_twin_is_still_read(tmp_path, skills):
     # The first pass drops it, and it matches a skill directory: the second must not.
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"skills": skills})
+    _edit(root, COPILOT, {"skills": skills})
     finding, = _scan(root)
     assert _rule(finding) == "dangling-entry" and "does not start with `./`" in finding.message
 
 
 def test_a_file_entry_names_no_directory(tmp_path):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"skills": ["./alpha/SKILL.md", "./beta"]})
+    _edit(root, COPILOT, {"skills": ["./alpha/SKILL.md", "./beta"]})
     assert sorted(_rule(f) for f in _scan(root)) == ["dangling-entry", "skill-missing"]
 
 
@@ -602,7 +616,7 @@ def test_root_skills_dir_is_skill_extra(tmp_path, kind):
 @pytest.mark.parametrize("rel", EMPTY_ENTRIES)
 @pytest.mark.parametrize("value", ["absent", "./agents", ["./agents/one.md"], {}, None])
 def test_agents_ref_invalid(tmp_path, rel, value):
-    """BR-3: on Cursor and Copilot the key is present and `[]`, nothing else."""
+    """BR-3: on Copilot the key is present and `[]`, nothing else."""
     root = _ok(tmp_path)
     if value == "absent":
         _drop(root, rel, "agents")
@@ -633,7 +647,7 @@ def test_agents_canonical_keeps_the_requirement_669_rule(tmp_path):
 @pytest.mark.parametrize("rel", EMPTY_ENTRIES)
 @pytest.mark.parametrize("value", ["absent", "./agents", [], {"SessionStart": []}, None])
 def test_hooks_ref_invalid(tmp_path, rel, value):
-    """BR-4: on Cursor and Copilot the key is present and `{}`, nothing else."""
+    """BR-4: on Copilot the key is present and `{}`, nothing else."""
     root = _ok(tmp_path)
     if value == "absent":
         _drop(root, rel, "hooks")
@@ -682,7 +696,7 @@ def test_an_inline_definition_fires(tmp_path, rel, key, value):
 
 def test_an_undocumented_server_key_is_unknown_key_alone(tmp_path):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"extensions": "./VERSION"})
+    _edit(root, CLAUDE, {"extensions": "./VERSION"})
     assert [_rule(f) for f in _scan(root)] == ["unknown-key"]
 
 
@@ -749,7 +763,6 @@ def test_unknown_key_per_harness(tmp_path, rel):
 
 @pytest.mark.parametrize("key, value, documented_on", [
     ("displayName", "ADLC", CLAUDE),
-    ("logo", "./VERSION", CURSOR),
     ("category", "development", COPILOT),
 ])
 def test_a_key_is_documented_per_harness(tmp_path, key, value, documented_on):
@@ -796,7 +809,7 @@ def test_machine_path_fires(tmp_path, rel, value):
 ])
 def test_machine_path_stays_quiet(tmp_path, value):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"homepage": value})
+    _edit(root, COPILOT, {"homepage": value})
     assert _scan(root) == []
 
 
@@ -813,8 +826,8 @@ def test_machine_path_walks_every_string_value(tmp_path):
 
 def test_machine_path_lands_on_its_key_when_the_value_repeats(tmp_path):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"homepage": "/opt/same", "repository": "/opt/same"})
-    lines = (root / CURSOR).read_text(encoding="utf-8").splitlines()
+    _edit(root, COPILOT, {"homepage": "/opt/same", "repository": "/opt/same"})
+    lines = (root / COPILOT).read_text(encoding="utf-8").splitlines()
     fired = {lines[f.line - 1].split(":")[0].strip() for f in _rules(root, "machine-path")}
     assert fired == {'"homepage"', '"repository"'}
 
@@ -853,22 +866,22 @@ def test_a_machine_path_on_a_path_key_is_reported_once(tmp_path, rel, key, value
 
 def test_a_machine_path_in_skills_is_reported_once(tmp_path):
     root = _ok(tmp_path)
-    _edit(root, CURSOR, {"skills": ["./alpha", "./beta", "/opt/no-such"]})
+    _edit(root, COPILOT, {"skills": ["./alpha", "./beta", "/opt/no-such"]})
     assert [_rule(f) for f in _scan(root)] == ["machine-path"]
 
 
 # --- BR-7 as a whole ----------------------------------------------------------
 
 def _set_incomplete(root):
-    (root / CURSOR).unlink()
+    (root / COPILOT).unlink()
 
 
 def _unparseable(root):
-    (root / CURSOR).write_text("[]\n", encoding="utf-8")
+    (root / COPILOT).write_text("[]\n", encoding="utf-8")
 
 
 def _duplicate_key(root):
-    (root / CURSOR).write_text('{"name": "adlc", "name": "adlc"}\n', encoding="utf-8")
+    (root / COPILOT).write_text('{"name": "adlc", "name": "adlc"}\n', encoding="utf-8")
 
 
 def _skills_entry(entry):
@@ -879,7 +892,7 @@ FIRINGS = {
     "set-incomplete": [_set_incomplete],
     "unparseable": [_unparseable, _duplicate_key],
     "name-mismatch": [
-        lambda root: _edit(root, CURSOR, {"name": "other"}),
+        lambda root: _edit(root, COPILOT, {"name": "other"}),
         lambda root: _drop(root, CLAUDE, "name"),
     ],
     "version-mismatch": [
@@ -892,16 +905,16 @@ FIRINGS = {
     ],
     "skill-extra": [_skills_entry("./agents"), lambda root: (root / "skills").mkdir()],
     "dangling-entry": [_skills_entry("./no-such-dir")],
-    "agents-ref-invalid": [lambda root: _drop(root, CURSOR, "agents")],
+    "agents-ref-invalid": [lambda root: _drop(root, COPILOT, "agents")],
     "hooks-ref-invalid": [lambda root: _drop(root, COPILOT, "hooks")],
     "path-missing": [
-        lambda root: _edit(root, CURSOR, {"commands": "./no-such-file"}),
+        lambda root: _edit(root, COPILOT, {"commands": "./no-such-file"}),
         lambda root: (root / check.MARKETPLACE_MANIFEST).unlink(),
     ],
     "unknown-key": [lambda root: _edit(root, COPILOT, {"adlcExtra": True})],
-    "machine-path": [lambda root: _edit(root, CURSOR, {"homepage": "/opt/adlc"})],
+    "machine-path": [lambda root: _edit(root, COPILOT, {"homepage": "/opt/adlc"})],
     "execution-key": [
-        lambda root: _edit(root, CURSOR, {"mcpServers": {"x": {"command": "./nope"}}}),
+        lambda root: _edit(root, COPILOT, {"mcpServers": {"x": {"command": "./nope"}}}),
         lambda root: _edit(root, COPILOT, {"commands": {"x": {"command": "./nope"}}}),
     ],
 }
@@ -1020,8 +1033,8 @@ def test_check_sh_exit_contract(tmp_path):
     assert _check_sh(tmp_path, root).returncode == 0
     (root / "VERSION").write_text("9.9.9\n", encoding="utf-8")
     drifted = _check_sh(tmp_path, root)
-    assert drifted.returncode == 3, drifted.stdout + drifted.stderr
-    assert drifted.stdout.count(": manifest-parity: version-mismatch: ") == 3
+    assert drifted.returncode == 2, drifted.stdout + drifted.stderr
+    assert drifted.stdout.count(": manifest-parity: version-mismatch: ") == 2
 
 
 # --- RELEASING steps 2 and 3, as the e2e sandbox makes them -------------------
@@ -1036,9 +1049,9 @@ def test_sandbox_release_bump_moves_every_manifest(tmp_path):
     root = _checkout_copy(tmp_path)
     namespace["cmd_set_version"](str(root), "9.9.9-e2e")
     assert (root / "VERSION").read_text(encoding="utf-8") == "9.9.9-e2e\n"
-    assert check.scan_plugin_manifest(root) == ([], 4)
-    # `--ref` can name a tag from before the alternative manifests landed.
-    shutil.rmtree(root / ".cursor-plugin")
+    assert check.scan_plugin_manifest(root) == ([], 3)
+    # `--ref` can name a tag from before the alternative manifest landed.
+    shutil.rmtree(root / ".github" / "plugin")
     namespace["cmd_set_version"](str(root), "9.9.10-e2e")
     assert _read(root, CLAUDE)["version"] == "9.9.10-e2e"
     assert (root / "VERSION").read_text(encoding="utf-8") == "9.9.10-e2e\n"
@@ -1059,13 +1072,11 @@ _DOC_TREES_SKIPPED = {"__pycache__", "fixtures", "node_modules", "tests"}
 
 README_SECTION = "### Install as a plugin on other harnesses (alternative)"
 # One subsection per registry entry but Claude Code; Gemini CLI is the BR-9 extra.
-README_HEADINGS = {"cursor": "#### Cursor (pinned plugin)",
-                   "copilot": "#### Copilot CLI (pinned plugin)"}
+README_HEADINGS = {"copilot": "#### Copilot CLI (pinned plugin)"}
 GEMINI_HEADING = "#### Gemini CLI"
 #: How a subsection names its harness beside a probe result's version.
-MANIFEST_NAMES = {"cursor": "Cursor", "copilot": "Copilot CLI"}
+MANIFEST_NAMES = {"copilot": "Copilot CLI"}
 VENDOR_DOCS = {
-    "cursor": "https://cursor.com/docs/plugins",
     "copilot": "https://docs.github.com/en/copilot/reference/copilot-cli-reference/"
                "cli-plugin-reference",
 }
@@ -1212,13 +1223,6 @@ def test_readme_alternative_section_parts():
         assert "git -C adlc-toolkit checkout <new-tag>" in _part(body, "**Update.**")
         assert BR9_TRADE_OFF in _part(body, "**Trade-off.**")
 
-    cursor = _subsection(section, README_HEADINGS["cursor"])
-    copy = "cp -R adlc-toolkit ~/.cursor/plugins/local/adlc"
-    assert copy in _part(cursor, "**Install.**") and copy in _part(cursor, "**Update.**")
-    assert "do not symlink" in _part(cursor, "**Install.**")
-    assert "listed twice" in _part(cursor, "**Coexistence.**")
-    assert "**unverified**" in _part(cursor, "**Coexistence.**")
-
     copilot = _subsection(section, README_HEADINGS["copilot"])
     install = "copilot plugin install ./adlc-toolkit"
     assert install in _part(copilot, "**Install.**") and install in _part(copilot, "**Update.**")
@@ -1282,13 +1286,13 @@ def test_docs_name_the_new_check():
         assert needle in changelog, needle
 
     architecture = _doc(".adlc/context/architecture.md")
-    for needle in ("├── .cursor-plugin/", "├── .github/plugin/",
+    for needle in ("├── .github/plugin/",
                    "*Alternative manifests (REQ-665)*", "REQ-665 landed second and reconciled",
                    "`manifest-parity` absorbed", "Gemini left the set"):
         assert needle in architecture, needle
 
     overview = _doc(".adlc/context/project-overview.md")
-    for needle in ("`.cursor-plugin/plugin.json`", "`.github/plugin/plugin.json`",
+    for needle in ("`.github/plugin/plugin.json`",
                    "catalog mounts", "needs a Claude Code route behind it", "Gemini CLI has none"):
         assert needle in overview, needle
 

@@ -450,7 +450,7 @@ temporary directory for every test.
 `tests/test_installed_surface.py` walks the real tree. It reads what an installed copy
 holds: the skills and their companions, `agents/`, `partials/`, `hooks/`, `scripts/`,
 `workflows/`, `templates/`, `presets/`, `harness/`, `examples/`, `space/`, the plugin
-manifests under `.claude-plugin/`, `.cursor-plugin/` and `.github/`,
+manifests under `.claude-plugin/` and `.github/`,
 `.claude/settings.json`, `install.sh`, and `tools/adlc`, `tools/delegate`,
 `tools/lint-skills` and `tools/dataset`. It fails when one of them names this directory,
 as a path or as joined path segments, or names a statistics endpoint or field, or the

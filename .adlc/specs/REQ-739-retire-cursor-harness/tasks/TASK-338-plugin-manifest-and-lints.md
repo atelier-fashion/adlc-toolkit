@@ -1,7 +1,7 @@
 ---
 id: TASK-338
 title: "Plugin manifest and lints: remove .cursor-plugin, two-entry manifest-parity, harness-loss table without Cursor"
-status: draft
+status: complete
 parent: REQ-739
 created: 2026-12-08
 updated: 2026-12-08
@@ -31,9 +31,9 @@ manifest step.
 
 ## Acceptance Criteria
 
-- [ ] `sh tools/lint-skills/check.sh` passes with `.claude-plugin/` and `.github/plugin/` only
-- [ ] No lint test constructs a Cursor manifest; a stray `.cursor-plugin/` in a tree draws no Cursor check
-- [ ] Lint, launch and install tests pass
+- [x] `sh tools/lint-skills/check.sh` passes with `.claude-plugin/` and `.github/plugin/` only
+- [x] No lint test constructs a Cursor manifest; a stray `.cursor-plugin/` in a tree draws no Cursor check
+- [x] Lint, launch and install tests pass
 
 ## Verification
 

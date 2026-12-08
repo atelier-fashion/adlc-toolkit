@@ -47,29 +47,15 @@ def test_the_real_check_runs_in_the_lint():
 
 
 @pytest.mark.parametrize("name, old, new, words", [
-    # AC-11's three named lies.
-    ("cursor", "command base: an entry names one command and everything under it",
-     "subcommand granularity", "command base"),
     ("copilot", "a hard `--deny-tool` on the printed line, one per argv prefix of the deny tier",
      "the printed line carries no deny", "--deny-tool"),
-    ("cursor", "`Shell(git)` and `Shell(gh)` are omitted, so `git` and `gh` prompt",
-     "`Shell(git)` is allowed", "Shell(gh)"),
-    # And the facts around them.
     ("copilot", "| Committed allowlist | no:", "| Committed allowlist | yes:", "committable"),
-    ("cursor", "| Committed allowlist | yes:", "| Committed allowlist | no:", "committable"),
-    ("cursor", "a hard `deny` in `.cursor/cli.json`", "a prompt", "`deny`"),
     ("copilot", "`git push:*`, `git branch:*` and the `git -C` prefix are omitted",
      "`git push:*` is omitted", "git branch:*"),
-    ("cursor", "| Read-only reviewers | unverified:", "| Read-only reviewers | enforced:",
-     "unverified"),
-    ("cursor", "| Headless deny status | unverified:", "| Headless deny status | yes:",
-     "unverified"),
-    # Copilot's headless deny row reads its committed probe result (REQ-732), so the row
-    # held to "unverified" is Cursor's above; Copilot's granularity is held instead.
+    # Copilot's headless deny row reads its committed probe result (REQ-732), so its
+    # granularity is held instead.
     ("copilot", "subcommand prefix (`token-prefix` in the adapter)", "token prefix",
      "subcommand prefix"),
-    ("cursor", "all `rm` and all `terraform` subcommands", "all `rm` subcommands", "terraform"),
-    ("cursor", "which admits `npm publish`", "narrowly", "npm publish"),
 ])
 def test_a_contradicted_fact_fails(tmp_path, name, old, new, words):
     messages = lint(tmp_path, in_section(name, old, new))
@@ -78,8 +64,7 @@ def test_a_contradicted_fact_fails(tmp_path, name, old, new, words):
 
 
 @pytest.mark.parametrize("name, label", [
-    ("copilot", "Transcript schema"), ("cursor", "Double skill discovery"),
-    ("cursor", "Shell(npm) width"), ("cursor", "IDE permissions file"),
+    ("copilot", "Transcript schema"), ("antigravity", "Plugin route"),
     ("copilot", "Subagent nesting depth"),
 ])
 def test_a_missing_row_fails(tmp_path, name, label):
@@ -96,7 +81,7 @@ def test_a_missing_block_fails(tmp_path):
     assert any("no `harness-loss: copilot` block" in m for m in messages), messages
 
 
-@pytest.mark.parametrize("name", ["copilot", "cursor"])
+@pytest.mark.parametrize("name", ["copilot", "codex"])
 def test_omitting_the_residuals_block_fails(tmp_path, name):
     messages = lint(tmp_path, in_section(name, "**Declared residuals.**", "**Notes.**"))
     assert any("no Declared residuals block" in m for m in messages), messages
@@ -104,11 +89,8 @@ def test_omitting_the_residuals_block_fails(tmp_path, name):
 
 @pytest.mark.parametrize("name, old", [
     ("copilot", "Matching is spelling-level."),
-    ("cursor", "`git rebase --exec`, "),
+    ("codex", "`git rebase --exec`, "),
     ("copilot", "- The dogfood notes record the prompt count (REQ-656 BR-13).\n"),
-    ("cursor", "- On Cursor the `env-prefix` and `shell-opener` wrapper shapes are `unverified`, "
-               "and no REQ-664 result lifts an omission resting on them. Copilot's `env-prefix` "
-               "reads `fail` (the Copilot section's residuals).\n"),
 ])
 def test_a_missing_residual_statement_fails(tmp_path, name, old):
     messages = lint(tmp_path, in_section(name, old, ""))

@@ -46,8 +46,8 @@ SNAPSHOT = "adoption_snapshot.py"
 #: documentation that names these tools on purpose, and an installed copy runs nothing
 #: in them.
 SURFACE_DIRS = ("agents", "partials", "hooks", "scripts", "workflows", "templates",
-                "presets", "harness", "examples", "space", ".claude-plugin", ".cursor-plugin",
-                ".github", "tools/adlc", "tools/delegate", "tools/lint-skills", "tools/dataset")
+                "presets", "harness", "examples", "space", ".claude-plugin", ".github",
+                "tools/adlc", "tools/delegate", "tools/lint-skills", "tools/dataset")
 #: Single files, each scanned when present.
 SURFACE_FILES = ("install.sh", ".claude/settings.json")
 #: Applied to directories found below a scanned directory, never to the scan's root or
@@ -101,8 +101,8 @@ SCANNED_FLOOR = 300
 #: Every family that must have been read for a green to mean anything.
 REQUIRED_FAMILIES = ("skills", "agents", "partials", "hooks", "scripts", "workflows",
                      "templates", "install.sh", "examples", "space", ".claude-plugin",
-                     ".cursor-plugin", ".github", "tools/adlc", "tools/delegate",
-                     "tools/lint-skills", "tools/dataset")
+                     ".github", "tools/adlc", "tools/delegate", "tools/lint-skills",
+                     "tools/dataset")
 
 
 def _walk(root, top):
@@ -283,14 +283,13 @@ def test_the_guard_reads_the_whole_installed_copy_and_every_spelling(tmp_path):
     copy = str(tmp_path / "copy")
     script = _put(copy, "examples/quickstart/new-project.sh",
                   read_text(os.path.join(ROOT, "examples", "quickstart", "new-project.sh")))
-    for rel in (".claude-plugin/plugin.json", ".cursor-plugin/plugin.json",
-                ".claude/settings.json"):
+    for rel in (".claude-plugin/plugin.json", ".claude/settings.json"):
         _put(copy, rel, read_text(os.path.join(ROOT, *rel.split("/"))))
     _put(copy, ".github/plugin/plugin.json", "{}\n")
     _put(copy, "space/app.js", "export const x = 1;\n")
     findings, counts = scan(copy)
     assert findings == []
-    assert counts == {"examples": 1, ".claude-plugin": 1, ".cursor-plugin": 1, ".github": 1,
+    assert counts == {"examples": 1, ".claude-plugin": 1, ".github": 1,
                       "space": 1, ".claude/settings.json": 1}
     # The script's own gh calls are quiet; a statistics read planted in it is not.
     last = _append(script, "gh api repos/x/y/traffic/views")

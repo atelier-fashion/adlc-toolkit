@@ -149,7 +149,7 @@ def test_a_scan_of_zero_exec_blocks_fails(capsys):
             "scanned 0 exec blocks: a run that checked nothing is not a pass"]
     err = capsys.readouterr().err
     assert "exec-no-bypass: scanned 0 exec block(s) (none)" in err
-    assert "skipped 2 without one (codex, cursor)" in err
+    assert "skipped 1 without one (codex)" in err
 
 
 def test_both_lints_are_inert_outside_the_toolkit(tmp_path):

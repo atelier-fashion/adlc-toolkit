@@ -70,9 +70,8 @@ Do these in order. `X.Y.Z` is the new version throughout.
    node space/build.mjs
    ```
 
-3. **Bump the plugin manifests.** Set `version` to the same `X.Y.Z`, by hand, in all
-   three: [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json),
-   [`.cursor-plugin/plugin.json`](.cursor-plugin/plugin.json) and
+3. **Bump the plugin manifests.** Set `version` to the same `X.Y.Z`, by hand, in
+   both: [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json) and
    [`.github/plugin/plugin.json`](.github/plugin/plugin.json).
    `.claude-plugin/marketplace.json` carries no version and stays as it is. The
    `manifest-parity` lint check fails with `version-mismatch` when any manifest's
