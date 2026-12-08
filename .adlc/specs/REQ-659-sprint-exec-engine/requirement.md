@@ -1,10 +1,10 @@
 ---
 id: REQ-659
 title: "/sprint exec engine — a shell orchestrator that runs one headless harness process per REQ, stops at the merge gate, and performs every one-way move itself after `/sprint approve`"
-status: in-progress
+status: complete
 deployable: false
 created: 2026-10-27
-updated: 2026-12-02
+updated: 2026-12-07
 component: "adlc/sprint"
 domain: "adlc"
 stack: ["sh", "python", "markdown", "claude-skills", "json"]
@@ -315,14 +315,15 @@ Still open: no verb drops a `blocked` run, and REQ-659's own logged-in `claude` 
 
 ## Deferred
 
-PR #245 merged as `562ebff` on 2026-11-01, on the operator's approval, with the live checks below owed, so this REQ stays `in-progress` until they close (the same treatment as REQ-655, REQ-656 and REQ-658). The engine is built, and all 38 ACs run against a test harness, the stateful mock forge and real throwaway git under four shells. `claude auth status` read `loggedIn: false` on the implementing machine, so no run reached a model.
+PR #245 merged as `562ebff` on 2026-11-01, on the operator's approval, with the live checks below owed, so this REQ stayed `in-progress` until they closed (the same treatment as REQ-655, REQ-656 and REQ-658). The last of them closed on 2026-12-07, and the REQ is `complete`. ASSUME-021a and Azure DevOps stay open below as declared residuals, and neither holds the REQ open: the structural gates do not rest on ASSUME-021a, and `--exec` on Azure DevOps stays refused. The engine is built, and all 38 ACs run against a test harness, the stateful mock forge and real throwaway git under four shells. `claude auth status` read `loggedIn: false` on the implementing machine, so no run reached a model.
 
 **How to run them.** `tools/adlc/tests/e2e/claude-exec-manual.sh` is the way: it holds the throwaway repo, bare origin and `HOME` these checks need, under `env -i`, with no bypass flag. Today it reruns the logged-out rows in `.adlc/research/harness-probes/claude-exec-manual.md`, and each item below becomes a row there, with a login in that `HOME`.
 
-- **AC-3 shown; AC-1, AC-4, AC-8 and AC-15 shown in part, by one logged-in `claude` run (2026-11-27 to 2026-12-02).** One run of REQ-900 on `claude` 2.1.316, engine `913cae3`, recorded in `.adlc/research/harness-probes/claude-exec-manual.md` ("One `/sprint --exec` run on Claude, answered and approved"). It blocked, was answered, reached the gate, and was approved; the engine merged it pinned to the gate's oid, then ran a resumed close-out that drafted a lesson, and merged that close-out's chore PR. Each AC still passes on the test harness. Still owed:
-  - AC-1 and AC-4 with two REQs at once (one REQ was run);
-  - AC-8 with a reflector question (the block was a Phase 4 gate the session could not run);
-  - AC-15 from a terminal with no Claude session (the approve went through the `shell` channel from a Claude session's shell input).
+- **AC-3 shown; AC-1, AC-4, AC-8 and AC-15 shown in part, by one logged-in `claude` run (2026-11-27 to 2026-12-02).** One run of REQ-900 on `claude` 2.1.316, engine `913cae3`, recorded in `.adlc/research/harness-probes/claude-exec-manual.md` ("One `/sprint --exec` run on Claude, answered and approved"). It blocked, was answered, reached the gate, and was approved; the engine merged it pinned to the gate's oid, then ran a resumed close-out that drafted a lesson, and merged that close-out's chore PR. Each AC still passes on the test harness. What that run left owed was shown on 2026-12-07:
+- **Shown (2026-12-07): AC-1, AC-4, AC-8 and AC-15 in full, by one logged-in `claude` run of two REQs.** `adlc sprint-exec run REQ-901 REQ-902` on `claude` 2.1.316, engine and clone at `cb52d05`, recorded in `.adlc/research/harness-probes/claude-exec-manual.md` ("Two REQs at once, a reviewer question, and two approves from Terminal.app").
+  - AC-1 and AC-4 with two REQs at once: two `claude -p` processes, each in its own working copy. Both prompts pass `exec_prompt.scan`. Both REQs reached the gate together. Each approve ran the trial merge at the gate's oid and the pinned `--match-head-commit` merge, then a close-out resumed on that REQ's latest session, and the engine merged both chore PRs. The mock logged exactly four `pr_merge` calls, all the engine's.
+  - AC-8 with a reflector question: REQ-902 blocked at Phase 5 with `reflector-questions`. The answer started a fresh launch (new pid, new session id, same working copy, no `--resume`), which applied the reply in the code and reached the gate.
+  - AC-15 from a terminal with no Claude session: both approves went through the `shell` channel from Terminal.app. REQ-902's came from a Terminal launched under `env -i`, so its environment held no `CLAUDE*` variable and no Claude process was among its ancestors. REQ-901's Terminal inherited the session's `CLAUDE_CODE_*` variables, which the record notes.
 - **Shown (ASSUME-020): `--allowedTools` holds in an untrusted workspace.** First by the 2026-11-02 `allow-engine-only` row, then on a full run with no trust entry for the clone: under `--setting-sources ""` the command-line tier admitted every commit, push and `fence-run` call.
 - **Unverified: deny over a matching allow (ASSUME-021a).** No real run has met one. That a call outside the allow tier is denied rather than prompted for (ASSUME-021b) is shown: by the 2026-11-02 `outside-tier` row, and in the 2026-12 run, where every refused call reached `permission_denials` and the session ran on. The structural gates do not rest on either.
 - **Answered by REQ-682 (ASSUME-022, superseded by ASSUME-030): whether a multi-statement fence matches an allow entry.** It does not: a compound command is checked statement by statement, and `.` is refused under any allow, so every fence runs through `<ToolkitRoot>/tools/adlc/fence-run`. As first written: Every fence opens with the ToolkitRoot line and holds several statements, and neither `Bash(ADLC_TOOLKIT_ROOT=:*)` nor the `if [ -f` spelling has met a model. If neither matches, the first fence ends the run `denied`, which is loud. The fix may need a broader shell entry than AC-26's reading allows.

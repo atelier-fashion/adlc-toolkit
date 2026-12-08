@@ -438,3 +438,183 @@ Baselines were taken just before the launch.
 - REQ-720's answer token, BUG-300 and BUG-301 on Claude: the engine predates all three.
 - Why the CLI login lapsed between 2026-11-27 and 2026-12-01.
 - That the three telemetry lines are this run's rather than the concurrent Codex launch's.
+
+## Two REQs at once, a reviewer question, and two approves from Terminal.app (2026-12-07)
+
+`adlc sprint-exec run REQ-901 REQ-902` on `claude` 2.1.316, logged in through claude.ai (Max).
+The engine and the clone were `main` at `cb52d05`. The staging was built the way the run above
+built it: `~/adlc-exec-dogfood`, a throwaway clone of `main` with a local bare origin, the
+stateful mock forge, a throwaway `ADLC_HOME` and `XDG_STATE_HOME`, and the same `env -i`
+wrapper. One staging commit, `52a2bd3`, added two forced-lite specs and a `package.json` whose
+`npm test` runs `node --test 'space/tests/*.test.js'`. So the gate was a command the routine
+tier admits (fact 1 above).
+- REQ-901 adds `space/word-count.js`.
+- REQ-902 adds `space/slugify.js`. Its BR-4 leaves one decision to the operator (do digits
+  stay in a slug?) and tells the reviewer to ask it. That was written to provoke a reflector
+  question.
+
+No flag was added to `run`.
+
+| Session | Ended | Time | Turns | Cost |
+|---|---|---|---|---|
+| REQ-901 launch 1 | `awaiting_approval` | 3 min 41 s | 65 | $2.46 |
+| REQ-902 launch 1 | `blocked`, Phase 5, `reflector-questions` | 2 min 23 s | 43 | $1.91 |
+| REQ-902 launch 2 | `awaiting_approval` | 2 min 29 s | 47 | $1.79 |
+| REQ-901 close-out | `closed-out`, chore PR 103 merged by the engine | 1 min 57 s | 38 | $3.91 |
+| REQ-902 close-out | `closed-out`, chore PR 104 merged by the engine | 2 min 6 s | 41 | $3.29 |
+
+Every session ran on `claude-opus-5-5`, and none dispatched a subagent. The total is $13.35, as
+the results' `total_cost_usd`, an API-equivalent figure on a plan login. The batch launched at
+00:53:12Z. REQ-902 blocked at 00:55:21Z and was answered at 00:55:59Z. Both REQs were at the
+gate by 00:59Z. REQ-901 was approved at 01:00:11Z and merged at 01:02:13Z. REQ-902 was approved
+at 01:02:28Z and merged at 01:04:39Z. The supervisor then exited 0. Origin's `main` gained
+`#101`, `#103`, `#102` and `#104`, in that order.
+
+### AC-1 with two REQs
+
+- **The processes.** The supervisor (pid 92304) launched two `claude -p` processes, 92381 and
+  92411. Each ran in its own working copy, `<clone>/.worktrees/REQ-901` and `.worktrees/REQ-902`,
+  with its prompt on stdin, and neither had `--resume`.
+- **The prompts.** Both delivered prompts (187,730 and 187,739 bytes) were checked line by line.
+  Each holds:
+  - the ETHOS text, and the `proceed/SKILL.md` body with its REQ id substituted and no
+    `$ARGUMENTS`;
+  - all nine `PIPELINE_SOURCES` companion files. `phases-6-8-ship.md` arrives without its
+    title heading, which goes with the Phase 8 cut;
+  - one `WORKTREE PATH (mandatory):` line naming its own working copy, and the UNATTENDED block;
+  - the rewrites: `You never merge. Stop at the merge gate`, `Terminal state:
+    <awaiting_approval|blocked|failed>`, `(0-7)`, `Merge conflicts during the Phase 7 rebase`,
+    `Continue to the merge gate immediately.`, and "leave the working copy in place, the
+    orchestrator removes it and its branch at cleanup".
+
+  Neither prompt holds a line starting with `!`, a `### Phase 8: Wrapup`, or any of the seven
+  empty-allowlist tokens.
+- **The full-line allowlist.** `exec_prompt.scan(text, "pipeline")` passes on both prompts. It
+  holds every `/wrapup` and `worktree remove` line to its full-line allowlist. That is the
+  check the run above left undone.
+
+### AC-4 with two REQs
+
+**The dashboard.** With both REQs at the gate, it showed two `Awaiting approval` rows. Each row
+named:
+- its merge: `#101` or `#102` on `toolkit-copy`, with the head branch and oid;
+- the `--force-with-lease` push it would make if the branch had to rebase;
+- `deploy: none`;
+- `then: close-out, cleanup`.
+
+The supervisor's dashboard printed each REQ's approve command, with its token, and its reject
+command. REQ-902's row also showed its last answer, with the launch, the channel and the pid.
+
+**After each approve**, the orchestrator log reads, within two seconds:
+- the fetches;
+- `adlc_forge_pr_view` and `adlc_forge_pr_list` on the ledger's PR;
+- `git worktree add --detach` at the gate's oid under the run directory, then
+  `adlc_trial_merge` there, rc 0. For REQ-902 that was against a `main` already moved by
+  REQ-901's two merges, and the files were disjoint, so no rebase was needed;
+- `pr_ready`;
+- `adlc_forge_pr_merge … --squash --delete-branch --match-head-commit <oid>`, read back as
+  `MERGED`;
+- `chore/REQ-x-close-out`, created from the refreshed `origin/main` in
+  `.worktrees/REQ-x-close-out`.
+
+**The close-out.**
+- **Launch.** It ran with `--resume` on the REQ's latest session: launch 1's for REQ-901, and
+  launch 2's for REQ-902. Its `exec.closeOutPid` was recorded: 95037 and 97074.
+- **Prompt.** Each close-out prompt holds the `WORKTREE PATH (mandatory):` line naming its
+  close-out working copy, the branch name and the feature PR's merge commit. It holds none of
+  the pipeline's or the close-out's empty-allowlist tokens, no `### Step 2`, 6, 7 or 8, and no
+  `!` line, and `exec_prompt.scan(text, "closeout")` passes.
+- **State.** The primary path's state file then read: `completed: true`, `currentPhase: 8`, `8`
+  in `completedPhases`, a phase 8 `phaseHistory` entry, `closeOut.status: ok`,
+  `repos.toolkit-copy.merged: true` and `status: merged`.
+
+**After the close-out**, the engine:
+- read the chore PR and fetched its head;
+- ran the local `git diff --raw -z` gate;
+- ran `adlc_lesson_check` on the drafted lesson (LESSON-945, LESSON-946);
+- called `pr_ready` and merged the PR with `--match-head-commit`;
+- removed both working copies, deleted both branches, pruned and wrote `merged`.
+
+The mock's `calls.log` holds exactly four `pr_merge` calls, for `#101` to `#104`, all of them
+the engine's.
+
+### AC-8 with a reflector question
+
+REQ-902's launch 1 ran Phase 5 inline. Its review listed the BR-4 question under `questions:`,
+and the run ended `blocked`. `blockers[0]` reads:
+- `reason: reflector-questions`;
+- `detail`: "lite-reviewer questions: BR-4: should digits stay in a slug? …".
+
+The interim behaviour was implemented and tested. Phases 0 to 4 were complete.
+
+`echo '<token>' | adlc sprint-exec answer --channel skill REQ-902 '<reply>'` answered "digits
+go" and printed `REQ-902: answer recorded`. That reply changes the code, so applying it shows.
+It started launch 2, fresh in every respect AC-8 names:
+- a new pid (93831, against 92411);
+- a new session id (`cde24377…`, against `82186ca5…`);
+- the same working copy;
+- no `--resume`, in either its argv or the orchestrator log;
+- a prompt (`prompt.2.txt`) carrying the reply.
+
+It went on from Phase 5. It applied the answer in `efa6899` ("apply operator BR-4 answer, digits
+go"), re-ran `npm test` and the lane check, and reached the gate.
+
+### AC-15 from a terminal with no Claude session
+
+Both approves ran `sprint-exec approve --channel shell --token <token> REQ-x` from a script
+opened in Terminal.app, under the staging wrapper. The ledger records `channel: shell` for both,
+with caller pids 94884 and 96924. Each script first wrote its own process ancestry and the
+names of any `CLAUDECODE` or `CLAUDE_CODE_*` variables.
+
+- **REQ-901.** The script was opened with `open -a Terminal` from the staging Claude session.
+  - **Ancestry.** `sh` ← `zsh` ← `login` ← Terminal.app ← launchd. No Claude process is an
+    ancestor.
+  - **Environment.** Terminal.app, launched fresh by `open`, inherited that session's
+    environment, so the shell held `CLAUDECODE` and 27 `CLAUDE_CODE_*` variables. The wrapper's
+    `env -i` removed them before the engine ran.
+- **REQ-902.** Terminal.app was quit, then opened with `env -i HOME USER LOGNAME PATH open -a
+  Terminal <script>`.
+  - **Ancestry.** The same.
+  - **Environment.** It held no `CLAUDE*` variable; only `TERM_PROGRAM` was found.
+
+  This is AC-15 as written: a plain shell with no Claude session. The engine performed the same
+  AC-4 sequence for it.
+
+### Outside the staging folder
+
+Baselines were taken just before the launch.
+
+- **Unchanged.** `~/.claude/settings.json` and `~/.gitconfig` were byte-identical afterwards.
+  `~/.claude.json` held 356 projects before and after, none naming the staging path.
+- **The main clone.** Its `.adlc/.next-assume` was unchanged: no close-out wrote the primary
+  checkout's counter, unlike fact 5 above. Both close-outs tried to read `~/.claude`'s real
+  counter, `~/.claude/.global-next-lesson`. That is outside their read roots, so each read was
+  refused, and they allocated from the staging `ADLC_HOME`.
+- **The run-outcome log.** `~/Library/Logs/adlc-run-outcomes.log` gained no REQ-901 or REQ-902
+  line; this run's lines went to the staging log.
+- **Telemetry.** `~/Library/Logs/adlc-skill-telemetry.log` gained two lines naming
+  `toolkit-copy`. That is the same residual as the run above: the child is not given
+  `ADLC_TELEMETRY_LOG`. They were left in place.
+- **Claude's own files.** Claude wrote three folders under `~/.claude/projects/`, holding the
+  three transcripts, and three empty `~/.claude/session-env/<session id>` folders. After this
+  record was written, the transcripts were moved into the staging folder's `logs/transcripts/`
+  and the empty folders were removed.
+- **Terminal.app.** The two Terminal.app instances the approves opened were quit afterwards.
+
+**Refused calls.** Every session ran to its end under `-p`. Each refused call is in
+`permission_denials`: four in REQ-901's launch, two and three in REQ-902's launches, and three
+and five in the close-outs. Each was outside the allow tier or outside the read roots:
+- `node`, `python3`, `node -e`;
+- a compound `git check-ignore …; cat …` line, and an `LC_ALL=C grep` line;
+- `git ls-remote`, and a pipe into `sort`;
+- reads of the operator's real `~/.claude` counter.
+
+None was a deny over a matching allow, so ASSUME-021a is still unmet.
+
+### What this does not show
+
+- Deny over a matching allow in a real run (ASSUME-021a).
+- A run against a real forge, branch protection read from GitHub, or CI checks. Every forge
+  call went to the mock.
+- A rebase at approval time: REQ-902's trial merge was clean, because the two REQs touched
+  disjoint files.
