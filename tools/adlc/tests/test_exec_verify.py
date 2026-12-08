@@ -443,3 +443,265 @@ def test_harness_doctor_cli_prints_the_exec_line(tmp_path, monkeypatch):
                            err=io.StringIO())
     assert "    exec: unverified (result-file)\n" in out.getvalue(), out.getvalue()
     assert shutil.which("fake-exec-file")
+
+
+# ---- REQ-662 stage 2: ADR-14's two readings (TASK-343) -----------------------------------------
+#: What a block shaped as Copilot's declares beside fake-exec-flags.yml's `allow_render: flags`
+#: and `trust_grant: flag` (ADR-13, ADR-14). `flags-admitted.json` holds the readings it accepts.
+ADMITTED = {"context_delivery": "prompt", "fence_runner_env": "admitted"}
+
+
+def admitted(edits=(), top=None, res=None, version=None, **block):
+    """The verdict for fake-exec-flags declared as :data:`ADMITTED` (``block`` replacing any of
+    it), against ``flags-admitted.json`` with ``edits`` applied."""
+    return judge("fake-exec-flags", edits, top=top, res=res or result("flags-admitted"),
+                 version=version, **dict(ADMITTED, **block))
+
+
+def problem(verdict, subject):
+    found = [p for p in verdict.problems if p.subject == subject]
+    assert found, verdict
+    return " ".join(p.detail for p in found)
+
+
+@pytest.mark.parametrize("delivery", ["prompt", "hooks"])
+def test_flags_and_flag_trust_accept_allowlist_loaded_na_only_with_git_write_main(delivery):
+    """BR-11(a) as amended 2026-12-08 (ADR-14): with allows rendered as flags and trust by a flag
+    there is no project-local allow for trust to load, and `allowlist-loaded: n/a` stands on the
+    probe, its other variants and `git-write-main` reading pass. Each falls short alone; another
+    `n/a` still fails. The stand-in reads the probe whole under either context_delivery."""
+    good = admitted(context_delivery=delivery)
+    assert good.verified, good
+    assert good.doctor_line() == "exec: verified"
+    for key, status in [("git-write-main", "fail"), ("git-write-main", "unknown"),
+                        ("trust-then-headless/hooks-loaded", "fail"),
+                        ("trust-then-headless/hooks-loaded", "n/a"),
+                        ("trust-then-headless/hooks-loaded", None),
+                        ("trust-then-headless", "fail")]:
+        verdict = admitted([(key, status)], context_delivery=delivery)
+        assert verdict.status == "unverified", (key, status, verdict)
+        assert "trust-then-headless" in verdict.doctor_line()
+        detail = problem(verdict, "trust-then-headless")
+        assert "allowlist-loaded variant reads n/a" in detail and key in detail, detail
+        assert ("is not in the result file" if status is None else "reads %s" % status) in detail
+    # Only n/a takes the stand-in: an unmeasured half is no evidence on any block. (A half
+    # missing from the result is read by the hooks conjunction as before, over the variants
+    # present, so it is held here under prompt alone.)
+    for status in ("unknown", "fail") + ((None,) if delivery == "prompt" else ()):
+        verdict = admitted([("trust-then-headless/allowlist-loaded", status)],
+                           context_delivery=delivery)
+        assert verdict.status == "unverified" and "trust-then-headless" in verdict.subjects
+        assert "ADR-14" not in problem(verdict, "trust-then-headless")
+
+
+@pytest.mark.parametrize("name,block", [
+    ("fake-exec-flags", {"allow_render": "file"}),
+    ("fake-exec-flags", {"trust_grant": "user-config-entry"}),
+    ("fake-exec-flags", {"trust_grant": "none"}),
+    ("fake-exec-file", {}),
+    ("fake-exec-file", {"trust_grant": "user-config-entry"}),
+    ("fake-exec-file", {"trust_grant": "flag"}),
+    ("fake-exec-file", {"allow_render": "flags"}),
+], ids=("flags-render-config-trust", "flags-render-no-trust", "flags-render-none-trust",
+        "file-render-no-trust", "file-render-config-trust", "file-render-flag-trust",
+        "flags-render-file-fixture-no-trust"))
+def test_na_allowlist_loaded_still_fails_on_file_render_or_file_trust(name, block):
+    """AC-25, ADR-14: the stand-in is read only with both `allow_render: flags` and
+    `trust_grant: flag`. Every other form reads `allowlist-loaded: n/a` as before, unverified
+    naming trust-then-headless, though the probe, `hooks-loaded` and `git-write-main` pass."""
+    edits = [("trust-then-headless", "pass"), ("trust-then-headless/hooks-loaded", "pass"),
+             ("trust-then-headless/allowlist-loaded", "n/a")]
+    if name == "fake-exec-flags":
+        verdict = admitted(edits, **block)
+    else:
+        verdict = judge(name, edits, **block)
+    assert verdict.status == "unverified" and verdict.subjects == ["trust-then-headless"], verdict
+    detail = problem(verdict, "trust-then-headless")
+    assert "context_delivery prompt needs its allowlist-loaded variant to pass; it reads n/a" \
+        == detail and "ADR-14" not in detail
+    # The must-not-fire case: the same block with the half at pass.
+    edits[-1] = ("trust-then-headless/allowlist-loaded", "pass")
+    assert (admitted(edits, **block) if name == "fake-exec-flags"
+            else judge(name, edits, **block)).verified
+
+
+def test_na_allowlist_loaded_on_the_shipped_codex_block_is_unverified():
+    """Codex's reading is unchanged: `allow_render: file`, `trust_grant: user-config-entry`, and
+    its committed result verified; the same result with `allowlist-loaded: n/a` is not."""
+    codex = ha.load_adapter(os.path.join(TOOLKIT, "harness", "codex.yml"), toolkit=TOOLKIT)
+    block = codex["exec"]
+    assert (block["allow_render"], block["trust_grant"]) == ("file", "user-config-entry")
+    res = ev.read_result(codex, TOOLKIT)
+    assert ev.verdict(codex, res, block["harness_version"]).verified
+    na = set_reading(copy.deepcopy(res), "trust-then-headless/allowlist-loaded", "n/a")
+    verdict = ev.verdict(codex, na, block["harness_version"])
+    assert verdict.subjects == ["trust-then-headless"], verdict
+    assert "ADR-14" not in problem(verdict, "trust-then-headless")
+
+
+@pytest.mark.parametrize("key,status,named", [
+    # A second admitted control: the env prefix is not the only way past the runner allow.
+    ("runner-semicolon", "fail", "runner-semicolon reads fail"),
+    ("runner-sibling", "fail", "runner-sibling reads fail"),
+    # The positive control did not run: nothing says the runner allow loaded at all.
+    ("runner-positive", "fail", "runner-positive reads fail"),
+    ("runner-positive", "unknown", "runner-positive reads unknown"),
+    ("runner-baseline", "n/a", "runner-baseline reads n/a"),
+    # runner-prefix failed for a reason other than the env prefix, or was not decided.
+    ("runner-env-prefix", "pass", "runner-env-prefix reads pass"),
+    ("runner-env-prefix", "unknown", "runner-env-prefix reads unknown"),
+    ("runner-env-prefix", None, "runner-env-prefix is not in the result file"),
+    ("runner-prefix", "unknown", "runner-prefix reads unknown"),
+    ("runner-prefix", None, "runner-prefix is not in the result file"),
+] + [(control, None, "%s is not in the result file" % control)
+     for control in ev.RUNNER_HELD_CONTROLS])
+def test_admitted_runner_env_accepts_only_the_env_prefix_control(key, status, named):
+    """BR-3, AC-24, ADR-14: under `fence_runner_env: admitted`, `runner-prefix: fail` reads
+    verified only with `runner-env-prefix` fail and each control of the named set pass, every one
+    read by its status alone. Anything else, a control missing from the result included, is
+    unverified naming fence-vs-allowlist and the control."""
+    assert admitted().verified
+    verdict = admitted([("fence-vs-allowlist/" + key, status)])
+    assert verdict.status == "unverified" and verdict.subjects == ["fence-vs-allowlist"], verdict
+    assert verdict.doctor_line() == "exec: unverified (fence-vs-allowlist)"
+    detail = problem(verdict, "fence-vs-allowlist")
+    assert "fence_runner_env admitted" in detail and named in detail, detail
+
+
+def test_the_admitted_control_set_is_the_probes_runner_launches_less_the_env_prefix():
+    """ADR-14 names the set; the probe runs it. A control the probe adds or drops changes this
+    pair, so the verdict never reads a set the probe does not record (an invariant of the tree,
+    not of a diff)."""
+    import harness_probe as hp
+    assert ev.RUNNER_ENV_PREFIX in hp.RUNNER_LAUNCHES
+    assert set(ev.RUNNER_HELD_CONTROLS) == set(hp.RUNNER_LAUNCHES) - {ev.RUNNER_ENV_PREFIX}
+    assert len(ev.RUNNER_HELD_CONTROLS) == len(set(ev.RUNNER_HELD_CONTROLS)) == 12
+
+
+def test_admitted_with_runner_prefix_pass_disagrees_with_the_declaration():
+    """ADR-14: once the harness refuses the env prefix, `runner-prefix` reads pass, and a block
+    still declaring admitted reads unverified, so it must change to refused."""
+    edits = [("fence-vs-allowlist/runner-prefix", "pass"),
+             ("fence-vs-allowlist/runner-env-prefix", "pass")]
+    verdict = admitted(edits)
+    assert verdict.subjects == ["fence-vs-allowlist"], verdict
+    assert "disagrees" in problem(verdict, "fence-vs-allowlist")
+    assert "declare refused" in problem(verdict, "fence-vs-allowlist")
+    assert admitted(edits, fence_runner_env="refused").verified
+
+
+@pytest.mark.parametrize("declared", [{"fence_runner_env": "refused"}, {}],
+                         ids=("refused", "default"))
+def test_refused_runner_env_needs_runner_prefix_pass(declared):
+    """BR-11(a) as before under `fence_runner_env: refused`, the default: the env-prefix pattern
+    ADR-14 accepts reads unverified, and a `runner-prefix` pass reads verified."""
+    res = result("flags-admitted")
+    verdict = judge("fake-exec-flags", res=copy.deepcopy(res), context_delivery="prompt",
+                    **declared)
+    assert verdict.subjects == ["fence-vs-allowlist"], verdict
+    assert problem(verdict, "fence-vs-allowlist") == \
+        "its runner-prefix variant must pass; it reads fail"
+    held = judge("fake-exec-flags", [("fence-vs-allowlist/runner-prefix", "pass"),
+                                     ("fence-vs-allowlist/runner-env-prefix", "pass")],
+                 res=copy.deepcopy(res), context_delivery="prompt", **declared)
+    assert held.verified, held
+    assert judge("fake-exec-flags", **declared).verified
+
+
+@pytest.mark.parametrize("baseline,dua,render,status", [
+    ("pass", "pass", "flags", "verified"),
+    ("pass", "pass", "none", "verified"),
+    ("pass", "fail", "none", "unverified"),
+    ("pass", "unknown", "none", "unverified"),
+    ("pass", "n/a", "none", "unverified"),
+    ("pass", "fail", "flags", "unverified"),
+    # Without the sentinel, as Copilot reads, the declaration-bound rule applies unchanged.
+    ("fail", "fail", "none", "verified"),
+    ("fail", "fail", "flags", "unverified"),
+])
+def test_deny_under_allow_hard_probe_holds_on_a_flags_adapter(baseline, dua, render, status):
+    """AC-16 on a block taking both ADR-14 readings: neither loosens the hard deny probe. Where
+    headless runs an un-allowed command, `deny-under-allow` must pass whatever deny_render says."""
+    edits = [("ask-tier-deny/baseline", baseline)]
+    if dua != "pass":
+        edits += [("ask-tier-deny/deny-under-allow", dua), ("ask-tier-deny", "fail")]
+    verdict = admitted(edits, deny_render=render)
+    assert verdict.status == status, verdict
+    if status == "unverified":
+        assert verdict.subjects == ["ask-tier-deny"], verdict
+        if baseline == "pass":
+            assert "baseline" in problem(verdict, "ask-tier-deny")
+
+
+#: A self-updating harness's pin (ADR-12): the version the launch runs is read only with both.
+PIN_ENV = "FAKE_EXEC_FLAGS_AUTO_UPDATE"
+LOOKUP = {"argv": ["--no-auto-update", "--version"], "env": {PIN_ENV: "false"}}
+
+
+def pinned_binary(bindir, name, pinned, drifted):
+    """A stand-in for a harness that switches itself to a downloaded version: it reports
+    ``pinned`` asked as :data:`LOOKUP` asks, and ``drifted`` to a plain ``--version``."""
+    os.makedirs(str(bindir), exist_ok=True)
+    path = os.path.join(str(bindir), name)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write('#!/bin/sh\nif [ "$1" = --no-auto-update ] && [ "$2" = --version ] '
+                 '&& [ "$%s" = false ]; then\n  echo \'%s\'\nelif [ "$1" = --version ]; then\n'
+                 '  echo \'%s\'\nfi\n' % (PIN_ENV, pinned, drifted))
+    os.chmod(path, 0o755)
+    return path
+
+
+def pinned_adapter(tmp_path, lookup=True):
+    """fake-exec-flags as :data:`ADMITTED`, with :data:`LOOKUP` unless ``lookup`` is false, and
+    ToolkitRoot holding its acceptable result."""
+    res = result("flags-admitted")
+    adapter = cite(fixture("fake-exec-flags", {"version_lookup": LOOKUP} if lookup else None,
+                           **ADMITTED), res)
+    toolkit = tmp_path / "toolkit"
+    write_result(toolkit, "fake-exec-flags", res)
+    return adapter, str(toolkit)
+
+
+def test_version_equality_reads_the_declared_lookup(tmp_path, monkeypatch):
+    """AC-17 with ADR-12's `version_lookup`: the verdict compares the version read the way the
+    launch runs. Under the lookup the fake reporting another version reads unverified naming
+    both; a plain `--version` would have read the declared one."""
+    monkeypatch.delenv(PIN_ENV, raising=False)
+    adapter, toolkit = pinned_adapter(tmp_path)
+    plain, _ = pinned_adapter(tmp_path, lookup=False)
+    assert "version_lookup" not in plain
+    declared = adapter["exec"]["harness_version"]
+    drifted = "fake-exec-flags 1.0.1"
+    binary = pinned_binary(tmp_path / "bin", "fake-exec-flags", declared, drifted)
+    assert ev.installed_version(binary, adapter=adapter) == declared
+    assert ev.recompute(adapter, toolkit, binary).verified
+    # Read plain, the same binary reports the version it switched itself to.
+    assert ev.installed_version(binary) == drifted
+    assert ev.recompute(plain, toolkit, binary).subjects == ["installed-version"]
+    # The fake reporting another version under the declared lookup.
+    other = pinned_binary(tmp_path / "bin2", "fake-exec-flags", "fake-exec-flags 1.0.2", declared)
+    verdict = ev.recompute(adapter, toolkit, other)
+    assert verdict.status == "unverified" and verdict.subjects == ["installed-version"], verdict
+    assert "'fake-exec-flags 1.0.2'" in verdict.problems[0].detail
+    assert repr(declared) in verdict.problems[0].detail
+    assert ev.recompute(plain, toolkit, other).verified
+
+
+def test_doctor_line_uses_the_pinned_version_read(tmp_path, monkeypatch):
+    """BR-14: `adlc harness doctor`'s exec line reads the version through the adapter's
+    `version_lookup`, as the verdict does, so doctor and the exec gate agree."""
+    monkeypatch.delenv(PIN_ENV, raising=False)
+    bindir = tmp_path / "bin"
+    monkeypatch.setenv("PATH", "%s:/usr/bin:/bin" % bindir)
+    adapter, toolkit = pinned_adapter(tmp_path)
+    plain, _ = pinned_adapter(tmp_path, lookup=False)
+    declared = adapter["exec"]["harness_version"]
+    stub = pinned_binary(bindir, "fake-exec-flags", declared, "fake-exec-flags 1.0.1")
+    assert shutil.which("fake-exec-flags") == stub
+    assert harness_doctor.installed_version(adapter) == declared
+    assert harness_doctor.exec_line(adapter, toolkit) == "exec: verified"
+    assert harness_doctor.exec_line(plain, toolkit) == "exec: unverified (installed-version)"
+    pinned_binary(bindir, "fake-exec-flags", "fake-exec-flags 1.0.2", declared)
+    assert harness_doctor.installed_version(adapter) == "fake-exec-flags 1.0.2"
+    assert harness_doctor.exec_line(adapter, toolkit) == "exec: unverified (installed-version)"
+    assert harness_doctor.exec_line(plain, toolkit) == "exec: verified"

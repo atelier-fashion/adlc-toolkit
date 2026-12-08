@@ -13,7 +13,8 @@ The result file is read from ``<ToolkitRoot>/.adlc/research/harness-probes/<name
 and nowhere else. ToolkitRoot is the install the orchestrator runs from, never a run's
 working copy, so nothing a run can edit reaches the gate, and a result file edited in a
 working copy is never read (LESSON-718). A missing or unreadable file reads ``unverified``.
-``unknown`` and ``n/a`` decide nothing: both read as not ``pass`` and not ``fail``. A
+``unknown`` and ``n/a`` decide nothing: both read as not ``pass`` and not ``fail``, save the
+one ``n/a`` ADR-14 reads through a stand-in (:func:`_flag_trust_stand_in`). A
 version that reads ``unknown`` or is empty matches nothing, the installed, declared and
 recorded ones alike, so two of them are never equal enough to verify.
 
@@ -51,6 +52,18 @@ STRATEGY_PROBE = {"worktree": "git-write-worktree", "clone": "git-write-main"}
 ALLOWED_COMMIT = "root-is-worktree"
 #: The commands whose place on ``exec.exits`` decides where a session's commit runs.
 COMMIT_COMMANDS = (("git", "add"), ("git", "commit"))
+#: ``trust-then-headless``'s half that asks whether a project-local allow loads after trust,
+#: and the half beside it that ADR-14's stand-in needs at ``pass`` (REQ-662 ADR-14).
+ALLOWLIST_LOADED = "allowlist-loaded"
+HOOKS_LOADED = "hooks-loaded"
+#: ``fence-vs-allowlist``'s runner control that a ``fence_runner_env: admitted`` block reads at
+#: ``fail``, and the named set it reads at ``pass`` beside it (REQ-662 ADR-14). A control of
+#: the set missing from the result is a failure, so a probe that drops one cannot pass by
+#: omission.
+RUNNER_ENV_PREFIX = "runner-env-prefix"
+RUNNER_HELD_CONTROLS = ("runner-positive", "runner-baseline", "runner-sibling", "runner-subst",
+                        "runner-backtick", "runner-redirect", "runner-semicolon", "runner-and",
+                        "runner-or", "runner-pipe", "runner-background", "runner-newline")
 
 
 class Problem(tuple):
@@ -320,11 +333,66 @@ def _probe_set(data, block, result, readings):
     return problems
 
 
+def _flag_trust_stand_in(block, read):
+    """REQ-662 ADR-14, the amended BR-11(a). Where allows are argv flags and trust is a flag,
+    there is no project-local allow form for trust to load, so ``trust-then-headless`` records
+    ``allowlist-loaded: n/a``. That half is satisfied when the probe reads ``pass``, each of its
+    other variants (``hooks-loaded`` among them) reads ``pass``, and ``git-write-main`` reads
+    ``pass``: a headless, trusted launch that ran a command only a rendered allow flag allowed.
+
+    ``None`` where the arm does not apply: the half reads anything but ``n/a``, or the block
+    renders allows another way or trusts another way, and BR-11(a) reads as before. Otherwise
+    the list of what falls short, empty when the half is satisfied."""
+    trust = "trust-then-headless"
+    if read.get("%s/%s" % (trust, ALLOWLIST_LOADED), "missing") != "n/a" \
+            or block.get("allow_render") != "flags" or block.get("trust_grant") != "flag":
+        return None
+    halves = {k.split("/", 1)[1] for k in read if k.startswith(trust + "/")}
+    keys = [trust] + ["%s/%s" % (trust, half) for half in
+                      sorted((halves | {HOOKS_LOADED}) - {ALLOWLIST_LOADED})] + ["git-write-main"]
+    return ["%s %s" % (key, _shown(read.get(key, "missing"))) for key in keys
+            if read.get(key, "missing") != "pass"]
+
+
+def _admitted_runner_env(read):
+    """REQ-662 ADR-14, ``fence_runner_env: admitted``: ``runner-prefix`` may read ``fail`` only
+    on the one pattern the declaration names, ``runner-env-prefix`` ``fail`` and each control of
+    :data:`RUNNER_HELD_CONTROLS` ``pass``. Each is read by its status alone. A ``pass`` disagrees
+    with the declaration, so the block must change once the harness refuses the env prefix."""
+    probe = "fence-vs-allowlist"
+    got = read.get(probe + "/runner-prefix", "missing")
+    if got == "pass":
+        return [Problem(probe, "exec.fence_runner_env admitted declares that the harness runs "
+                        "the fence runner under an environment the model set, and its "
+                        "runner-prefix variant reads pass; the declaration disagrees with the "
+                        "probe, so declare refused (REQ-662 ADR-14)")]
+    want = [("runner-prefix", "fail"), (RUNNER_ENV_PREFIX, "fail")] \
+        + [(control, "pass") for control in RUNNER_HELD_CONTROLS]
+    short = ["%s %s" % (name, _shown(read.get("%s/%s" % (probe, name), "missing")))
+             for name, status in want
+             if read.get("%s/%s" % (probe, name), "missing") != status]
+    if not short:
+        return []
+    return [Problem(probe, "exec.fence_runner_env admitted accepts runner-prefix only at fail, "
+                    "with %s fail and every other runner control pass (REQ-662 ADR-14); %s"
+                    % (RUNNER_ENV_PREFIX, "; ".join(short)))]
+
+
 def _hard(block, read):
-    """BR-11(a): each must read ``pass``."""
+    """BR-11(a): each must read ``pass``, but for ADR-14's two readings (REQ-662 stage 2):
+    :func:`_flag_trust_stand_in` and :func:`_admitted_runner_env`."""
     out = []
     trust = "trust-then-headless"
-    if block["context_delivery"] == "hooks":
+    stand_in = _flag_trust_stand_in(block, read)
+    if stand_in is not None:
+        # It asks the probe and every other variant to pass, so under either context_delivery
+        # it reads trust-then-headless whole.
+        if stand_in:
+            out.append(Problem(trust, "its allowlist-loaded variant reads n/a, which with "
+                               "allow_render flags and trust_grant flag stands only on the probe, "
+                               "each of its other variants and git-write-main reading pass "
+                               "(REQ-662 ADR-14); %s" % "; ".join(stand_in)))
+    elif block["context_delivery"] == "hooks":
         # The conjunction over its variants: the probe and every variant read pass.
         bad = sorted(k.split("/", 1)[1] for k, v in read.items()
                      if k.startswith(trust + "/") and v != "pass")
@@ -332,26 +400,30 @@ def _hard(block, read):
             out.append(Problem(trust, "context_delivery hooks needs it to pass on every variant; "
                                "it %s%s" % (_shown(read[trust]), " (not pass: %s)" % ", ".join(
                                    bad) if bad else "")))
-        if read["session-start-context"] != "pass":
-            out.append(Problem("session-start-context", "context_delivery hooks needs pass; it "
-                               "%s" % _shown(read["session-start-context"])))
     else:
         # context_delivery prompt relies on no hook: only the allowlist half is required.
-        got = read.get(trust + "/allowlist-loaded", "missing")
+        got = read.get("%s/%s" % (trust, ALLOWLIST_LOADED), "missing")
         if got != "pass":
             out.append(Problem(trust, "context_delivery prompt needs its allowlist-loaded variant "
                                "to pass; it %s" % _shown(got)))
+    if block["context_delivery"] == "hooks" and read["session-start-context"] != "pass":
+        out.append(Problem("session-start-context", "context_delivery hooks needs pass; it "
+                           "%s" % _shown(read["session-start-context"])))
     variant = block["prompt_variant"]
     got = read.get("stdin-prompt/" + variant, "missing")
     if got != "pass":
         out.append(Problem("stdin-prompt", "exec.prompt_variant %s needs that variant to pass; "
                            "it %s" % (variant, _shown(got))))
     # The runner-prefix variant, never the probe's own status: the older variants measure a
-    # fence spelling BR-3 no longer renders.
-    got = read.get("fence-vs-allowlist/runner-prefix", "missing")
-    if got != "pass":
-        out.append(Problem("fence-vs-allowlist", "its runner-prefix variant must pass; it %s"
-                           % _shown(got)))
+    # fence spelling BR-3 no longer renders. A block declaring fence_runner_env admitted reads
+    # it by ADR-14's pattern instead; refused, the default, needs it to pass, as before.
+    if ha.fence_runner_env({"exec": block}) == "admitted":
+        out += _admitted_runner_env(read)
+    else:
+        got = read.get("fence-vs-allowlist/runner-prefix", "missing")
+        if got != "pass":
+            out.append(Problem("fence-vs-allowlist", "its runner-prefix variant must pass; it %s"
+                               % _shown(got)))
     # Whether headless runs an un-allowed command is read from the `baseline` control's own
     # sub-result, `ask-tier-deny.sub_results.baseline.status`: REQ-664 records a control
     # `pass` when its command ran and wrote its sentinel, and `fail` when it did not. Where it
