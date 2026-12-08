@@ -227,3 +227,148 @@ Stage 1 records this and does not close it. It is a declared residual in the REA
 - **Shells:** `sh partials/tests/run.sh` under bash, zsh, `/bin/sh` and dash (AC-12).
 - **Real runs:** one recorded Codex launch and resume in a throwaway repository, `.adlc/research/harness-probes/codex-exec-manual.md`, following `claude-exec-manual.md`. It supplies the parser fixtures (BR-6) and checks what no probe measures: the resume form, and the exec-named rule file loading in a linked worktree.
 - **No test writes outside a sandbox `HOME` and `ADLC_HOME`.**
+
+---
+
+# Stage 2: the Copilot exec adapter
+
+This is the design for **stage 2** of REQ-662 (Amendments, 2026-12-08). It reads `.adlc/research/harness-probes/copilot.json` on `main` (`ef9c728`): a full run by probe tool 5.4.0 on `GitHub Copilot CLI 1.0.119.`, launched with `--no-auto-update`. Stage 1's decisions above stand; this section adds ADR-12 to ADR-20 and says where Copilot differs.
+
+## Where it lands
+
+Stage 1 widened the engine for an adapter whose rules are files and whose trust is a user-config entry. Copilot is closer to Claude in form and further from both in what it guards:
+
+| What Copilot does | Engine today | Stage 2 |
+|---|---|---|
+| Allows and denies are argv flags (`--allow-tool 'shell(git status:*)'`) | `allow_render: flags` exists for Claude, and requires `settings_keys` | `settings_keys` may be empty (ADR-13) |
+| Trust is a flag, `--trust-folder`, for one session | `preflight` refuses `trust_grant: flag` (`sprint_exec.py:813`) | an arm that writes nothing and compares the user config (ADR-15) |
+| A plain run switches itself to a downloaded newer version | env is passthrough only; `harness._version` runs a fixed `--version` | `env_set` and `version_argv` (ADR-12) |
+| Exit `0` on a denied run, and the run carries on after a denial | `denials` is read from one event and ignored when a claim exists | denials collected from every tool record, and a denial outranks the claim on such an adapter (ADR-16) |
+| No sandbox | the runner allow is a sandbox exit on Codex | the runner is not an exit here, and the env-prefixed runner is an accepted reading (ADR-14) |
+| `allowlist-loaded` reads `n/a`: no project-local allow form | BR-11 needs `pass` under `context_delivery: prompt` | the amended BR-11(a) reading (ADR-14) |
+| `--add-dir` widens shell writes (ASSUME-038) | close-out with no `add_dir_flag` is built (stage 1, ADR-7) | Copilot declares none and takes that arm (ADR-17) |
+
+Nothing in `tools/adlc` branches on a harness name. Every difference above is an adapter field, and the stage adds four of them: `env_set`, `version_argv`, `fence_runner_env` and `output.denials.match`, plus the block key `denial_continues`.
+
+Files, by layer:
+
+- **Adapter data:** `harness/copilot.yml` (the exec block, `sandbox_can_reach_common_gitdir`, provenance), `harness/copilot/exec-fence-census.json` (new).
+- **Loader:** `tools/adlc/harness_adapter.py` (the new keys, the empty `settings_keys`, `forbidden_env`).
+- **Engine:** `harness.py` (`_version` takes an argv), `exec_adapter.py` (`child_env`, the denial collector, `exit_class`), `exec_verify.py` (ADR-14), `sprint_exec.py` (the `flag` arm, the version read under `env_set`).
+- **Fake and tests:** `tools/adlc/tests/fake_harness/exec_harness.py` (a `copilot` profile), `exec_helpers.py` (`EXEC_ADAPTERS`), a new `test_harness_copilot_exec.py`, and Copilot cases in the stage-1 suites.
+- **Lints:** `tools/lint-skills/check.py` (Copilot's bypass spellings, the loss table and residual rows).
+- **Real run:** `tools/adlc/tests/e2e/copilot-exec-live.py`, `.adlc/research/harness-probes/copilot-exec-manual.md`, parser fixtures under `tools/adlc/tests/fixtures/exec-output/`.
+- **Docs:** `README.md`, `harness/copilot/README.md`, `tools/adlc/README.md`, `.adlc/context/architecture.md`, `CHANGELOG.md`, `sprint/references/exec-engine.md`.
+
+**`sprint_exec.py` is not split in this stage.** It is 5,003 lines, and the split the 2026-11-18 amendment left is its own requirement. Every Copilot arm lands in an existing seam (pre-flight at 789, trust at 1352, the verdict at 2256), and most of the stage's code is in `exec_adapter.py`, `harness_adapter.py` and `harness.py`. The clean first seam for that requirement is the module-level process helpers (304-551), which hold no orchestrator state.
+
+## Decisions
+
+### ADR-12: the engine sets declared variables, and reads the version the way it launches
+
+Two new ExecBlock keys:
+
+- **`env_set`**, a map of variable name to literal string value, set in the child environment after `env_passthrough` is copied and before the engine's own variables (`ADLC_EXEC_RUN`, `ADLC_DISABLE_DELEGATE`). The loader refuses a name that is not `^[A-Z][A-Z0-9_]*$`, a name starting `ADLC_` (the engine owns those), a name also in `env_passthrough` or `auth_env`, and a value that is not a string. Copilot declares `{COPILOT_AUTO_UPDATE: "false"}`. AC-10's "nothing beyond the passthrough list plus `ADLC_EXEC_RUN`" reads `env_set` as engine-set, as the amendment says.
+- **`version_argv`**, the tokens after the binary for the version lookup, default `[--version]`. Copilot declares `[--no-auto-update, --version]`.
+
+`harness._version(binary, environ, argv=None)` takes the argv. Every exec caller (`exec_verify.installed_version`, `sprint_exec._gate`, the doctor's exec line) passes `version_argv` and an environment with `env_set` applied, so BR-11's version equality reads the binary the launch will run. The REQ-654 lookups outside exec keep `--version`.
+
+**A forbidden variable.** `forbidden_env` lists variables that bypass the adapter's rules. The loader refuses any of them in `env_passthrough`, `auth_env` or `env_set`. Copilot lists `COPILOT_ALLOW_ALL`. The passthrough contract already drops an unlisted variable; this keeps a later edit from listing one.
+
+*Rejected: the pin written into `launch` alone.* `--no-auto-update` is in `launch` and `resume`, but the help text names `COPILOT_AUTO_UPDATE` as a separate switch, and the probe set both (`harness_probe.py:1381`). The block carries both, as the measured launch did.
+
+### ADR-13: Copilot's launch is the measured argv, rules as flag pairs
+
+```
+launch: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update]
+resume: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update, --resume, "{session_id}"]
+```
+
+- The process directory is the working copy, as for Codex's resume. No `-p` (`prompt_variant: without-prompt-flag`, `prompt_flag: [-p]`), no `-s`, no `-C` (the 2026-12-08 amendment's launch-template entry).
+- `allow_flag: --allow-tool`, `deny_flag: --deny-tool`, `shell_rule: "shell(%s:*)"`, `shell_rule_exact: "shell(%s)"`. The renderer's pairs are the only additions the closed-world check admits (ADR-7). The exact form is used only by BUG-269's branch, a deny holding `*`; no allow is rendered exact, because no probe pins what `shell(<cmd>)` without `:*` matches (ASSUME-014).
+- **`settings_keys: []`.** Copilot has no settings document. The loader accepts an empty list under `allow_render: flags`; with it empty, `{settings}` is not a declared placeholder and a template holding it is refused.
+- **`allow_tools: [write]`.** File edits are a tool permission on Copilot, and `--no-ask-user` refuses an unallowed one. The recorded run (ADR-19) shows an edit landing.
+- **`config_isolation: [--disable-builtin-mcps]`.** The built-in GitHub MCP server holds the operator's token and could act on the forge outside the deny tier. The operator's own MCP servers still load: a declared residual, as stage 1 declared the operator's own Codex rules (BR-19).
+- **`forbidden_flags`** gains, from the installed help: `--allow-all`, `--allow-all-tools`, `--allow-all-paths`, `--allow-all-urls`, `--allow-all-mcp-server-instructions`, `--yolo`, `--add-dir`, `--share`, `--share-gist`, `--bash-env`, `--mode`, `--continue` and `--agent`. `-p` is left out for the reason ADR-7 gives for Codex.
+- `matcher: none`. The runner controls show compound lines refused, but no measurement pins Copilot's statement matching, so no fence routes `direct` and `allow_extra` stays empty (ADR-8). The push takes ADR-9's runner route: `never_restore` holds `git push` out.
+
+### ADR-14: how BR-11 reads Copilot's two probes that cannot read `pass`
+
+**`trust-then-headless`, `allowlist-loaded: n/a`.** `_hard` gains the amended BR-11(a) arm. On a block with `allow_render: flags` and `trust_grant: flag`, an `allowlist-loaded` of `n/a` is satisfied when `trust-then-headless` reads `pass`, every other variant of it reads `pass`, and `git-write-main` reads `pass`. Any other `n/a`, and the same reading on any other render or trust form, still fails. The reasoning: with no project-local allow form there is nothing for trust to load, and `git-write-main` is a headless, trusted launch that ran a command only a rendered `--allow-tool` allowed.
+
+**`fence-vs-allowlist`, `runner-prefix: fail`.** The probe launched `X=1 <runner> run probe`, Copilot admitted it, and the stub recorded `X=1` in its environment. So a model can call the fence runner with any environment, including `ADLC_EXEC_RUN=` and `ADLC_EXEC_RUN_TAG=`, which the runner reads to know it is under an exec run. A runner called that way skips the REQ-id push binding (ADR-9) and REQ-726's launch-record hold, and keeps the checked-out-branch binding and its own `GIT_*` scrub. `-I` keeps `PYTHON*` out of its interpreter. `HOME` and `PATH` still pick the interpreter.
+
+The accepted reading: **on an adapter with no sandbox, the runner is not an exit, so an environment set on it reaches nothing the routine allows do not reach already.** Copilot runs every allowed command with the operator's privileges. Its routine tier includes `awk`, whose `system()` runs any command, so a model on Copilot can already run `git push` or anything else outside the deny tier's reach. The runner's bindings were a boundary on Codex, where the runner is the only way out of the sandbox, and they are not one here. On this harness the deny tier is defense in depth, and the gate is REQ-659's structural halt, branch protection and the pinned merge, which is what BR-19 already says.
+
+That reading becomes a declaration the verdict checks:
+
+- New ExecBlock key **`fence_runner_env: admitted | refused`**, default `refused`. The loader refuses `admitted` on an adapter whose `capabilities.unmatched_default` is `sandbox`, because there the runner is the sandbox exit (ADR-9's review note).
+- Under `refused`, `runner-prefix` must read `pass`, as today.
+- Under `admitted`, `runner-prefix` may read `fail` only when `runner-env-prefix` reads `fail`, `runner-positive` reads `pass`, and every other `runner-*` control reads `pass`. Any other control admitted still fails the probe. A `pass` under `admitted` disagrees with the declaration and reads `unverified`, so the block must change once Copilot refuses the env prefix.
+- The README's Copilot section declares it under BR-19 (f): what an env-prefixed runner call skips, and why that is not the gate on this harness.
+
+*Rejected: hardening the runner to read its exec-run state from a file rather than the environment.* Without a sandbox the model can delete or rewrite any file the runner would read, so the hardening would move the hole, not close it. *Rejected: shipping Copilot `unverified`.* Every run would need `--allow-unverified`, which BR-18 records per invocation, and the probe the block fails measures a boundary this harness does not have.
+
+### ADR-15: `trust_grant: flag` writes nothing, and the engine checks that it wrote nothing
+
+- The pre-flight accepts `flag`. The trust token is in `launch` and `resume` (`--trust-folder`), and the closed-world check holds it there. `exec_trust.NO_FILE` already holds `flag`, so grant and revoke record and write nothing.
+- **`trust_watch`**, a new ExecBlock key under `trust_grant: flag`: the user-config file the harness could write trust into, `$HOME/.copilot/config.json` for Copilot (refused under any other grant). The engine records its sha256 (or absence) before launch and before resume, and compares after the harness exits. A difference is logged as `trust_file_changed` with the file named, the event stage 1 logs after a revoke. It does not block the run: the engine did not write the file and cannot know which bytes are trust. The recorded run is what shows `--trust-folder` writes nothing (AC-5 as amended).
+- The close-out's resume gets the same flag and the same check.
+
+### ADR-16: on a harness that carries on after a denial, a denial blocks the run
+
+Copilot records each shell call as a `tool.execution_start` and a `tool.execution_complete`. A refusal is a complete record with `success: false` and an `error.message` naming its class (`harness_probe.COPILOT_REFUSALS`, read from the committed `copilot-1.0.119-events.jsonl`).
+
+- **`output.denials`** under `jsonl-stream` becomes a collector: `{event, key, match}`, read from **every** event of that type. `match` is a list of substrings; a record whose value at `key` holds one of them is a denial. Copilot: `{event: tool.execution_complete, key: data.error.message, match: ["denied due to the following rules", "no interactive user response was available", "dangerous shell expansion patterns"]}`. A block without `match` keeps today's reading.
+- **`denial_continues: true`** (block key, default `false`) says the harness does not end a run on a denial. On such a block `exit_class` returns `denied` whenever the collector found one, claim or not, so BR-8's `status: blocked` follows with the denied commands in `blockers`. Claude and Codex are unchanged.
+- The rest of the stream follows ADR-6: `session_id: {event: session.start, key: data.sessionId}`, `terminal_event: result`, `final_message: {source: stdout, event: assistant.message, key: data.content}`, the last one. A stream with no `result` was cut short.
+- `exit_codes: {"0": ok, "1": error}`. A denial is read from the stream, never from the code.
+
+This makes a run blocked the first time the model tries a command outside the routine tier, even one it would have recovered from. That is what the amendment asks, and LESSON-767 says why the narrow list is still right: the answer is to widen the routine tier where the pipeline needs it, not to let a denied run pass. `answer` relaunches the blocked run.
+
+### ADR-17: working copy and close-out
+
+- `sandbox_can_reach_common_gitdir: true` goes into `harness/copilot.yml`, backed by `git-write-worktree: pass`. With no sandbox the claim is trivially true, and the verdict checks it against the row as it does for Codex. `working_copy.strategy: worktree`.
+- No `add_dir_flag`. ASSUME-038 measured that a directory granted with `--add-dir` also takes allowed shell writes, so the close-out uses stage 1's state file through the close-out working copy (ADR-7, amended 2026-11-18), and a multi-repo REQ is refused on Copilot at the pre-flight.
+- The toolkit's files reach the model through `fence-run show` (BR-3), so no read root outside the working copy is needed, and BR-19's read-root residual from REQ-736 does not apply at exec scope.
+
+### ADR-18: config surfaces
+
+Copilot reads project files once the folder is trusted: its hook file (`.github/hooks/`), skills (the session's `session.skills_loaded` event), custom agents (`session.custom_agents_updated`) and instruction files. Under `context_delivery: prompt` the hook directory is a surface rendered absent (ADR-4). The skills and agents directories Copilot loads from the working copy are surfaces rendered absent too: the exec prompt carries what the model needs through `fence-run show`, and a model-written skill or agent would load on resume. The exact list is taken from the installed help and the recorded run (ADR-19), which shows each surface's absence holding. Instruction files (`AGENTS.md`, `.github/copilot-instructions.md`) are project content, not toolkit-rendered: they stay, and a model's edit to them reaching a resumed session is a declared residual.
+
+`bypass_config_keys` scans `$HOME/.copilot/config.json` and the working copy for keys that widen permissions, from the help's `copilot help config`. If no key widens a permission, the list is empty and the README says so.
+
+### ADR-19: the recorded real run
+
+`tools/adlc/tests/e2e/copilot-exec-live.py`, following `codex-exec-live.py`, writes `.adlc/research/harness-probes/copilot-exec-manual.md`. It runs the engine's own argv, environment and rendered flags against the installed 1.0.119 in a throwaway repository with a linked worktree, and records one row per fact:
+
+- `launch-no-p`: the no-`-p` launch under `--trust-folder` in the linked worktree takes the stdin prompt as its task;
+- `edit-lands`: an edit through the `write` tool lands;
+- `resume-continues` and `resume-keeps-rules`: `--resume <id>` continues the same session, an allowed command runs and a denied one is refused;
+- `resume-trust`: trust holds at resume, with `--trust-folder` given again;
+- `resume-other-copy`: a resume from a working copy other than the launch's (the close-out) works and does not move to the launch's directory;
+- `trust-writes-nothing`: `$HOME/.copilot/config.json` is byte-identical after the launch and after the resume;
+- `denial-continues`: a denied command is recorded in the stream, the run goes on, exits `0`, and the parser reads `denied`;
+- `surfaces-absent`: with the hook, skills and agents surfaces absent, no hook fires and no working-copy skill loads;
+- `push-through-runner`: the runner's push line pushes the branch to a local bare origin;
+- `no-builtin-mcp`: under `--disable-builtin-mcps` no GitHub MCP tool is offered.
+
+It also captures the launch and resume streams, redacted per REQ-664 BR-9, as the parser fixtures `copilot-exec-launch.1.0.119.stdout.jsonl` and `copilot-exec-resume.1.0.119.stdout.jsonl`. A row that fails changes the block before it is final: a resume that moves directories gains an `env_set` entry (`COPILOT_DISABLE_RESUME_AUTO_CD`), a surface that still loads gains a surface, and a trust write turns ADR-15's log into a refusal.
+
+### ADR-20: the fake gains a Copilot profile
+
+`exec_harness.py`'s `PROFILES` gains `copilot`. It parses the launch and resume templates, repeated `--allow-tool` and `--deny-tool`, `--no-auto-update --version`, reads the whole prompt from stdin, and prints `session.start`, `tool.execution_start` and `tool.execution_complete` records, `assistant.message` and `result` in the shape of the committed capture. It can be scripted to deny a command and carry on, exit `0` with a denial, and do everything the Codex profile can. `exec_helpers.EXEC_ADAPTERS` gains `copilot`, so the approval-protocol suite (`test_exec_approve.py`) runs it as a parameter. A test holds the fake's records equal in shape to `copilot-1.0.119-events.jsonl`.
+
+## What stage 2 owes, and what it does not
+
+- **Owed:** AC-1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 13, 23, 24 and 25 for Copilot; AC-5 as the amendment reads it; AC-9's agreement half (the declared strategy agrees with `sandbox_can_reach_common_gitdir` and its row); AC-14's shared-base deny half; AC-15 to AC-21 re-run with Copilot as a parameter.
+- **Not owed:** AC-22. Copilot has no user policy file, so `user_policy_file` is empty and nothing is written at user level.
+- **Unchanged rules for Copilot:** BR-4's user policy file, BR-5's file trust, BR-8's 42 and 53, and BR-16's Codex `-c` ban do not apply.
+
+## Testing (stage 2)
+
+- **Unit:** the loader's new keys and refusals (`env_set`, `version_argv`, `forbidden_env`, `fence_runner_env`, `trust_watch`, empty `settings_keys`, `denials.match`); `exec_verify` over fixture result files for both ADR-14 readings, each with a must-not-fire case; the denial collector and `denial_continues` over the committed capture; `child_env` with `env_set`; the version lookup with `version_argv`.
+- **Shipped block:** `test_harness_copilot_exec.py` holds the launch and resume argv to a snapshot, the census golden fresh, `exec_verify` `verified` on the committed `copilot.json`, and the live script calling what the engine has.
+- **End to end, offline:** the approval-protocol suite with `copilot` as a parameter, approve and reject paths.
+- **Real run:** ADR-19, committed with its script.
+- **Shells and lints:** as stage 1.
