@@ -23,6 +23,8 @@ The README gets the hand-cleanup note (BR-9). CHANGELOG gets a `### Removed` ent
 - `tools/adlc/README.md` — drop cursor from the lists and the REQ-656 Cursor column; document `check-name`
 - `.adlc/context/architecture.md`, `.adlc/context/project-overview.md` — drop Cursor; one sentence recording its retirement
 - `partials/forge.md` — drop Cursor's `cli.json`
+- `tools/adlc/adlc.py` — the `harness` help string lists `check-name`
+- `tools/adlc/README.md` line naming `harness/cursor.yml` (left by TASK-335)
 - `CHANGELOG.md` — `### Removed` under `## [Unreleased]`: the retirement, the reason, `/template-drift` for `session-record.sh` and `session-transcript.sh`, the `.cursor/` hand cleanup
 
 ## Acceptance Criteria
@@ -45,3 +47,6 @@ The README gets the hand-cleanup note (BR-9). CHANGELOG gets a `### Removed` ent
 
 `test_init_fence_writes_nothing` extracts Step 8's fence from `init/SKILL.md` and runs it
 in a temp project with `claude,cursor`, then `claude` alone as the benign path.
+`check-name` refuses any name with no shipped adapter, `gemini` included (TASK-335), so the
+Step 8 text must not imply `--harness gemini` is accepted. The CHANGELOG entry names both
+vendored partials TASK-337 changed: `partials/session-record.sh` and `partials/session-transcript.sh`.
