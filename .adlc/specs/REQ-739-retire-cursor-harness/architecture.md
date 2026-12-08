@@ -64,6 +64,9 @@ late, and `probe` checks its own `PROFILES`. So:
   `retired: Mapping[str, str]` (name → message), filled from `RETIRED` by
   `harness.probe_deps()`. `main()` checks it before `PROFILES`. A bare `Deps()` in a probe
   unit test defaults it to `{}`.
+- `harness_cli.main()` runs the same refusal before `adlc_home.validate()`, so a retired
+  name gets the retirement text even when `ADLC_HOME` is invalid. `check-name` is
+  dispatched ahead of that validation too: it reads nothing under `ADLC_HOME`.
 - Any other unknown name reaches the existing errors unchanged (AC-3).
 
 ### ADR-3: `/init` checks every name before it writes (AC-4)
@@ -72,8 +75,12 @@ late, and `probe` checks its own `PROFILES`. So:
 check in Step 8 would let `--harness claude,cursor` write files before `cursor` is refused. A new read-only verb,
 `adlc harness check-name <name>...`, exits 0 when every name has a shipped adapter, and
 otherwise prints the retirement message (or the unknown-harness error) for the first bad
-name and exits 2. A fence in Step 1, before the first write, runs it over the whole list
-and stops `/init` on non-zero; Step 8 then renders a list already checked.
+name and exits 2. A fence in Step 1, before the first write, passes it the whole
+`--harness` value, which it splits on commas itself, and stops `/init` on non-zero; Step 8
+then renders a list already checked. No shell filter chooses the names to check: Step 8's
+`case` glob and a `grep` range disagree under a UTF-8 locale (bash 3.2 matches `[a-z]` by
+collation, so `Cursor` passed one and not the other), so every non-empty entry is checked
+and a malformed one stops `/init` as well.
 It is the same `_refuse_retired` and `resolve_adapter` path, so the text is still the one
 entry's.
 
@@ -88,6 +95,10 @@ file. It uses surviving formats only (`copilot-*`/`starlark-prefix-rule` family 
 loader allows), lives outside `harness/` so `shipped_adapter_paths()` and the goldens never
 see it, and is loaded with `--adapter-path`. The Cursor tests in `test_harness_adapters.py`
 that exercised those mechanics move onto it; tests of Cursor's own wording are deleted.
+The lint's `harness-loss-table` fact check keeps its command-base and `via:` branches in
+generic wording, with no harness's rule spelling, and `test_harness_loss_table.py` holds
+them against viafix by calling `_loss_fact_problems` directly, since no README section
+names viafix.
 
 ### ADR-5: what keeps the word "cursor" (AC-1)
 

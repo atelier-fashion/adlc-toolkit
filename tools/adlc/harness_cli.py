@@ -593,18 +593,26 @@ def cmd_check_name(args, out=None, err=None):
 
     Read-only. `/init` renders one harness at a time, so it runs this over its whole
     ``--harness`` list first: a retired name later in the list must stop it before the
-    first file is written. The checks are the verbs' own (``_refuse_retired``, then
-    ``resolve_adapter``), so the text is the one entry's.
+    first file is written. Each argument may be a comma-separated list, split here with
+    empty entries skipped, so `/init` passes its value whole and no shell filter (whose
+    ``[a-z]`` a locale can widen) decides which names are checked. The checks are the
+    verbs' own (``_refuse_retired``, then ``resolve_adapter``), so the text is the one
+    entry's.
     """
     out, err = _streams(out, err)
     toolkit = ha.toolkit_dir()
-    for name in args.names:
+    for name in [n for arg in args.names for n in arg.split(",") if n]:
         if _refuse_retired(name, err):
             return 2
         try:
             ha.resolve_adapter(name, None, toolkit)
-        except Exception as exc:  # noqa: BLE001 — any failure means the name cannot render
+        except ha.AdapterError as exc:
             err.write("adlc harness check-name: %s\n" % exc)
+            return 2
+        except Exception as exc:  # noqa: BLE001 — a loader defect still stops /init's write
+            # Not a bad name: say so, so the user is not sent to fix a list that is fine.
+            err.write("adlc harness check-name: internal error while checking %r, not a "
+                      "problem with the name: %s: %s\n" % (name, type(exc).__name__, exc))
             return 2
     return 0
 
@@ -647,7 +655,8 @@ def build_parser():
                                   "(REQ-722; one value, exit 0)")
     c = sub.add_parser("check-name", help="exit 0 when every name ships an adapter; else "
                                           "the first refusal and exit 2 (REQ-739)")
-    c.add_argument("names", nargs="+", metavar="name")
+    c.add_argument("names", nargs="+", metavar="name",
+                   help="a harness name or a comma-separated list; empty entries are skipped")
     return parser
 
 

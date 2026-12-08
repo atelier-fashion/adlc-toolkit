@@ -81,30 +81,36 @@ def project(tmp_path):
     return home, proj
 
 
-def run_fence(body, home, proj, harnesses, shell):
+#: A UTF-8 locale, where macOS bash 3.2 matches a `case` glob's `[a-z]` by collation, so
+#: it takes `C` as well as `c`; the tests otherwise run in the C locale.
+UTF8 = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+
+
+def run_fence(body, home, proj, harnesses, shell, extra_env=None):
     """One fence with ``harnesses`` as its one single-quoted literal."""
     body = body.replace("'<harnesses>'", shlex.quote(harnesses))
     env = {"HOME": str(home), "ADLC_HOME": str(home / ".claude"), "PATH": SYSTEM_PATH,
            "CLAUDE_PLUGIN_ROOT": TOOLKIT, "PYTHONDONTWRITEBYTECODE": "1"}
+    env.update(extra_env or {})
     return subprocess.run([shell, "-c", body], cwd=str(proj), env=env, capture_output=True,
                           text=True, timeout=120)
 
 
-def run_step8(home, proj, harnesses, shell):
+def run_step8(home, proj, harnesses, shell, extra_env=None):
     """`/init` as far as the harness layer: Step 1's check, then Step 8 only when it passes.
     A refused check returns Step 1's process, as `/init` stops there."""
-    check = run_fence(step1_fence(), home, proj, harnesses, shell)
+    check = run_fence(step1_fence(), home, proj, harnesses, shell, extra_env)
     if check.returncode != 0:
         return check
-    render = run_fence(step8_fence(), home, proj, harnesses, shell)
+    render = run_fence(step8_fence(), home, proj, harnesses, shell, extra_env)
     return subprocess.CompletedProcess(render.args, render.returncode,
                                        check.stdout + render.stdout,
                                        check.stderr + render.stderr)
 
 
-def assert_refused_with_nothing_written(home, proj, harnesses, shell):
+def assert_refused_with_nothing_written(home, proj, harnesses, shell, extra_env=None):
     before = (snapshot(proj), snapshot(home))
-    proc = run_step8(home, proj, harnesses, shell)
+    proc = run_step8(home, proj, harnesses, shell, extra_env)
     assert proc.returncode != 0, (proc.stdout, proc.stderr)
     assert (snapshot(proj), snapshot(home)) == before, proc.stdout
     assert "Stopped before writing anything" in proc.stdout
@@ -160,13 +166,35 @@ def test_a_detected_harness_with_no_adapter_is_refused(project, shell):
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_names_the_loop_skips_are_not_checked(project, shell):
-    """The check splits and filters the list as the render loop does: an empty entry or
-    one with a character outside ``a-z`` is still skipped with its line, never refused."""
+@pytest.mark.parametrize("harnesses", ["claude,,Bad", "claude,Cursor", "claude, codex",
+                                       "-x,claude"])
+def test_a_malformed_name_is_refused_too(project, shell, harnesses):
+    """No shell filter picks the names to check: an entry outside ``a-z`` (or one that looks
+    like an option) is checked like any other, and stops `/init` with the loader's error."""
     home, proj = project
-    proc = run_step8(home, proj, "claude,,Bad", shell)
+    proc = assert_refused_with_nothing_written(home, proj, harnesses, shell)
+    assert "unknown harness" in proc.stderr
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_utf8_locale_cannot_let_a_name_past_the_check(project, shell):
+    """The regression the pass-2 arbiter upheld: under a UTF-8 locale macOS bash 3.2's
+    `case` glob takes `Cursor` as ``[a-z]*``, while a ``grep -x '[a-z]...'`` filter dropped
+    it from the check, so Step 8 rendered `claude` before failing. The check now sees the
+    list whole, in every locale and shell."""
+    home, proj = project
+    proc = assert_refused_with_nothing_written(home, proj, "claude,Cursor", shell, UTF8)
+    assert "unknown harness 'Cursor'" in proc.stderr
+    assert not (proj / ".claude").exists() and not (proj / "AGENTS.md").exists()
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_empty_entries_are_skipped(project, shell):
+    """Must not fire: empty entries are not names, so `claude,,` checks and renders
+    `claude`, and only Step 8's skip line meets the empty ones."""
+    home, proj = project
+    proc = run_step8(home, proj, "claude,,", shell, UTF8)
     assert proc.returncode == 0, proc.stderr
-    assert "Skipping 'Bad': not a harness name." in proc.stdout
     assert "Stopped before writing anything" not in proc.stdout
     assert (proj / ".claude" / "settings.json").is_file()
 
@@ -181,14 +209,18 @@ def test_the_check_comes_before_the_first_write():
     assert "exit 2" in check[at:] and "harness render" not in check
     assert text.index('adlc.py" harness check-name') < text.index("### Step 3:")
     assert "check-name" not in step8_fence()
+    # One call over the list as given: no shell loop or filter chooses what it sees.
+    assert check.count('adlc.py" harness check-name') == 1
+    assert 'adlc.py" harness check-name -- "$harnesses" ||' in check
+    for word in ("while", "case", "grep", "xargs", "tr "):
+        assert word not in check, word
     assert 'adlc.py" harness render --harness "$harness"' in step8_fence()
     assert "--harness gemini" not in text
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_the_whole_list_is_checked_in_one_call(project, shell):
-    """Step 1 hands every name to one check-name call: an unknown name after a retired one
-    is not reached, because the first bad name decides."""
+def test_the_first_bad_name_decides(project, shell):
+    """An unknown name after a retired one is not reached: the first bad name decides."""
     home, proj = project
     proc = assert_refused_with_nothing_written(home, proj, "claude,cursor,nosuch", shell)
     assert harness.retired_message(RETIRED_NAME) in proc.stderr

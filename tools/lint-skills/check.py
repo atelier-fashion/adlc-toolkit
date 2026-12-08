@@ -5620,16 +5620,17 @@ def _loss_fact_problems(adapter, hr, perms, result, rows: dict[str, str]) -> lis
         refuse("Shared-base fail-closed", "are allowed", "the render omits them")
         if gran == "command-base":
             # A command-base adapter omits whole bases, so the row names each base once,
-            # in backticks: no shipped adapter is command-base now, so no harness's own
-            # rule spelling is assumed (REQ-739; the test adapter is viafix).
-            omitted = [command.split()[0] for command in omitted]
-        for command in dict.fromkeys(omitted):
-            if gran == "command-base":
-                need("Shared-base fail-closed", "`%s`" % command, "the render omits that base")
-            elif command == "git -C":
-                need("Shared-base fail-closed", "git -C", "the render omits that prefix")
-            else:
-                need("Shared-base fail-closed", command + ":*", "the render omits that prefix")
+            # in backticks, in no one harness's rule spelling (REQ-739 ADR-4). The
+            # viafix test adapter exercises this branch.
+            for base in dict.fromkeys(command.split()[0] for command in omitted):
+                need("Shared-base fail-closed", "`%s`" % base, "the render omits that base")
+        else:
+            for command in dict.fromkeys(omitted):
+                if command == "git -C":
+                    need("Shared-base fail-closed", "git -C", "the render omits that prefix")
+                else:
+                    need("Shared-base fail-closed", command + ":*",
+                         "the render omits that prefix")
     else:
         need("Shared-base fail-closed", "none", "the render omits nothing")
     if adapter["paths"].get("agents", {}).get("mode", "").startswith("via:"):

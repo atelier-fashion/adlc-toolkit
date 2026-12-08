@@ -33,12 +33,11 @@ A `--harness <name>[,<name>…]` flag in the argument names the agent harnesses 
    fi
    harnesses='<harnesses>'
    [ -n "$harnesses" ] || harnesses=claude
-   # The names Step 8 renders: the same split and filter as its loop, which skips the rest.
-   names=$(printf '%s\n' "$harnesses" | tr ',' '\n' | grep -x '[a-z][a-z]*')
-   [ -z "$names" ] || printf '%s\n' "$names" | xargs python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" harness check-name || { echo "Stopped before writing anything: adlc harness check-name refused the --harness list, for the reason above."; exit 2; }
+   # The list goes in whole: check-name splits it on commas and checks every non-empty entry.
+   python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" harness check-name -- "$harnesses" || { echo "Stopped before writing anything: adlc harness check-name refused the --harness list, for the reason above."; exit 2; }
    ```
 
-   A non-zero exit stops `/init` here, with nothing written. The check refuses a name `adlc harness detect` lists but no adapter ships for, such as `gemini`, and a harness the toolkit has retired (REQ-739). Show the user the refusal verbatim: for a retired harness it says how to remove that harness's old files by hand. Run `/init` (`/adlc:init` on the plugin install) again only with a corrected list the user gives you.
+   A non-zero exit stops `/init` here, with nothing written. No shell filter picks the names to check, because a locale can widen a shell's `[a-z]`: every non-empty entry is checked, so a malformed one (`Claude`, `claude ` with a space) stops `/init` too. The check refuses a name `adlc harness detect` lists but no adapter ships for, such as `gemini`, and a harness the toolkit has retired (REQ-739). Show the user the refusal verbatim: for a retired harness it says how to remove that harness's old files by hand. Run `/init` (`/adlc:init` on the plugin install) again only with a corrected list the user gives you.
 4. Check if `.adlc/` already exists — if so, report what's already there and ask if the user wants to reinitialize or fill gaps
 
 ### Step 2: Gather Project Context
@@ -321,7 +320,7 @@ printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
 done
 ```
 
-Step 1 has already checked every name in the list with `adlc harness check-name` (REQ-739 AC-4), so each name this loop renders ships an adapter.
+Step 1 has already checked every non-empty name in the list with `adlc harness check-name` (REQ-739 AC-4), so each name this loop renders ships an adapter, and its skip line is met only by an empty entry.
 
 The render prints one line per file (`written`, `unchanged` or `kept`), and on stderr every allowlist entry the harness cannot express, what will prompt because of it, and the user-level remedy where one exists. When `CLAUDE.md` kept its lines, tell the user the follow-up: harness-neutral lines belong in `AGENTS.md`, and `CLAUDE.md` keeps only the Claude-specific ones below its `@AGENTS.md` line.
 

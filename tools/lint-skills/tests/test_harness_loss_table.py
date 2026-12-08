@@ -212,7 +212,6 @@ def test_antigravity_section_states_every_br11_item():
         assert words in text, words
 
 
-
 # --------------------------------------------------------------------------- REQ-739
 # No shipped adapter is command-base or serves agents `via:` now (REQ-739), so
 # the generic branches of the fact check are held against the test-only `viafix` adapter

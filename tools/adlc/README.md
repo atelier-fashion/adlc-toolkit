@@ -40,7 +40,7 @@ adlc --version
 | `harness probe` | The plan's §6 experiments against one installed harness, with one committed JSON result per harness (REQ-664, below). |
 | `sprint-exec run \| resume \| status \| approve \| reject \| answer \| abort \| reissue` | The `/sprint` exec engine, a program that runs one headless harness per REQ and performs every one-way move itself (REQ-659, below). `approve` takes a one-time token as `--token`, and `answer` takes one on standard input (REQ-720); the supervisor prints both only on its dashboard. |
 | `harness render \| install \| doctor \| drift` | The adapter framework: render any surface through `harness/<name>.yml`, write a harness's user-level surfaces, `render-currency:<name>`, and the project layer's template-posture drift (REQ-657, below). |
-| `harness check-name <name>...` | Read-only: exit 0 when every name given ships an adapter, else print the first bad name's refusal and exit 2. `/init` runs it on every name of its `--harness` list before it writes anything (REQ-739, below). |
+| `harness check-name <name>...` | Read-only: exit 0 when every name given ships an adapter (an argument may be a comma-separated list; empty entries are skipped), else print the first bad name's refusal and exit 2. `/init` runs it on every name of its `--harness` list before it writes anything (REQ-739, below). |
 | `regression-check mode \| check` | Read-only: the project's `bugfix.regression_test` setting, and whether every resolved bug still has its regression test or a waiver (REQ-691, `regression_check.py` below). |
 
 Each is one entry in the data-driven `SUBCOMMANDS` table (REQ-519 BR-11).
@@ -910,7 +910,7 @@ line, and `agent_header`, which marks a rendered agent and refuses a target with
 | `adlc harness install --harness <name>` / `--all` | a harness's **user-level** surfaces only; `--all` iterates the harnesses `detect` reports present | `claude`: nothing (agents are the mount, the allowlist and hooks travel in the project layer) |
 | `adlc harness doctor [--harness <name>]` | `harness:<name>` and `render-currency:<name>` | nothing |
 | `adlc harness drift [--harness <name>] [--opted-in] [--json]` | `/template-drift`'s `harness-config` step: the project's rendered files against a fresh render, with template posture (`synced` / `customized` / `stale` / `missing`), naming every missing deny-tier rule. `--opted-in` adds each shipped adapter the project already has a file of | nothing; exit 1 on `stale` or `missing` |
-| `adlc harness check-name <name>...` | read-only: exit 0 when every name ships an adapter under `harness/`; otherwise the first bad name's refusal on stderr, a retired harness's two lines or the loader's own error, and exit 2. `/init` Step 1 runs it on every name of its `--harness` list before Step 3 writes the first file, so a bad name anywhere in the list writes nothing | nothing |
+| `adlc harness check-name <name>...` | read-only: exit 0 when every name ships an adapter under `harness/` (each argument may be a comma-separated list, split on commas, empty entries skipped); otherwise the first bad name's refusal on stderr, a retired harness's two lines or the loader's own error, and exit 2. `/init` Step 1 passes it the whole `--harness` value before Step 3 writes the first file, so a bad name anywhere in the list writes nothing | nothing |
 
 `--adapter-path <file>` is accepted by every `adlc harness` verb that takes `--harness`, and
 by `adlc agents render`, and is the only way a test-only adapter loads; `install --all` refuses it

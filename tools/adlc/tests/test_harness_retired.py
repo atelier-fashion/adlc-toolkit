@@ -188,6 +188,10 @@ def test_a_bad_adlc_home_does_not_hide_the_retirement(sandbox):
     shipped = subprocess.run([sys.executable, ADLC, "harness", "render", "--harness", "claude"],
                              cwd=str(proj), env=env, capture_output=True, text=True, timeout=120)
     assert shipped.returncode == 2 and "ADLC_HOME must be an absolute path" in shipped.stderr
+    # Must not fire: check-name reads nothing under ADLC_HOME, so a shipped name passes.
+    check = subprocess.run([sys.executable, ADLC, "harness", "check-name", "claude"],
+                           cwd=str(proj), env=env, capture_output=True, text=True, timeout=120)
+    assert (check.returncode, check.stderr) == (0, ""), check.stderr
     assert (snapshot(proj), snapshot(home)) == before
 
 
@@ -300,7 +304,32 @@ def test_check_name(sandbox):
     gemini = run_cli(["harness", "check-name", "gemini"], proj, home)
     assert gemini.returncode == 2 and "no adapter ships for 'gemini'" in gemini.stderr
 
+    # An argument may be a comma list, as `/init` passes its --harness value whole.
+    listed = run_cli(["harness", "check-name", "--", "claude,,copilot"], proj, home)
+    assert (listed.returncode, listed.stderr) == (0, "")
+    in_list = run_cli(["harness", "check-name", "--", "claude," + RETIRED_NAME], proj, home)
+    assert (in_list.returncode, in_list.stderr) == (2, message + "\n")
+
     assert (snapshot(proj), snapshot(home)) == before
+
+
+def test_check_name_calls_a_loader_defect_internal(monkeypatch):
+    """A loader exception that is not an AdapterError is a toolkit defect, not a bad name:
+    still exit 2, so `/init` writes nothing, but the line says so and names its type."""
+    import argparse
+    import io
+    import harness_cli
+
+    def broken(name, adapter_path, toolkit):
+        raise KeyError("formats")
+
+    monkeypatch.setattr(ha, "resolve_adapter", broken)
+    out, err = io.StringIO(), io.StringIO()
+    rc = harness_cli.cmd_check_name(argparse.Namespace(names=["claude"]), out, err)
+    assert rc == 2 and out.getvalue() == ""
+    line = err.getvalue()
+    assert line.startswith("adlc harness check-name: internal error while checking 'claude'")
+    assert "not a problem with the name" in line and "KeyError" in line
 
 
 # --------------------------------------------------------------------------- BR-3 benign
