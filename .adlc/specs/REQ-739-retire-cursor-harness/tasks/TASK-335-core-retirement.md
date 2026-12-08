@@ -1,7 +1,7 @@
 ---
 id: TASK-335
 title: "Core retirement: RETIRED entry, CLI refusals and check-name, adapter and formats removed, via:/also: fixture"
-status: draft
+status: complete
 parent: REQ-739
 created: 2026-12-08
 updated: 2026-12-08
@@ -33,13 +33,13 @@ test-only adapter (ADR-4).
 
 ## Acceptance Criteria
 
-- [ ] `render`, `install`, `doctor` and `drift` with `--harness cursor` exit 2, print the RETIRED text, and write nothing (tree and `$HOME` unchanged)
-- [ ] `--harness nosuch` prints today's unknown-harness error
-- [ ] `check-name claude copilot` exits 0; `check-name claude cursor` exits 2 with the RETIRED text; `check-name nosuch` exits 2 with the unknown error
-- [ ] `detect` reports claude, copilot, codex, gemini, antigravity and never probes `agent`/`cursor-agent`
-- [ ] The fixture adapter loads via `--adapter-path`; a `via:claude` surface renders nothing of its own and an `also:` file is rendered; the loader refusals for a bad `also:` still fire on it
-- [ ] With `.cursor/cli.json` and `.cursor/permissions.json` in a consumer fixture, `adlc doctor` and `adlc harness drift --opted-in` report nothing about either and leave both untouched
-- [ ] `python3 -m pytest tools/adlc/tests -q` passes for every file this task touches
+- [x] `render`, `install`, `doctor` and `drift` with `--harness cursor` exit 2, print the RETIRED text, and write nothing (tree and `$HOME` unchanged)
+- [x] `--harness nosuch` prints today's unknown-harness error
+- [x] `check-name claude copilot` exits 0; `check-name claude cursor` exits 2 with the RETIRED text; `check-name nosuch` exits 2 with the unknown error
+- [x] `detect` reports claude, copilot, codex, gemini, antigravity and never probes `agent`/`cursor-agent`
+- [x] The fixture adapter loads via `--adapter-path`; a `via:claude` surface renders nothing of its own and an `also:` file is rendered; the loader refusals for a bad `also:` still fire on it
+- [x] With `.cursor/cli.json` and `.cursor/permissions.json` in a consumer fixture, `adlc doctor` and `adlc harness drift --opted-in` report nothing about either and leave both untouched
+- [x] `python3 -m pytest tools/adlc/tests -q` passes for every file this task touches
 
 ## Verification
 

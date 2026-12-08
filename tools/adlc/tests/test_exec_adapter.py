@@ -923,7 +923,7 @@ def test_resume_needs_a_declared_template(adapter):
         no_resume.launch_argv("/bin/fake", [], [], resume="abc-1")
 
 
-@pytest.mark.parametrize("name", ("copilot", "cursor", "antigravity"))
+@pytest.mark.parametrize("name", ("copilot", "antigravity"))
 def test_unstaged_adapters_load_and_are_refused_by_name(name):
     """REQ-662 Amendments 2026-11-17: an adapter whose stage has not run keeps its placeholder
     block, which the loader leaves opaque, and the engine refuses it by name."""

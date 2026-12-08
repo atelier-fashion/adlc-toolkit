@@ -46,10 +46,10 @@ import session_record  # noqa: E402
 #: adapter changes.
 #: ``model_family`` (REQ-722) is the one optional key read at every version, with no bump.
 #: Every shipped adapter declares it, and a version is not only a field gate: schema 3 makes
-#: ``sandbox_can_reach_common_gitdir`` required (Copilot and Cursor record none) and changes
+#: ``sandbox_can_reach_common_gitdir`` required (Copilot records none) and changes
 #: what ``restores`` passes, and schema 4 lets the doctor SKIP an adapter with nothing
-#: rendered, which is always true of claude's user scope. Moving claude, codex, copilot and
-#: cursor to a fifth version to carry one key would change their doctor and render. An
+#: rendered, which is always true of claude's user scope. Moving claude, codex and copilot
+#: to a fifth version to carry one key would change their doctor and render. An
 #: absent key reads ``unknown``, which is what an older adapter means.
 #: ``capabilities.printed_read_roots`` (REQ-732) is read from version 2 with no bump, for the
 #: same reason: Copilot, the adapter that carries it, declares version 2. So is
@@ -252,11 +252,6 @@ FORMATS = {
     "copilot-hooks-json": {"json": True, "surfaces": ("hooks",), "renders_exact": False},
     "copilot-agent-md": {"json": False, "surfaces": ("agents",), "renders_exact": False,
                          "agent_suffix": ".agent.md"},
-    # Cursor (REQ-656): the CLI's permissions file and the IDE's, which is not the
-    # same schema and has no deny key (ADR-6).
-    "cursor-cli-json": {"json": True, "surfaces": ("permissions",), "renders_exact": False},
-    "cursor-terminal-allowlist": {"json": True, "surfaces": ("permissions",),
-                                  "renders_exact": False},
     # Codex CLI (REQ-655). A prefix_rule has no exact form, so an exact entry widens, and a
     # pattern token is matched as itself: a `*` in it is no glob (REQ-662 BR-4).
     "starlark-prefix-rule": {"json": False, "surfaces": ("permissions",),
@@ -321,6 +316,18 @@ class AdapterNotShipped(AdapterError):
     """A detect name with no ``harness/<name>.yml`` yet: a SKIP, never a defect."""
 
 
+class HarnessRetired(AdapterError):
+    """A name in ``harness.RETIRED`` (REQ-739 ADR-2): refused with the entry's text, never
+    read as unknown and never skipped, so it is no :class:`AdapterNotShipped`."""
+
+    def __init__(self, name, message):
+        self.message = message
+        super().__init__("harness/%s.yml" % name, "name", message)
+
+    def __str__(self):
+        return self.message
+
+
 # --------------------------------------------------------------------------
 # Locations (LESSON-397: toolkit assets from the script, never from cwd)
 # --------------------------------------------------------------------------
@@ -355,8 +362,13 @@ def resolve_adapter(name, adapter_path=None, toolkit=None):
     """Load ``name``'s adapter: ``adapter_path`` when given, else ``harness/<name>.yml``.
 
     Without ``adapter_path`` the name must be one ``adlc harness detect`` knows: a
-    test-only adapter is reachable through the explicit path alone (BR-1).
+    test-only adapter is reachable through the explicit path alone (BR-1). A retired name
+    raises :class:`HarnessRetired` first, whichever way it was asked for (REQ-739 ADR-2).
     """
+    import harness
+    retired = harness.retired_message(name)
+    if retired:
+        raise HarnessRetired(name, retired)
     if adapter_path:
         adapter = load_adapter(adapter_path, toolkit=toolkit)
         if name and adapter["name"] != name:

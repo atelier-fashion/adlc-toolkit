@@ -1,9 +1,11 @@
-"""REQ-656: the Copilot CLI and Cursor adapters on the REQ-657 framework.
+"""REQ-656: the Copilot CLI adapter on the REQ-657 framework, and the framework features
+no shipped adapter uses now (``mode: via:<harness>``, a surface's ``also:`` list, the
+command-base granularity), on the test-only ``viafix`` adapter (REQ-739 ADR-4).
 
 Every case that writes runs in a sandbox: HOME and ADLC_HOME point under
 ``tmp_path``, projects are throwaway git repos, binaries are fakes on a sandbox
-PATH. No real copilot or agent binary is run, so nothing here is evidence of what
-either harness does: that is BR-13's dogfood, which is owed (spec, Deferred).
+PATH. No real copilot binary is run, so nothing here is evidence of what the
+harness does: that is BR-13's dogfood, which is owed (spec, Deferred).
 """
 
 import hashlib
@@ -18,6 +20,7 @@ import sys
 import pytest
 
 import agents_render
+import harness
 import harness_adapter as ha
 import harness_doctor
 import harness_render as hr
@@ -26,7 +29,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ADLC = os.path.join(os.path.dirname(HERE), "adlc.py")
 TOOLKIT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 COPILOT_YML = os.path.join(TOOLKIT, "harness", "copilot.yml")
-CURSOR_YML = os.path.join(TOOLKIT, "harness", "cursor.yml")
+#: The test-only adapter that carries `via:claude`, an `also:` file and command-base
+#: granularity (REQ-739 ADR-4). It loads only with --adapter-path.
+VIAFIX_YML = os.path.join(HERE, "fixtures", "harness", "viafix.yml")
 SYSTEM_PATH = "/usr/bin:/bin"
 SHAPES = ("prefix", "git-c", "env-prefix", "shell-opener")
 
@@ -49,8 +54,8 @@ def copilot():
     return ha.load_adapter(COPILOT_YML, toolkit=TOOLKIT)
 
 
-def cursor():
-    return ha.load_adapter(CURSOR_YML, toolkit=TOOLKIT)
+def viafix():
+    return ha.load_adapter(VIAFIX_YML, toolkit=TOOLKIT)
 
 
 def variant(tmp_path, src_path, edits):
@@ -164,15 +169,40 @@ def deny_commands():
             for c in e["commands"]]
 
 
-def cursor_files():
-    plans, _p = hr.plan_surfaces(cursor(), "project", TOOLKIT, TOOLKIT,
+def viafix_files():
+    """The fixture's project permissions files: the main one, then its `also:` file."""
+    plans, _p = hr.plan_surfaces(viafix(), "project", TOOLKIT, TOOLKIT,
                                  surfaces=("permissions", "hooks"))
     return {os.path.basename(p.rel): json.loads(p.content) for p in plans}
 
 
+def command_inner(pattern):
+    """A ``command(...)`` rule's text (the fixture's main file)."""
+    m = re.fullmatch(r"command\((.*)\)", pattern)
+    assert m, pattern
+    return m.group(1)
+
+
+def bash_inner(pattern):
+    """A ``Bash(...)`` rule's text, ``:*`` removed (the fixture's `also:` file)."""
+    m = re.fullmatch(r"Bash\((.*?)(:\*)?\)", pattern)
+    assert m, pattern
+    return m.group(1)
+
+
+def render_viafix(proj):
+    return run_cli(["harness", "render", "--harness", "viafix", "--adapter-path", VIAFIX_YML],
+                   proj)
+
+
 # --------------------------------------------------------------------------- BR-1 / AC-1
 def test_adapters_load():
-    for adapter in (copilot(), cursor()):
+    # REQ-739 BR-1: four shipped adapters, whatever else the directory holds.
+    shipped_names = ["claude.yml", "copilot.yml", "codex.yml", "antigravity.yml"]
+    assert [os.path.basename(p) for p in ha.shipped_adapter_paths(TOOLKIT)] == shipped_names
+    assert sorted(f for f in os.listdir(os.path.join(TOOLKIT, "harness"))
+                  if f.endswith(".yml")) == sorted(shipped_names)
+    for adapter in (copilot(), viafix()):
         assert adapter["schema_version"] == 2
         assert adapter["trust"]["mechanism"] == "flag"
         assert adapter["paths"]["skills"]["user"] == "$HOME/.agents/skills"
@@ -182,16 +212,21 @@ def test_adapters_load():
         dua = adapter["capabilities"]["deny_under_allow"]
         assert sorted(dua) == sorted(SHAPES)
         assert adapter["capabilities"]["subagent_start_hook"] == "no"
-    assert {r["result"] for r in cursor()["capabilities"]["deny_under_allow"].values()} == \
+    assert {r["result"] for r in viafix()["capabilities"]["deny_under_allow"].values()} == \
         {"unverified"}
     # Copilot's records are copilot.json's readings (REQ-732 BR-9); shell-opener has no producer.
     assert {s: r["result"] for s, r in copilot()["capabilities"]["deny_under_allow"].items()} \
         == {"prefix": "pass", "git-c": "fail", "env-prefix": "fail", "shell-opener": "unverified"}
     assert copilot()["deny_tier_render"] == {"user": "deny"}
-    assert cursor()["deny_tier_render"] == {"project": "deny"}
+    assert viafix()["deny_tier_render"] == {"project": "deny"}
     assert copilot()["capabilities"]["git_c_spelling"] == [["git", "-C"]]
-    assert cursor()["capabilities"]["git_c_spelling"] == []
-    assert copilot()["binary"] == "copilot" and cursor()["binary"] == "agent"
+    assert viafix()["capabilities"]["git_c_spelling"] == []
+    assert copilot()["binary"] == "copilot" and viafix()["binary"] == "viafix"
+    # The fixture is what keeps via: and also: loaded (REQ-739 ADR-4).
+    paths = viafix()["paths"]
+    assert paths["agents"]["mode"] == paths["hooks"]["mode"] == "via:claude"
+    assert paths["permissions"]["also"] == [{"project": ".viafix/also.json",
+                                             "format": "claude-settings-json"}]
 
 
 def test_claude_adapter_is_untouched():
@@ -207,9 +242,9 @@ REQUIRED_LINES = [
     (COPILOT_YML, "  session-compact: unsupported\n", "hook_events.session-compact"),
     (COPILOT_YML, "  session_id: unsupported\n", "hook_payload.session_id"),
     (COPILOT_YML, "  deny: \"yes\"\n", "capabilities.deny"),
-    (CURSOR_YML, "name: cursor\n", "name"), (CURSOR_YML, "binary: agent\n", "binary"),
-    (CURSOR_YML, "  Grep: unsupported\n", "tool_map.Grep"),
-    (CURSOR_YML, "  allowlist_granularity: command-base\n", "capabilities.allowlist_granularity"),
+    (VIAFIX_YML, "name: viafix\n", "name"), (VIAFIX_YML, "binary: viafix\n", "binary"),
+    (VIAFIX_YML, "  Grep: unsupported\n", "tool_map.Grep"),
+    (VIAFIX_YML, "  allowlist_granularity: command-base\n", "capabilities.allowlist_granularity"),
 ]
 
 
@@ -222,13 +257,19 @@ def test_loader_rejects_a_missing_field(tmp_path, src, line, field):
 
 @pytest.mark.parametrize("src, edit, field", [
     (COPILOT_YML, ("user: $HOME/.copilot/agents", "user: ~/.copilot/agents"), "paths.agents.user"),
-    (CURSOR_YML, ("target: $HOME/.claude/agents", "target: ~/.claude/agents"),
+    (VIAFIX_YML, ("target: $HOME/.claude/agents", "target: ~/.claude/agents"),
      "doctor_rows[2].target"),
-    (CURSOR_YML, ("schema_version: 2", "schema_version: 1"), "needs schema_version 2"),
+    (VIAFIX_YML, ("schema_version: 2", "schema_version: 1"), "needs schema_version 2"),
     (COPILOT_YML, ("schema_version: 2", "schema_version: 1"), "needs schema_version 2"),
-    (CURSOR_YML, ("format: cursor-terminal-allowlist", "format: agents-md"), "also[0].format"),
-    (CURSOR_YML, ("project: .cursor/permissions.json", "project: /etc/x.json"),
+    # The `also:` refusals, on the one adapter that carries the key (REQ-739 ADR-4).
+    (VIAFIX_YML, ("format: claude-settings-json}", "format: agents-md}"), "also[0].format"),
+    (VIAFIX_YML, ("project: .viafix/also.json", "project: /etc/x.json"),
      "also[0].project"),
+    (VIAFIX_YML, ("  hooks:\n    mode: via:claude\n", "  hooks:\n    mode: via:claude\n"
+                  "    also:\n      - {project: .viafix/h.json, format: claude-settings-json}\n"),
+     "paths.hooks.also"),
+    (VIAFIX_YML, ("  agents:\n    mode: via:claude\n", "  agents:\n    mode: via:nosuch\n"),
+     "paths.agents.mode"),
     (COPILOT_YML, ("ethos-inject: json:additionalContext", "ethos-inject: plain"),
      "hook_output.ethos-inject"),
     (COPILOT_YML, ("ethos-inject: json:additionalContext", "bogus-hook: json:x"),
@@ -291,8 +332,8 @@ def test_loader_refuses_printed_read_grant(tmp_path, lines, needle):
 
 
 @pytest.mark.parametrize("src, anchor, needle", [
-    # Cursor's permissions are a rendered file, whose format prints no grant.
-    (CURSOR_YML, "  never_restore: [env-prefix, shell-opener]\n", "prints no read grant"),
+    # A rendered permissions file's format prints no grant.
+    (VIAFIX_YML, "  never_restore: [env-prefix, shell-opener]\n", "prints no read grant"),
     # Antigravity prints a line, but its format carries no read grant.
     (ANTIGRAVITY_YML, "  never_restore: [[git, push], [git, branch], [git, -C], git-c, "
                       "env-prefix, shell-opener]\n", "prints no read grant"),
@@ -308,7 +349,7 @@ def test_loader_refuses_printed_read_grant_elsewhere(tmp_path, src, anchor, need
 
 
 def test_no_literal_home_in_harness():
-    pat = re.compile(r"~/\.claude|~/\.copilot|~/\.cursor")
+    pat = re.compile(r"~/\.claude|~/\.copilot")
     hits = []
     for dirpath, _dirs, files in os.walk(os.path.join(TOOLKIT, "harness")):
         for fn in files:
@@ -341,12 +382,16 @@ def test_rule_b_over_every_render(sandbox):
     gran = copilot()["capabilities"]["allowlist_granularity"]
     allow_spellings = [(tuple(inner(p).split()), not p.endswith(":*)")) for p in allow]
 
-    files = cursor_files()
-    cli = files["cli.json"]["permissions"]
-    terminal = files["permissions.json"]["terminalAllowlist"]
-    for text in (json.dumps(cli), json.dumps(terminal)):
-        assert "*" not in text and "--" not in text
-    cursor_allow = [inner(p) for p in cli["allow"]]
+    # A command-base render (the fixture), and its `also:` file, which carries the same set.
+    files = viafix_files()
+    main = files["settings.json"]["permissions"]
+    also = files["also.json"]["permissions"]
+    assert "*" not in json.dumps(main) and "--" not in json.dumps(main)
+    base_allow = [command_inner(p) for p in main["allow"]]
+    also_allow = [bash_inner(p) for p in also["allow"]]
+    assert sorted(set(also_allow)) == sorted(set(base_allow))
+    assert sorted(set(bash_inner(p) for p in also["deny"])) == \
+        sorted(set(command_inner(p) for p in main["deny"]))
 
     for _id, dcmd in deny_commands():
         forms = [form for _s, form in hr.deny_forms(dcmd)]
@@ -355,13 +400,13 @@ def test_rule_b_over_every_render(sandbox):
         for form in forms:
             for spelling, exact in allow_spellings:
                 assert not hr.allow_matches(spelling, exact, gran, form, True), (spelling, form)
-            for base in cursor_allow + terminal:
+            for base in base_allow + also_allow:
                 assert not hr.allow_matches((base,), False, "command-base", form, False), \
                     (base, form)
 
     # Every deny-tier entry is denied, or declared deny-unsupported and in the report.
     for name, adapter, denied in (("copilot", copilot(), {inner(p) for p in deny}),
-                                  ("cursor", cursor(), {inner(p) for p in cli["deny"]})):
+                                  ("viafix", viafix(), {command_inner(p) for p in main["deny"]})):
         scope = hr.gated_scope(adapter)
         _f, failures = hr.fidelity(adapter, perms(), hr.result_for(adapter, TOOLKIT))
         assert failures == [], failures
@@ -380,7 +425,7 @@ def test_rule_b_over_every_render(sandbox):
     assert all(p.endswith(":*)") for p in deny)
 
     # No rendered allow has a first token in BR-2's set.
-    firsts = [s[0] for s, _e in allow_spellings] + cursor_allow + terminal
+    firsts = [s[0] for s, _e in allow_spellings] + base_allow + also_allow
     for token in firsts:
         assert not hr.forbidden_first_token((token,)), token
     for token in ("if", "sh", "bash", "zsh", "env", "xargs", "eval", "exec", "sudo", "time",
@@ -404,7 +449,7 @@ def test_a_forbidden_first_token_is_omitted_and_reported(tmp_path):
     path = tmp_path / "permissions.yml"
     path.write_text(extra, encoding="utf-8")
     p = ha.load_permissions(str(path))
-    for adapter in (copilot(), cursor()):
+    for adapter in (copilot(), viafix()):
         rules, findings, _x = hr.render_permissions(adapter, p, hr.gated_scope(adapter))
         assert not any(r.entry == "shell.run" for r in rules)
         verdicts = [f.verdict for f in findings if f.entry == "shell.run"]
@@ -416,12 +461,13 @@ def test_a_forbidden_first_token_is_omitted_and_reported(tmp_path):
 
 def test_clash_reads_candidates_not_survivors():
     """REQ-656 ADR-4: `Shell(git)` must read as shared, not deny all of git."""
-    rules, findings, _x = hr.render_permissions(cursor(), perms(), "project")
+    rules, findings, _x = hr.render_permissions(viafix(), perms(), "project")
     assert ("git",) not in {r.spelling for r in rules}
     assert ("gh",) not in {r.spelling for r in rules}
     merge = {f.command: f.verdict for f in findings if f.entry == "gh.merge"}
-    # Cursor matches on the command word, so `gh pr merge` cannot be denied without all of
-    # `gh`; the forge adapter's entry point is a command word of its own (BUG-313).
+    # A command-base adapter matches on the command word, so `gh pr merge` cannot be denied
+    # without all of `gh`; the forge adapter's entry point is a command word of its own
+    # (BUG-313).
     assert merge == {"gh pr merge": "deny-unsupported", "adlc_forge_pr_merge": "exact"}
 
 
@@ -481,9 +527,17 @@ def test_install_writes_user_surfaces_only(tmp_path, sandbox):
     assert len(os.listdir(os.path.join(os.environ["HOME"], ".copilot", "agents"))) == 21
     assert sorted(os.listdir(os.path.join(os.environ["HOME"], ".copilot"))) == ["agents"]
     assert os.listdir(str(proj)) == [".git"]
+    # A via: adapter has no user surface of its own: nothing to write.
+    home_before = sorted(os.listdir(os.environ["HOME"]))
+    proc = run_cli(["harness", "install", "--harness", "viafix", "--adapter-path", VIAFIX_YML],
+                   proj)
+    assert proc.returncode == 0 and "nothing to write" in proc.stdout, proc.stderr
+    assert sorted(os.listdir(os.environ["HOME"])) == home_before
+    # A retired name is refused before anything is written (REQ-739 BR-3).
     proc = run_cli(["harness", "install", "--harness", "cursor"], proj)
-    assert proc.returncode == 0 and "nothing to write" in proc.stdout
-    assert not os.path.exists(os.path.join(os.environ["HOME"], ".cursor"))
+    assert proc.returncode == 2 and harness.retired_message("cursor") in proc.stderr
+    assert sorted(os.listdir(os.environ["HOME"])) == home_before
+    assert os.listdir(str(proj)) == [".git"]
 
 
 # --------------------------------------------------------------------------- BR-4 / AC-4
@@ -576,33 +630,55 @@ def test_plain_stdout_is_kept_for_claude(tmp_path):
 def test_template_drift_reports_the_opted_in_layers(tmp_path, sandbox):
     proj = git_repo(tmp_path / "proj")
     plain = run_cli(["harness", "drift", "--harness", "claude", "--opted-in"], proj)
-    assert "copilot" not in plain.stdout and "cursor" not in plain.stdout
-    run_init(proj, "claude,copilot,cursor")
+    assert "copilot" not in plain.stdout
+    run_init(proj, "claude,copilot")
     proc = run_cli(["harness", "drift", "--harness", "claude", "--opted-in"], proj)
     assert proc.returncode == 0, proc.stdout
     for line in ("harness-config claude .claude/settings.json: synced",
-                 "harness-config copilot .github/hooks/adlc.json: synced",
-                 "harness-config cursor .cursor/cli.json: synced",
-                 "harness-config cursor .cursor/permissions.json: synced"):
+                 "harness-config copilot .github/hooks/adlc.json: synced"):
         assert line in proc.stdout
-    # A dropped deny and a dropped hook are named, whatever the rest of the file says.
-    cli = proj / ".cursor" / "cli.json"
-    doc = json.loads(cli.read_text())
-    doc["permissions"]["deny"].remove("Shell(rm)")
-    cli.write_text(json.dumps(doc))
+    # A dropped deny, a dropped routine rule and a dropped hook are named, whatever the
+    # rest of the file says.
+    settings = proj / ".claude" / "settings.json"
+    doc = json.loads(settings.read_text())
+    ask = doc["permissions"]["ask"].pop(0)
+    allow = doc["permissions"]["allow"].pop(0)
+    settings.write_text(json.dumps(doc))
     hooks = proj / ".github" / "hooks" / "adlc.json"
     doc = json.loads(hooks.read_text())
     del doc["hooks"]["subagentStart"]
     hooks.write_text(json.dumps(doc))
-    term = proj / ".cursor" / "permissions.json"
-    doc = json.loads(term.read_text())
-    doc["terminalAllowlist"].remove("npm")
-    term.write_text(json.dumps(doc))
     proc = run_cli(["harness", "drift", "--harness", "claude", "--opted-in"], proj)
     assert proc.returncode == 1
-    assert "missing deny-tier rule (deny): Shell(rm)" in proc.stdout
+    assert "missing deny-tier rule (ask): %s" % ask in proc.stdout
+    assert "missing routine rule: %s" % allow in proc.stdout
     assert "missing or changed hook: subagentStart" in proc.stdout
-    assert "missing routine rule: npm" in proc.stdout
+
+
+def test_drift_reads_an_also_file(tmp_path, sandbox):
+    """REQ-739 ADR-4: an `also:` file is compared like the main one, each row its own."""
+    proj = git_repo(tmp_path / "proj")
+    assert render_viafix(proj).returncode == 0
+    drift = ["harness", "drift", "--harness", "viafix", "--adapter-path", VIAFIX_YML]
+    proc = run_cli(drift, proj)
+    assert proc.returncode == 0, proc.stdout
+    for line in ("harness-config viafix .viafix/settings.json: synced",
+                 "harness-config viafix .viafix/also.json: synced"):
+        assert line in proc.stdout
+    main = proj / ".viafix" / "settings.json"
+    doc = json.loads(main.read_text())
+    doc["permissions"]["deny"].remove("command(rm)")
+    main.write_text(json.dumps(doc))
+    also = proj / ".viafix" / "also.json"
+    doc = json.loads(also.read_text())
+    doc["permissions"]["allow"].remove("Bash(npm:*)")
+    also.write_text(json.dumps(doc))
+    proc = run_cli(drift, proj)
+    assert proc.returncode == 1
+    assert "harness-config viafix .viafix/settings.json: stale" in proc.stdout
+    assert "harness-config viafix .viafix/also.json: stale" in proc.stdout
+    assert "missing deny-tier rule (deny): command(rm)" in proc.stdout
+    assert "missing routine rule: Bash(npm:*)" in proc.stdout
 
 
 # --------------------------------------------------------------------------- BR-6 / AC-6
@@ -659,74 +735,57 @@ def test_unverified_records_are_not_checked_but_a_pass_is(tmp_path):
 def test_one_instruction_file(tmp_path, sandbox):
     proj = git_repo(tmp_path / "proj")
     run_init(proj, "copilot")
-    run_init(proj, "cursor")
+    assert render_viafix(proj).returncode == 0
     assert (proj / "AGENTS.md").is_file()
     assert not (proj / ".github" / "copilot-instructions.md").exists()
-    assert not (proj / ".cursor" / "rules").exists()
     md = sorted(p.name for p in proj.iterdir() if p.suffix == ".md")
     assert md == ["AGENTS.md"]
 
 
 # --------------------------------------------------------------------------- BR-8 / AC-8
-def test_cursor_permissions(tmp_path, sandbox):
+def test_command_base_render(tmp_path, sandbox):
+    """A command-base render denies whole commands and names every widening (REQ-656 BR-8),
+    on the fixture, the one adapter at that granularity (REQ-739 ADR-4)."""
     proj = git_repo(tmp_path / "proj")
-    proc = run_init(proj, "cursor")
-    cli = json.loads((proj / ".cursor" / "cli.json").read_text())
-    ide = json.loads((proj / ".cursor" / "permissions.json").read_text())
-
-    allow, deny = cli["permissions"]["allow"], cli["permissions"]["deny"]
-    assert sorted(inner(p) for p in allow) == sorted(ide["terminalAllowlist"])
-    assert list(ide) == ["terminalAllowlist"], "the IDE file has no deny key"
-    for want in ("Shell(terraform)", "Shell(rm)", "Shell(./deploy.sh)"):
-        assert want in deny
-    assert deny.count("Shell(rm)") == 1 and deny.count("Shell(terraform)") == 1
-    for absent in ("Shell(git)", "Shell(gh)", "Shell(if)", "Shell(sh)", "Shell(bash)",
-                   "Shell(gcloud)"):
+    proc = render_viafix(proj)
+    assert proc.returncode == 0, proc.stderr
+    main = json.loads((proj / ".viafix" / "settings.json").read_text())["permissions"]
+    allow, deny = main["allow"], main["deny"]
+    for want in ("command(terraform)", "command(rm)", "command(./deploy.sh)"):
+        assert deny.count(want) == 1, want
+    for absent in ("command(git)", "command(gh)", "command(if)", "command(sh)",
+                   "command(bash)", "command(gcloud)"):
         assert absent not in allow and absent not in deny
-    assert allow.count("Shell(npm)") == 1
+    assert allow.count("command(npm)") == 1
     assert not [e for e in allow + deny if " " in e], "no entry names a subcommand"
-
-    a = cursor()
-    assert a["deny_tier_render"] == {"project": "deny"}
-    table = a["accepted_fidelity"]
-    for eid in ("git.read", "git.write", "git.config.identity", "gh.read", "gh.pr.create",
-                "gh.api", "fence.partial-source"):
-        assert table[eid] == "inexpressible", eid
-    for eid in ("git.push.force", "git.reset.hard", "git.clean", "git.branch.force-delete",
-                "gh.merge", "gh.pr.close", "gh.release"):
-        assert table[eid] == "deny-unsupported", eid
-    assert table["test.npm"] == "widened:npm" and table["npm.ci"] == "widened:npm"
-    assert table["npm.install:npm install"] == "widened:npm"
-    assert table["rm.recursive"] == "widened:rm" and table["rm.force"] == "widened:rm"
-    assert table["terraform"] == "widened:terraform"
-
-    for needle in ("git.read [git status] inexpressible", "gh.merge [gh pr merge] deny-unsupported",
-                   "`git` and `gh` will prompt", "widened to the whole command: `npm`, `pwd`, "
-                   "`rm`, `terraform`", "has no deny key", "fence.partial-source is not committed"):
+    for needle in ("git.read [git status] inexpressible",
+                   "gh.merge [gh pr merge] deny-unsupported",
+                   "widened to the whole command: `npm`, `pwd`, `rm`, `terraform`",
+                   "fence.partial-source is not committed"):
         assert needle in proc.stderr, needle
     home = os.environ["HOME"]
-    for rel in ("cli.json", "permissions.json"):
-        assert home not in (proj / ".cursor" / rel).read_text()
+    for rel in ("settings.json", "also.json"):
+        assert home not in (proj / ".viafix" / rel).read_text()
 
 
 # --------------------------------------------------------------------------- BR-9 / AC-9
-def test_cursor_agents_render_is_a_noop(tmp_path, sandbox):
+def test_via_agents_render_is_a_noop(tmp_path, sandbox):
+    """A `via:claude` surface renders nothing of its own (REQ-739 ADR-4)."""
     proj = git_repo(tmp_path / "proj")
     home_before = sorted(os.listdir(os.environ["HOME"]))
-    proc = run_cli(["agents", "render", "--harness", "cursor"], proj)
+    proc = run_cli(["agents", "render", "--harness", "viafix", "--adapter-path", VIAFIX_YML],
+                   proj)
     assert proc.returncode == 0, proc.stderr
     assert len(proc.stdout.strip().splitlines()) == 1
     assert "~/.claude/agents" in proc.stdout
     assert sorted(os.listdir(os.environ["HOME"])) == home_before
     assert os.listdir(str(proj)) == [".git"]
-    render = run_cli(["harness", "render", "--harness", "cursor"], proj)
+    render = render_viafix(proj)
     assert render.returncode == 0
     wrote = {os.path.relpath(os.path.join(d, f), str(proj))
              for d, _dirs, fs in os.walk(str(proj)) if ".git" not in d.split(os.sep) for f in fs}
-    assert wrote == {".cursor/cli.json", ".cursor/permissions.json", "AGENTS.md"}
-    a = cursor()
-    assert a["paths"]["agents"]["mode"] == "via:claude"
-    assert a["paths"]["hooks"]["mode"] == "via:claude"
+    assert wrote == {".viafix/settings.json", ".viafix/also.json", "AGENTS.md"}
+    assert sorted(os.listdir(os.environ["HOME"])) == home_before
 
 
 # --------------------------------------------------------------------------- BR-10 / AC-10
@@ -744,7 +803,7 @@ def _checksum(root):
 
 def test_doctor_rows_and_currency(tmp_path, sandbox):
     proj = git_repo(tmp_path / "proj")
-    checks = "harness:copilot,harness:cursor,render-currency:copilot"
+    checks = "harness:copilot,render-currency:copilot"
     nobin = run_cli(["doctor", "--checks", checks], proj)
     for cid in checks.split(","):
         assert "[SKIP] %s" % cid in nobin.stdout, nobin.stdout
@@ -770,31 +829,33 @@ def test_doctor_rows_and_currency(tmp_path, sandbox):
                       "shell-opener=unverified")
     assert detail in good.stdout
 
-    path = fake_bin(bindir, "agent") + ":" + SYSTEM_PATH
-    out = run_cli(["doctor", "--checks", "harness:cursor"], proj, path=path).stdout
-    assert "[FAIL]" not in out
+    # Fact rows, on the fixture: every one of its rows carries a fact (REQ-739 ADR-4).
+    path = fake_bin(bindir, "viafix") + ":" + SYSTEM_PATH
+    facts = "\n".join(harness_doctor.fact_lines(viafix()))
     for fact in ("~/.claude/skills", "~/.claude/agents", "~/.agents/skills",
-                 "discovered twice", "agents and hooks come from Claude's paths"):
-        assert fact in out, fact
-    rows = cursor()["doctor_rows"]
+                 "agents and hooks come from Claude's paths"):
+        assert fact in facts, fact
+    rows = viafix()["doctor_rows"]
     assert {r["kind"] for r in rows} == {"path-exists"}
     assert {r["target"] for r in rows} == {"$HOME/.agents/skills", "$HOME/.claude/skills",
                                            "$HOME/.claude/agents"}
     assert all("fact" in r for r in rows)
-    assert harness_doctor.row_outcomes(cursor(), TOOLKIT, str(proj)) == [], \
+    assert harness_doctor.row_outcomes(viafix(), TOOLKIT, str(proj)) == [], \
         "a fact row is never judged, so an absent path cannot fail render-currency"
     # A fact row on a machine with nothing mounted reports, and render-currency passes.
-    assert "[PASS] render-currency:cursor" in run_cli(
-        ["doctor", "--checks", "render-currency:cursor"], proj, path=path).stdout
+    out = run_cli(["harness", "doctor", "--harness", "viafix", "--adapter-path", VIAFIX_YML],
+                  proj, path=path).stdout
+    assert "[PASS] render-currency:viafix" in out, out
+    assert "[FAIL]" not in out
 
-    grep = subprocess.run(["grep", "-rnE", "def check_harness_(copilot|cursor)",
+    grep = subprocess.run(["grep", "-rnE", "def check_harness_(copilot|codex|antigravity)",
                            os.path.dirname(ADLC), "--include=*.py"],
                           capture_output=True, text=True)
     assert grep.stdout == ""
 
 
 def test_deny_under_allow_recompute(tmp_path):
-    for adapter in (copilot(), cursor()):
+    for adapter in (copilot(), viafix()):
         assert [(s, st) for s, st, _w in harness_doctor.deny_under_allow_status(adapter, None)] \
             == [(s, "unverified") for s in SHAPES]
     rec = ('prefix: {mechanism: deny, result: pass, harness_version: "GitHub Copilot CLI '
@@ -843,7 +904,7 @@ def test_adapters_declare_data_not_code():
     for fn in os.listdir(os.path.dirname(ADLC)):
         if fn.startswith("harness_") and fn.endswith(".py") and fn != "harness_probe.py":
             text = open(os.path.join(os.path.dirname(ADLC), fn), encoding="utf-8").read()
-            assert not re.search(r"""==\s*["'](copilot|cursor)["']""", text), fn
+            assert not re.search(r"""==\s*["'](copilot|codex|antigravity)["']""", text), fn
 
 
 # --------------------------------------------------------------------------- BR-14 / AC-14
@@ -857,7 +918,7 @@ def test_no_flag_writes_nothing_new(tmp_path, sandbox):
     assert tree(plain) == [".claude/settings.json", "AGENTS.md", "CLAUDE.md"]
     bindir = tmp_path / "bin"
     fake_bin(bindir, "copilot")
-    path = fake_bin(bindir, "agent") + ":" + SYSTEM_PATH
+    path = fake_bin(bindir, "codex") + ":" + SYSTEM_PATH
     detected = git_repo(tmp_path / "detected")
     run_init(detected, None, path=path)
     assert tree(detected) == tree(plain)
@@ -865,7 +926,7 @@ def test_no_flag_writes_nothing_new(tmp_path, sandbox):
         assert (plain / rel).read_bytes() == (detected / rel).read_bytes()
     home = os.environ["HOME"]
     assert not os.path.exists(os.path.join(home, ".copilot"))
-    assert not os.path.exists(os.path.join(home, ".cursor"))
+    assert not os.path.exists(os.path.join(home, ".codex"))
     assert not os.path.exists(os.path.join(home, ".claude"))
     assert (plain / ".claude" / "settings.json").read_text() == open(
         os.path.join(TOOLKIT, "harness", "claude", "rendered", "settings.json"),
@@ -879,8 +940,9 @@ def _lint():
     return check
 
 
-def test_a_local_cursor_dir_does_not_fail_parity(tmp_path):
-    """A contributor's own `.cursor/` or `.github/hooks/` is theirs, not a render."""
+def test_a_local_tool_dir_does_not_fail_parity(tmp_path):
+    """A contributor's own `.github/hooks/`, or the `.cursor/` a retired harness left
+    behind (REQ-739 BR-9), is theirs, not a render."""
     tk = tmp_path / "tk"
     for d in ("harness", "templates", "agents", ".claude", "partials", *hr.skill_names(TOOLKIT)):
         shutil.copytree(os.path.join(TOOLKIT, d), str(tk / d),
@@ -948,17 +1010,25 @@ def test_goldens_read_the_result_a_real_render_reads(tmp_path):
         assert key in reported, key
 
 
-def test_opted_in_needs_the_main_file(tmp_path, sandbox):
+def test_opted_in_needs_the_main_file(tmp_path, sandbox, monkeypatch):
+    """REQ-656 BR-14, on the fixture: its `also:` file alone has not asked for the layer
+    (another tool may keep that file as its own); its main file has."""
     proj = git_repo(tmp_path / "proj")
-    (proj / ".cursor").mkdir()
-    (proj / ".cursor" / "permissions.json").write_text('{"terminalAllowlist": ["make"]}\n')
-    proc = run_cli(["harness", "drift", "--harness", "claude", "--opted-in"], proj)
-    assert "cursor" not in proc.stdout, "a project's own IDE file has not asked for this layer"
-    (proj / ".cursor" / "cli.json").write_text("{}\n")
-    assert "harness-config cursor" in run_cli(["harness", "drift", "--harness", "claude",
-                                               "--opted-in"], proj).stdout
-    out = run_cli(["harness", "drift", "--harness", "claude", "--opted-in", "--json"], proj).stdout
-    assert {row["harness"] for row in json.loads(out)} == {"claude", "cursor"}
+    shipped = ha.shipped_adapter_paths
+    monkeypatch.setattr(ha, "shipped_adapter_paths",
+                        lambda toolkit=None: shipped(toolkit) + [VIAFIX_YML])
+    claude = ha.resolve_adapter("claude", toolkit=TOOLKIT)
+
+    def opted():
+        return [a["name"] for a in hr.opted_in_adapters(claude, str(proj), TOOLKIT)]
+
+    (proj / ".viafix").mkdir()
+    (proj / ".viafix" / "also.json").write_text('{"permissions": {"allow": ["Bash(make)"]}}\n')
+    assert not hr.opted_in(viafix(), str(proj), TOOLKIT)
+    assert opted() == ["claude"], "a project's own copy of the also: file has not opted in"
+    (proj / ".viafix" / "settings.json").write_text("{}\n")
+    assert hr.opted_in(viafix(), str(proj), TOOLKIT)
+    assert opted() == ["claude", "viafix"]
 
 
 def test_template_drift_fence_runs_opted_in():
@@ -966,7 +1036,7 @@ def test_template_drift_fence_runs_opted_in():
     assert "harness drift --harness claude --opted-in" in text
     block = _lint().parse_sync_surface_block(text, "template-drift")
     assert "harness-config" in block
-    for rel in (".github/hooks/adlc.json", ".cursor/cli.json", ".cursor/permissions.json"):
+    for rel in (".github/hooks/adlc.json",):
         assert rel in text
 
 
@@ -1005,7 +1075,7 @@ def test_summary_stays_on_the_rendered_scope(tmp_path, sandbox):
 
 
 def test_a_printed_render_with_no_broad_spelling_keeps_the_plain_remedy(tmp_path):
-    path = variant(tmp_path, CURSOR_YML, [])
+    path = variant(tmp_path, VIAFIX_YML, [])
     adapter = ha.load_adapter(path, toolkit=TOOLKIT)
     assert hr.printed_fence_remedy(adapter) == hr.fence_remedy(adapter)
     assert "WIDENING" in hr.printed_fence_remedy(copilot())
@@ -1045,8 +1115,9 @@ def test_shipped_goldens_name_the_rendered_files():
     root = os.path.join(TOOLKIT, "harness")
     assert sorted(os.listdir(os.path.join(root, "copilot", "rendered"))) == [
         "adlc.json", "agents.json", "printed-permissions.txt"]
-    assert sorted(os.listdir(os.path.join(root, "cursor", "rendered"))) == ["cli.json",
-                                                                            "permissions.json"]
+    # One directory per shipped adapter, and no other (REQ-739 BR-1).
+    assert sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d))) == [
+        "antigravity", "claude", "codex", "copilot"]
     manifest = json.load(open(os.path.join(root, "copilot", "rendered", "agents.json"),
                               encoding="utf-8"))
     assert manifest["task-implementer.agent.md"] is None
@@ -1057,8 +1128,7 @@ def test_shipped_goldens_name_the_rendered_files():
 #: The architecture's table (REQ-722 "Harness adapter `model_family` key"), and the schema
 #: version each adapter declared before the key existed: the key needs no bump.
 MODEL_FAMILIES = {"claude": ("anthropic", 1), "codex": ("openai", 3),
-                  "copilot": ("unknown", 2), "cursor": ("unknown", 2),
-                  "antigravity": ("unknown", 4)}
+                  "copilot": ("unknown", 2), "antigravity": ("unknown", 4)}
 
 
 def shipped(name):
@@ -1078,7 +1148,7 @@ def test_shipped_adapters_declare_model_family(name):
 def test_multi_family_adapters_declare_unknown():
     """BR-3: a harness that can run more than one family says `unknown` out loud rather than
     leaving the key out, so no later edit reads its silence as a family."""
-    for name in ("copilot", "cursor", "antigravity"):
+    for name in ("copilot", "antigravity"):
         lines = open(shipped(name), encoding="utf-8").read().split("\n")
         assert lines.count("model_family: unknown") == 1, name
         assert ha.model_family(ha.load_adapter(shipped(name), toolkit=TOOLKIT)) == "unknown"
@@ -1107,7 +1177,7 @@ def test_absent_model_family_reads_unknown(tmp_path):
 @pytest.mark.parametrize("name", sorted(MODEL_FAMILIES))
 def test_model_family_needs_no_schema_bump(tmp_path, name):
     """The version gate: the key is read at every known version, and no fifth version
-    exists. A bump would move claude, codex, copilot and cursor across the schema-3 render
+    exists. A bump would move claude, codex and copilot across the schema-3 render
     rule and the schema-4 doctor SKIP; each adapter keeps its version and its doctor answer."""
     assert ha.KNOWN_SCHEMA_VERSIONS == (1, 2, 3, 4)
     adapter = ha.load_adapter(shipped(name), toolkit=TOOLKIT)
@@ -1150,7 +1220,8 @@ def test_bug_313_the_forge_merge_entry_point_is_in_the_deny_tier():
     claude = json.load(open(os.path.join(rendered, "claude", "rendered", "settings.json")))
     assert "Bash(adlc_forge_pr_merge:*)" in claude["permissions"]["ask"]
     assert "Bash(adlc_forge_pr_merge:*)" not in claude["permissions"]["allow"]
-    assert "Shell(adlc_forge_pr_merge)" in cursor_files()["cli.json"]["permissions"]["deny"]
+    assert "command(adlc_forge_pr_merge)" in \
+        viafix_files()["settings.json"]["permissions"]["deny"]
     codex = open(os.path.join(rendered, "codex", "rendered", "adlc.rules")).read()
     assert 'prefix_rule(pattern=["adlc_forge_pr_merge"], decision="prompt")' in codex
 

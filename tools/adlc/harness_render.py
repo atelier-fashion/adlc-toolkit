@@ -563,7 +563,7 @@ def render_permissions(adapter, perms, scope, result=None, exits=()):
                                        "git-c"))
 
     # What a deny tested for a clash is every routine candidate, omitted or not: on
-    # command-base the allows sharing `git` are gone by now, and `Shell(git)` must
+    # command-base the allows sharing `git` are gone by now, and a deny spelled `git` must
     # still read as shared rather than deny all of git (REQ-656 ADR-4).
     routine_spellings = [c[3] for c in candidates if c[0] == "rule"]
     seen_spellings = set()
@@ -1124,20 +1124,6 @@ def format_copilot_hooks(rules, extras, hooks_block):
     return dumps_json(OrderedDict([("version", 1), ("hooks", events)]))
 
 
-def format_cursor_cli(rules, extras, hooks_block):
-    """``.cursor/cli.json``: ``Shell(<base>)`` under ``permissions.allow`` and ``deny``."""
-    perms = OrderedDict()
-    perms["allow"] = _unique("Shell(%s)" % _cmd(r.spelling) for r in rules if r.kind == "allow")
-    perms["deny"] = _unique("Shell(%s)" % _cmd(r.spelling) for r in rules if r.kind == "deny")
-    return dumps_json(OrderedDict([("permissions", perms)]))
-
-
-def format_cursor_terminal(rules, extras, hooks_block):
-    """``.cursor/permissions.json``: the IDE's schema, which has no deny key (ADR-6)."""
-    return dumps_json(OrderedDict([("terminalAllowlist", _unique(
-        _cmd(r.spelling) for r in rules if r.kind == "allow"))]))
-
-
 def _rules_header(extras):
     """The generated-by marker, the source hash and the declared losses (REQ-655 BR-4).
     ``extras["header"]``, when set, replaces the marker lines: the exec engine's files say
@@ -1229,8 +1215,6 @@ FORMATS = {
     "rules-json": format_rules_json,
     "copilot-tool-flags": format_copilot_flags,
     "copilot-hooks-json": format_copilot_hooks,
-    "cursor-cli-json": format_cursor_cli,
-    "cursor-terminal-allowlist": format_cursor_terminal,
     "starlark-prefix-rule": format_starlark_rules,
     "codex-hooks-json": format_codex_hooks,
     "codex-config-toml": format_codex_config,
@@ -1825,8 +1809,8 @@ def exec_fidelity_report(adapter, findings, undeclared=()):
 #: The surfaces of a project layer, whose renders are golden and whose files can drift.
 PROJECT_LAYER = ("permissions", "hooks", "config")
 #: The project files the toolkit commits a render of for itself (REQ-657 BR-13). Any
-#: other adapter has only its golden: a `.cursor/` in a contributor's clone is theirs,
-#: and must not fail the lint.
+#: other adapter has only its golden: another tool's directory in a contributor's clone is
+#: theirs, and must not fail the lint.
 IN_TREE_RENDERS = (".claude/settings.json",)
 
 
@@ -2007,9 +1991,7 @@ def _config_drift(plan, existing):
 
 def _settings_sets(doc):
     perms = doc.get("permissions", {}) if isinstance(doc, dict) else {}
-    # The IDE file spells its allow set `terminalAllowlist` (REQ-656 ADR-6).
-    terminal = doc.get("terminalAllowlist", []) if isinstance(doc, dict) else []
-    return (set(perms.get("allow", []) or []) | set(terminal or []),
+    return (set(perms.get("allow", []) or []),
             set(perms.get("ask", []) or []),
             set(perms.get("deny", []) or []), perms.get("defaultMode"))
 
@@ -2125,8 +2107,8 @@ def drift(adapter, project_root, toolkit=None):
 def opted_in(adapter, project_root, toolkit=None):
     """Whether the project carries this adapter's main project-layer file.
 
-    The first file only: `.cursor/permissions.json` is also the IDE's own, so a project
-    with one of its own has not asked for this layer (REQ-656 BR-14).
+    The first file only: a surface's ``also:`` file may be one another tool keeps as its
+    own, so a project holding only that file has not asked for this layer (REQ-656 BR-14).
     """
     plans, _printed = plan_surfaces(adapter, "project", project_root, toolkit or ha.toolkit_dir(),
                                     surfaces=("permissions", "hooks"))

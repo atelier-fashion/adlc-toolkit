@@ -128,9 +128,9 @@ def test_an_inherited_or_lone_claude_marker_reads_unknown(tmp_path, env):
 
 
 @pytest.mark.parametrize("extra", [
-    {"CODEX_SANDBOX": ""}, {"CODEX_HOME": "/x/.codex"}, {"CURSOR_TRACE_ID": "abc"},
+    {"CODEX_SANDBOX": ""}, {"CODEX_HOME": "/x/.codex"}, {"TERM_PROGRAM": "vscode"},
     {"COPILOT_AGENT": "1"},
-], ids=["empty-codex-sandbox", "codex-home", "cursor-terminal", "copilot-var"])
+], ids=["empty-codex-sandbox", "codex-home", "terminal-var", "copilot-var"])
 def test_both_claude_markers_and_a_config_variable_read_anthropic(tmp_path, extra):
     """Must-not-fire: an empty child marker, or a configuration or terminal variable of
     another harness, does not veto (it says nothing about which harness runs this)."""

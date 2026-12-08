@@ -1,29 +1,25 @@
-# harness/cursor.yml — the Cursor adapter (REQ-656). Data, not code: every key is
-# validated by tools/adlc/harness_adapter.py and an unknown key is a loud error. Its
-# goldens live in harness/cursor/rendered/. The facts here are the vendor docs as
-# read on 2026-10-30, not a run: no `agent` binary was available, and BR-13's
-# dogfood is owed. Anything a probe would decide stays unverified.
-name: cursor
+# Test-only adapter (REQ-739 ADR-4). No shipped adapter uses `mode: via:<harness>` or a
+# surface's `also:` list now, so this one carries both, and keeps the render, drift,
+# doctor and loader cases that covered them. It is also the one command-base adapter,
+# so the render's command-base path keeps a user. It loads only with --adapter-path:
+# it lives outside harness/, so shipped_adapter_paths() and the goldens never see it.
+name: viafix
 schema_version: 2
-binary: agent
-# REQ-722 BR-2, BR-3: one session can run Anthropic and OpenAI models, so no single
-# family is declared and a cross-family review of its work is skipped.
-model_family: unknown
+binary: viafix
 
 paths:
-  # Cursor reads Claude Code's agents and hooks itself, so neither is rendered (BR-9).
+  # Served by Claude Code's paths, so nothing is rendered for either.
   agents:
     mode: via:claude
   skills:
     user: $HOME/.agents/skills
     mode: mounted
-  # .cursor/cli.json is the agent CLI's file. .cursor/permissions.json is the IDE's:
-  # a different schema with no deny key, so it gets its own format (ADR-6).
+  # The main file first: a project holding only the also: file has not opted in.
   permissions:
-    project: .cursor/cli.json
+    project: .viafix/settings.json
     mode: rendered
     also:
-      - {project: .cursor/permissions.json, format: cursor-terminal-allowlist}
+      - {project: .viafix/also.json, format: claude-settings-json}
   hooks:
     mode: via:claude
   instructions:
@@ -31,7 +27,7 @@ paths:
     mode: rendered
 
 formats:
-  permissions: cursor-cli-json
+  permissions: action-rules-json
   instructions: agents-md
 
 # Present because the loader requires it; nothing is rendered through it.
@@ -50,25 +46,19 @@ tier_map:
   sonnet: unverified
   haiku: unverified
 
-# A stated departure from claude's `confirm`: the committed cli.json is the only
-# place a deny can live, and `agent -p` has no confirm form (BR-8, OQ-7). A person in
-# a Cursor session cannot approve a denied one-way move; they run it from their shell.
 deny_tier_render:
   project: deny
 
 accepted_fidelity:
   fence.partial-source: inexpressible
   default_mode: inexpressible
-  # Omitted until deny_under_allow.prefix (and git-c, for git) reads pass (OQ-8, OQ-9).
   git.read: inexpressible
   git.config.identity: inexpressible
   git.write: inexpressible
   gh.read: inexpressible
   gh.pr.create: inexpressible
   gh.api: inexpressible
-  # Shell(gcloud) would pre-approve `gcloud run deploy`: withheld, so gcloud prompts.
   gcloud.read: inexpressible
-  # Command-base widths, each named in the report (BR-8).
   test.npm: widened:npm
   npm.ci: widened:npm
   "npm.install:npm install": widened:npm
@@ -76,7 +66,6 @@ accepted_fidelity:
   rm.recursive: widened:rm
   rm.force: widened:rm
   terraform: widened:terraform
-  # A shared base cannot be denied without blocking the routine tier (BR-8).
   git.push.force: deny-unsupported
   git.push.force-main: deny-unsupported
   git.reset.hard: deny-unsupported
@@ -106,34 +95,28 @@ doctor_rows:
     kind: path-exists
     target: $HOME/.agents/skills
     remediation: run ./install.sh from the toolkit clone
-    fact: "skills come from this view and from the clone root below, so every toolkit skill is discovered twice"
+    fact: "skills come from this view"
   - id: claude-skills
     kind: path-exists
     target: $HOME/.claude/skills
     remediation: run ./install.sh from the toolkit clone
-    fact: "the clone root, which Cursor also reads, so its non-skill directories are exposed"
+    fact: "the clone root, which this harness also reads"
   - id: claude-agents
     kind: path-exists
     target: $HOME/.claude/agents
     remediation: run ./install.sh from the toolkit clone
-    fact: "agents and hooks come from Claude's paths (via:claude); nothing is rendered for Cursor"
+    fact: "agents and hooks come from Claude's paths (via:claude); nothing is rendered for viafix"
 
 fidelity_notes:
-  - "cursor: `git` and `gh` will prompt while deny_under_allow.prefix (and git-c, for git) reads unverified (OQ-8, OQ-9)."
-  - "cursor: `Shell(rm)` and `Shell(terraform)` deny every subcommand; run those from your own shell. `Shell(npm)` admits `npm publish`."
-  - "cursor: .cursor/permissions.json has no deny key, so the deny tier reaches the agent CLI only; the IDE file carries the allow set alone."
+  - "viafix: the also: file carries the same rule set as the main file."
 
-# The exec engine's keys are REQ-659's and REQ-662's; none is verified on a real install.
 exec:
   flags: unverified
 
 capabilities:
   deny: "yes"
-  # Cursor's reader of Claude-format hooks does not map SubagentStart (ADR-13).
   subagent_start_hook: "no"
   compact_rehook: "no"
-  # Cursor's own agent files take `readonly: true`; whether it honours the tools:
-  # line of a Claude agent file is OQ-2, and the README says unverified.
   agent_tool_restriction: readonly-only
   readonly_marker: "readonly: true"
   allowlist_granularity: command-base

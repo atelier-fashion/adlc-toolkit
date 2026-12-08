@@ -26,9 +26,9 @@ paths:
   hooks:
     project: .claude/settings.json
     mode: rendered
-    # Copilot CLI and Cursor read this render as-is, so it carries no --harness
-    # argument; the partial tells the readers apart from the payload (BR-10).
-    read_by: [copilot, cursor]
+    # Copilot CLI reads this render as-is, so it carries no --harness argument; the
+    # partial tells the readers apart from the payload (BR-10).
+    read_by: [copilot]
   instructions:
     project: CLAUDE.md
     mode: rendered

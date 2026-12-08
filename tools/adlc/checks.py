@@ -596,7 +596,7 @@ def check_skills_view(profile: Profile):
     why = "rebuilds the skills view"
     if os.path.islink(view) or not os.path.isdir(view):
         return (Result.FAIL,
-                f"skills view {view} is missing; Copilot, Codex, Gemini and Cursor read the "
+                f"skills view {view} is missing; Copilot, Codex and Gemini read the "
                 "toolkit's skills through it (~/.agents/skills)",
                 _install_fix(profile, why))
     problems = []
@@ -674,7 +674,7 @@ def check_agents_skills_mount(profile: Profile):
                 "mv %s %s && %s" % (_q(mount), _q(mount + ".bak"),
                                     _install_fix(profile, why)))
     return (Result.FAIL,
-            f"{mount} is absent: Copilot, Codex, Gemini and Cursor see none of the "
+            f"{mount} is absent: Copilot, Codex and Gemini see none of the "
             "toolkit's skills", _install_fix(profile, why))
 
 

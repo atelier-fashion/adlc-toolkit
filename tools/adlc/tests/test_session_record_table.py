@@ -67,7 +67,7 @@ def test_every_row_has_an_adapter_declaring_its_fields():
         assert declared(payload_columns(row)) == declared(adapter(name)["hook_payload"])
 
 
-@pytest.mark.parametrize("name", ["copilot", "cursor"])
+@pytest.mark.parametrize("name", ["copilot"])
 def test_a_reader_of_the_shared_render_has_a_row_once_its_adapter_declares_one(name):
     if name not in adapter("claude")["paths"]["hooks"]["read_by"]:
         pytest.fail("%s no longer reads the shared render: update this test" % name)

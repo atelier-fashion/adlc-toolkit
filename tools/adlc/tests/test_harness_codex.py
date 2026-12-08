@@ -128,8 +128,8 @@ def test_schema_3_fields_are_refused_under_schema_2(tmp_path):
         ha.load_adapter(bad, toolkit=TOOLKIT)
 
 
-def test_copilot_and_cursor_stay_at_schema_2_without_the_field():
-    for name in ("copilot", "cursor"):
+def test_copilot_stays_at_schema_2_without_the_field():
+    for name in ("copilot",):
         loaded = ha.load_adapter(os.path.join(TOOLKIT, "harness", name + ".yml"), toolkit=TOOLKIT)
         assert loaded["schema_version"] == 2
         assert "sandbox_can_reach_common_gitdir" not in loaded
