@@ -654,7 +654,7 @@ The full line and its fidelity report come from `adlc harness render --harness c
 
 ### Cursor
 
-The adapter is `harness/cursor.yml` (REQ-656). Its facts are the vendor docs as read on 2026-10-30: no run has happened yet, and the end-to-end check on this harness is owed (see the REQ-656 spec, Deferred).
+The adapter is `harness/cursor.yml` (REQ-656). Its facts are the vendor docs as read on 2026-10-30, and no run has happened. Cursor was renamed Grok Build on 2026-11-30, and its CLI reportedly reads permissions from `.grok/config.toml`, not `.cursor/cli.json`. The toolkit does not support Grok Build, so the end-to-end check on this harness will not be run (REQ-656, Deferred). Treat everything in this section as applying, at best, to the pre-rename `agent` CLI.
 
 Cursor reads `.claude/settings*.json` hooks, `~/.claude/agents` and `~/.claude/skills` itself, so it gets no agent render and no hook render. Prepare a project with both layers, because `/init --harness cursor` alone leaves `.claude/settings.json` without the hooks Cursor would read:
 
