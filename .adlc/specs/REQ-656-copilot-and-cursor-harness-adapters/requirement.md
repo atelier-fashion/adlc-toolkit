@@ -1,10 +1,10 @@
 ---
 id: REQ-656
 title: "Copilot CLI and Cursor harness adapters on the REQ-657 framework"
-status: in-progress
+status: complete
 deployable: false
 created: 2026-10-27
-updated: 2026-10-30
+updated: 2026-12-08
 component: "adlc/harness"
 domain: "adlc"
 stack: ["python", "sh", "markdown", "yaml", "json"]
@@ -219,6 +219,8 @@ Phase 1 re-measured this spec against REQ-657 as merged (`884e9c3`) and against 
 - [ ] OQ-9: Does a deny on the plain spelling also deny the `git -C <path>`-spelled command? Maps to `capabilities.deny_under_allow` shape `git-c` only, sourced from REQ-664's `wrapped-allow` as `sub_results.wrapped-allow.status` for the harness at the adapter's `harness_version`, never the probe's own status, and read only when a `git -C`-spelled control (REQ-664 `allow-only-git-c`) shows the push landed. On Copilot a `pass` restores the bare `git -C` prefix; on Cursor it is one of the two shapes `Shell(git)` needs (OQ-8). Until `pass`, BR-6 omits the `git -C` prefix, reports it `inexpressible` for every `git.*` routine entry it would have doubled, and tells the operator `git -C …` calls will prompt. On `pass`, the declaration and README row are removed together. The `env-prefix` and `shell-opener` shapes stay `unverified`: no REQ-664 result lifts the omissions resting on them, and they are declared residuals (BR-17).
 
 ## Deferred
+
+**Closed 2026-12-08, with Cursor's half of the dogfood gate declared unmet.** Copilot's record passed on 2026-12-03, and its two findings, BUG-313 and BUG-314, are resolved. On 2026-11-30 Cursor was renamed Grok Build. Secondary sources say the CLI is now `grok`, with permissions in TOML in `.grok/config.toml`, and none of them mentions `.cursor/cli.json`. Nothing was measured, because no `grok` or `agent` binary was installed. The run AC-13 asks for would test a different product from the one this adapter was written for. The operator decided on 2026-12-08 not to support Grok Build. So the Cursor record will not be written. AC-13 and BR-13 are met for Copilot and declared unmet for Cursor, and the REQ is `complete`. `harness/cursor.yml` stays in the tree as written, unverified and aimed at the pre-rename `agent` CLI. Retiring it is a separate decision. The Cursor-only questions below (OQ-2, and Cursor's halves of OQ-4, OQ-6, OQ-8 and OQ-9) close unanswered. The rest of this section is the record as it stood before the close.
 
 - **AC-13 and BR-13, the dogfood gate: unmet, owed by an operator with both CLIs installed.** Neither `copilot` nor Cursor's `agent` was on the implementing machine, so no run happened at implementation; no record was written from anything but a real run. The first Copilot run (2026-12-02, Copilot CLI 1.0.119) is recorded in [`dogfood.md`](dogfood.md) with `verdict: fail`. The second (2026-12-03, Copilot CLI 1.0.120, lite REQ-735 merged as atelier-fashion#1701) is recorded with `verdict: pass` and two findings filed as BUG-313 and BUG-314: the pipeline's own merge reaches `gh pr merge` through the forge adapter, where the line's deny cannot see it, and the read allows name the resolved toolkit path where Copilot asks with the `~/.agents/skills` path. The Cursor run is still owed. Per BR-13 and AC-13 the REQ's status stays `in-progress` until both records exist with `verdict: pass`, and the operator changes it to `complete` then. The code is merged and inert without `--harness`.
 - **OQ-2 stays open for that run**, on its proposed default: the README says read-only reviewers on Cursor are unverified. OQ-1 is answered (Open Questions): both events render into `.github/hooks/adlc.json`, and `sessionStart` injects ETHOS once.
