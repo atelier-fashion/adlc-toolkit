@@ -25,6 +25,7 @@ The README gets the hand-cleanup note (BR-9). CHANGELOG gets a `### Removed` ent
 - `partials/forge.md` — drop Cursor's `cli.json`
 - `tools/adlc/adlc.py` — the `harness` help string lists `check-name`
 - `tools/adlc/README.md` line naming `harness/cursor.yml` (left by TASK-335)
+- `tools/adlc/tests/test_init_harness_preflight.py` — new: runs Step 8's fence (AC-4)
 - `CHANGELOG.md` — `### Removed` under `## [Unreleased]`: the retirement, the reason, `/template-drift` for `session-record.sh` and `session-transcript.sh`, the `.cursor/` hand cleanup
 
 ## Acceptance Criteria
@@ -39,7 +40,7 @@ The README gets the hand-cleanup note (BR-9). CHANGELOG gets a `### Removed` ent
 |------|------|----------|-------------|
 | BR-8 | structural-check | `tools/lint-skills`: full run | no |
 | BR-9 | structural-check | `tools/lint-skills`: full run (README cleanup note) | no |
-| AC-4 | test-case | `tools/adlc/tests/test_harness_retired.py::test_init_fence_writes_nothing` | yes |
+| AC-4 | test-case | `tools/adlc/tests/test_init_harness_preflight.py::test_init_fence_writes_nothing` | yes |
 | AC-12 | structural-check | `tools/lint-skills`: changelog checks | no |
 | BR-11 | structural-check | `git diff --stat` over CHANGELOG (only an added section) | no |
 
