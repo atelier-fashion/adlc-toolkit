@@ -49,7 +49,7 @@ test-only adapter (ADR-4).
 | BR-2 | test-case | `tools/adlc/tests/test_harness_adapters.py` via/also fixture cases | no |
 | BR-3 | test-case | `tools/adlc/tests/test_harness_retired.py::test_every_cli_verb_refuses_with_the_one_entry` | no |
 | BR-3 | test-case | `tools/adlc/tests/test_harness_retired.py::test_a_shipped_harness_is_not_refused` | yes |
-| BR-4 | test-case | `tools/adlc/tests/test_harness.py` detect table cases | no |
+| BR-4 | test-case | `tools/adlc/tests/test_harness.py` detect table cases (shipped harnesses still detected) | yes |
 | BR-9 | test-case | `tools/adlc/tests/test_harness_retired.py::test_consumer_cursor_files_are_not_checked` | yes |
 | AC-2 | test-case | `tools/adlc/tests/test_harness_retired.py::test_every_cli_verb_refuses_with_the_one_entry` | no |
 | AC-3 | test-case | `tools/adlc/tests/test_harness_retired.py::test_unknown_name_keeps_its_error` | yes |

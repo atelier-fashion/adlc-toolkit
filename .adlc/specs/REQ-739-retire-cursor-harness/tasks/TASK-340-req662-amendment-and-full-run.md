@@ -30,7 +30,7 @@ sharded per test directory.
 
 | rule | kind | artifact | benign_path |
 |------|------|----------|-------------|
-| BR-10 | test-case | `tools/adlc/tests/test_lane_check.py` `.cursor/**` cases | no |
+| BR-10 | test-case | `tools/adlc/tests/test_lane_check.py` `.cursor/**` cases and its non-blocked-path cases | yes |
 | BR-11 | structural-check | `git diff --stat` over the history paths | no |
 | BR-12 | structural-check | REQ-662 Amendments entry, reviewed | no |
 | AC-1 | structural-check | `git grep -il cursor` residue list | no |
