@@ -499,16 +499,48 @@ _ENGINE_BLOCK_RE = re.compile(r"\n" + re.escape(et.BLOCK_COMMENT)
                               + r'\[projects\."[^"\n]*"\]\ntrust_level = "trusted"\n\n')
 
 
-def trust_snapshot(path):
+#: A watched trust key's snapshot when its file does not read (REQ-662 ADR-15): logged, never
+#: read as empty.
+UNREADABLE = "unreadable"
+
+
+def _watched_entries(doc, key):
+    """The trust entries at the dotted ``key`` of a parsed ``json-comments`` config, sorted, each
+    as text: a list's items, an object's keys, any other value once; none when the key is
+    absent."""
+    node = doc
+    for part in key.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    if node is None:
+        return []
+    items = list(node) if isinstance(node, (list, dict)) else [node]
+    return sorted(item if isinstance(item, str) else json.dumps(item, sort_keys=True)
+                  for item in items)
+
+
+def trust_snapshot(path, fmt=None, key=None):
     """``(sha256, project paths)`` of the user config at ``path`` with every engine grant's block
-    taken out, an absent file reading as empty; None when it cannot be read."""
+    taken out, an absent file reading as empty; None when it cannot be read.
+
+    Under ``fmt`` ``json-comments`` (``exec.trust_watch``, REQ-662 ADR-15) only the trust key
+    ``key`` is compared, never the file, which the harness rewrites for other reasons: the
+    snapshot is ``(sha256 of the entries, the entries)``, the sorted entries at ``key`` once
+    whole-line ``//`` comments are dropped, and ``(UNREADABLE, [])`` when what is left is not
+    one JSON object."""
     try:
         with open(path, "rb") as fh:
             text = fh.read().decode("utf-8", errors="replace")
     except FileNotFoundError:
-        text = ""
+        text = None if fmt == et.JSON_COMMENTS else ""
     except OSError:
         return None
+    if fmt == et.JSON_COMMENTS:
+        try:
+            entries = _watched_entries(et.read_json_comments(text), key) \
+                if text is not None else []
+        except et.JsonCommentsError:
+            return (UNREADABLE, [])
+        return (hashlib.sha256(json.dumps(entries).encode("utf-8")).hexdigest(), entries)
     text = _ENGINE_BLOCK_RE.sub("", text)
     return (hashlib.sha256(text.encode("utf-8")).hexdigest(),
             et.project_tables(text))
@@ -810,7 +842,9 @@ class Orchestrator(object):
         if reach != "true":
             raise Refused("working_copy worktree needs sandbox_can_reach_common_gitdir: true, "
                           "and harness/%s.yml says %s" % (adapter.name, reach))
-        if adapter.trust_grant not in ("none", et.USER_CONFIG_ENTRY):
+        # `flag` writes nothing: its token is in the templates, and the engine watches the file
+        # the harness could record trust in (`exec.trust_watch`, REQ-662 ADR-15).
+        if adapter.trust_grant not in et.NO_FILE + (et.USER_CONFIG_ENTRY,):
             raise Refused("exec.trust_grant %s has no engine arm yet (%s)"
                           % (adapter.trust_grant, ea.EXEC_ADAPTERS_REQ))
         if adapter.block.get("context_delivery") == "hooks":
@@ -1363,13 +1397,21 @@ class Orchestrator(object):
         under ``trustBaseline`` for the check after its revoke: on every adapter that names a
         user config, whatever its mechanism, because the harness writes its own trust there
         (``codex-exec-manual.md``, fact 2). A baseline still held from an earlier grant stays:
-        it is the earlier state. Returns whether one was taken now."""
+        it is the earlier state. Returns whether one was taken now.
+
+        On an adapter trusted by a flag the file is ``exec.trust_watch``'s and the snapshot is
+        its trust key alone (REQ-662 ADR-15), recorded with the format and the key so the check
+        reads it the same way."""
         path = self._user_config(adapter)
-        snap = trust_snapshot(path) if path else None
+        watch = et.trust_watch(adapter.adapter) or {}
+        fmt, key = watch.get("format"), watch.get("key")
+        snap = trust_snapshot(path, fmt, key) if path else None
         baselines = run.doc.setdefault("trustBaseline", {}) if snap else {}
         if snap is None or wc in baselines:
             return False
         baselines[wc] = {"config": path, "sha256": snap[0], "projects": snap[1]}
+        if fmt:
+            baselines[wc].update({"format": fmt, "key": key})
         return True
 
     def _trust_file_check(self, run, wc, box=None):
@@ -1379,22 +1421,41 @@ class Orchestrator(object):
         each ``[projects."…"]`` table there now that was not before, which is what a harness
         that trusted a path itself leaves (REQ-662 BR-5). It warns and refuses nothing: the
         operator may have edited the file meanwhile. The baseline is dropped; the caller
-        saves."""
+        saves.
+
+        A watched trust key (``exec.trust_watch``, REQ-662 ADR-15) is compared alone, so a
+        change elsewhere in the file logs nothing; an entry added under it is named. A file
+        that did not read, before or now, is logged with ``unreadable`` in its place, since
+        whether the harness trusted a path itself is then unknown."""
         base = (run.doc.get("trustBaseline") or {}).pop(wc, None)
         if not base:
             return
-        snap = trust_snapshot(base["config"])
-        if snap is None or snap[0] == base["sha256"]:
+        snap = trust_snapshot(base["config"], base.get("format"), base.get("key"))
+        unread = UNREADABLE in (base["sha256"], snap[0] if snap else None)
+        if snap is None or (snap[0] == base["sha256"] and not unread):
             return
         added = [p for p in snap[1] if p not in base["projects"]]
         (box or self.box(run)).log(
             "trust_file_changed", [run.exec["trustMechanism"], base["config"]], wc, None,
             detail={"config": base["config"], "path": wc, "before": base["sha256"],
                     "after": snap[0], "added": added})
-        note = ("the user config %s is not what it was before the trust grant for %s%s; this "
-                "refuses nothing, since you may have edited it meanwhile (REQ-662 BR-5)"
-                % (base["config"], wc, ", and it now holds %s, which it did not" % ", ".join(
-                    '[projects."%s"]' % p for p in added) if added else ""))
+        if unread:
+            note = ("the user config %s did not read as JSON once its `//` comment lines were "
+                    "dropped (%s the trust grant for %s), so whether the harness trusted a "
+                    "path itself is unknown; this refuses nothing (REQ-662 ADR-15)"
+                    % (base["config"], "before" if base["sha256"] == UNREADABLE else "after",
+                       wc))
+        elif base.get("key"):
+            what = ("now holds %s under %s, which it did not" % (", ".join(added), base["key"])
+                    if added else "has lost entries under %s, which it held" % base["key"])
+            note = ("the user config %s %s before the trust grant for %s; this refuses "
+                    "nothing, since you may have edited it meanwhile (REQ-662 ADR-15)"
+                    % (base["config"], what, wc))
+        else:
+            note = ("the user config %s is not what it was before the trust grant for %s%s; "
+                    "this refuses nothing, since you may have edited it meanwhile (REQ-662 BR-5)"
+                    % (base["config"], wc, ", and it now holds %s, which it did not"
+                       % ", ".join('[projects."%s"]' % p for p in added) if added else ""))
         run.doc.setdefault("notes", []).append(note)
         self.say("WARNING: %s %s" % (run.req, note))
 
@@ -1478,9 +1539,12 @@ class Orchestrator(object):
         the resume, and so does a config that cannot be read with certainty. With a ``run``,
         its log names the refusal as ``adapter_refused``. ``commit_roots`` maps a working copy
         to the commit roots the engine last rendered into its config, the one value of the
-        writable-roots key the scan accepts there (REQ-726 BR-7)."""
+        writable-roots key the scan accepts there (REQ-726 BR-7). A path-keyed map (REQ-662
+        ADR-18) is checked against the working copies in ``roots`` and the main repository
+        roots (:meth:`_main_roots`)."""
+        checked = self._main_roots(run) if esf.path_maps(adapter) else []
         try:
-            hits = esf.bypass_scan(adapter, roots, self.environ, commit_roots)
+            hits = esf.bypass_scan(adapter, roots, self.environ, commit_roots, checked)
         except esf.SurfaceRefused as exc:
             reason, rows = str(exc), [{"path": exc.path, "key": None, "value": None}]
         else:
@@ -1493,6 +1557,27 @@ class Orchestrator(object):
                               None, detail={"harness": adapter.name, "reason": reason,
                                             "where": where, "hits": rows})
         raise Refused(reason)
+
+    def _main_roots(self, run=None):
+        """The repositories a path-keyed saved approval may be keyed at besides a working copy
+        (REQ-662 ADR-18): the primary, each repository of ``run``, and the main working tree
+        of each (the parent of its common git dir), which a harness may key a linked
+        worktree's settings at (LESSON-777). Resolved; a repository git cannot read adds
+        itself alone."""
+        repos = [self.primary] + ([spec["path"] for spec in run.doc["repos"].values()]
+                                  if run is not None else [])
+        out = []
+        for repo in repos:
+            found = [repo]
+            res = self._git_plain(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            common = res.stdout.strip() if res.returncode == 0 else ""
+            if common.startswith("/") and os.path.basename(common) == ".git":
+                found.append(os.path.dirname(common))
+            for path in found:
+                path = os.path.realpath(path)
+                if path not in out:
+                    out.append(path)
+        return out
 
     def _policy_record(self, run, adapter, record):
         """What ``run`` checks the user policy folder against now (REQ-662 BR-4): the engine's
@@ -2265,7 +2350,9 @@ class Orchestrator(object):
         close-out or a relaunch an `approve` drains (REQ-662 BR-18). A flag this supervisor's
         `run` received never reaches a launch another invocation asks for."""
         judged = self._judged(adapter, run)
-        installed = ev.installed_version(binary, self.environ)
+        # Looked up as the adapter declares (REQ-662 ADR-12), so the gate reads the version the
+        # launch runs, the one detect and doctor report.
+        installed = ev.installed_version(binary, self.environ, adapter)
         verdict = ev.verdict(judged, ev.read_result(judged, self.toolkit), installed)
         self.verdicts[adapter.name] = verdict
         if run is not None:
@@ -2573,6 +2660,11 @@ class Orchestrator(object):
                 run.doc["notes"].append(moved)
             self._terminal(run, "failed", "setup-error", state)
             return
+        # A tool record that ran in the harness's sandbox, on a block whose fence runner reading
+        # holds only while it runs unsandboxed: a Rule B violation (REQ-662 ADR-14).
+        sandboxed = adapter.sandbox_violation(result)
+        if sandboxed:
+            hits.append(sandboxed)
         for hit in hits:
             run.violation(hit)
         if claim in ("merged", "pr-ready"):
@@ -2595,6 +2687,11 @@ class Orchestrator(object):
             # Before the halt: the harness itself exited with a code its exit_codes map to
             # denied, so the run is blocked whatever the model wrote to state, never a completed
             # phase (REQ-662 BR-8).
+            self._block(run, state, self._denied_reason(result, adapter.refusal_line(stderr)))
+        elif klass == "denied" and adapter.denial_continues:
+            # The harness carried on after a denial, so whatever the session went on to claim
+            # or write, the run is blocked on what was refused, never halted at the gate
+            # (REQ-662 ADR-16, BR-8).
             self._block(run, state, self._denied_reason(result, adapter.refusal_line(stderr)))
         elif result["is_error"] is True and claim is None:
             # The harness ended the turn itself, an expired login or a usage limit among the
@@ -2695,9 +2792,14 @@ class Orchestrator(object):
 
     @staticmethod
     def _refusals(result, refusal):
-        """What the harness recorded of a refusal: its denial list, and its own line on
-        stderr. Data for a person to read, never an instruction."""
+        """What the harness recorded of a refusal: the commands it refused, where its collector
+        names them (REQ-662 ADR-16), its denial list, and its own line on stderr. Data for a
+        person to read, never an instruction."""
         parts = []
+        commands = [d["command"] for d in result["denials"] or []
+                    if isinstance(d, dict) and isinstance(d.get("command"), str)]
+        if commands:
+            parts.append("denied commands: %s" % "; ".join(commands)[:600])
         if result["denials"]:
             parts.append("denials %s" % json.dumps(result["denials"])[:300])
         if refusal:
@@ -4094,19 +4196,30 @@ class Orchestrator(object):
         rc = proc.wait()
         self.reap(run, proc.pid)
         result = self._read_result(run, "close-out.json")
+        stderr = self._read_text(run.file("close-out.stderr.log")) or ""
         # Recorded before any branch below decides how the close-out ends (REQ-726 ADR-7).
-        self._line_events(run, "close-out.json", result,
-                          self._read_text(run.file("close-out.stderr.log")) or "")
+        self._line_events(run, "close-out.json", result, stderr)
         run.exec["closeOutLive"] = False
         run.save()
         surface_hits = self.verify_surfaces(run, [path], "exit")
         surface_hits += self._object_store_hits(run, halt=False)
+        # The resumed session's stream is read as the launch's is (REQ-662 ADR-14).
+        sandboxed = adapter.sandbox_violation(result)
+        if sandboxed:
+            surface_hits.append(sandboxed)
         self.revoke_trust(run, path)
         if surface_hits:
             # A surface or the policy folder changed while the close-out ran: a Rule B violation,
             # so nothing it wrote is carried back and its chore PR is not gated or merged. The
             # REQ's merge stands (REQ-662 BR-15).
             self._close_out_failed(run, "failed", "%s: %s" % (PROTOCOL, "; ".join(surface_hits)))
+            return
+        if adapter.denial_continues and adapter.exit_class(
+                rc, result, ea.terminal_claim(result["text"]), stderr) == "denied":
+            # The harness carried on after a denial: whatever the resumed session claims, nothing
+            # it wrote is carried back or merged (REQ-662 ADR-16).
+            self._close_out_failed(run, "failed",
+                                   self._denied_reason(result, adapter.refusal_line(stderr)))
             return
         # A resume records no version of its own, so the session's record holds it to the
         # version that created it, and the record must show this resume appended to it (REQ-738

@@ -127,18 +127,22 @@ def read_result(adapter, toolkit):
     return hr.load_result_file(result_path(adapter, toolkit))
 
 
-def installed_version(binary, environ=None):
+def installed_version(binary, environ=None, adapter=None):
     """The installed binary's version: REQ-654's lookup (``harness._version``), the first
-    line of ``<binary> --version`` or ``unknown``. ``None`` when there is no binary."""
+    line of ``<binary> --version`` or ``unknown``, looked up as ``adapter`` declares
+    (``version_lookup``, REQ-662 ADR-12) when it is given. ``None`` when there is no
+    binary."""
     if not binary:
         return None
     import harness
-    return harness._version(binary, env=environ)
+    return harness._version(binary, env=environ,
+                            adapter=None if adapter is None else _data(adapter))
 
 
 def recompute(adapter, toolkit, binary, environ=None):
     """:func:`verdict` over the result file under ``toolkit`` and ``binary``'s version now."""
-    return verdict(adapter, read_result(adapter, toolkit), installed_version(binary, environ))
+    return verdict(adapter, read_result(adapter, toolkit),
+                   installed_version(binary, environ, adapter))
 
 
 def required(block):

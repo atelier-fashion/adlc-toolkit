@@ -202,6 +202,21 @@ _ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*\Z")
 #: The prefix of the engine's own variables (``ADLC_EXEC_RUN``, ``ADLC_DISABLE_DELEGATE``…):
 #: no adapter sets one.
 ENGINE_ENV_PREFIX = "ADLC_"
+#: Every variable the engine sets in a launch's child itself, after the adapter's lists and its
+#: ``env_set`` are in (REQ-662 ADR-12), a name ending ``_`` standing for each name it starts:
+#: ``exec_adapter.ExecAdapter.child_env`` sets the run, the delegation opt-out and the child's
+#: forge credentials, and ``sprint_exec.Orchestrator._child_env`` the run tag, the sandbox
+#: wording and, on a sandboxing adapter, git's numbered config pins. The one list the loader
+#: refuses ``env_set`` names from and the engine holds its own child environment to
+#: (:func:`engine_env`): a name the engine sets in one launch mode only (``GH_TOKEN`` under
+#: shared credentials when the operator's shell has none) would otherwise keep the adapter's
+#: value in that mode.
+ENGINE_ENV = (ENGINE_ENV_PREFIX, "GH_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT",
+              "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+#: The keys of ``output.denials.command`` under ``jsonl-stream`` (REQ-662 ADR-16): where the
+#: command a denial refused is read. ``join`` is required when ``event`` is not the denial's
+#: own event.
+DENIAL_COMMAND_KEYS = ("event", "key", "join")
 #: A ``bypass_config_keys`` path-keyed map (REQ-662 ADR-18): ``{map, entry, covers}``, every
 #: key required. ``covers`` says which checked paths an entry keyed by a path applies to.
 BYPASS_MAP_KEYS = ("map", "entry", "covers")
@@ -720,6 +735,14 @@ def denial_continues(data):
     return _exec_of(data).get("denial_continues", DENIAL_CONTINUES_DEFAULT) == "true"
 
 
+def engine_env(name):
+    """Whether the engine sets the variable ``name`` in a launch's child itself
+    (:data:`ENGINE_ENV`), so no adapter's ``env_set`` may name it."""
+    return isinstance(name, str) and any(
+        name.startswith(entry) if entry.endswith("_") else name == entry
+        for entry in ENGINE_ENV)
+
+
 def _sandboxing_only(src, field, data, what):
     """Refuse ``field`` unless the harness sandboxes what no rule matches (REQ-726 ADR-3)."""
     caps = data.get("capabilities")
@@ -973,11 +996,18 @@ def _exec_env(src, block, data):
     ``forbidden_env`` names the variables that bypass or redirect the adapter's rules, and none
     of them is in ``env_passthrough``, ``auth_env``, ``env_set`` or the top-level
     ``version_lookup.env``: the passthrough contract already drops an unlisted variable, and
-    this keeps a later edit from listing one."""
+    this keeps a later edit from listing one. Nor does ``env_set`` name a variable the engine
+    sets itself (:data:`ENGINE_ENV`): the engine's value replaces it in one launch mode and
+    not in another, so the adapter's would reach the child only sometimes."""
     lists = [("env_passthrough", list(block["env_passthrough"])),
              ("auth_env", list(block.get("auth_env", [])))]
     env_set = _env_map(src, "exec.env_set", block["env_set"]) if "env_set" in block else {}
     for name in env_set:
+        if engine_env(name):
+            raise AdapterError(src, "exec.env_set." + name, "is a variable the engine sets in "
+                               "every launch's child itself (one of %s, a name ending `_` "
+                               "standing for each it starts), so no adapter sets it (REQ-662 "
+                               "ADR-12)" % ", ".join(ENGINE_ENV))
         for key, names in lists:
             if name in names:
                 raise AdapterError(src, "exec.env_set." + name, "is also in exec.%s: the engine "
@@ -1172,7 +1202,8 @@ def _exec_output(src, block):
     message to, and it must be a whole token of ``launch`` (and of ``resume``), or the engine
     would read a file the harness was never told to write. Under ``jsonl-stream`` alone,
     ``denials`` may also carry ``match``, a non-empty list of substrings: a record of that event
-    is a denial when its value at ``key`` holds one (REQ-662 ADR-16)."""
+    is a denial when its value at ``key`` holds one (REQ-662 ADR-16); beside ``match``,
+    ``command`` says where the refused command is read (:func:`_denial_command`)."""
     out = block["output"]
     if not isinstance(out, dict):
         raise AdapterError(src, "exec.output", "must be a mapping {format, source, final_message, "
@@ -1235,7 +1266,7 @@ def _exec_output(src, block):
                 raise AdapterError(src, field, "must be {event, key} under format: "
                                    "jsonl-stream")
             _unknown(src, field + ".", value, {"event", "key"} | (
-                {"match"} if key in _EXEC_OUTPUT_MATCHED else set()))
+                {"match", "command"} if key in _EXEC_OUTPUT_MATCHED else set()))
             _need_str(src, field + ".event", value.get("event"))
             if not isinstance(value.get("key"), str) or not _KEY_PATH_RE.match(value["key"]):
                 raise AdapterError(src, field + ".key", "must be a key path into the event "
@@ -1248,6 +1279,36 @@ def _exec_output(src, block):
                                        "substrings (REQ-662 ADR-16)")
                 for k, item in enumerate(match):
                     _need_str(src, "%s.match[%d]" % (field, k), item)
+            if "command" in value:
+                _denial_command(src, field, value)
+
+
+def _denial_command(src, field, denials):
+    """``output.denials.command: {event, key, join}`` (REQ-662 ADR-16), read beside ``match``
+    only: where the command a denial refused is. The request a denial answers is the latest
+    event of type ``event``, the denial itself included, whose value at ``join`` equals the
+    denial's; the command is its string at ``key``. With ``event`` the denial's own event,
+    ``join`` may be left out and the denial itself is read."""
+    cfield = field + ".command"
+    if "match" not in denials:
+        raise AdapterError(src, cfield, "is read only beside match: without it the block keeps "
+                           "the denial list the harness writes (REQ-662 ADR-16)")
+    spec = _need_map(src, cfield, denials["command"])
+    _unknown(src, cfield + ".", spec, set(DENIAL_COMMAND_KEYS))
+    for key in ("event", "key"):
+        if key not in spec:
+            raise AdapterError(src, "%s.%s" % (cfield, key), "is required")
+    event = _need_str(src, cfield + ".event", spec["event"])
+    if not _EVENT_TYPE_RE.match(event):
+        raise AdapterError(src, cfield + ".event", "%r is not an event type" % (event,))
+    for key in ("key", "join"):
+        if key in spec and (not isinstance(spec[key], str) or not _KEY_PATH_RE.match(spec[key])):
+            raise AdapterError(src, "%s.%s" % (cfield, key), "must be a key path into the event "
+                               "(`key` or `a.b`)")
+    if "join" not in spec and event != denials["event"]:
+        raise AdapterError(src, cfield + ".join", "is required when command.event (%s) is not "
+                           "the denial's own event (%s): it is the key path the denial and the "
+                           "request it answers share" % (event, denials["event"]))
 
 
 def _exec_block(src, block, data, toolkit=None):

@@ -1,7 +1,7 @@
 ---
 id: TASK-342
 title: "Engine arms: env_set, the pinned version lookup, the flag trust watch, denials that outrank a claim, and the sandbox refusal"
-status: draft
+status: complete
 parent: REQ-662
 repo: adlc-toolkit
 created: 2026-12-08
@@ -25,15 +25,15 @@ Make the engine act on the keys TASK-341 added (architecture ADR-12, ADR-14's sa
 
 ## Acceptance Criteria
 
-- [ ] A fixture adapter with `env_set: {FOO_PIN: "false"}` launches its fake with `FOO_PIN=false` and nothing else beyond `env_passthrough`, `auth_env` and the engine's variables; a block without `env_set` launches exactly as before.
-- [ ] Every version read runs `<binary> <version_lookup.argv>` under `version_lookup.env`; an adapter without `version_lookup` runs `<binary> --version` as before.
-- [ ] Pre-flight accepts `trust_grant: flag`; grant and revoke write nothing; an entry the fake adds to the watched key logs `trust_file_changed` naming it and does not block; a change elsewhere in the file, or no change, logs nothing; a file that does not parse after its comments are dropped logs `unreadable`.
-- [ ] On a `denial_continues` fixture, a stream with one denial record and a `Terminal state: completed` claim reads `denied`, the REQ is `status: blocked` with the last message and the denied command in `blockers`, never `completed` or `merged`; a failed tool record whose message matches no `match` entry is not a denial; a cut-short stream holding a denial reads `error`.
-- [ ] On a block without `denial_continues`, a claim still outranks a denial, as today (Claude and Codex unchanged).
-- [ ] A `sandboxApplied: "true"` record under `fence_runner_env: admitted` blocks the run as a protocol violation; the same record under `refused`, and `"false"` under `admitted`, do not.
-- [ ] The bypass scan reads a `json-comments` file with `//` lines and finds its keys; a strict-JSON file reads as before; a file with a trailing comma refuses naming the file.
-- [ ] Path-keyed map: an approval at the working copy, the main repo root, or (under `ancestor`) an ancestor of either refuses naming the location; an approval at a sibling path, an empty `tool_approvals`, or (under `exact`) an ancestor does not; a location key holding dots is matched whole.
-- [ ] `pytest` passes for each touched test file, one file per call.
+- [x] A fixture adapter with `env_set: {FOO_PIN: "false"}` launches its fake with `FOO_PIN=false` and nothing else beyond `env_passthrough`, `auth_env` and the engine's variables; a block without `env_set` launches exactly as before.
+- [x] Every version read runs `<binary> <version_lookup.argv>` under `version_lookup.env`; an adapter without `version_lookup` runs `<binary> --version` as before.
+- [x] Pre-flight accepts `trust_grant: flag`; grant and revoke write nothing; an entry the fake adds to the watched key logs `trust_file_changed` naming it and does not block; a change elsewhere in the file, or no change, logs nothing; a file that does not parse after its comments are dropped logs `unreadable`.
+- [x] On a `denial_continues` fixture, a stream with one denial record and a `Terminal state: completed` claim reads `denied`, the REQ is `status: blocked` with the last message and the denied command in `blockers`, never `completed` or `merged`; a failed tool record whose message matches no `match` entry is not a denial; a cut-short stream holding a denial reads `error`.
+- [x] On a block without `denial_continues`, a claim still outranks a denial, as today (Claude and Codex unchanged).
+- [x] A `sandboxApplied: "true"` record under `fence_runner_env: admitted` blocks the run as a protocol violation; the same record under `refused`, and `"false"` under `admitted`, do not.
+- [x] The bypass scan reads a `json-comments` file with `//` lines and finds its keys; a strict-JSON file reads as before; a file with a trailing comma refuses naming the file.
+- [x] Path-keyed map: an approval at the working copy, the main repo root, or (under `ancestor`) an ancestor of either refuses naming the location; an approval at a sibling path, an empty `tool_approvals`, or (under `exact`) an ancestor does not; a location key holding dots is matched whole.
+- [x] `pytest` passes for each touched test file, one file per call.
 
 ## Verification
 
@@ -50,6 +50,16 @@ Make the engine act on the keys TASK-341 added (architecture ADR-12, ADR-14's sa
 | BR-15 | test-case | `tools/adlc/tests/test_exec_surfaces.py::test_bypass_scan_reads_json_with_comment_lines` | yes |
 | BR-16 | test-case | `tools/adlc/tests/test_exec_surfaces.py::test_path_keyed_saved_approvals_refuse_only_covering_locations` | yes |
 | BR-19 | test-case | `tools/adlc/tests/test_exec_launch.py::test_a_sandboxed_tool_record_blocks_an_admitted_runner_env_run` | yes |
+| BR-13 | test-case | `tools/adlc/tests/test_exec_adapter.py::test_env_set_refuses_every_name_the_engine_sets` | yes |
+| BR-8 | test-case | `tools/adlc/tests/test_exec_adapter.py::test_a_denial_outranks_the_claim_only_where_the_harness_carries_on` | yes |
+| BR-8 | test-case | `tools/adlc/tests/test_exec_adapter.py::test_denial_command_is_read_beside_match_only` | yes |
+| BR-19 | test-case | `tools/adlc/tests/test_exec_adapter.py::test_a_sandboxed_tool_record_violates_only_an_admitted_runner_env` | yes |
+| BR-16 | test-case | `tools/adlc/tests/test_exec_surfaces.py::test_saved_approvals_are_checked_at_the_repo_root_and_the_working_copy` | yes |
+
+Lessons: LESSON-887 (the sandbox refusal under `fence_runner_env: admitted`), LESSON-777 (a
+path-keyed approval is checked at the main repository roots, not only the working copy),
+LESSON-847 (denials and their commands are read from the harness's tool records, never from
+model text), LESSON-787 (the version-lookup test asserts its stub is what `PATH` resolves).
 
 ## Technical Notes
 

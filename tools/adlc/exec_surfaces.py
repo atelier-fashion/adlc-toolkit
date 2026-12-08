@@ -60,6 +60,7 @@ import unicodedata
 from collections import OrderedDict, namedtuple
 
 import exec_ledger as el
+import exec_trust as et
 import harness_adapter as ha
 import harness_render as hr
 import toml_merge
@@ -1062,15 +1063,6 @@ def _read_config(path, user):
         raise SurfaceRefused("%s cannot be read: %s" % (path, exc.__class__.__name__), path)
 
 
-def _json_pairs(pairs):
-    seen = OrderedDict()
-    for key, value in pairs:
-        if key in seen:
-            raise ValueError("duplicate key %r" % key)
-        seen[key] = value
-    return seen
-
-
 def _toml_lookup(scan, key):
     """The ``toml_merge.Value`` of the watched ``key`` in a ``toml_merge.Scan``, or None.
 
@@ -1099,8 +1091,10 @@ def _toml_table_line(scan, key):
     return scan.line_of(tuple(key.split(".")))
 
 
-#: What an operator can do about a JSON config the scan refuses.
-JSON_ADVICE = "the engine reads this file as strict JSON, each key once"
+#: What an operator can do about a JSON config the scan refuses: the advice of the one
+#: ``json-comments`` reader every JSON config is read with (REQ-662 ADR-18), which a strict
+#: JSON file reads through unchanged.
+JSON_ADVICE = et.JSON_COMMENTS_ADVICE
 #: What the TOML reader reads (REQ-721 ADR-5); a refusal adds the reader's action for the
 #: construct it met.
 _TOML_READER = ("the engine reads this file with a strict reader, which takes each value as a "
@@ -1165,14 +1159,22 @@ def _toml_hits(path, text, keys, owned):
     return hits
 
 
-def _json_hits(path, text, keys, owned):
+def _json_hits(path, text, keys, owned, checked=()):
+    """The :class:`Hit` s of ``keys`` in a JSON config, read with ``exec_trust``'s one
+    ``json-comments`` reader (REQ-662 ADR-18): whole-line ``//`` comments dropped, then strict
+    JSON with each key once, so a file holding no such line reads as it always did. A file
+    that does not read refuses, naming it, with the reader's advice (trailing commas, block
+    comments). ``keys`` are dotted keys, or one path-keyed map (:func:`_path_map_hits`)
+    checked against the paths ``checked``."""
     try:
-        doc = json.loads(text, object_pairs_hook=_json_pairs)
-    except ValueError as exc:
+        doc = et.read_json_comments(text)
+    except et.JsonCommentsError as exc:
+        if str(exc) == et.NOT_AN_OBJECT:
+            raise SurfaceRefused("%s is not a JSON object, so it cannot be scanned (REQ-662 "
+                                 "BR-16)" % path, path)
         raise SurfaceRefused(unreadable_text(path, str(exc), JSON_ADVICE), path)
-    if not isinstance(doc, dict):
-        raise SurfaceRefused("%s is not a JSON object, so it cannot be scanned (REQ-662 BR-16)"
-                             % path, path)
+    if keys and isinstance(keys[0], dict):
+        return _path_map_hits(path, doc, keys[0], checked)
     hits = []
     for key in keys:
         node, present = doc, True
@@ -1187,7 +1189,66 @@ def _json_hits(path, text, keys, owned):
     return hits
 
 
-def bypass_scan(adapter, roots, environ, commit_roots=None):
+#: The longest text of a path-keyed entry's value a :class:`Hit` keeps.
+_MAP_VALUE_MAX = 200
+
+
+def covers(location, target, how):
+    """Whether an entry a path-keyed map holds for ``location`` applies at ``target``
+    (REQ-662 ADR-18): both resolved (``realpath``) and compared as :func:`fold` compares
+    paths, ``exact`` when they are one path and ``ancestor`` also when ``location`` is a
+    directory above ``target``. A key is never split on dots."""
+    loc, tgt = fold(os.path.realpath(location)), fold(os.path.realpath(target))
+    if loc == tgt:
+        return True
+    return how == "ancestor" and tgt.startswith(loc.rstrip("/") + "/")
+
+
+def _path_map_hits(path, doc, spec, checked):
+    """REQ-662 ADR-18: a :class:`Hit` for each entry of the path-keyed map ``spec["map"]`` in
+    the JSON config ``doc`` whose ``spec["entry"]`` is not empty and whose path covers one of
+    ``checked`` (:func:`covers`, under ``spec["covers"]``): an approval saved outside the argv
+    for a working copy or a main repository root. The hit's key names the map, the location
+    and the entry. A map, a location or an entry the scan cannot read with certainty refuses,
+    naming the file and the location, as a file that does not parse does."""
+    node, name = doc, spec["map"]
+    for part in name.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    if node is None:
+        return []
+    if not isinstance(node, dict):
+        raise SurfaceRefused(unreadable_text(path, "%s is not an object keyed by path" % name,
+                                             JSON_ADVICE), path)
+    hits = []
+    for location, value in node.items():
+        where = "%s[%s]" % (name, json.dumps(location))
+        if not location.startswith("/"):
+            raise SurfaceRefused(unreadable_text(
+                path, "%s is not keyed by an absolute path" % where,
+                "the engine compares each location with the working copies as an absolute "
+                "path: remove that location's entry"), path)
+        if not isinstance(value, dict):
+            raise SurfaceRefused(unreadable_text(path, "%s is not an object" % where,
+                                                 JSON_ADVICE), path)
+        found = value.get(spec["entry"])
+        if found is None or found in ([], {}, ""):
+            continue
+        if any(covers(location, target, spec["covers"]) for target in checked):
+            text = json.dumps(found)
+            if len(text) > _MAP_VALUE_MAX:
+                text = text[:_MAP_VALUE_MAX - 1] + "…"
+            hits.append(Hit(path, "%s.%s" % (where, spec["entry"]), text))
+    return hits
+
+
+def path_maps(adapter):
+    """Whether the adapter's ``bypass_config_keys`` hold a path-keyed map (REQ-662 ADR-18), so
+    the scan needs the main repository roots beside the working copies."""
+    keys = (_data(adapter).get("exec") or {}).get("bypass_config_keys") or {}
+    return any(items and isinstance(items[0], dict) for items in keys.values())
+
+
+def bypass_scan(adapter, roots, environ, commit_roots=None, checked=()):
     """BR-16: every :class:`Hit` in the configs ``bypass_config_keys`` names, the user ones
     once and each working-copy one under every root in ``roots``. A key is a hit when the file
     sets it to anything but the value the toolkit's own render of that file sets. A file that
@@ -1199,10 +1260,16 @@ def bypass_scan(adapter, roots, environ, commit_roots=None):
     config, is a hit like any other.
 
     The file is read by its extension: ``.toml`` with ``toml_merge.scan`` and ``.json`` with
-    duplicate keys refused. Any other format has no reader here, so it refuses."""
+    ``exec_trust.read_json_comments`` (whole-line ``//`` comments dropped, duplicate keys
+    refused). Any other format has no reader here, so it refuses.
+
+    A file whose list is one path-keyed map (REQ-662 ADR-18) hits on each non-empty entry
+    whose location covers a working copy in ``roots`` or a path in ``checked`` (the main
+    repository roots); it is read in a JSON config only."""
     data = _data(adapter)
     block = data.get("exec") or {}
     commit_roots = commit_roots or {}
+    targets = list(roots) + [p for p in checked if p not in roots]
     hits = []
     for rel, keys in (block.get("bypass_config_keys") or {}).items():
         user = is_user_path(rel)
@@ -1218,10 +1285,13 @@ def bypass_scan(adapter, roots, environ, commit_roots=None):
             text = _read_config(path, user)
             if text is None:
                 continue
-            if rel.endswith(".toml"):
+            if rel.endswith(".json"):
+                hits += _json_hits(path, text, list(keys), owned, targets)
+            elif keys and isinstance(keys[0], dict):
+                raise SurfaceRefused("%s holds a path-keyed map, which the engine reads in a JSON "
+                                     "config only (REQ-662 ADR-18)" % path, path)
+            elif rel.endswith(".toml"):
                 hits += _toml_hits(path, text, list(keys), owned)
-            elif rel.endswith(".json"):
-                hits += _json_hits(path, text, list(keys), owned)
             else:
                 raise SurfaceRefused("%s has no reader in the engine, so its bypass keys cannot "
                                      "be scanned (REQ-662 BR-16)" % path, path)

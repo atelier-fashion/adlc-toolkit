@@ -234,6 +234,17 @@ class ExecAdapter(object):
         return self.block["output"]
 
     @property
+    def denial_continues(self):
+        """Whether the harness carries on after a denial, so one blocks the run whatever the
+        session claims (REQ-662 ADR-16)."""
+        return ha.denial_continues(self.adapter)
+
+    @property
+    def fence_runner_env(self):
+        """``admitted`` or ``refused`` (REQ-662 ADR-14)."""
+        return ha.fence_runner_env(self.adapter)
+
+    @property
     def session_record(self):
         """Where the harness files each session's record and which field names the version
         that created it (REQ-738), or None when the adapter declares none and no launch's
@@ -666,10 +677,15 @@ class ExecAdapter(object):
         return doc
 
     def child_env(self, environ, req, scoped_token, gh_config_dir, shared):
-        """Exactly the adapter's list, plus what the orchestrator sets (BR-22): the run, the
-        child's forge credentials, and the delegation opt-out on a short shell timeout."""
+        """Exactly the adapter's list, plus what the orchestrator sets (BR-22): the adapter's
+        ``env_set`` values (REQ-662 ADR-12), then the run, the child's forge credentials, and
+        the delegation opt-out on a short shell timeout. ``env_set`` comes after the copy and
+        before the engine's own variables, and names none of them (``ha.ENGINE_ENV``: the
+        loader refuses one, and one that got here is not set)."""
         names = list(self.block["env_passthrough"]) + list(self.block.get("auth_env", []))
         env = {k: environ[k] for k in names if k in environ}
+        env.update({k: v for k, v in (self.block.get("env_set") or {}).items()
+                    if not ha.engine_env(k)})
         env["ADLC_EXEC_RUN"] = req
         if not self.delegate_supported:
             # A delegated adlc-read would time out mid-call, so each delegation step takes its
@@ -710,16 +726,24 @@ class ExecAdapter(object):
         failed turn's empty final message is no parse failure, since the agent left none. A
         missing last-message file still is. ``harness_error`` is the ``error_message`` field,
         the harness's own words, read from what the harness wrote and never from the model's
-        final message (LESSON-847); None when the adapter declares none or it is not text."""
+        final message (LESSON-847); None when the adapter declares none or it is not text.
+
+        Under ``jsonl-stream`` a ``denials`` field with ``match`` is a collector (REQ-662
+        ADR-16): every event of its type whose value at its key holds one of the substrings is
+        a denial, ``{message, command}`` (:func:`_collect_denials`), wherever it stands in the
+        stream. ``sandboxed`` counts the records whose ``toolTelemetry`` says the call ran in
+        the harness's sandbox (:func:`_sandbox_applied`, REQ-662 ADR-14)."""
         spec = self.output
         out = {"present": False, "session_id": None, "is_error": None, "num_turns": None,
-               "text": "", "cost": None, "denials": [], "error": None, "harness_error": None}
+               "text": "", "cost": None, "denials": [], "error": None, "harness_error": None,
+               "sandboxed": 0}
         failed_turn = False
         text = text or ""
         if spec["format"] == "json":
             doc = _json_result(text)
             error = None if doc is not None else "stdout holds no JSON result object"
             out["present"] = doc is not None
+            records = [doc] if doc is not None else []
 
             def field(key, first=False):
                 return _at(doc, spec.get(key)) if doc is not None else None
@@ -727,6 +751,7 @@ class ExecAdapter(object):
             failed = spec.get("failed_event")
             events, error = _jsonl_events(text, spec["terminal_event"], failed)
             out["present"] = bool(events)
+            records = events
 
             def field(key, first=False):
                 return _pick(events, spec.get(key), first)
@@ -758,9 +783,15 @@ class ExecAdapter(object):
             error = "the final message is empty"
         cost = field("cost")
         out["cost"] = cost if isinstance(cost, (int, float)) else None
-        denied = field("denials")
-        if isinstance(denied, list):
-            out["denials"] = denied
+        collector = spec.get("denials")
+        if spec["format"] == "jsonl-stream" and isinstance(collector, dict) \
+                and "match" in collector:
+            out["denials"] = _collect_denials(records, collector)
+        else:
+            denied = field("denials")
+            if isinstance(denied, list):
+                out["denials"] = denied
+        out["sandboxed"] = sum(1 for record in records if _sandbox_applied(record))
         out["error"] = error
         return out
 
@@ -813,18 +844,43 @@ class ExecAdapter(object):
         """The closed ExitClass (REQ-659 BR-21, REQ-662 BR-8). The raw code through
         ``exit_codes``, an undeclared code ``error``; with no claim, a refusal the harness
         recorded (the result's denial list, or its own refusal line on ``stderr``) is
-        ``denied``; output that did not parse is never ``ok`` (BR-6)."""
+        ``denied``; output that did not parse is never ``ok`` (BR-6).
+
+        On a block whose harness carries on after a denial (``denial_continues``, REQ-662
+        ADR-16) a recorded refusal is ``denied`` whatever the session claims, and output that
+        did not parse (a stream cut short) is ``error`` whatever it holds: a denial does not
+        outrank a parse failure. Every other block reads as before, the claim first."""
         if rc is None:
             klass = "error"
         else:
             klass = self.block["exit_codes"].get(str(rc))
             if klass is None:
                 klass = "ok" if rc == 0 else "error"
-        if claim is None and (result.get("denials") or self.refusal_line(stderr)):
+        refused = bool(result.get("denials") or self.refusal_line(stderr))
+        if self.denial_continues:
+            if result.get("error"):
+                return "error" if klass == "ok" else klass
+            return "denied" if refused else klass
+        if claim is None and refused:
             return "denied"
         if result.get("error") and klass == "ok":
             return "error"
         return klass
+
+    def sandbox_violation(self, result):
+        """The Rule B violation of a run whose tool records say they ran in the harness's
+        sandbox (``result["sandboxed"]``) on a block declaring ``fence_runner_env: admitted``,
+        or None (REQ-662 ADR-14). That declaration holds only while the harness runs
+        unsandboxed, where the fence runner is no exit; a sandbox a managed policy turned on,
+        which no file the bypass scan reads shows, shows here. Under ``refused`` it is None."""
+        count = result.get("sandboxed") or 0
+        if not count or self.fence_runner_env != "admitted":
+            return None
+        return ("harness %s ran %d tool call%s in its sandbox (%s.%s \"true\" in its records), "
+                "and its block declares fence_runner_env: admitted, which holds only while it "
+                "runs unsandboxed (REQ-662 ADR-14)"
+                % (self.name, count, "" if count == 1 else "s", TELEMETRY_KEY,
+                   SANDBOX_APPLIED_KEY))
 
     def exit_denied(self, rc):
         """Whether ``exit_codes`` maps the raw exit code ``rc`` to ``denied``: False for no
@@ -944,6 +1000,75 @@ def _at(doc, path):
             return None
         node = node.get(part)
     return node
+
+
+#: Where a tool record says its call ran in the harness's sandbox (REQ-662 ADR-14): a
+#: ``sandboxApplied`` of ``"true"`` (or ``true``) at any depth under a ``toolTelemetry``
+#: object. Read from the harness's own records, never from the model's text (LESSON-847).
+TELEMETRY_KEY = "toolTelemetry"
+SANDBOX_APPLIED_KEY = "sandboxApplied"
+#: The longest denial message or refused command a collected denial keeps.
+DENIAL_TEXT_MAX = 300
+
+
+def _sandbox_applied(record):
+    """Whether ``record``, one parsed event or result, says a call ran in the harness's
+    sandbox (:data:`SANDBOX_APPLIED_KEY` under :data:`TELEMETRY_KEY`). Walked without
+    recursion, so no nesting the parser accepted can stop the walk."""
+    stack = [(record, False)]
+    while stack:
+        node, under = stack.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if under and key == SANDBOX_APPLIED_KEY and (value is True or value == "true"):
+                    return True
+                stack.append((value, under or key == TELEMETRY_KEY))
+        elif isinstance(node, list):
+            stack.extend((value, under) for value in node)
+    return False
+
+
+def _collect_denials(events, spec):
+    """REQ-662 ADR-16: each event of type ``spec["event"]`` whose value at ``spec["key"]`` is a
+    string holding one of ``spec["match"]``, as ``{message, command}``: the harness's own
+    words, and the command it refused where ``spec["command"]`` says it is read
+    (:func:`_request_command`), each cut to :data:`DENIAL_TEXT_MAX`. Read from every such
+    event, in stream order: a harness that carries on after a denial records it mid-stream. A
+    failed record whose value matches no substring is no denial."""
+    out = []
+    for index, event in enumerate(events):
+        if event.get("type") != spec["event"]:
+            continue
+        said = _at(event, spec["key"])
+        if not isinstance(said, str) or not any(m in said for m in spec["match"]):
+            continue
+        denial = {"message": said[:DENIAL_TEXT_MAX]}
+        command = _request_command(events, index, spec["command"]) \
+            if isinstance(spec.get("command"), dict) else None
+        if command is not None:
+            denial["command"] = command
+        out.append(denial)
+    return out
+
+
+def _request_command(events, index, spec):
+    """The command the denial ``events[index]`` refused, as ``output.denials.command``
+    declares (``{event, key, join}``): the string at ``key`` in the latest event of type
+    ``event``, the denial itself included, whose value at ``join`` equals the denial's, or in
+    the denial itself when ``join`` is left out. None when no such event holds one."""
+    denial = events[index]
+    join = spec.get("join")
+    if join is None:
+        request = denial if denial.get("type") == spec["event"] else None
+    else:
+        want = _at(denial, join)
+        if want is None or isinstance(want, (dict, list)):
+            return None
+        request = next((event for event in reversed(events[:index + 1])
+                        if event.get("type") == spec["event"] and _at(event, join) == want),
+                       None)
+    value = _at(request, spec["key"]) if request is not None else None
+    return value[:DENIAL_TEXT_MAX] if isinstance(value, str) else None
 
 
 def terminal_claim(text):

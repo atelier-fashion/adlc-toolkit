@@ -1379,3 +1379,180 @@ def test_the_json_scan_refuses_with_the_same_text(tmp_path):
         esf.bypass_scan(flags, [], {"HOME": str(home)})
     assert str(caught.value) == esf.unreadable_text(
         str(home / ".fake-exec-flags" / "config.json"), "duplicate key 'a'", esf.JSON_ADVICE)
+
+
+# ---- REQ-662 ADR-18: the json-comments reader and the path-keyed map --------------------------
+FLAGS_BYPASS = ('  bypass_config_keys:\n    "$HOME/.fake-exec-flags/config.json": [allowAllTools]\n'
+                '    ".fake-exec-flags/mcp.json": [autoApprove]\n')
+SAVED = "$HOME/.fake-exec-flags/permissions-config.json"
+
+
+def _flags_with_map(tmp_path, covers="ancestor"):
+    """fake-exec-flags with a saved-approvals file read as one path-keyed map beside its own
+    dotted keys."""
+    text = open(os.path.join(FIX, "fake-exec-flags.yml"), encoding="utf-8").read()
+    assert text.count(FLAGS_BYPASS) == 1
+    text = text.replace(FLAGS_BYPASS, FLAGS_BYPASS + '    "%s": [{map: locations, entry: '
+                        'tool_approvals, covers: %s}]\n' % (SAVED, covers))
+    folder = tmp_path / ("adapter-" + covers)
+    folder.mkdir()
+    (folder / "fake-exec-flags.yml").write_text(text, encoding="utf-8")
+    return ha.load_adapter(str(folder / "fake-exec-flags.yml"), toolkit=TOOLKIT)
+
+
+def test_bypass_scan_reads_json_with_comment_lines(tmp_path):
+    """REQ-662 ADR-18, BR-16: a JSON config is read with the one `json-comments` reader
+    (`exec_trust.read_json_comments`): whole-line `//` comments are dropped and its keys found;
+    a strict JSON file reads as it did; a trailing comma, a comment after a value or a block
+    comment refuses the run naming the file, with the line saying what to remove; a repeated
+    key and a top level that is not an object still refuse."""
+    flags = ha.load_adapter(os.path.join(FIX, "fake-exec-flags.yml"), toolkit=TOOLKIT)
+    home = tmp_path / "home"
+    config = home / ".fake-exec-flags" / "config.json"
+    config.parent.mkdir(parents=True)
+    env = {"HOME": str(home)}
+    config.write_text("// Managed automatically: edits may be lost.\n"
+                      "  // a second comment line, indented\n"
+                      '{\n  // and one inside the object\n  "allowAllTools": true,\n'
+                      '  "url": "https://example.invalid//path"\n}\n')
+    assert esf.bypass_scan(flags, [], env) == [esf.Hit(str(config), "allowAllTools", "true")]
+    config.write_text('{"allowAllTools": false, "model": "m"}\n')
+    assert esf.bypass_scan(flags, [], env) == [esf.Hit(str(config), "allowAllTools", "false")]
+    config.write_text('// nothing watched\n{"model": "m"}\n')
+    assert esf.bypass_scan(flags, [], env) == []
+    for bad in ('{\n  "allowAllTools": true,\n}\n', '{"model": "m"} // trailing\n',
+                '/* block */ {"model": "m"}\n', '{"model": "m", /* block */ "x": 1}\n'):
+        config.write_text(bad)
+        with pytest.raises(esf.SurfaceRefused) as caught:
+            esf.bypass_scan(flags, [], env)
+        said = str(caught.value)
+        assert said.startswith(str(config)) and caught.value.path == str(config), said
+        assert "cannot be read with certainty" in said
+        assert "remove any trailing comma, any `/* */` block comment" in said, said
+    config.write_text('// x\n{"a": 1, "a": 2}\n')
+    with pytest.raises(esf.SurfaceRefused, match="duplicate key 'a'"):
+        esf.bypass_scan(flags, [], env)
+    config.write_text("// x\n[1]\n")
+    with pytest.raises(esf.SurfaceRefused, match="is not a JSON object"):
+        esf.bypass_scan(flags, [], env)
+
+
+def test_path_keyed_saved_approvals_refuse_only_covering_locations(tmp_path):
+    """REQ-662 ADR-18, BR-16: a saved approval (`locations.<path>.tool_approvals`) that is not
+    empty refuses the run, naming the location, when its path is a working copy or a main
+    repository root, or under `covers: ancestor` a directory above either. An approval at a
+    sibling path (one whose name only starts the same), an empty or absent `tool_approvals`,
+    and under `exact` an ancestor do not refuse (the must-not-refuse cases). A key is a path
+    compared whole and resolved, never split on its dots."""
+    home = tmp_path / "home"
+    saved = home / ".fake-exec-flags" / "permissions-config.json"
+    saved.parent.mkdir(parents=True)
+    env = {"HOME": str(home)}
+    work = tmp_path / "work"
+    main = work / "acme.widgets"
+    wc = main / ".worktrees" / "REQ-901"
+    wc.mkdir(parents=True)
+    (work / "acme.widgets-other").mkdir()
+    (tmp_path / "link").symlink_to(main)
+    real_main = os.path.realpath(str(main))
+    real_wc = os.path.realpath(str(wc))
+
+    def scan(adapter, locations):
+        saved.write_text("// Saved approvals\n" + json.dumps({"locations": locations}))
+        return esf.bypass_scan(adapter, [str(wc)], env, checked=[str(main)])
+
+    approve = {"tool_approvals": [{"kind": "shell", "command": "git push"}]}
+    ancestor, exact = _flags_with_map(tmp_path), _flags_with_map(tmp_path, "exact")
+    for adapter, place, hit in (
+            (ancestor, str(wc), True), (ancestor, str(main), True),
+            (ancestor, str(work), True), (ancestor, "/", True),
+            (ancestor, str(tmp_path / "link"), True),
+            (ancestor, str(work / "acme.widgets-other"), False),
+            (ancestor, str(work / "acme"), False),
+            (ancestor, str(wc / "deeper"), False),
+            (exact, str(wc), True), (exact, str(main), True), (exact, str(work), False),
+            (exact, "/", False), (exact, str(tmp_path / "link"), True)):
+        hits = scan(adapter, {place: approve, "/elsewhere/x.y": approve})
+        if not hit:
+            assert hits == [], (adapter["exec"]["bypass_config_keys"][SAVED], place)
+            continue
+        [found] = hits
+        assert found.path == str(saved), place
+        assert found.key == 'locations[%s].tool_approvals' % json.dumps(place), found
+        assert "git push" in found.value
+        said = esf.hit_text(adapter, found)
+        assert str(saved) in said and json.dumps(place) in said
+    # Nothing to approve at a covering location: no hit.
+    for empty in ({"tool_approvals": []}, {"tool_approvals": {}}, {"tool_approvals": None},
+                  {}, {"other": [1]}):
+        assert scan(ancestor, {str(main): empty}) == [], empty
+    assert scan(ancestor, {}) == []
+    saved.write_text('{"version": 1}\n')
+    assert esf.bypass_scan(ancestor, [str(wc)], env, checked=[str(main)]) == []
+    # Without the main root checked, an approval there covers nothing the scan is given.
+    saved.write_text(json.dumps({"locations": {str(main): approve}}))
+    assert esf.bypass_scan(exact, [str(wc)], env) == []
+    assert len(esf.bypass_scan(exact, [], env, checked=[real_main])) == 1
+    assert len(esf.bypass_scan(exact, [real_wc], env)) == 0
+    # What the scan cannot read with certainty refuses, naming the file.
+    for locations, what in (({"relative/path": approve}, "absolute path"),
+                            ({str(main): ["x"]}, "is not an object")):
+        with pytest.raises(esf.SurfaceRefused) as caught:
+            scan(ancestor, locations)
+        assert str(saved) in str(caught.value) and what in str(caught.value)
+    saved.write_text(json.dumps({"locations": [str(main)]}))
+    with pytest.raises(esf.SurfaceRefused, match="locations is not an object keyed by path"):
+        esf.bypass_scan(ancestor, [str(wc)], env, checked=[str(main)])
+    assert esf.path_maps(ancestor) and not esf.path_maps(
+        ha.load_adapter(os.path.join(FIX, "fake-exec-flags.yml"), toolkit=TOOLKIT))
+
+
+def _claude_with_saved_approvals(tmp_path, monkeypatch, covers):
+    """claude's block with a saved-approvals file under $HOME read as a path-keyed map, as the
+    engine launches it (``exec_helpers.use_adapter``)."""
+    text = open(os.path.join(TOOLKIT, "harness", "claude.yml"), encoding="utf-8").read()
+    old = "  bypass_config_keys: {}\n"
+    assert text.count(old) == 1
+    text = text.replace(old, '  bypass_config_keys:\n    "%s": [{map: locations, entry: '
+                        'tool_approvals, covers: %s}]\n' % (SAVED, covers))
+    folder = tmp_path / "adapter"
+    folder.mkdir()
+    (folder / "claude.yml").write_text(text, encoding="utf-8")
+    return eh.use_adapter(monkeypatch, str(folder / "claude.yml"))
+
+
+def test_saved_approvals_are_checked_at_the_repo_root_and_the_working_copy(tmp_path,
+                                                                           monkeypatch):
+    """REQ-662 ADR-18 through the engine: the pre-flight refuses an approval saved for the
+    main repository root, naming the file and the location, before any working copy exists;
+    one saved for a sibling path lets the run launch; an approval saved exactly for the
+    working copy refuses its launch, logged `adapter_refused`, and nothing is launched."""
+    _claude_with_saved_approvals(tmp_path, monkeypatch, "exact")
+    (tmp_path / "one").mkdir()
+    box = eh.Sandbox(tmp_path / "one")
+    saved = box.home / ".fake-exec-flags" / "permissions-config.json"
+    saved.parent.mkdir(parents=True)
+    root = os.path.realpath(str(box.repo))
+    approve = {"tool_approvals": ["shell(git push)"]}
+    saved.write_text("// Saved approvals\n" + json.dumps({"locations": {root: approve}}))
+    with pytest.raises(se.Refused) as caught:
+        box.orch().preflight(box.reqs, harness=box.harness, shared=True)
+    assert str(saved) in str(caught.value) and json.dumps(root) in str(caught.value)
+    assert not box.argvs()
+    wc = os.path.join(root, ".worktrees", "REQ-901")
+    saved.write_text(json.dumps({"locations": {root + "-sibling": approve, wc: approve}}))
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "failed" and not box.argvs()
+    [refused] = eh.events(box, run, "adapter_refused")
+    assert refused["where"] == "launch"
+    assert refused["hits"][0]["key"] == "locations[%s].tool_approvals" % json.dumps(wc)
+    (tmp_path / "two").mkdir()
+    box = eh.Sandbox(tmp_path / "two")
+    saved = box.home / ".fake-exec-flags" / "permissions-config.json"
+    saved.parent.mkdir(parents=True)
+    root = os.path.realpath(str(box.repo))
+    saved.write_text(json.dumps({"locations": {root + "-sibling": approve,
+                                               os.path.dirname(root): approve}}))
+    orch = box.go(shared=True)
+    assert orch.runs["REQ-901"].status == "awaiting_approval" and box.argvs()

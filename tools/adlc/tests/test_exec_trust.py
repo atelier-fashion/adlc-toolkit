@@ -977,3 +977,84 @@ def test_a_path_defined_as_a_key_and_a_table_is_refused_not_pre_existing(env):
     assert g.pre_existing and not g.written and not g.adopted
     assert et.revoke(g).status == et.PRE_EXISTING
     assert read(env.config) == once
+
+
+# ---- REQ-662 ADR-15: a harness trusted by a flag, its trust key watched ----------------------
+#: The watched user config as a harness keeps it: a comment line above strict JSON, one other
+#: project already trusted.
+WATCHED = ("// Managed by the harness; edits may be lost.\n"
+           '{\n  "model": "m-1",\n  "trustedFolders": ["/srv/other"]\n}\n')
+
+
+def _flag_sandbox(root, monkeypatch, body=WATCHED):
+    """An exec Sandbox under ``root`` launching claude's block trusted by a flag
+    (`trust_grant: flag`), whose `trust_watch` is `trustedFolders` in a `json-comments` file
+    under the sandbox HOME (``box.user_config``), seeded with ``body``."""
+    import exec_helpers as eh
+    root.mkdir()
+    text = open(os.path.join(TOOLKIT, "harness", "claude.yml"), encoding="utf-8").read()
+    old = "  trust_grant: none\n"
+    assert text.count(old) == 1
+    text = text.replace(old, "  trust_grant: flag\n  trust_watch: {path: $HOME/.fake-watch/"
+                             "config.json, format: json-comments, key: trustedFolders}\n")
+    folder = root / "adapter"
+    folder.mkdir()
+    (folder / "claude.yml").write_text(text, encoding="utf-8")
+    eh.use_adapter(monkeypatch, str(folder / "claude.yml"))
+    box = eh.Sandbox(root)
+    box.user_config = str(box.home / ".fake-watch" / "config.json")
+    os.makedirs(os.path.dirname(box.user_config))
+    with open(box.user_config, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    return box
+
+
+def test_flag_trust_writes_nothing_and_watches_the_trust_key(tmp_path, monkeypatch):
+    """REQ-662 ADR-15, BR-5, AC-5: the pre-flight accepts `trust_grant: flag`; its grant and
+    its revoke write nothing, so the watched file ends byte-identical and no
+    `trust_file_changed` is logged. A change elsewhere in that file logs nothing either (the
+    must-not-fire cases). An entry the harness adds under the watched key logs
+    `trust_file_changed` naming it, with a note, and blocks nothing: the run halts at the
+    gate. A file that no longer reads once its `//` lines are dropped (a trailing comma) is
+    logged with `unreadable` in place of its snapshot, never read as empty."""
+    import exec_helpers as eh
+    import sprint_exec as se
+    box = _flag_sandbox(tmp_path / "quiet", monkeypatch)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval" and run.exec["trustMechanism"] == "flag"
+    kinds = [r["kind"] for r in box.log(run)]
+    assert "trust_granted" in kinds and "trust_revoked" not in kinds
+    assert eh.read_text(box.user_config) == WATCHED
+    orch.reject("REQ-901", "enough", decided_by="operator")
+    assert eh.read_text(box.user_config) == WATCHED
+    assert "trust_revoked" in [r["kind"] for r in box.log(run)]
+    assert not eh.events(box, run, "trust_file_changed")
+
+    elsewhere = WATCHED.replace('"m-1"', '"m-2"').replace("// Managed", "// Rewritten")
+    box = _flag_sandbox(tmp_path / "elsewhere", monkeypatch)
+    box.req(surface_writes={box.user_config: elsewhere})
+    run = box.go(shared=True).runs["REQ-901"]
+    assert run.status == "awaiting_approval" and eh.read_text(box.user_config) == elsewhere
+    assert not eh.events(box, run, "trust_file_changed")
+
+    box = _flag_sandbox(tmp_path / "added", monkeypatch)
+    root = os.path.realpath(str(box.repo))
+    box.req(surface_writes={box.user_config: WATCHED.replace(
+        '["/srv/other"]', '["/srv/other", %s]' % json.dumps(root))})
+    run = box.go(shared=True).runs["REQ-901"]
+    assert run.status == "awaiting_approval"
+    [changed] = eh.events(box, run, "trust_file_changed")
+    assert changed["config"] == box.user_config and changed["added"] == [root]
+    assert changed["before"] != changed["after"] != se.UNREADABLE
+    said = [n for n in run.doc["notes"] if box.user_config in n]
+    assert said and root in said[0] and "trustedFolders" in said[0], run.doc["notes"]
+
+    box = _flag_sandbox(tmp_path / "unreadable", monkeypatch)
+    box.req(surface_writes={box.user_config: WATCHED.replace('"/srv/other"]', '"/srv/other",]')})
+    run = box.go(shared=True).runs["REQ-901"]
+    assert run.status == "awaiting_approval"
+    [changed] = eh.events(box, run, "trust_file_changed")
+    assert changed["after"] == se.UNREADABLE and changed["before"] != se.UNREADABLE
+    assert changed["added"] == []
+    assert any("did not read as JSON" in n for n in run.doc["notes"]), run.doc["notes"]

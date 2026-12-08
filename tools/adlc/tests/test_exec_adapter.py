@@ -1996,3 +1996,250 @@ def test_bypass_config_keys_path_keyed_map_form_and_its_refusals(tmp_path):
         % (_BYPASS_MAP % "exact"))])
     assert error.field == "exec.bypass_config_keys..other/permissions.json"
     assert "neither a user path" in str(error)
+
+
+# ---- REQ-662 TASK-342: the engine arms for a flag-trust, no-sandbox adapter -------------------
+def test_env_set_refuses_every_name_the_engine_sets(tmp_path):
+    """REQ-662 ADR-12: `env_set` names no variable the engine sets in a launch's child itself
+    (`ha.ENGINE_ENV`, the one list the engine is held to in test_exec_launch), whatever the
+    launch mode: the forge credentials, git's numbered config pins and every `ADLC_` name. A
+    name that only shares a stem with one loads."""
+    for name in ("GH_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
+                 "GIT_CONFIG_VALUE_12"):
+        error = _refusal(tmp_path, "fake-exec-flags", [("add", 'env_set: {%s: "x"}' % name)])
+        assert error.field == "exec.env_set." + name, str(error)
+        assert "the engine sets in every launch's child itself" in str(error), str(error)
+    error = _refusal(tmp_path, "fake-exec-flags", [("add", 'env_set: {ADLC_EXEC_RUN_TAG: "x"}')])
+    assert error.field == "exec.env_set.ADLC_EXEC_RUN_TAG" and "ADLC_" in str(error)
+    for name in ("GH_HOST", "GIT_CONFIG_NOSYSTEM", "GH_TOKENS", "XGH_TOKEN"):
+        loaded = _loads(tmp_path, "fake-exec-flags", add='env_set: {%s: "x"}' % name)
+        assert loaded["exec"]["env_set"] == {name: "x"}
+    import exec_prompt as ep
+    import launch_record as lr
+    for name in ("ADLC_EXEC_RUN", "ADLC_DISABLE_DELEGATE", lr.TAG_ENV, ep.SANDBOX_ENV):
+        assert ha.engine_env(name), name
+
+
+def test_child_env_sets_env_set_between_the_copy_and_the_engine(tmp_path):
+    """REQ-662 ADR-12, BR-13: the child gets the adapter's lists from the operator's
+    environment, then `env_set`'s literal values over them, then the engine's own variables;
+    nothing else. A block without `env_set` builds the child as before. An `env_set` that
+    names an engine variable (one the loader would refuse) never reaches the child, even in
+    the mode where the engine sets no value of its own."""
+    plain = ea.ExecAdapter(_loads(tmp_path, "fake-exec-flags"), TOOLKIT)
+    adapter = ea.ExecAdapter(_loads(tmp_path, "fake-exec-flags",
+                                    add='env_set: {FOO_PIN: "false", BAR_PIN: "1"}'), TOOLKIT)
+    environ = {"HOME": "/h", "PATH": "/p", "FOO_PIN": "operator", "OTHER": "x"}
+    engine = {"ADLC_EXEC_RUN": "REQ-1", "GH_CONFIG_DIR": "/gh", "GH_TOKEN": "tok"}
+    if not plain.delegate_supported:
+        engine["ADLC_DISABLE_DELEGATE"] = "1"
+    before = plain.child_env(environ, "REQ-1", "tok", "/gh", False)
+    assert before == dict({"HOME": "/h", "PATH": "/p"}, **engine)
+    after = adapter.child_env(environ, "REQ-1", "tok", "/gh", False)
+    assert after == dict(before, FOO_PIN="false", BAR_PIN="1")
+    hostile = _with(adapter, env_set={"GH_TOKEN": "adapter", "ADLC_EXEC_RUN": "x",
+                                      "FOO_PIN": "false"})
+    shared = hostile.child_env({"HOME": "/h", "PATH": "/p"}, "REQ-1", None, "/gh", True)
+    assert "GH_TOKEN" not in shared and shared["ADLC_EXEC_RUN"] == "REQ-1"
+    assert shared["FOO_PIN"] == "false"
+
+
+#: The output block of fake-exec-flags, and the Copilot-shaped stream that replaces it: the
+#: shape ADR-16 gives Copilot, read from the committed capture.
+FLAGS_JSON_OUTPUT = ("  output:\n    format: json\n    source: stdout\n    session_id: session.id\n"
+                     "    final_message: result.text\n    denials: denied\n")
+COPILOT_MATCH = ('["denied due to the following rules", "no interactive user response was '
+                 'available", "dangerous shell expansion patterns"]')
+COPILOT_COMMAND = ("{event: tool.execution_start, key: data.arguments.command, "
+                   "join: data.toolCallId}")
+
+
+def _stream_output(match=COPILOT_MATCH, command=COPILOT_COMMAND):
+    denials = "{event: tool.execution_complete, key: data.error.message, match: %s%s}" % (
+        match, ", command: %s" % command if command else "")
+    return ("  output:\n    format: jsonl-stream\n    source: stdout\n"
+            "    session_id: {event: session.start, key: data.sessionId}\n"
+            "    final_message: {event: assistant.message, key: data.content}\n"
+            "    terminal_event: result\n    denials: %s\n" % denials)
+
+
+def _copilot_shaped(tmp_path, *steps, output=None):
+    """fake-exec-flags as a Copilot-shaped stream adapter that carries on after a denial,
+    read through the loader, with ``steps`` (:func:`_apply`) after."""
+    text = _apply("fake-exec-flags", [("sub", FLAGS_JSON_OUTPUT, output or _stream_output()),
+                                      ("add", "denial_continues: true")] + list(steps))
+    return ea.ExecAdapter(ha.load_adapter(_write(tmp_path, "fake-exec-flags", text),
+                                          toolkit=TOOLKIT), TOOLKIT)
+
+
+CAPTURE = os.path.join(HERE, "fixtures", "copilot-1.0.119-events.jsonl")
+
+
+def _capture():
+    with open(CAPTURE, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_denials_are_collected_from_every_tool_record(tmp_path):
+    """REQ-662 ADR-16, BR-6: under `jsonl-stream` a `denials` field with `match` collects
+    every record of its event whose value at its key holds one of the substrings, wherever
+    it stands in the stream, each with the harness's own words and the command it refused,
+    read from the request the record answers (`command`). On the committed 1.0.119 capture:
+    three refusals mid-stream, then more records and a `result`. The successful call is no
+    denial, and a failed record whose message matches no entry is not one either (the
+    must-not-fire case). Without `command` the words are kept alone."""
+    adapter = _copilot_shaped(tmp_path)
+    out = adapter.parse_result(_capture())
+    assert out["error"] is None and out["text"] == "DONE"
+    assert out["session_id"] == "d7f2d7e9-5d30-4421-be4a-f93c0b29aa66"
+    assert [d["command"] for d in out["denials"]] == ["rm -f x", "touch y", "echo `date`"]
+    words = [d["message"] for d in out["denials"]]
+    assert "denied due to the following rules: `shell(rm:*)`" in words[0]
+    assert "no interactive user response was available" in words[1]
+    assert "dangerous shell expansion patterns" in words[2]
+    assert not any("echo ok" == d["command"] for d in out["denials"])
+    # The third record failed (`success: false`) for a reason the narrower list does not name.
+    two = _copilot_shaped(tmp_path, output=_stream_output(
+        match='["denied due to the following rules", "no interactive user response was '
+              'available"]'))
+    assert [d["command"] for d in two.parse_result(_capture())["denials"]] == \
+        ["rm -f x", "touch y"]
+    bare = _copilot_shaped(tmp_path, output=_stream_output(command=None))
+    assert [sorted(d) for d in bare.parse_result(_capture())["denials"]] == [["message"]] * 3
+    # A request read from the denial itself (no `join`), one joined on another shared key, and
+    # a join that finds no request, which keeps the words alone.
+    own = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_complete, key: data.toolCallId}"))
+    assert own.parse_result(_capture())["denials"][0]["command"] == \
+        "call_NhgHrUyhKClAdJLX2u3cFZr8"
+    by_turn = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_start, key: data.arguments.command, join: data.turnId}"))
+    assert [d.get("command") for d in by_turn.parse_result(_capture())["denials"]] == \
+        ["rm -f x", "touch y", "echo `date`"]
+    nowhere = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_start, key: data.arguments.command, join: data.nope}"))
+    assert [sorted(d) for d in nowhere.parse_result(_capture())["denials"]] == [["message"]] * 3
+
+
+def test_denial_command_is_read_beside_match_only(tmp_path):
+    """REQ-662 ADR-16: `output.denials.command` is `{event, key, join}`, read beside `match`
+    alone; `join` may be left out only when the command is read from the denial itself.
+    Each malformed spelling refuses the adapter naming the key."""
+    loaded = _copilot_shaped(tmp_path).block["output"]["denials"]["command"]
+    assert loaded == {"event": "tool.execution_start", "key": "data.arguments.command",
+                      "join": "data.toolCallId"}
+    field = "exec.output.denials.command"
+    cases = [
+        ("{event: tool.execution_complete, key: data.error.message, command: %s}"
+         % COPILOT_COMMAND, field, "read only beside match"),
+        ("{event: e, key: k, match: [x], command: {key: data.x, join: data.y}}",
+         field + ".event", "is required"),
+        ("{event: e, key: k, match: [x], command: {event: s, join: data.y}}",
+         field + ".key", "is required"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: data.x}}",
+         field + ".join", "is required when command.event (s) is not the denial's own event"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: a..b, join: data.y}}",
+         field + ".key", "must be a key path"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: data.x, join: [y]}}",
+         field + ".join", "must be a key path"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: data.x, join: y, z: 1}}",
+         field + ".z", "unknown key"),
+        ("{event: e, key: k, match: [x], command: {event: 's t', key: data.x, join: y}}",
+         field + ".event", "is not an event type"),
+        ("{event: e, key: k, match: [x], command: data.arguments.command}", field,
+         "must be a mapping"),
+    ]
+    for denials, want, reason in cases:
+        output = _stream_output().replace(
+            _stream_output().split("    denials: ", 1)[1], denials + "\n")
+        with pytest.raises(ha.AdapterError) as exc:
+            _copilot_shaped(tmp_path, output=output)
+        assert exc.value.field == want, (denials, str(exc.value))
+        assert reason in str(exc.value), (denials, str(exc.value))
+    # Only `denials` carries it.
+    error = _refusal(tmp_path, "fake-exec-flags", [
+        ("sub", FLAGS_JSON_OUTPUT, _stream_output().replace(
+            "    session_id: {event: session.start, key: data.sessionId}",
+            "    session_id: {event: session.start, key: data.sessionId, command: x}"))])
+    assert error.field == "exec.output.session_id.command" and "unknown key" in str(error)
+    # The in-record form loads with no join.
+    own = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_complete, key: data.toolCallId}"))
+    assert "join" not in own.block["output"]["denials"]["command"]
+
+
+def _without_result(text):
+    return "".join(line + "\n" for line in text.splitlines()
+                   if line.strip() and json.loads(line)["type"] != "result")
+
+
+def test_a_denial_outranks_the_claim_only_where_the_harness_carries_on(tmp_path):
+    """REQ-662 ADR-16, BR-8: on a `denial_continues` block a collected denial reads `denied`
+    with a claim as without one; a stream cut short reads `error` whatever it holds, since a
+    denial does not outrank a parse failure; a run with no denial keeps its code's class. On
+    a block without `denial_continues` a claim still outranks a denial, as Claude's and
+    Codex's do today."""
+    adapter = _copilot_shaped(tmp_path)
+    result = adapter.parse_result(_capture())
+    assert adapter.denial_continues and result["denials"]
+    assert adapter.exit_class(0, result, "completed") == "denied"
+    assert adapter.exit_class(0, result, None) == "denied"
+    cut = adapter.parse_result(_without_result(_capture()))
+    assert cut["denials"] and "no result event" in cut["error"]
+    assert adapter.exit_class(0, cut, "completed") == "error"
+    assert adapter.exit_class(0, cut, None) == "error"
+    clean = dict(result, denials=[])
+    assert adapter.exit_class(0, clean, "completed") == "ok"
+    assert adapter.exit_class(1, clean, "completed") == "error"
+    # The same block declaring false, and the shipped blocks: the claim first.
+    plain = _with(adapter, denial_continues="false")
+    assert not plain.denial_continues
+    assert plain.exit_class(0, result, "completed") == "ok"
+    assert plain.exit_class(0, result, None) == "denied"
+    for name in SHIPPED_2:
+        shipped = ea.load(name, TOOLKIT)
+        assert not shipped.denial_continues
+        denied = {"denials": [{"tool_name": "Bash"}], "error": None}
+        assert shipped.exit_class(0, denied, "awaiting_approval") == "ok"
+        assert shipped.exit_class(0, denied, None) == "denied"
+
+
+def _tool_record(applied, where="properties"):
+    telemetry = {"sandboxApplied": applied} if where is None else {where: {
+        "sandboxApplied": applied}}
+    return {"type": "tool.execution_complete", "data": {
+        "toolCallId": "c1", "success": True, "toolTelemetry": telemetry}}
+
+
+def _one_call_stream(record, content="done"):
+    events = [{"type": "session.start", "data": {"sessionId": "s-1"}}, record,
+              {"type": "assistant.message", "data": {"content": content}},
+              {"type": "result", "sessionId": "s-1", "exitCode": 0}]
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def test_a_sandboxed_tool_record_violates_only_an_admitted_runner_env(tmp_path):
+    """REQ-662 ADR-14, BR-19: a tool record whose `toolTelemetry` says `sandboxApplied: "true"`
+    is a protocol violation on a block declaring `fence_runner_env: admitted`, whose reading
+    holds only while the harness runs unsandboxed. The same record under `refused`, `"false"`
+    under `admitted`, the committed capture (every call unsandboxed) and the words in the
+    model's message are none (the must-not-fire cases)."""
+    admitted = _copilot_shaped(tmp_path, ("add", "fence_runner_env: admitted"))
+    refused = _copilot_shaped(tmp_path, ("add", "fence_runner_env: refused"))
+    assert admitted.fence_runner_env == "admitted" and refused.fence_runner_env == "refused"
+    for record in (_tool_record("true"), _tool_record(True), _tool_record("true", None),
+                   _tool_record("true", "nested")):
+        on = admitted.parse_result(_one_call_stream(record))
+        assert on["error"] is None and on["sandboxed"] == 1
+        said = admitted.sandbox_violation(on)
+        assert 'toolTelemetry.sandboxApplied "true"' in said and "admitted" in said
+        assert refused.sandbox_violation(refused.parse_result(_one_call_stream(record))) is None
+    off = admitted.parse_result(_one_call_stream(_tool_record("false")))
+    assert off["sandboxed"] == 0 and admitted.sandbox_violation(off) is None
+    assert admitted.parse_result(_capture())["sandboxed"] == 0
+    text = admitted.parse_result(_one_call_stream(
+        {"type": "tool.execution_complete", "data": {"sandboxApplied": "true"}},
+        content='toolTelemetry: {"sandboxApplied": "true"}'))
+    assert text["sandboxed"] == 0 and admitted.sandbox_violation(text) is None
+    # A shipped block declares nothing, so reads `refused`.
+    assert ea.load("claude", TOOLKIT).sandbox_violation({"sandboxed": 3}) is None
