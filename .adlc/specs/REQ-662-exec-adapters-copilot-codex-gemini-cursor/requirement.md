@@ -4,7 +4,7 @@ title: "Exec adapters for Copilot CLI, Codex, Gemini CLI and Cursor, accepted on
 status: in-progress
 deployable: false
 created: 2026-10-27
-updated: 2026-12-04
+updated: 2026-12-08
 component: "adlc/harness"
 domain: "adlc"
 stack: ["sh", "python", "yaml", "markdown"]
@@ -257,6 +257,12 @@ residuals (BR-19); REQ-659's structural halt is the gate.
 - [x] **Answered for Codex (2026-11-18): allowed by a prefix rule, outside the sandbox.** The design routes the Step 0 branch push through the runner (architecture ADR-9), and a push needs the network. The real runs show a runner inside the sandbox cannot push: while the runner line carried a bare fence id, Codex matched no rule, the runner ran sandboxed, and its push failed with `remote unpack failed: unable to create temporary object directory`; with the id quoted the allow matched and the branch reached the origin (`codex-exec-manual.md`, fact 1 and row `push-through-runner`). So the runner is allowed, its reach is bounded by ADR-7's audit alone, and that is declared as BR-19 (f). The allocation fence's own sandboxed control run was not made; the push decides the question. **Partly answered (2026-11-17):** `runner-prefix` reads `pass` on Codex with the runner allowed by a prefix rule: the runner was admitted and all twelve controls were refused. The sandboxed control run of the allocation fence is not done. On Codex, should the runner be allowed by a prefix rule, which REQ-655 records runs it outside the `workspace-write` sandbox, or left unmatched so it runs inside the sandbox? Inside, the network-using fences (`gh`, `git push` of id refs) may fail. Outside, ADR-7's audit is the only bound (BR-19 f). The `runner-prefix` variant and a sandboxed control run of the close-out's allocation fence decide it.
 
 ## Amendments
+
+- **2026-12-08, the Cursor stage is withdrawn (REQ-739).** Cursor was renamed Grok Build on 2026-11-30, and on 2026-12-08 the toolkit retired the Cursor harness instead of supporting Grok Build. REQ-739 removed `harness/cursor.yml`, and `adlc harness` now refuses `cursor` by name. Where a rule's text above or below differs from this entry, the entry governs.
+  - **The Cursor exec stage is withdrawn.** No exec block, fake exec scenario, parser fixture, census or README exec section is owed for Cursor, and none will be built.
+  - **The stages still owed are Antigravity and Copilot.** The REQ is `complete` when those two close.
+  - **Every clause that names Cursor reads without it.** That covers the Description, the ExecBlock rows that give Cursor's value, BR-1's list of adapter files, BR-4's deny forms, AC-16's example fake, the External Dependencies and Assumptions entries, the §6.3 Open Question, and the 2026-11-17 amendment's stage list and unstaged-adapter list. "Four" adapters or exec blocks means three: Codex, Antigravity and Copilot.
+  - **The title and the rule text are left as written,** as the other amendments leave them.
 
 - **2026-12-02, the deferred sandbox item is REQ-726, and REQ-726 BR-7 changes what admits `worktree` on a sandboxing harness.** The stage-1 amendment below deferred "keeping in the sandbox the routine commands that need no escape, and hardening the fence runner's git environment" to a requirement of its own. REQ-726 is that requirement. Where a rule's text here differs from this entry, the entry governs; the rule text is left as written.
   - **BR-3, BR-10 (the exec render).** On an adapter whose `capabilities.unmatched_default` is `sandbox` (Codex), the exec rule file holds an allow for the fence runner and for each `exec.exits` entry, each with a reason (`network`, `write-outside`), and no other allow. Every other routine command takes the `sandboxed` fidelity verdict, which BR-3's comparison accepts by one rule on such a harness (REQ-726 BR-8, BR-11). The exec `widened:` entries for `git config user.email`, `git config user.name` and `pwd` are gone from `harness/codex.yml`, since no exec render makes them.
