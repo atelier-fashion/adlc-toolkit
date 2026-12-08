@@ -360,7 +360,8 @@ _REQ657_BLOCKED = [
     ("templates/hooks.yml", "templates/hooks.yml"),
     (".claude/settings*.json", ".claude/settings.json"),
 ]
-# REQ-656 BR-12: the three project files the Copilot and Cursor adapters write. Each
+# REQ-656 BR-12: the project file the Copilot adapter writes, and the two the retired
+# Cursor adapter wrote, still blocked: the globs are protective (REQ-739 BR-10). Each
 # trips blocked-path through a glob REQ-652 and REQ-666 already carry, so this REQ
 # adds no entry: naming a file here would be a second copy of the same gate.
 REQ656_FILES = (".cursor/cli.json", ".cursor/permissions.json", ".github/hooks/adlc.json")

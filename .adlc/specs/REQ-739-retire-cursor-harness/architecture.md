@@ -34,7 +34,8 @@ RETIRED = {
                "and on 2026-12-08 the toolkit retired it rather than support Grok Build "
                "(REQ-739).",
         cleanup="A project rendered for it keeps .cursor/cli.json and "
-                ".cursor/permissions.json; nothing reads them now, so delete them by hand "
+                ".cursor/permissions.json; the toolkit no longer renders or checks them, so "
+                "delete them by hand "
                 "(rm .cursor/cli.json .cursor/permissions.json) if nothing else uses them."),
 }
 def retired_message(name) -> Optional[str]  # the two lines, or None
@@ -67,11 +68,12 @@ late, and `probe` checks its own `PROFILES`. So:
 
 ### ADR-3: `/init` checks every name before it writes (AC-4)
 
-`/init` Step 8 renders one harness at a time, so `--harness claude,cursor` would write
-`.claude/settings.json` before `cursor` is refused. A new read-only verb,
+`/init` writes `.adlc/` in Steps 3 to 7 and Step 8 renders one harness at a time, so a
+check in Step 8 would let `--harness claude,cursor` write files before `cursor` is refused. A new read-only verb,
 `adlc harness check-name <name>...`, exits 0 when every name has a shipped adapter, and
 otherwise prints the retirement message (or the unknown-harness error) for the first bad
-name and exits 2. Step 8's fence runs it over the whole list first and stops on non-zero.
+name and exits 2. A fence in Step 1, before the first write, runs it over the whole list
+and stops `/init` on non-zero; Step 8 then renders a list already checked.
 It is the same `_refuse_retired` and `resolve_adapter` path, so the text is still the one
 entry's.
 

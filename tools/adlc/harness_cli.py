@@ -603,7 +603,7 @@ def cmd_check_name(args, out=None, err=None):
             return 2
         try:
             ha.resolve_adapter(name, None, toolkit)
-        except ha.AdapterError as exc:
+        except Exception as exc:  # noqa: BLE001 — any failure means the name cannot render
             err.write("adlc harness check-name: %s\n" % exc)
             return 2
     return 0
@@ -656,6 +656,15 @@ def main(argv):
     if args.verb == "family":
         # Reads no machine state under ADLC_HOME, and its contract is one value and exit 0.
         return cmd_family(args)
+    if args.verb == "check-name":
+        # Read-only, and reads nothing under ADLC_HOME: a bad ADLC_HOME must not hide
+        # which name is wrong.
+        return cmd_check_name(args)
+    # A retired name is refused before ADLC_HOME is checked, so the retirement text is
+    # what a broken ADLC_HOME and a retired name print together (REQ-739 BR-3).
+    retired = _refuse_retired(getattr(args, "harness", None), sys.stderr)
+    if retired:
+        return retired
     import adlc_home
     problem = adlc_home.validate()
     if problem:

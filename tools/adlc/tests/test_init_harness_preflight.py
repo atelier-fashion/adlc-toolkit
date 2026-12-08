@@ -1,12 +1,13 @@
-"""REQ-739 AC-4: `/init` Step 8 checks every `--harness` name before it writes anything.
+"""REQ-739 AC-4: `/init` checks every `--harness` name before it writes anything.
 
-Step 8 renders one harness at a time, so without a check first `--harness claude,cursor`
-would write `.claude/settings.json` before `cursor` is refused. The fence runs
-`adlc harness check-name` on every name of the list first and stops on a refusal (ADR-3).
+Steps 3 to 7 write `.adlc/` and Step 8 renders one harness at a time, so a check inside
+Step 8 would let `--harness claude,cursor` write files before `cursor` is refused. Step 1's
+fence runs `adlc harness check-name` on the whole list and stops `/init` on a refusal
+(ADR-3); Step 8 then renders.
 
-Each case reads the fence from `init/SKILL.md` exactly as the skill carries it, puts the
-list in for its placeholder, and runs it in a throwaway git project with HOME and
-ADLC_HOME under ``tmp_path``. "Nothing written" is a comparison of the project and the
+Each case reads the fences from `init/SKILL.md` exactly as the skill carries them, puts the
+list in for each placeholder, and runs Step 1's then (when it passes) Step 8's in a
+throwaway git project with HOME and ADLC_HOME under ``tmp_path``. "Nothing written" is a comparison of the project and the
 home before and after. A fence is run by whatever shell the harness uses, so every case
 runs under each POSIX shell this machine has.
 """
@@ -36,12 +37,25 @@ for _shell in ("/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/usr/bin/dash")
         SHELLS.append(_shell)
 
 
+def fence(start, end):
+    """The first ``bash`` fence between two step headings, dedented as the shell gets it."""
+    text = open(SKILL, encoding="utf-8").read()
+    section = text[text.index(start):text.index(end)]
+    open_at = section.index("```bash\n")
+    indent = section[section.rindex("\n", 0, open_at) + 1:open_at]
+    body = section[open_at + 8:]
+    body = body[:body.index(indent + "```")]
+    return "".join(line[len(indent):] if line.startswith(indent) else line
+                   for line in body.splitlines(True))
+
+
+def step1_fence():
+    return fence("### Step 1:", "### Step 2:")
+
+
 def step8_fence():
     """The first ``bash`` fence of Step 8, as the existing Step 8 tests read it."""
-    text = open(SKILL, encoding="utf-8").read()
-    section = text[text.index("### Step 8:"):text.index("### Step 9:")]
-    body = section[section.index("```bash\n") + 8:]
-    return body[:body.index("```")]
+    return fence("### Step 8:", "### Step 9:")
 
 
 def snapshot(root):
@@ -67,13 +81,25 @@ def project(tmp_path):
     return home, proj
 
 
-def run_step8(home, proj, harnesses, shell):
-    """Step 8's fence with ``harnesses`` as its one single-quoted literal."""
-    fence = step8_fence().replace("'<harnesses>'", shlex.quote(harnesses))
+def run_fence(body, home, proj, harnesses, shell):
+    """One fence with ``harnesses`` as its one single-quoted literal."""
+    body = body.replace("'<harnesses>'", shlex.quote(harnesses))
     env = {"HOME": str(home), "ADLC_HOME": str(home / ".claude"), "PATH": SYSTEM_PATH,
            "CLAUDE_PLUGIN_ROOT": TOOLKIT, "PYTHONDONTWRITEBYTECODE": "1"}
-    return subprocess.run([shell, "-c", fence], cwd=str(proj), env=env, capture_output=True,
+    return subprocess.run([shell, "-c", body], cwd=str(proj), env=env, capture_output=True,
                           text=True, timeout=120)
+
+
+def run_step8(home, proj, harnesses, shell):
+    """`/init` as far as the harness layer: Step 1's check, then Step 8 only when it passes.
+    A refused check returns Step 1's process, as `/init` stops there."""
+    check = run_fence(step1_fence(), home, proj, harnesses, shell)
+    if check.returncode != 0:
+        return check
+    render = run_fence(step8_fence(), home, proj, harnesses, shell)
+    return subprocess.CompletedProcess(render.args, render.returncode,
+                                       check.stdout + render.stdout,
+                                       check.stderr + render.stderr)
 
 
 def assert_refused_with_nothing_written(home, proj, harnesses, shell):
@@ -145,11 +171,25 @@ def test_names_the_loop_skips_are_not_checked(project, shell):
     assert (proj / ".claude" / "settings.json").is_file()
 
 
-def test_the_check_comes_before_the_first_render():
-    """ADR-3, in the text: the fence names `check-name` before `harness render`, and stops
-    on its refusal (LESSON-779: the check is held against the calls the fence makes)."""
-    fence = step8_fence()
-    check = fence.index('adlc.py" harness check-name "$harness"')
-    assert check < fence.index('adlc.py" harness render --harness "$harness"')
-    assert "|| exit 2" in fence[check:]
-    assert "--harness gemini" not in open(SKILL, encoding="utf-8").read()
+def test_the_check_comes_before_the_first_write():
+    """ADR-3, in the text: Step 1's fence runs `check-name` and stops on its refusal, and it
+    comes before Step 3, the first step that writes; Step 8 only renders (LESSON-779: the
+    check is held against the calls the fences make)."""
+    text = open(SKILL, encoding="utf-8").read()
+    check = step1_fence()
+    at = check.index('adlc.py" harness check-name')
+    assert "exit 2" in check[at:] and "harness render" not in check
+    assert text.index('adlc.py" harness check-name') < text.index("### Step 3:")
+    assert "check-name" not in step8_fence()
+    assert 'adlc.py" harness render --harness "$harness"' in step8_fence()
+    assert "--harness gemini" not in text
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_the_whole_list_is_checked_in_one_call(project, shell):
+    """Step 1 hands every name to one check-name call: an unknown name after a retired one
+    is not reached, because the first bad name decides."""
+    home, proj = project
+    proc = assert_refused_with_nothing_written(home, proj, "claude,cursor,nosuch", shell)
+    assert harness.retired_message(RETIRED_NAME) in proc.stderr
+    assert "unknown harness" not in proc.stderr

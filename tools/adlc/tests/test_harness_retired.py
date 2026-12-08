@@ -136,6 +136,20 @@ def test_the_text_has_one_copy():
     assert "renamed Grok Build" in entry.reason
 
 
+def test_the_readme_names_the_entrys_cleanup():
+    """The README's "Cursor (retired)" section restates the cleanup for a reader, so it is
+    held to the entry: the same files and the same `rm` line, and no claim the entry drops."""
+    cleanup = harness.RETIRED[RETIRED_NAME].cleanup
+    command = cleanup[cleanup.index("(rm ") + 1:cleanup.index(")")]
+    readme = open(os.path.join(TOOLKIT, "README.md"), encoding="utf-8").read()
+    section = readme[readme.index("### Cursor (retired)"):]
+    section = section[:section.index("\n#", 1)]
+    assert "`%s`" % command in section
+    for path in (".cursor/cli.json", ".cursor/permissions.json"):
+        assert path in section and path in cleanup, path
+    assert "Nothing reads them" not in section and "nothing reads them" not in cleanup
+
+
 # --------------------------------------------------------------------------- AC-2
 def test_every_cli_verb_refuses_with_the_one_entry(sandbox):
     """AC-2: each surface exits 2, prints the entry's text and nothing else on stderr, and
@@ -154,6 +168,40 @@ def test_every_cli_verb_refuses_with_the_one_entry(sandbox):
         assert (snapshot(proj), snapshot(home)) == before, "%s wrote something" % args
         printed[" ".join(args)] = proc.stderr
     assert set(printed.values()) == {message + "\n"}, printed
+
+
+def test_a_bad_adlc_home_does_not_hide_the_retirement(sandbox):
+    """A retired name is refused before ADLC_HOME is checked: with ADLC_HOME relative, every
+    harness verb still prints the entry's text, and a shipped name gets the home error."""
+    home, proj = sandbox
+    message = harness.retired_message(RETIRED_NAME)
+    env = {"HOME": str(home), "ADLC_HOME": "relative/home", "PATH": SYSTEM_PATH,
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    before = (snapshot(proj), snapshot(home))
+    for argv in REFUSING_SURFACES:
+        if argv[1] == "probe":
+            continue  # the probe's own entry, not harness_cli's
+        args = surface(argv, RETIRED_NAME)
+        proc = subprocess.run([sys.executable, ADLC] + args, cwd=str(proj), env=env,
+                              capture_output=True, text=True, timeout=120)
+        assert (proc.returncode, proc.stderr) == (2, message + "\n"), (args, proc.stderr)
+    shipped = subprocess.run([sys.executable, ADLC, "harness", "render", "--harness", "claude"],
+                             cwd=str(proj), env=env, capture_output=True, text=True, timeout=120)
+    assert shipped.returncode == 2 and "ADLC_HOME must be an absolute path" in shipped.stderr
+    assert (snapshot(proj), snapshot(home)) == before
+
+
+def test_agents_render_refuses_it(sandbox):
+    """`adlc agents render --harness cursor` goes through the loader's backstop (ADR-2): the
+    entry's text after the command's own prefix, exit 2, nothing written."""
+    home, proj = sandbox
+    message = harness.retired_message(RETIRED_NAME)
+    before = (snapshot(proj), snapshot(home))
+    for extra in ([], ["--check"]):
+        proc = run_cli(["agents", "render", "--harness", RETIRED_NAME] + extra, proj, home)
+        assert proc.returncode == 2, (extra, proc.stdout, proc.stderr)
+        assert message in proc.stderr and "unknown harness" not in proc.stderr, extra
+    assert (snapshot(proj), snapshot(home)) == before
 
 
 def test_the_loader_refuses_it_too():

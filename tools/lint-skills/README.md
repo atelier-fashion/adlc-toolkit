@@ -534,9 +534,10 @@ a general markdown linter and NOT a general shell linter.
     `TOOLKIT_PATH_EXCEPTIONS` whole): no literal harness home path on the
     plugin-reachable surface. In the Markdown families (`*/SKILL.md`,
     `proceed/phase*.md`, `*/references/*.md`, `agents/*.md`, `partials/*.md`, and Markdown under
-    `presets/` and `templates/`) that is any home of the five harnesses:
+    `presets/` and `templates/`) that is any of five harness homes:
     `~/.claude`, `$HOME/.claude` in every brace and default form, and the same
-    for `.codex`, `.copilot`, `.gemini` and `.cursor`. In code it is the toolkit
+    for `.codex`, `.copilot`, `.gemini` and `.cursor` (`.cursor` stays after
+    REQ-739 retired that harness, as a protective entry). In code it is the toolkit
     spellings below and the four other harness homes (`OTHER_HARNESS_SPELLINGS`);
     a general `~/.claude` path in code is item 17's (`adlc-home`), which leaves
     a line holding a toolkit spelling to this check, so each line is reported

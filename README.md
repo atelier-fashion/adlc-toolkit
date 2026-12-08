@@ -630,7 +630,7 @@ The full line and its fidelity report come from `adlc harness render --harness c
 
 The toolkit no longer supports Cursor (REQ-739). Cursor was renamed Grok Build on 2026-11-30, and on 2026-12-08 the toolkit retired it rather than support Grok Build. Its adapter, its renders and its plugin manifest are gone. `adlc harness render`, `install`, `doctor` and `drift` with `--harness cursor`, `adlc harness probe cursor`, and an `/init` whose `--harness` list names it each refuse with that reason and write nothing.
 
-A project rendered for it keeps `.cursor/cli.json` and `.cursor/permissions.json`. Nothing reads them now: `/template-drift` and `adlc doctor` no longer compare them, and no toolkit command deletes them. If nothing else uses them, delete them by hand from the project root with `rm .cursor/cli.json .cursor/permissions.json`.
+A project rendered for it keeps `.cursor/cli.json` and `.cursor/permissions.json`. The toolkit no longer renders or checks them: `/template-drift` and `adlc doctor` no longer compare them, and no toolkit command deletes them. If nothing else uses them, delete them by hand from the project root with `rm .cursor/cli.json .cursor/permissions.json`.
 
 ### Codex CLI
 

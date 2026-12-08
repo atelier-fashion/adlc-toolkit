@@ -1037,7 +1037,9 @@ TOOLKIT_PATH_SPELLINGS = (
     "${HOME:-}/.claude/agents",
 )
 # REQ-666 BR-13: the four other harness homes, flagged on every surface, in the
-# same four forms as the toolkit spellings above.
+# same four forms as the toolkit spellings above. `.cursor` stays after REQ-739 retired
+# that harness: the entry is protective (a skill must not write into another tool's
+# home), the same reasoning as lane_check's `.cursor/**` glob (REQ-739 ADR-5).
 OTHER_HARNESS_HOMES = (".codex", ".copilot", ".gemini", ".cursor")
 OTHER_HARNESS_SPELLINGS = tuple(
     f"{lead}/{home}" for home in OTHER_HARNESS_HOMES
@@ -5616,10 +5618,14 @@ def _loss_fact_problems(adapter, hr, perms, result, rows: dict[str, str]) -> lis
         need("Shared-base fail-closed", "prompt", "an omitted entry prompts")
         refuse("Shared-base fail-closed", "is allowed", "the render omits it")
         refuse("Shared-base fail-closed", "are allowed", "the render omits them")
+        if gran == "command-base":
+            # A command-base adapter omits whole bases, so the row names each base once,
+            # in backticks: no shipped adapter is command-base now, so no harness's own
+            # rule spelling is assumed (REQ-739; the test adapter is viafix).
+            omitted = [command.split()[0] for command in omitted]
         for command in dict.fromkeys(omitted):
             if gran == "command-base":
-                need("Shared-base fail-closed", "Shell(%s)" % command.split()[0],
-                     "the render omits that base")
+                need("Shared-base fail-closed", "`%s`" % command, "the render omits that base")
             elif command == "git -C":
                 need("Shared-base fail-closed", "git -C", "the render omits that prefix")
             else:

@@ -16,14 +16,30 @@ You are setting up the `.adlc/` directory structure for spec-driven development.
 
 The target is the argument: whatever follows `/init` in the invocation (on Claude Code it can also arrive as an `ARGUMENTS:` line appended to this text), a directory to initialize. With none, the current working directory.
 
-A `--harness <name>[,<name>…]` flag in the argument names the agent harnesses whose project layer Step 8 renders (REQ-657 BR-11). Strip it before reading the directory. Without it the harness list is `claude` alone. A non-Claude harness's project layer is written only when the flag names it, never because `adlc harness detect` found its binary, and only the adapters shipped under the toolkit's `harness/` directory can be named.
+A `--harness <name>[,<name>…]` flag in the argument names the agent harnesses whose project layer Step 8 renders (REQ-657 BR-11). Strip it before reading the directory. Without it the harness list is `claude` alone. A non-Claude harness's project layer is written only when the flag names it, never because `adlc harness detect` found its binary, and only the adapters shipped under the toolkit's `harness/` directory can be named. Step 1 checks every name before anything is written.
 
 ## Instructions
 
 ### Step 1: Determine Target Directory
 1. If given a path, use that as the target
 2. If no argument, use the current working directory
-3. Check if `.adlc/` already exists — if so, report what's already there and ask if the user wants to reinitialize or fill gaps
+3. Check the harness list before anything is written (REQ-739 AC-4). Steps 3 to 7 write files and Step 8 renders one harness at a time, so a name with no shipped adapter is caught here, before the first write. Replace `'<harnesses>'`, quotes included, with the `--harness` value as one single-quoted literal, or with `''` when the argument has none:
+
+   ```bash
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   if [ ! -f "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" ]; then
+     echo "ERROR: the adlc CLI was not found at $ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py. Ensure the adlc toolkit is installed (plugin route or symlink route, see Step 6)."
+     exit 1
+   fi
+   harnesses='<harnesses>'
+   [ -n "$harnesses" ] || harnesses=claude
+   # The names Step 8 renders: the same split and filter as its loop, which skips the rest.
+   names=$(printf '%s\n' "$harnesses" | tr ',' '\n' | grep -x '[a-z][a-z]*')
+   [ -z "$names" ] || printf '%s\n' "$names" | xargs python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" harness check-name || { echo "Stopped before writing anything: adlc harness check-name refused the --harness list, for the reason above."; exit 2; }
+   ```
+
+   A non-zero exit stops `/init` here, with nothing written. The check refuses a name `adlc harness detect` lists but no adapter ships for, such as `gemini`, and a harness the toolkit has retired (REQ-739). Show the user the refusal verbatim: for a retired harness it says how to remove that harness's old files by hand. Run `/init` (`/adlc:init` on the plugin install) again only with a corrected list the user gives you.
+4. Check if `.adlc/` already exists — if so, report what's already there and ask if the user wants to reinitialize or fill gaps
 
 ### Step 2: Gather Project Context
 Ask the user for the following (skip any that are already known from existing files):
@@ -297,13 +313,6 @@ if [ ! -f "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" ]; then
 fi
 harnesses='<harnesses>'
 [ -n "$harnesses" ] || harnesses=claude
-# Check every name before the first render, so a bad name later in the list writes nothing.
-printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
-  case "$harness" in
-    ''|*[!a-z]*) continue ;;
-  esac
-  python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" harness check-name "$harness" || { echo "Stopped before writing anything: '$harness' has no adapter to render."; exit 2; }
-done || exit 2
 printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
   case "$harness" in
     ''|*[!a-z]*) echo "Skipping '$harness': not a harness name." ; continue ;;
@@ -312,7 +321,7 @@ printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
 done
 ```
 
-The fence checks every name with `adlc harness check-name` before it renders the first one, so a name with no shipped adapter stops it with nothing written. That includes a harness `adlc harness detect` lists but no adapter ships for, such as `gemini`, and one the toolkit has retired (REQ-739). Show the user the refusal verbatim: for a retired harness it says how to remove that harness's old files by hand. Run the fence again only with a corrected list the user gives you.
+Step 1 has already checked every name in the list with `adlc harness check-name` (REQ-739 AC-4), so each name this loop renders ships an adapter.
 
 The render prints one line per file (`written`, `unchanged` or `kept`), and on stderr every allowlist entry the harness cannot express, what will prompt because of it, and the user-level remedy where one exists. When `CLAUDE.md` kept its lines, tell the user the follow-up: harness-neutral lines belong in `AGENTS.md`, and `CLAUDE.md` keeps only the Claude-specific ones below its `@AGENTS.md` line.
 

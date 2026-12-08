@@ -86,7 +86,8 @@ RETIRED = {
                "and on 2026-12-08 the toolkit retired it rather than support Grok Build "
                "(REQ-739).",
         cleanup="A project rendered for it keeps .cursor/cli.json and "
-                ".cursor/permissions.json; nothing reads them now, so delete them by hand "
+                ".cursor/permissions.json; the toolkit no longer renders or checks them, so "
+                "delete them by hand "
                 "(rm .cursor/cli.json .cursor/permissions.json) if nothing else uses them."),
 }
 
