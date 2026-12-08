@@ -67,6 +67,7 @@ This REQ removes Cursor as a supported harness everywhere the toolkit offers it.
   - the README's cleanup note;
   - the BR-10 globs and non-harness uses;
   - `.adlc/context/` sentences stating that Cursor was retired.
+  - the `.cursor` entry of the lint's `OTHER_HARNESS_HOMES`, which is protective like the BR-10 globs, and path references to historical spec directories whose slugs contain `cursor` (architecture ADR-5).
 - [ ] AC-2: `adlc harness render --harness cursor`, `adlc harness install --harness cursor`, `adlc harness doctor --harness cursor`, `adlc harness drift --harness cursor` and `adlc harness probe cursor` each exit non-zero, print the RetiredHarness reason and cleanup lines, and leave the working tree and `$HOME` unchanged. A test asserts all five print the same text, read from the one entry.
 - [ ] AC-3: `adlc harness render --harness nosuch` prints the unknown-harness error it prints today, not the retirement message.
 - [ ] AC-4: `/init --harness claude,cursor` stops before writing any file, and shows the retirement message.
