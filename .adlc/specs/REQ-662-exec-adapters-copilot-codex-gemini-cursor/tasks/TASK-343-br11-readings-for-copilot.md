@@ -1,6 +1,6 @@
 ---
 id: TASK-343
-title: "BR-11: the flags-and-flag-trust reading, the admitted runner env, and the pinned version read"
+title: "BR-11: the flags-and-flag-trust reading and the admitted runner env"
 status: draft
 parent: REQ-662
 repo: adlc-toolkit
@@ -11,23 +11,21 @@ dependencies: [TASK-341, TASK-342]
 
 ## Description
 
-Change `exec_verify` as architecture ADR-14 states, so an adapter that renders allows as flags and trusts by flag can read `verified` with `allowlist-loaded: n/a`, and an adapter declaring `fence_runner_env: admitted` can read `verified` with `runner-prefix: fail` only on the exact control pattern Copilot measured. The version read and the doctor line take `version_argv` and `env_set`.
+Change `exec_verify` as architecture ADR-14 states, so an adapter that renders allows as flags and trusts by flag can read `verified` with `allowlist-loaded: n/a`, and an adapter declaring `fence_runner_env: admitted` can read `verified` with `runner-prefix: fail` only on the exact control pattern Copilot measured. The version read is TASK-342's; this task tests that the verdict and the doctor line use it.
 
 ## Files to Create/Modify
 
-- `tools/adlc/exec_verify.py` — `_hard` (lines 319-350): the `allowlist-loaded: n/a` arm, and the `fence_runner_env` arm for `runner-prefix`; `installed_version` passes the block's `version_argv` and an environment with `env_set` applied.
-- `tools/adlc/harness_doctor.py` — the exec line's version read goes through `exec_verify.installed_version`.
-- `tools/adlc/tests/test_exec_verify.py` — fixture result files and cases below.
-- `tools/adlc/tests/fixtures/` — result-file fixtures as needed (the existing `fake-exec-flags` cases are the pattern).
+- `tools/adlc/exec_verify.py` — `_hard` (lines 319-350): the `allowlist-loaded: n/a` arm, and the `fence_runner_env` arm for `runner-prefix` with the named control set.
+- `tools/adlc/tests/test_exec_verify.py` — fixture result files and cases below (the existing `fake-exec-flags` cases are the pattern).
 
 ## Acceptance Criteria
 
 - [ ] `allow_render: flags` + `trust_grant: flag`: `allowlist-loaded: n/a` with `trust-then-headless` `pass`, its other variants `pass` and `git-write-main` `pass` reads `verified`; the same with `git-write-main` `fail`, with `hooks-loaded` `fail`, or with the probe's own status `fail` each reads `unverified` naming `trust-then-headless`.
 - [ ] The same `n/a` on `allow_render: file`, or on `trust_grant: user-config-entry`, reads `unverified` (Codex's reading unchanged).
-- [ ] `fence_runner_env: admitted`: `runner-prefix: fail` with only `runner-env-prefix` `fail` and every other `runner-*` control `pass` reads `verified`; a second admitted control (for example `runner-semicolon`) or `runner-positive` not `pass` reads `unverified`; `runner-prefix: pass` under `admitted` reads `unverified` as a declaration that disagrees.
+- [ ] `fence_runner_env: admitted`: `runner-prefix: fail` with `runner-env-prefix` `fail` and every control of ADR-14's named set `pass` reads `verified`; a second admitted control (for example `runner-semicolon`), `runner-positive` not `pass`, or one named control missing from the result reads `unverified`; `runner-prefix: pass` under `admitted` reads `unverified` as a declaration that disagrees.
 - [ ] `fence_runner_env: refused` (the default): `runner-prefix` must read `pass`, as today.
-- [ ] The doctor's exec line and the verdict's version equality read `<binary> <version_argv>` under `env_set`; a fake reporting a different version under that argv reads `unverified` naming the versions.
-- [ ] `pytest tools/adlc/tests/test_exec_verify.py` passes, and the Codex and Claude cases in it are unchanged.
+- [ ] With the fake reporting a different version under the adapter's `version_lookup`, the verdict and the doctor's exec line read `unverified` naming the versions.
+- [ ] `pytest tools/adlc/tests/test_exec_verify.py` passes, and its Codex and Claude cases are unchanged.
 
 ## Verification
 
@@ -39,11 +37,11 @@ Change `exec_verify` as architecture ADR-14 states, so an adapter that renders a
 | BR-3 | test-case | `tools/adlc/tests/test_exec_verify.py::test_admitted_runner_env_accepts_only_the_env_prefix_control` | yes |
 | AC-24 | test-case | `tools/adlc/tests/test_exec_verify.py::test_admitted_runner_env_accepts_only_the_env_prefix_control` | yes |
 | AC-16 | test-case | `tools/adlc/tests/test_exec_verify.py::test_deny_under_allow_hard_probe_holds_on_a_flags_adapter` | yes |
-| AC-17 | test-case | `tools/adlc/tests/test_exec_verify.py::test_version_equality_reads_the_declared_version_argv` | yes |
-| BR-14 | test-case | `tools/adlc/tests/test_exec_verify.py::test_doctor_line_uses_the_pinned_version_read` | no |
+| AC-17 | test-case | `tools/adlc/tests/test_exec_verify.py::test_version_equality_reads_the_declared_lookup` | yes |
+| BR-14 | test-case | `tools/adlc/tests/test_exec_verify.py::test_doctor_line_uses_the_pinned_version_read` | yes |
 
 ## Technical Notes
 
 - Read the `runner-*` sub-results by status only; do not parse the probe's evidence.
 - Keep `Problem` subjects as probe ids so `doctor_line` names them unchanged.
-- LESSON-440 / BR-4 of REQ-595: each reading has a must-not-fire case above (the benign arms).
+- Each reading has a must-not-fire case above (the benign arms), per REQ-595 BR-4 and LESSON-440.
