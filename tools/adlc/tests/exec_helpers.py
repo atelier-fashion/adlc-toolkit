@@ -141,7 +141,8 @@ class Sandbox(object):
 
     ``harness`` names the adapter, read from ``adapter_path`` when given (a test-only adapter
     loads only by path); the fake is installed under that adapter's ``binary`` name, which
-    chooses its profile (``fake_harness/exec_harness.py``). The engine is launched with
+    chooses its profile (``fake_harness/exec_harness.py``: ``claude``, ``codex`` or
+    ``copilot``, or a fixture's name one of those maps). The engine is launched with
     ``--harness <harness>`` unless a test passes another. The sandbox PATH resolves the
     adapter's binary to the fake and no shipped harness's binary to anything else, so the
     suite never reaches a real harness (:func:`offline_path`)."""
@@ -172,11 +173,20 @@ class Sandbox(object):
         # the fake is installed under chooses its profile. `--version` is answered here from
         # the scenario's version (`write_scenario`), without starting python: the engine
         # gives that call a few seconds (REQ-662 BR-11), which a loaded machine's python
-        # start-up can use up, and then the verdict reads unverified.
+        # start-up can use up, and then the verdict reads unverified. So is the adapter's
+        # own `version_lookup` where it declares another (Copilot's `--no-auto-update
+        # --version`, REQ-662 ADR-12), which every reader runs in its place.
+        pinned = list(ha.version_lookup(adapter)["argv"])
+        answers = ""
+        if pinned != ["--version"]:
+            answers = ('if [ "$#" -eq %d ] && %s && [ -f "$HOME/.exec-version" ]; then\n'
+                       '  cat "$HOME/.exec-version"\n  exit 0\nfi\n'
+                       % (len(pinned), " && ".join('[ "$%d" = %s ]' % (n, shlex.quote(tok))
+                                                   for n, tok in enumerate(pinned, 1))))
         fake.write_text('#!/bin/sh\n'
                         'if [ "$#" -eq 1 ] && [ "$1" = "--version" ] && '
                         '[ -f "$HOME/.exec-version" ]; then\n'
-                        '  cat "$HOME/.exec-version"\n  exit 0\nfi\n'
+                        '  cat "$HOME/.exec-version"\n  exit 0\nfi\n' + answers +
                         '/usr/bin/env > "$HOME/env-raw-$ADLC_EXEC_RUN.txt"\n'
                         'EXEC_FAKE_AS=${0##*/}\nexport EXEC_FAKE_AS\n'
                         'exec python3 "%s" "$@"\n' % FAKE)

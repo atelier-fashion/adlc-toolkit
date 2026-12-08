@@ -1,7 +1,7 @@
 ---
 id: TASK-344
 title: "The exec fake speaks Copilot"
-status: draft
+status: complete
 parent: REQ-662
 repo: adlc-toolkit
 created: 2026-12-08
@@ -21,13 +21,13 @@ Add a `copilot` profile to the engine's exec double (architecture ADR-20), so th
 
 ## Acceptance Criteria
 
-- [ ] The fake's records for a scripted run equal, in event types and the keys the parser reads, those of `tools/adlc/tests/fixtures/copilot-1.0.119-events.jsonl`.
-- [ ] Given a 600-line prompt on stdin it records exactly 600 lines.
-- [ ] A scripted denial yields a `tool.execution_complete` with `success: false` and an `error.message` holding one of `harness_probe.COPILOT_REFUSALS`' texts, then more records and a `result`, exit `0`.
-- [ ] `copilot --no-auto-update --version` prints the declared version.
-- [ ] Any `forbidden_flags` token, and a `-p`, exits non-zero with a message naming it.
-- [ ] The shipped launch and resume argv run clean: exit `0`, no refusal.
-- [ ] The Claude and Codex profiles are unchanged.
+- [x] The fake's records for a scripted run equal, in event types and the keys the parser reads, those of `tools/adlc/tests/fixtures/copilot-1.0.119-events.jsonl`.
+- [x] Given a 600-line prompt on stdin it records exactly 600 lines.
+- [x] A scripted denial yields a `tool.execution_complete` with `success: false` and an `error.message` holding one of `harness_probe.COPILOT_REFUSALS`' texts, then more records and a `result`, exit `0`.
+- [x] `copilot --no-auto-update --version` prints the declared version.
+- [x] Any `forbidden_flags` token, and a `-p`, exits non-zero with a message naming it.
+- [x] The shipped launch and resume argv run clean: exit `0`, no refusal.
+- [x] The Claude and Codex profiles are unchanged.
 
 ## Verification
 
@@ -37,6 +37,11 @@ Add a `copilot` profile to the engine's exec double (architecture ADR-20), so th
 | AC-3 | test-case | `tools/adlc/tests/test_exec_fake.py::test_copilot_profile_receives_a_600_line_prompt_whole` | no |
 | BR-2 | test-case | `tools/adlc/tests/test_exec_fake.py::test_copilot_profile_refuses_a_forbidden_flag` | yes |
 | BR-12 | test-case | `tools/adlc/tests/test_exec_fake.py::test_copilot_profile_refuses_p_and_runs_the_clean_argv` | yes |
+| BR-8 | test-case | `tools/adlc/tests/test_exec_fake.py::test_copilot_profile_denies_a_command_and_carries_on` | yes |
+| BR-11 | test-case | `tools/adlc/tests/test_exec_fake.py::test_copilot_profile_answers_the_pinned_version_lookup` | yes |
+| AC-5 | test-case | `tools/adlc/tests/test_exec_fake.py::test_copilot_profile_writes_a_trusted_folder_when_scripted` | yes |
+
+Lessons acknowledged: LESSON-847 (the fake puts a command only in its tool records and a refusal only in `data.error.message`; the tests read denials through the `toolCallId` join, never from the echoed prompt), LESSON-777 (the trust write lands in the file the block's `trust_watch` names, read back with the engine's own reader), LESSON-787 (the wrapper is what `copilot` resolves to on the sandbox PATH), LESSON-762 (each new test was seen to fail against a broken fake), LESSON-919 (every run and the direct profile call without bytecode).
 
 ## Technical Notes
 
