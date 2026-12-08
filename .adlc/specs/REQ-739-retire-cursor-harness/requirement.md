@@ -63,7 +63,7 @@ This REQ removes Cursor as a supported harness everywhere the toolkit offers it.
 ## Acceptance Criteria
 
 - [ ] AC-1: `harness/cursor.yml`, `harness/cursor/` and `.cursor-plugin/` do not exist. `git grep -il cursor` over the tree outside `.adlc/specs/`, `.adlc/knowledge/`, `.adlc/research/`, `.adlc/bugs/` and `CHANGELOG.md` returns only:
-  - the RetiredHarness entry and its tests;
+  - the RetiredHarness entry, and the tests that assert the retirement (the refusals, `extract-chat`'s unknown format, a `harness=cursor` sidecar, `detect` not probing `agent`, a stray `.cursor/` or `.cursor-plugin/` drawing no check), with comments marking tests rewritten under BR-6;
   - the README's cleanup note;
   - the BR-10 globs and non-harness uses;
   - `.adlc/context/` sentences stating that Cursor was retired.
