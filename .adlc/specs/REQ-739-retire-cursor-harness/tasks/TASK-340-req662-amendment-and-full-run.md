@@ -1,7 +1,7 @@
 ---
 id: TASK-340
 title: "REQ-662 amendment, residue check, full lint and sharded test run"
-status: draft
+status: complete
 parent: REQ-739
 created: 2026-12-08
 updated: 2026-12-08

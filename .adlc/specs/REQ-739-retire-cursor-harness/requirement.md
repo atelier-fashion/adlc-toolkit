@@ -1,7 +1,7 @@
 ---
 id: REQ-739
 title: "Retire the Cursor harness: remove the adapter, its renders, its plugin manifest and its probe and fake-harness profiles, and refuse `cursor` by name"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-08
 updated: 2026-12-08
