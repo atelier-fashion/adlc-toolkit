@@ -46,7 +46,7 @@ import session_record  # noqa: E402
 #: adapter changes.
 #: ``model_family`` (REQ-722) is the one optional key read at every version, with no bump.
 #: Every shipped adapter declares it, and a version is not only a field gate: schema 3 makes
-#: ``sandbox_can_reach_common_gitdir`` required (Copilot records none) and changes
+#: ``sandbox_can_reach_common_gitdir`` required (Copilot records it, optional at 2) and changes
 #: what ``restores`` passes, and schema 4 lets the doctor SKIP an adapter with nothing
 #: rendered, which is always true of claude's user scope. Moving claude, codex and copilot
 #: to a fifth version to carry one key would change their doctor and render. An

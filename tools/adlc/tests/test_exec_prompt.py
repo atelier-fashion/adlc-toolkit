@@ -307,11 +307,12 @@ def test_notes_send_skills_and_agents_through_the_runner():
 def test_claude_prompt_is_unchanged_by_its_adapter(install):
     """ADR-9: on `claude` the push fence stays `direct`, with no note. Where `claude` is the one
     exec-capable adapter, passing the run's adapter changes no byte of either prompt. In the
-    real tree codex is exec-capable too, so the no-adapter merge routes through the runner
-    (ADR-8) and the engine always passes the run's adapter."""
+    real tree codex and copilot are exec-capable too, so the no-adapter merge routes through the
+    runner (ADR-8) and the engine always passes the run's adapter."""
     root = str(install)
-    for name in ("harness/codex.yml", fc.golden_path("codex")):
-        os.remove(os.path.join(root, name))
+    for other in ("codex", "copilot"):
+        for name in ("harness/%s.yml" % other, fc.golden_path(other)):
+            os.remove(os.path.join(root, name))
     assert [a.name for a in fc.exec_adapters(root)] == ["claude"]
     only = ea.load("claude", root)
     assert pipeline(root, adapter=only) == pipeline(root)

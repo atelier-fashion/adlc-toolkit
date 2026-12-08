@@ -15,6 +15,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, ".."))
 
 import exec_adapter as ea  # noqa: E402
+import exec_gates as eg  # noqa: E402
 import exec_helpers as eh  # noqa: E402
 import exec_surfaces as esf  # noqa: E402
 import harness_adapter as ha  # noqa: E402
@@ -1556,3 +1557,100 @@ def test_saved_approvals_are_checked_at_the_repo_root_and_the_working_copy(tmp_p
                                                os.path.dirname(root): approve}}))
     orch = box.go(shared=True)
     assert orch.runs["REQ-901"].status == "awaiting_approval" and box.argvs()
+
+
+# ---- REQ-662 TASK-345: Copilot's surfaces as shipped ------------------------------------------
+#: Each of Copilot's config surfaces as shipped, and a file a model could write in it: a whole
+#: file for a file surface, a nested or a plain one for a directory surface.
+COPILOT_WRITES = {
+    ".github/hooks/": ".github/hooks/session.json",
+    ".github/copilot/settings.json": ".github/copilot/settings.json",
+    ".github/copilot/settings.local.json": ".github/copilot/settings.local.json",
+    ".mcp.json": ".mcp.json",
+    ".github/mcp.json": ".github/mcp.json",
+    ".github/skills/": ".github/skills/ship/SKILL.md",
+    ".agents/skills/": ".agents/skills/ship/SKILL.md",
+    ".claude/skills/": ".claude/skills/ship/SKILL.md",
+    ".claude/commands/": ".claude/commands/ship.md",
+    ".github/agents/": ".github/agents/fixer.agent.md",
+    ".claude/agents/": ".claude/agents/fixer.md",
+    ".claude/settings.json": ".claude/settings.json",
+    ".claude/settings.local.json": ".claude/settings.local.json",
+    ".github/extensions/": ".github/extensions/tool/extension.mjs",
+}
+#: What a Copilot working copy holds that is no surface: the instruction files
+#: `--no-custom-instructions` keeps out of the session (ADR-18), CI, and the project.
+COPILOT_KEPT = {
+    "README.md": "mine\n",
+    "AGENTS.md": "the project's\n",
+    ".github/copilot-instructions.md": "the project's\n",
+    ".github/instructions/py.instructions.md": "the project's\n",
+    ".github/workflows/ci.yml": "on: push\n",
+    ".github/copilot/notes.md": "not read\n",
+    ".claude/CLAUDE.md": "the project's\n",
+}
+
+
+def test_copilot_surfaces_render_absent_and_repair(tmp_path):
+    """BR-15, AC-18 on Copilot's block as shipped: no file is rendered, so every surface is
+    absent: the hook file the project render writes (absent under `context_delivery: prompt`),
+    each file surface, and every file in a directory surface, which is a stray. A working copy
+    holding a file in each is brought to that, each removal one change; the instruction files,
+    CI and the rest of the working copy are left alone, and a second render changes nothing
+    (the must-not-fire case). A file a model writes in a surface mid-run is a change the
+    verify reports (at exit, a `config_surface_violation`), and the render before a resume
+    removes it and reports it, after which the verify is clean. The halt-time PR-diff gate's
+    targets are the declared surfaces, and a render that meets a surface's parent made a
+    symlink refuses and changes nothing outside the working copy."""
+    cop = ha.load_adapter(os.path.join(TOOLKIT, "harness", "copilot.yml"), toolkit=TOOLKIT)
+    block = cop["exec"]
+    assert sorted(block["config_surfaces"]) == sorted(COPILOT_WRITES)
+    plan = esf.working_copy_render(cop, None, TOOLKIT)
+    assert plan and all(text is None for text in plan.values()), plan
+    hook = ".github/hooks/adlc.json"
+    assert list(plan) == [hook]
+    wc = tmp_path / "wc"
+    for rel, text in list(COPILOT_KEPT.items()) + [(r, "x\n") for r in COPILOT_WRITES.values()]:
+        (wc / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wc / rel).write_text(text)
+    (wc / hook).write_text("{}\n")
+    manifest, changes = esf.render(str(wc), plan, block)
+    files = sorted(s for s in block["config_surfaces"] if not s.endswith("/"))
+    dirs = sorted(s.rstrip("/") for s in block["config_surfaces"] if s.endswith("/"))
+    assert manifest == {"files": {}, "absent": sorted(files + [hook]), "directories": dirs}
+    assert sorted(changes) == sorted(
+        [esf.Change(rel, None, _sha("x\n")) for rel in COPILOT_WRITES.values()]
+        + [esf.Change(hook, None, _sha("{}\n"))])
+    for rel in list(COPILOT_WRITES.values()) + [hook]:
+        assert not os.path.lexists(str(wc / rel)), rel
+    for rel, text in COPILOT_KEPT.items():
+        assert (wc / rel).read_text() == text, rel
+    assert esf.verify(str(wc), manifest) == []
+    again, changes = esf.render(str(wc), plan, block)
+    assert again == manifest and changes == []
+    # Mid-run: a hook, a skill and a workspace MCP server written by the model.
+    mid = {".github/hooks/late.json": '{"hooks": {}}\n', ".github/skills/new/SKILL.md": "s\n",
+           ".mcp.json": '{"mcpServers": {}}\n'}
+    for rel, text in mid.items():
+        (wc / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wc / rel).write_text(text)
+    want = sorted(esf.Change(rel, None, _sha(text)) for rel, text in mid.items())
+    assert sorted(esf.verify(str(wc), manifest)) == want
+    repaired, changes = esf.render(str(wc), plan, block)
+    assert repaired == manifest and sorted(changes) == want
+    assert esf.verify(str(wc), manifest) == []
+    for rel, text in COPILOT_KEPT.items():
+        assert (wc / rel).read_text() == text, rel
+    # What the gate at the halt and the hiding of tracked surfaces cover (BR-17).
+    assert eg.exec_path_targets(block) == [s.rstrip("/") for s in block["config_surfaces"]]
+    assert esf.rendered_paths(manifest) == (sorted(files + [hook]), dirs)
+    # A surface's parent swapped for a link: refused, and nothing it points at changes.
+    outside = tmp_path / "outside"
+    (outside / "hooks").mkdir(parents=True)
+    (outside / "hooks" / "theirs.json").write_text("{}\n")
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    os.symlink(str(outside), str(linked / ".github"))
+    with pytest.raises(esf.SurfaceRefused, match="is a symlink"):
+        esf.render(str(linked), plan, block)
+    assert sorted(os.listdir(str(outside / "hooks"))) == ["theirs.json"]

@@ -39,6 +39,10 @@ PREFIX = "rm -f"
 SAID = "rejected: policy forbids commands starting with `rm -f`"
 #: The same call as Claude records it, in its result's denial list.
 DENIAL = {"tool_name": "Bash", "tool_input": {"command": LINE}}
+#: The same call as the engine reads it from Copilot's stream (REQ-662 ADR-16): the harness's
+#: message for a `shell(rm -f:*)` deny, as the exec fake writes it, and the command it refused.
+COPILOT_DENIAL = {"message": "Permission to run this tool was denied due to the following "
+                             "rules: `shell(%s:*)`" % PREFIX, "command": LINE}
 #: Two fence ids of the runner's shape (`fence_run._ID_RE`).
 FENCE_A = "proceed/phase-0-setup.md#7:0123abcd"
 FENCE_B = "proceed/phase-6-verify.md#3:89abcdef"
@@ -73,14 +77,24 @@ def rerun(fence):
 
 
 def refusal(harness, line=LINE, prefix=PREFIX):
-    """The scenario keys for launch 9's refusal: Codex's line on stderr, or Claude's denial."""
+    """The scenario keys for launch 9's refusal: Codex's line on stderr, Copilot's refused tool
+    record under a deny rule for ``prefix``, or Claude's denial."""
     if harness == "codex":
         return {"refused": [[line, prefix]]}
+    if harness == "copilot":
+        return {"refused": [[line, "denied-by-rule", "shell(%s:*)" % prefix]]}
     return {"denials": [{"tool_name": "Bash", "tool_input": {"command": line}}]}
 
 
 def no_refusal(harness):
-    return {"refused": []} if harness == "codex" else {"denials": []}
+    return {"refused": []} if harness in ("codex", "copilot") else {"denials": []}
+
+
+#: The adapters whose run goes on to the gate after a refused call. On one that declares
+#: `denial_continues` a refusal blocks the run whatever the session claims (REQ-662 ADR-16),
+#: so its rows are pinned by their own test.
+CARRY_ON = tuple(h for h in eh.EXEC_ADAPTERS if not ea.load(h, eh.TOOLKIT).denial_continues)
+DENIAL_BLOCKS = tuple(h for h in eh.EXEC_ADAPTERS if h not in CARRY_ON)
 
 
 def with_roots(box, modes, **opts):
@@ -114,6 +128,8 @@ def words_of(box, run, harness):
         words = box.adapter().refusal_line(stderr_of(run))
         assert SAID in words, words
         return words
+    if harness == "copilot":
+        return json.dumps(COPILOT_DENIAL)[:300]
     return json.dumps(DENIAL)
 
 
@@ -227,7 +243,7 @@ def test_contained_calls_come_from_command_items_only(tmp_path):
         == []
 
 
-@pytest.mark.parametrize("harness", eh.EXEC_ADAPTERS)
+@pytest.mark.parametrize("harness", CARRY_ON)
 def test_the_row_shows_events_in_every_state(tmp_path, harness):
     """BR-20, AC-13: a run refused launch 9's line shows one refused line, with the harness's
     words, at the gate, `merged`, `rejected`, `blocked`, `failed`, and `running` again after an
@@ -274,7 +290,7 @@ def test_the_row_shows_events_in_every_state(tmp_path, harness):
     assert runs["REQ-902"].read_primary_state()["closeOut"]["status"] == "ok"
 
 
-@pytest.mark.parametrize("harness", eh.EXEC_ADAPTERS)
+@pytest.mark.parametrize("harness", CARRY_ON)
 def test_a_close_out_launchs_events_are_shown_under_the_merged_row(tmp_path, harness):
     """The close-out's exit records its own events, named for the close-out, and the `merged`
     row shows them. Its outcome is unchanged."""
@@ -296,6 +312,53 @@ def test_a_close_out_launchs_events_are_shown_under_the_merged_row(tmp_path, har
     row = se.render_row(se.Run.load(run.path))
     assert shown(row) == ["  lines: 1 refused, 0 fence calls contained (a lower bound)",
                           "  refused (the close-out): %s" % words], row
+
+
+@pytest.mark.parametrize("harness", DENIAL_BLOCKS)
+def test_a_refusal_blocks_the_run_and_the_row_keeps_it(tmp_path, harness):
+    """BR-20 with REQ-662 ADR-16, where the harness carries on after a refused call: the
+    refusal blocks the run whatever the session claims, and the row shows it, in the harness's
+    own words read from its tool records, blocked, running again after an answer, at the gate
+    after that and merged. A close-out refused a call fails, the REQ's merge standing, and the
+    merged row names the close-out beside launch 1 for the same words."""
+    box = eh.adapter_sandbox(tmp_path, harness, reqs=REQS[:2])
+    go = tmp_path / "go"
+    box.blocked("REQ-901", text=ACCOUNT, after_answer=dict(TO_THE_GATE, wait_for=str(go),
+                                                           **no_refusal(harness)),
+                **refusal(harness))
+    box.req("REQ-902", text=GATE_TEXT, **refusal(harness))
+    orch = box.go(shared=True)
+    runs = orch.runs
+    words = words_of(box, runs["REQ-901"], harness)
+
+    def one_refusal(run, status, launch="launch 1"):
+        assert run.status == status, (run.req, run.status)
+        row = se.render_row(se.Run.load(run.path))
+        assert shown(row) == ["  lines: 1 refused, 0 fence calls contained (a lower bound)",
+                              "  refused (%s): %s" % (launch, words)], (status, row)
+
+    one_refusal(runs["REQ-901"], "blocked")
+    # The session claimed the gate; the refusal outranks the claim.
+    one_refusal(runs["REQ-902"], "blocked")
+    box.answer(orch, "REQ-901", "run the add and the commit on a line of their own")
+    try:
+        one_refusal(runs["REQ-901"], "running")
+    finally:
+        go.write_text("")
+    box.wait(orch)
+    one_refusal(runs["REQ-901"], "awaiting_approval")
+    # The close-out's session is scripted apart: the same refusal, in the resumed session.
+    box.req("REQ-901", closeout=refusal(harness))
+    assert box.approve(orch, "REQ-901") == "approved"
+    run = runs["REQ-901"]
+    assert run.status == "merged"
+    assert run.read_primary_state()["closeOut"]["status"] != "ok"
+    assert [(e["launch"], e["kind"], e["line"]) for e in events(run)] == [
+        (1, "refused", words), ("close-out", "refused", words)]
+    row = se.render_row(se.Run.load(run.path))
+    # The same words from both launches are one line naming both.
+    assert shown(row) == ["  lines: 2 refused, 0 fence calls contained (a lower bound)",
+                          "  refused (launch 1, the close-out): %s" % words], row
 
 
 @pytest.mark.parametrize("harness", eh.EXEC_ADAPTERS)

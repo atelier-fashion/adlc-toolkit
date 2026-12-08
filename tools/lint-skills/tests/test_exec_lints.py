@@ -5,7 +5,8 @@ placeholder, and fail on a scan of zero blocks. `exec-no-bypass` matches with th
 engine's own `exec_adapter.forbidden_in`; it is the backstop, and the control is the
 engine's closed-world argv check (BR-16). Each fixture under
 `fixtures/exec-lints/<case>/harness/` holds one violation; the must-not-fire cases are
-the real tree and a Codex-shaped block carrying architecture ADR-7's forbidden list.
+the real tree, a Codex-shaped block carrying architecture ADR-7's forbidden list and a
+Copilot-shaped one carrying ADR-13's.
 """
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ def vocabulary(case):
     ("equals-approval-mode", "launch", "--approval-mode yolo"),
     ("config-override", "launch", "-c"),
     ("isolation", "config_isolation", "--allow-all"),
+    ("allow-all-tools", "launch", "--allow-all-tools"),
 ])
 def test_exec_no_bypass_fires_on_each_spelling(case, key, entry):
     """AC-2: each spelling, `=` and two-token forms and a Codex `-c` override included."""
@@ -99,6 +101,13 @@ def test_exec_no_bypass_passes_a_codex_shaped_block():
     """The must-not-fire case for ADR-7's whole Codex list, `-c`, `-p` and `--config` in it."""
     assert no_bypass("clean") == []
     assert vocabulary("clean") == []
+
+
+def test_exec_no_bypass_passes_a_copilot_shaped_block():
+    """The must-not-fire case for ADR-13's whole Copilot list (REQ-662 TASK-345): `--resume`
+    in the resume template and the isolation flags are outside it, and `-r` in it."""
+    assert no_bypass("copilot-clean") == []
+    assert vocabulary("copilot-clean") == []
 
 
 def test_exit_class_vocabulary_is_closed(monkeypatch):

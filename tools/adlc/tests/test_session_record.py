@@ -338,8 +338,9 @@ def test_the_loader_accepts_codex_and_a_block_is_optional(tmp_path):
     assert ea.load("claude", TOOLKIT).session_record is None
 
 
-def test_only_codex_declares_a_session_record():
-    """AC-6, BR-1: the declaration is Codex's alone, and the engine names no harness for it."""
+def test_only_codex_and_copilot_declare_a_session_record():
+    """AC-6, BR-1: the declaration is Codex's and, since REQ-662 stage 2, Copilot's in its own
+    layout (ADR-12); the engine names no harness for it."""
     harness = os.path.join(TOOLKIT, "harness")
     declaring = []
     for name in sorted(os.listdir(harness)):
@@ -347,10 +348,11 @@ def test_only_codex_declares_a_session_record():
             with open(os.path.join(harness, name), encoding="utf-8") as fh:
                 if re.search(r"^\s+session_record:", fh.read(), re.M):
                     declaring.append(name)
-    assert declaring == ["codex.yml"]
+    assert declaring == ["codex.yml", "copilot.yml"]
+    assert ea.load("copilot", TOOLKIT).session_record == COPILOT_LAYOUT
     with open(SPRINT_EXEC, encoding="utf-8") as fh:
         source = fh.read()
-    assert not re.search(r"""["']codex["']""", source)
+    assert not re.search(r"""["'](codex|copilot)["']""", source)
 
 
 # ------------------------------------- the per-session directory layout (REQ-662 ADR-12)

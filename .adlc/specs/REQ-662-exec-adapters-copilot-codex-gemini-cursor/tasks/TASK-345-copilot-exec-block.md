@@ -1,7 +1,7 @@
 ---
 id: TASK-345
 title: "The Copilot exec block, its provenance, its census golden, and Copilot in the offline suites"
-status: draft
+status: complete
 parent: REQ-662
 repo: adlc-toolkit
 created: 2026-12-08
@@ -27,19 +27,19 @@ Write `harness/copilot.yml`'s exec block as architecture ADR-12 to ADR-18 state 
 
 ## Acceptance Criteria
 
-- [ ] `harness/copilot.yml` loads at exec schema 2 and `exec_verify.verdict` over the committed `copilot.json` reads `verified` with 1.0.119 installed (or the fake reporting it).
-- [ ] The same block with `fence_runner_env: refused` reads `unverified` naming `fence-vs-allowlist`; with `context_delivery: hooks` the pre-flight refuses it as today.
-- [ ] The launch argv snapshot is `copilot --output-format json --no-ask-user --trust-folder --no-auto-update --disable-builtin-mcps --no-custom-instructions` followed by the renderer's `--allow-tool`/`--deny-tool` pairs; it holds no `-p`, `-s` or `-C` and no forbidden flag. The resume snapshot adds `--resume <id>`.
-- [ ] One `--allow-tool` per routine entry BR-3 keeps, the fence runner's `shell(<abs>/tools/adlc/fence-run:*)` allow, and one `--deny-tool` per deny-tier and `engine_deny` entry; no `git push`, `git branch` or `git -C` allow, and no env-prefix or opener allow.
-- [ ] Every `exec`-scope fidelity finding is declared in `accepted_fidelity`, so the pre-flight passes.
-- [ ] A deny-tier entry Copilot cannot spell that is not a local destructive move, with branch protection present, logs its `deny_unsupported` line and does not refuse the run; a local destructive one refuses.
-- [ ] The bypass scan refuses a saved approval in `permissions-config.json` covering the working copy, `sandbox.enabled: true` in the user or repository settings, and inline `hooks` in them; the same files without those keys pass.
-- [ ] The declared strategy agrees with `sandbox_can_reach_common_gitdir: true` and `git-write-worktree: pass`; a fixture where they disagree refuses naming both.
-- [ ] The committed census golden equals a fresh census, with no `direct` and no `unrouted` route.
-- [ ] No user-level file is written for Copilot (empty `user_policy_file`), and no allow-tier entry appears anywhere outside the argv.
-- [ ] The approval-protocol suite and the stage-1 suites parametrized over `EXEC_ADAPTERS` pass with `copilot`: approve and reject paths, resume with the parsed session id, the PR-diff gate, launch authority, config surfaces, closed-world argv, `--allow-unverified` scope.
-- [ ] `bash tools/lint-skills/check.sh` is clean; `exec-no-bypass` fires on the Copilot bypass fixture.
-- [ ] `harness/antigravity.yml` is unchanged and still refused by name.
+- [x] `harness/copilot.yml` loads at exec schema 2 and `exec_verify.verdict` over the committed `copilot.json` reads `verified` with 1.0.119 installed (or the fake reporting it).
+- [x] The same block with `fence_runner_env: refused` reads `unverified` naming `fence-vs-allowlist`; with `context_delivery: hooks` the pre-flight refuses it as today.
+- [x] The launch argv snapshot is `copilot --output-format json --no-ask-user --trust-folder --no-auto-update --disable-builtin-mcps --no-custom-instructions` followed by the renderer's `--allow-tool`/`--deny-tool` pairs; it holds no `-p`, `-s` or `-C` and no forbidden flag. The resume snapshot adds `--resume <id>`.
+- [x] One `--allow-tool` per routine entry BR-3 keeps, the fence runner's `shell(<abs>/tools/adlc/fence-run:*)` allow, and one `--deny-tool` per deny-tier and `engine_deny` entry; no `git push`, `git branch` or `git -C` allow, and no env-prefix or opener allow.
+- [x] Every `exec`-scope fidelity finding is declared in `accepted_fidelity`, so the pre-flight passes.
+- [x] A deny-tier entry Copilot cannot spell that is not a local destructive move, with branch protection present, logs its `deny_unsupported` line and does not refuse the run; a local destructive one refuses.
+- [x] The bypass scan refuses a saved approval in `permissions-config.json` covering the working copy, `sandbox.enabled: true` in the user or repository settings, and inline `hooks` in them; the same files without those keys pass.
+- [x] The declared strategy agrees with `sandbox_can_reach_common_gitdir: true` and `git-write-worktree: pass`; a fixture where they disagree refuses naming both.
+- [x] The committed census golden equals a fresh census, with no `direct` and no `unrouted` route.
+- [x] No user-level file is written for Copilot (empty `user_policy_file`), and no allow-tier entry appears anywhere outside the argv.
+- [x] The approval-protocol suite and the stage-1 suites parametrized over `EXEC_ADAPTERS` pass with `copilot`: approve and reject paths, resume with the parsed session id, the PR-diff gate, launch authority, config surfaces, closed-world argv, `--allow-unverified` scope.
+- [x] `bash tools/lint-skills/check.sh` is clean; `exec-no-bypass` fires on the Copilot bypass fixture.
+- [x] `harness/antigravity.yml` is unchanged and still refused by name.
 
 ## Verification
 
@@ -72,6 +72,40 @@ Write `harness/copilot.yml`'s exec block as architecture ADR-12 to ADR-18 state 
 | BR-18 | test-case | `tools/adlc/tests/test_exec_launch.py::test_nested_launch_is_refused` | yes |
 | AC-21 | test-case | `tools/adlc/tests/test_exec_launch.py::test_nested_launch_is_refused` | yes |
 | AC-15 | test-case | `tools/adlc/tests/test_exec_launch.py::test_allow_unverified_is_cli_only` | yes |
+
+Lessons: LESSON-887 (Copilot has no sandbox, so every allow is a pre-approval and the fence
+runner is no sandbox exit; `sandbox.enabled` is a bypass key because a sandbox switched on
+changes what an allow means), LESSON-777 (saved approvals are matched at the key Copilot
+writes, a resolved path, covering the main repository root and every directory above the
+working copy), LESSON-847 (`output.denials` reads the structured `tool.execution_complete`
+error and joins the command from `tool.execution_start` by `toolCallId`, never model text),
+LESSON-765 (`context_delivery: prompt`: nothing depends on a project hook firing, and every
+hook surface renders absent), LESSON-769 (`user_policy_file: none`: nothing is written at
+user level, `test_copilot_writes_no_user_level_file`), LESSON-757 (each surface and bypass key
+is one the installed 1.0.119 help names; `config.json` holds none and is not scanned),
+LESSON-779 and LESSON-767 (the exec render was compared with the pipeline's own calls: it
+omits the `git branch`, `git worktree` and `git -C` allows that the routine tier carries, and
+with `denial_continues: true` a refused call blocks the run, so TASK-346's recorded run must
+show the pipeline completing under this render).
+
+Deviations from the Files list: `env_set` also sets `COPILOT_DISABLE_LOGIN_SHELL_ENV: "1"`
+(the help says Copilot otherwise applies a login shell's environment to the model's shell,
+past the closed child environment); `config_surfaces` adds `.claude/agents/`,
+`.claude/settings.json`, `.claude/settings.local.json` and `.github/extensions/`, which
+`copilot help config` and `help extensions` name as read in a trusted folder. `check.py` and
+`README.md` needed no change: `exec-no-bypass` reads each block's own `forbidden_flags`, and
+the loss-table rows already held. `tools/adlc/harness_adapter.py` (a comment),
+`tools/adlc/tests/test_harness_codex.py`, `tools/adlc/tests/test_harness_copilot_render.py`,
+`tools/adlc/tests/test_exec_approve.py`, `tools/adlc/tests/test_exec_launch.py`,
+`tools/adlc/tests/test_exec_surfaces.py`, `tools/adlc/tests/test_session_record.py` and
+`partials/tests/exec-engine.test.sh` changed where they said Copilot had no gitdir record or
+session record, held its old fidelity lines, or named it as the unstaged harness;
+`tools/adlc/tests/test_exec_prompt.py` and `tools/adlc/tests/test_fence_run.py` remove
+Copilot as well as Codex where they need Claude as the one exec-capable adapter.
+`tools/adlc/tests/test_req726_line_events.py` runs its two refused-but-carries-on row tests
+on the adapters without `denial_continues`, and pins Copilot's rows in their own test: there
+a refusal blocks the run and fails the close-out (ADR-16). No render under
+`harness/copilot/rendered/` changed.
 
 ## Technical Notes
 

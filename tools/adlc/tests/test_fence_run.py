@@ -86,13 +86,14 @@ def two(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def claude_only(tmp_path_factory):
-    """A toolkit copy whose one exec-capable adapter is ``claude``. In the real tree codex is
-    exec-capable too (REQ-662 stage 1), routes every fence claude runs `direct` through the
-    runner, and the runner accepts the union (ADR-8), so no real-tree fence reads `direct`
-    to fence-run. Here one does."""
+    """A toolkit copy whose one exec-capable adapter is ``claude``. In the real tree codex and
+    copilot are exec-capable too (REQ-662 stages 1 and 2), route every fence claude runs
+    `direct` through the runner, and the runner accepts the union (ADR-8), so no real-tree
+    fence reads `direct` to fence-run. Here one does."""
     root = rs.toolkit_copy(str(tmp_path_factory.mktemp("claude-only") / "tk"))
-    os.remove(os.path.join(root, "harness", "codex.yml"))
-    os.remove(os.path.join(root, fc.golden_path("codex")))
+    for other in ("codex", "copilot"):
+        os.remove(os.path.join(root, "harness", other + ".yml"))
+        os.remove(os.path.join(root, fc.golden_path(other)))
     assert [a.name for a in fc.exec_adapters(root)] == ["claude"]
     return root
 
@@ -319,7 +320,7 @@ def test_split_routes_are_named_when_none_is_runner(monkeypatch, tmp_path):
     monkeypatch.setattr(fc, "census", no_runner)
     push = next(rec["id"] for rec in real(root, None) if rec["id"].startswith(PUSH_KEY + ":"))
     with pytest.raises(fr.Refusal, match="direct on claude, unrouted on codex, unrouted on "
-                                         "fake-exec-file"):
+                                         "copilot, unrouted on fake-exec-file"):
         fr.find(push, root)
 
 

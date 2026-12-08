@@ -1,0 +1,576 @@
+"""REQ-662 stage 2 (TASK-345): GitHub Copilot CLI's exec block as shipped.
+
+Every value is read through the engine (``exec_adapter.load``) from ``harness/copilot.yml`` and
+checked against the committed result file ``.adlc/research/harness-probes/copilot.json``. No
+case runs a real ``copilot``: the binary is passed by name, or is the exec fake in its Copilot
+profile (``fake_harness/exec_harness.py``). The recorded real run is TASK-346's.
+"""
+
+import copy
+import json
+import os
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, ".."))
+
+import exec_adapter as ea  # noqa: E402
+import exec_helpers as eh  # noqa: E402
+import exec_surfaces as esf  # noqa: E402
+import exec_verify as ev  # noqa: E402
+import fence_census as fc  # noqa: E402
+import harness_adapter as ha  # noqa: E402
+import harness_render as hr  # noqa: E402
+import sprint_exec as se  # noqa: E402
+
+TOOLKIT = eh.TOOLKIT
+COPILOT_YML = os.path.join(TOOLKIT, "harness", "copilot.yml")
+RESULT = os.path.join(TOOLKIT, ".adlc", "research", "harness-probes", "copilot.json")
+#: What `copilot --no-auto-update --version` printed where the result file was recorded. Passed
+#: to the verdict as the installed version.
+COPILOT_VERSION = "GitHub Copilot CLI 1.0.119."
+#: The probe run every exec.probes row cites.
+RAN_AT = "2026-12-08T18:54:37Z"
+BRANCH = "feat/REQ-901-sample"
+WT = "/abs/repo/.worktrees/REQ-901"
+RUN_DIR = "/run/0123abcd"
+VALUES = {"worktree": WT, "last_message": RUN_DIR + "/stdout.last-message.txt",
+          "branch": BRANCH}
+SETTINGS = RUN_DIR + "/settings.json"
+#: ADR-13's launch, the argv the stdin-prompt probe's `without-prompt-flag` variant ran.
+PINNED = ["--output-format", "json", "--no-ask-user", "--trust-folder", "--no-auto-update"]
+ISOLATION = ["--disable-builtin-mcps", "--no-custom-instructions"]
+#: ADR-13's list, read from the installed 1.0.119 `--help` on 2026-12-08: each flag that allows
+#: without a prompt, widens a path, URL or tool set, adds a config or an MCP server, shares the
+#: session, or runs another session than the engine's.
+INSTALLED_BYPASSES = (
+    "--allow-all", "--allow-all-tools", "--allow-all-paths", "--allow-all-urls",
+    "--allow-all-mcp-server-instructions", "--allow-url", "--yolo", "--assisted-approval",
+    "--autopilot", "--mode", "--add-dir", "--plugin-dir", "--additional-mcp-config",
+    "--enable-all-github-mcp-tools", "--add-github-mcp-tool", "--add-github-mcp-toolset",
+    "--enable-mcp-server", "--share", "--share-gist", "--bash-env", "--continue", "--agent",
+    "--session-id", "-r", "--connect", "--extension-sdk-path")
+
+
+def copilot():
+    """The Copilot adapter as the exec engine reads it."""
+    return ea.load("copilot", TOOLKIT)
+
+
+def result():
+    return hr.load_result_file(RESULT)
+
+
+def reading(changes):
+    """The committed copilot.json with ``{probe: status}`` or ``{probe/variant: status}``
+    changed, in memory."""
+    doc = copy.deepcopy(result())
+    for key, status in changes.items():
+        probe, _, sub = key.partition("/")
+        if sub:
+            doc["probes"][probe]["sub_results"][sub]["status"] = status
+        else:
+            doc["probes"][probe]["status"] = status
+    return doc
+
+
+def with_exec(adapter, **keys):
+    """``adapter`` reading an exec block with these keys replaced."""
+    return ea.ExecAdapter(dict(adapter.adapter, exec=dict(adapter.block, **keys)), TOOLKIT)
+
+
+def variant(tmp_path, edits):
+    """A copy of harness/copilot.yml with ``edits`` applied, same basename."""
+    text = open(COPILOT_YML, encoding="utf-8").read()
+    for old, new in edits:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    folder = tmp_path / ("v%d" % len(list(tmp_path.glob("v*"))))
+    folder.mkdir()
+    path = folder / "copilot.yml"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def pairs(allow, deny):
+    return ["--allow-tool"] + list(allow) + ["--deny-tool"] + list(deny)
+
+
+def perms():
+    return ha.load_permissions(ha.permissions_path(TOOLKIT))
+
+
+def test_copilot_block_loads_and_reads_verified():
+    """BR-1, AC-1, BR-11: the block loads at exec schema 2 and the verdict over the committed
+    copilot.json reads verified with 1.0.119 installed, on ADR-14's two readings: an
+    allowlist-loaded that reads n/a, and a runner-prefix that fails only on the env-prefixed
+    runner pattern. exec.probes cites every required probe as the 2026-12-08 run recorded it.
+    The same block with `fence_runner_env: refused` reads unverified naming fence-vs-allowlist;
+    a stale cache, another installed version, no binary and no result file each read
+    unverified."""
+    adapter = copilot()
+    block = adapter.block
+    assert block["exec_schema_version"] == ha.EXEC_SCHEMA_VERSION == 2
+    assert block["verification"] == "probes" and block["status"] == "verified"
+    assert block["harness_version"] == result()["harness_version"] == COPILOT_VERSION
+    assert block["context_delivery"] == "prompt" and block["fence_runner_env"] == "admitted"
+    verdict = ev.verdict(adapter, result(), COPILOT_VERSION)
+    assert verdict.verified, verdict.summary()
+    assert verdict.doctor_line() == "exec: verified"
+    assert verdict.readings["trust-then-headless/allowlist-loaded"] == "n/a"
+    assert verdict.readings["fence-vs-allowlist/runner-prefix"] == "fail"
+    assert verdict.readings["fence-vs-allowlist/runner-env-prefix"] == "fail"
+    cited = {row["id"]: row for row in block["probes"]}
+    assert set(cited) == set(ev.required(block)) and len(cited) == 7
+    for probe, row in cited.items():
+        record = result()["probes"][probe]
+        assert (row["status"], row["ran_at"], row["harness_version"]) == (
+            record["status"], record["ran_at"], result()["harness_version"]), probe
+        assert row["ran_at"] == RAN_AT, probe
+    refused = ev.verdict(with_exec(adapter, fence_runner_env="refused"), result(),
+                         COPILOT_VERSION)
+    assert refused.subjects == ["fence-vs-allowlist"], refused.summary()
+    assert "runner-prefix variant must pass" in refused.summary()
+    assert refused.doctor_line() == "exec: unverified (fence-vs-allowlist)"
+    stale = ev.verdict(with_exec(adapter, status="unverified"), result(), COPILOT_VERSION)
+    assert stale.subjects == ["status"]
+    for installed in ("GitHub Copilot CLI 1.0.120.", None):
+        assert ev.verdict(adapter, result(), installed).subjects == ["installed-version"]
+    assert not ev.verdict(adapter, None, COPILOT_VERSION).verified
+    assert ev.read_result(adapter, TOOLKIT) == result()
+    assert "copilot" in ea.staged_harnesses(TOOLKIT)
+
+
+def test_copilot_context_delivery_hooks_is_refused_by_the_preflight(tmp_path):
+    """AC-1: the same block declaring `context_delivery: hooks` is refused by the pre-flight
+    by name, as today, before anything is launched; its verdict would read unverified too,
+    since the block cites no session-start-context."""
+    hooks = with_exec(copilot(), context_delivery="hooks")
+    assert ev.verdict(hooks, result(), COPILOT_VERSION).subjects == ["session-start-context"]
+    box = eh.adapter_sandbox(tmp_path, "copilot")
+    path = os.path.join(box.toolkit, "harness", "copilot.yml")
+    text = open(path, encoding="utf-8").read()
+    assert text.count("  context_delivery: prompt\n") == 1
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text.replace("  context_delivery: prompt\n", "  context_delivery: hooks\n"))
+    with pytest.raises(se.Refused, match="exec.context_delivery hooks has no engine arm yet.*"
+                                         "harness copilot's `hooks` would change nothing"):
+        box.orch().preflight(box.reqs, harness="copilot", shared=True)
+    assert not box.argvs()
+
+
+def test_antigravity_stays_unstaged_and_refused_by_name():
+    """REQ-662 Amendments: stage 2 stages Copilot alone; Antigravity keeps its placeholder and
+    is refused by name, the refusal naming what is staged."""
+    loaded = ha.load_adapter(os.path.join(TOOLKIT, "harness", "antigravity.yml"),
+                             toolkit=TOOLKIT)
+    assert loaded["exec"] == {"flags": "unverified"}
+    with pytest.raises(ea.ExecRefused) as caught:
+        ea.load("antigravity", TOOLKIT)
+    assert str(caught.value) == ("harness antigravity has no exec block yet (REQ-662 ships one "
+                                 "harness per stage; copilot, codex are staged)")
+
+
+def test_copilot_launch_and_resume_argv_snapshot():
+    """BR-2, AC-2, BR-16: the launch is `copilot --output-format json --no-ask-user
+    --trust-folder --no-auto-update`, the argv the stdin-prompt probe's `without-prompt-flag`
+    variant ran, then the isolation flags and the renderer's `--allow-tool` and `--deny-tool`
+    rules; the resume adds `--resume <id>` after the pin. Neither holds `-p`, `-s` or `-C` or a
+    forbidden flag; the operator's `--model` sits after the template, and a token off the
+    template is refused at launch and at resume."""
+    adapter = copilot()
+    allow, deny = adapter.tiers(BRANCH, result=result())
+    fresh = adapter.launch_argv("/bin/copilot", allow, deny, settings=SETTINGS, values=VALUES)
+    assert fresh == ["/bin/copilot"] + PINNED + ISOLATION + pairs(allow, deny)
+    resumed = adapter.launch_argv("/bin/copilot", allow, deny, resume="S-1", settings=SETTINGS,
+                                  values=VALUES)
+    assert resumed == ["/bin/copilot"] + PINNED + ["--resume", "S-1"] + ISOLATION + pairs(
+        allow, deny)
+    with_model = adapter.launch_argv("/bin/copilot", allow, deny, extra=["--model", "m"],
+                                     settings=SETTINGS, values=VALUES)
+    assert with_model == ["/bin/copilot"] + PINNED + ["--model", "m"] + ISOLATION + pairs(
+        allow, deny)
+    for argv in (fresh, resumed, with_model):
+        assert not {"-p", "-s", "-C", "--prompt", "--silent", "--cd"} & set(argv)
+        assert ea.forbidden_in(argv, adapter.forbidden) is None
+    # The template is the argv the declared variant measured; the other variant is that argv
+    # with prompt_flag and its value.
+    variants = result()["probes"]["stdin-prompt"]["sub_results"]
+    assert adapter.block["prompt_delivery"] == "stdin"
+    assert variants[adapter.block["prompt_variant"]]["status"] == "pass"
+    measured = variants[adapter.block["prompt_variant"]]["evidence"]["command"]
+    assert measured == ["copilot"] + adapter.template("launch") == ["copilot"] + PINNED
+    flagged = variants["with-prompt-flag"]["evidence"]["command"]
+    assert flagged == ["copilot"] + adapter.block["prompt_flag"] + [""] + PINNED
+    assert adapter.template("resume") == PINNED + ["--resume", "{session_id}"]
+    # The closed world: what the builder made is accepted, and a token off it is refused.
+    for argv, template, extra, resume in ((fresh, "launch", [], None),
+                                          (resumed, "resume", [], "S-1"),
+                                          (with_model, "launch", ["--model", "m"], None)):
+        added = {"operator": extra, "isolation": True, "add_dir": None, "allow": allow,
+                 "deny": deny}
+        vals = dict(VALUES, settings=SETTINGS, session_id=resume)
+        assert adapter.closed_world(argv, template, added, vals) == argv
+        for token in (["-p", "x"], ["-s"], ["-C", "/tmp"], ["--allow-all-tools"],
+                      ["--sandbox"], ["--resume", "S-2"]):
+            with pytest.raises(ea.ExecRefused, match="closed world|forbidden"):
+                adapter.closed_world(argv[:6] + token + argv[6:], template, added, vals)
+    with pytest.raises(ea.ExecRefused, match="operator_flags"):
+        adapter.launch_argv("/bin/copilot", allow, deny, extra=["--log-level", "all"],
+                            settings=SETTINGS, values=VALUES)
+
+
+def test_copilot_allow_and_deny_pairs_follow_the_tiers():
+    """BR-4, AC-4, AC-23: one `--allow-tool` rule per routine command BR-3 keeps, the fence
+    runner's `shell(<abs>/tools/adlc/fence-run:*)` allow once, and `write` for file edits; one
+    `--deny-tool` rule per deny-tier and engine_deny command, spelled as the ask-tier-deny
+    probe spelled its multi-token deny. No `git push`, `git branch`, `git worktree` or
+    `git -C` allow and no env-prefix or opener allow: each is omitted, and every exec-scope
+    loss is declared in accepted_fidelity, so the pre-flight's comparison passes. No deny is
+    deny_unsupported."""
+    adapter = copilot()
+    allow, deny = adapter.tiers(BRANCH, result=result())
+    runner = adapter.fence_runner()
+    assert runner.endswith("/tools/adlc/fence-run") and os.path.isabs(runner)
+    assert allow[0] == "write" and adapter.block["allow_tools"] == ["write"]
+    assert allow.count("shell(%s:*)" % runner) == 1
+    assert len(allow) == len(set(allow))
+    routine = [" ".join(c) for e in perms()["entries"] if e["tier"] == "routine"
+               for c in e["commands"]]
+    shells = [rule[len("shell("):-len(":*)")] for rule in allow[1:]
+              if rule.startswith("shell(") and rule.endswith(":*)")]
+    assert len(shells) == len(allow) - 1, "every allow but write is a shell prefix rule"
+    kept = [c for c in shells if c != runner]
+    assert set(kept) <= set(routine)
+    omitted = sorted(set(routine) - set(kept))
+    assert omitted == sorted(["git branch", "git push", "git worktree",
+                              "if [ -f .adlc/partials/"])
+    for base in ("git push", "git branch", "git worktree", "git -C"):
+        assert not [c for c in kept if c == base or c.startswith(base + " ")], base
+    for opener in ("env ", "sh -c", "bash -c", "zsh -c", "eval "):
+        assert not [c for c in kept if c.startswith(opener)], opener
+    assert not [c for c in kept if "=" in c.split()[0]], "an env-prefixed allow"
+    # The deny tier and engine_deny, each one rule, spelled `shell(<command>:*)`.
+    tier = [c for e in perms()["entries"] if e["tier"] == "deny" for c in e["commands"]]
+    want = []
+    for command in tier + adapter.block["engine_deny"]:
+        rule = adapter.spell(command, deny=True)
+        if rule not in want:
+            want.append(rule)
+    assert deny == want and len(deny) == 30
+    probe = result()["probes"]["ask-tier-deny"]["sub_results"]["multi-token-deny-under-allow"]
+    assert probe["status"] == "pass"
+    assert "shell(git push --force:*)" in probe["evidence"]["command"]
+    assert "shell(git push --force:*)" in deny
+    assert not set(allow) & set(deny)
+    # Every exec-scope loss is declared, and none is a deny the harness cannot spell.
+    verdict = ev.verdict(adapter, result(), COPILOT_VERSION)
+    report = adapter.exec_report(result(), verdict)
+    assert report.undeclared == [] and report.deny_unsupported == []
+    assert report.whole_tier is None
+    losses = {(f.entry, f.command): f.verdict for f in report.findings if f.verdict != "exact"}
+    for (entry, command), verdict_text in losses.items():
+        assert hr.accepted(adapter.adapter, entry, command, "exec") == verdict_text
+    assert losses[("git.write", "git push")] == "inexpressible"
+    assert losses[("git.write", "git worktree")] == "inexpressible"
+    assert losses[(hr.FENCE_ID, "if [ -f .adlc/partials/")] == "inexpressible"
+    # Remove one exec verdict and the comparison names it.
+    loaded = copy.deepcopy(adapter.adapter)
+    del loaded["accepted_fidelity"]["git.write:git worktree"]
+    undeclared = ea.ExecAdapter(loaded, TOOLKIT).exec_report(result(), verdict).undeclared
+    assert [(f.entry, f.command) for f in undeclared] == [("git.write", "git worktree")]
+
+
+def _routine(box, command):
+    """The sandbox ToolkitRoot's templates/permissions.yml with one routine entry holding
+    ``command``, which extends a deny-tier spelling: on Copilot, where a deny wins over every
+    allow, that deny would also refuse the routine command, so it is deny_unsupported."""
+    path = os.path.join(box.toolkit, "templates", "permissions.yml")
+    text = open(os.path.join(TOOLKIT, "templates", "permissions.yml"), encoding="utf-8").read()
+    assert text.count("  - id: shell.pwd\n") == 1
+    entry = ("  - id: fixture.extends\n    tier: routine\n    note: a test entry\n"
+             "    commands:\n      - [%s]\n" % ", ".join(command))
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text.replace("  - id: shell.pwd\n", entry + "  - id: shell.pwd\n"))
+
+
+def test_copilot_unspellable_safe_deny_does_not_refuse(tmp_path):
+    """BR-4, AC-14 on Copilot: a deny-tier entry Copilot cannot spell apart from a routine one
+    is deny_unsupported. A local destructive one (`rm -rf`, `gh release`) refuses the run at
+    the pre-flight, nothing launched; a non-destructive one (`terraform apply`), with branch
+    protection present, prints its loud line, logs its deny_unsupported row, renders no deny
+    for it, and the run goes on to the approval halt (the must-not-refuse case)."""
+    box = eh.adapter_sandbox(tmp_path, "copilot")
+    for routine, command in ((["rm", "-rf", "build"], "rm -rf"),
+                             (["gh", "release", "list"], "gh release")):
+        _routine(box, routine)
+        mark = len(box.out.getvalue())
+        with pytest.raises(se.Refused, match="local destructive move `%s`" % command):
+            box.orch().preflight(box.reqs, harness="copilot", shared=True)
+        said = box.out.getvalue()[mark:]
+        assert said.count("WARNING: deny_unsupported:") == 1, said
+        assert ("WARNING: deny_unsupported: harness copilot has no deny for `%s` (" % command
+                in said and "a local destructive move" in said)
+    assert not box.argvs()
+    _routine(box, ["terraform", "apply", "-help"])
+    mark = len(box.out.getvalue())
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    said = box.out.getvalue()[mark:]
+    assert ("WARNING: deny_unsupported: harness copilot has no deny for `terraform apply` "
+            "(terraform): its token-prefix spelling `terraform apply` would also match routine "
+            "`terraform apply -help`\n") in said
+    rows = [r["argv"] for r in box.log(run) if r["kind"] == "deny_unsupported"]
+    assert [row[:2] for row in rows] == [["terraform", "terraform apply"]]
+    [launch] = box.argvs()
+    assert "shell(terraform apply:*)" not in launch
+    assert "shell(terraform destroy:*)" in launch
+
+
+#: The saved approval Copilot writes when an operator answers "always" (ADR-18).
+APPROVE = {"tool_approvals": [{"kind": "shell", "command": "git push"}]}
+
+
+def test_copilot_bypass_scan_refuses_saved_approvals_and_the_sandbox(tmp_path):
+    """BR-15, BR-16, ADR-18 on the shipped block: the scan refuses a saved approval in
+    `$HOME/.copilot/permissions-config.json` whose location covers the working copy or the
+    main repository (itself or a directory above), `sandbox.enabled` set either way, inline
+    `hooks` and `allowedUrls` in the user settings or in either repository settings file. The
+    same files without those keys, an approval for a sibling path, and the user config
+    `config.json` (trust and preferences, never scanned) pass: the must-not-refuse cases."""
+    adapter = copilot()
+    keys = adapter.block["bypass_config_keys"]
+    assert "$HOME/.copilot/config.json" not in keys
+    assert set(keys) == {"$HOME/.copilot/settings.json", ".github/copilot/settings.json",
+                         ".github/copilot/settings.local.json",
+                         "$HOME/.copilot/permissions-config.json"}
+    assert keys["$HOME/.copilot/permissions-config.json"] == [
+        {"map": "locations", "entry": "tool_approvals", "covers": "ancestor"}]
+    home = tmp_path / "home"
+    (home / ".copilot").mkdir(parents=True)
+    env = {"HOME": str(home)}
+    work = tmp_path / "work"
+    (work / "widgets" / ".worktrees" / "REQ-901" / ".github" / "copilot").mkdir(parents=True)
+    root = os.path.realpath(str(work / "widgets"))
+    wc_path = os.path.join(root, ".worktrees", "REQ-901")
+    wc = type(tmp_path)(wc_path)
+
+    def scan():
+        return esf.bypass_scan(adapter, [wc_path], env, checked=[root])
+
+    assert scan() == []
+    user_config = home / ".copilot" / "config.json"
+    user_config.write_text('// Managed by Copilot\n{"trustedFolders": ["%s"], "allowedUrls": '
+                           '["https://x.invalid"], "hooks": {}}\n' % root)
+    assert scan() == [], "config.json is never scanned"
+    settings = [home / ".copilot" / "settings.json",
+                wc / ".github" / "copilot" / "settings.json",
+                wc / ".github" / "copilot" / "settings.local.json"]
+    for path in settings:
+        for text, key, value in (
+                ('{"sandbox": {"enabled": true}}', "sandbox.enabled", "true"),
+                ('{"sandbox": {"enabled": false}}', "sandbox.enabled", "false"),
+                ('// inline hooks\n{"hooks": {"preToolUse": []}}', "hooks",
+                 '{"preToolUse": []}'),
+                ('{"allowedUrls": ["https://x.invalid"]}', "allowedUrls",
+                 '["https://x.invalid"]')):
+            path.write_text(text)
+            assert scan() == [esf.Hit(str(path), key, value, None)], (path, text)
+            said = esf.hit_text(adapter.adapter, scan()[0])
+            assert str(path) in said and key in said and "(REQ-662 BR-16)" in said
+        for clean in ('{"model": "m", "sandbox": {}}', '// none\n{"theme": "dark"}\n'):
+            path.write_text(clean)
+            assert scan() == [], (path, clean)
+        path.unlink()
+    saved = home / ".copilot" / "permissions-config.json"
+    for place, hit in ((wc_path, True), (root, True), (os.path.realpath(str(work)), True),
+                       (root + "-sibling", False), (os.path.join(wc_path, "deeper"), False)):
+        saved.write_text("// Saved approvals\n" + json.dumps({"locations": {place: APPROVE}}))
+        hits = scan()
+        if not hit:
+            assert hits == [], place
+            continue
+        [found] = hits
+        assert found.path == str(saved)
+        assert found.key == "locations[%s].tool_approvals" % json.dumps(place)
+    saved.write_text(json.dumps({"locations": {root: {"tool_approvals": []}}}))
+    assert scan() == []
+
+
+def test_copilot_writes_no_user_level_file(tmp_path):
+    """AC-14, BR-4: Copilot declares no user policy file, renders no file in the working copy
+    and grants trust with a flag, so a run writes nothing at user level: the operator's
+    `~/.copilot` config, settings and saved approvals end byte-identical, and the one new
+    file under `~/.copilot` is the session record Copilot itself writes. Every allow-tier rule
+    is in the launch argv and in no file the engine wrote."""
+    adapter = copilot()
+    block = adapter.block
+    assert block["user_policy_file"] == "none" and block["trust_grant"] == "flag"
+    assert block["allow_render"] == block["deny_render"] == "flags"
+    assert adapter.rule_files(BRANCH, result=result()) is None
+    assert esf.policy_path(adapter, {"HOME": "/h"}) is None
+    plan = esf.working_copy_render(adapter, None, TOOLKIT)
+    assert all(text is None for text in plan.values())
+    box = eh.adapter_sandbox(tmp_path, "copilot")
+    assert box.user_files() == {}
+    copilot_home = box.home / ".copilot"
+    copilot_home.mkdir()
+    operator = {
+        "config.json": '// Managed by Copilot\n{"trustedFolders": ["/srv/other"], '
+                       '"theme": "dark"}\n',
+        "settings.json": '// mine\n{"model": "operator-model"}\n',
+        "permissions-config.json": json.dumps(
+            {"locations": {"/srv/other": APPROVE}}) + "\n"}
+    for name, text in operator.items():
+        (copilot_home / name).write_text(text)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    for name, text in operator.items():
+        assert (copilot_home / name).read_text() == text, name
+    after = sorted(os.path.relpath(os.path.join(d, f), str(copilot_home))
+                   for d, _dirs, files in os.walk(str(copilot_home)) for f in files)
+    assert [p for p in after if not p.startswith("session-state" + os.sep)] == sorted(operator)
+    [launch] = box.argvs()
+    flag, stop = launch.index("--allow-tool"), launch.index("--deny-tool")
+    rules = launch[flag + 1:stop]
+    assert rules[0] == "write" and "shell(git status:*)" in rules
+    assert "shell(%s:*)" % adapter.fence_runner().replace(TOOLKIT, box.toolkit) in rules
+    # No allow rule is in a file at user level or in the working copy: only in the argv.
+    shell_rules = [rule for rule in rules if rule.startswith("shell(")]
+    for top in (str(copilot_home), run.wc):
+        for folder, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            for name in files:
+                with open(os.path.join(folder, name), "rb") as fh:
+                    data = fh.read()
+                for rule in shell_rules:
+                    assert rule.encode("utf-8") not in data, (folder, name, rule)
+
+
+def test_copilot_strategy_agrees_with_the_gitdir_record_and_the_probe(tmp_path):
+    """BR-9, AC-9: `worktree` agrees with the top-level sandbox_can_reach_common_gitdir record,
+    `true` because Copilot has no sandbox, and with git-write-worktree `pass` in copilot.json.
+    A record that disagrees refuses the adapter at load naming both keys; a result where the
+    probe fails reads unverified naming the probe and the record."""
+    adapter = copilot()
+    assert adapter.strategy == "worktree"
+    assert adapter.adapter["sandbox_can_reach_common_gitdir"] == "true"
+    assert result()["probes"]["git-write-worktree"]["status"] == "pass"
+    assert ev.sandbox_row(adapter.block) is None and ev.worktree_variant(adapter.adapter) is None
+    for record in ("false", "unverified"):
+        path = variant(tmp_path, [("sandbox_can_reach_common_gitdir: true\n",
+                                   "sandbox_can_reach_common_gitdir: %s\n" % record)])
+        with pytest.raises(ha.AdapterError) as caught:
+            ha.load_adapter(path, toolkit=TOOLKIT)
+        assert caught.value.field == "exec.working_copy.strategy"
+        assert "sandbox_can_reach_common_gitdir" in str(caught.value)
+        assert record in str(caught.value)
+    failed = ev.verdict(adapter, reading({"git-write-worktree": "fail"}), COPILOT_VERSION)
+    assert {"git-write-worktree", "sandbox_can_reach_common_gitdir"} <= set(failed.subjects)
+    details = {p.subject: p.detail for p in failed.problems}
+    assert "declares true, and git-write-worktree reads fail" in details[
+        "sandbox_can_reach_common_gitdir"]
+    assert "strategy worktree needs it to pass" in " ".join(
+        p.detail for p in failed.problems if p.subject == "git-write-worktree")
+
+
+def test_copilot_shell_timeout_supports_delegation():
+    """BR-10: the shell-timeout probe passed (`sleep 125` in one shell call, the sentinel
+    125 s after the start marker), so the block declares a verified 125 s and `delegate:
+    supported`, and the child environment does not disable delegation. A failing probe under
+    `supported` reads unverified; under `unsupported` the same failing reading is verified and
+    the child gets ADLC_DISABLE_DELEGATE=1."""
+    adapter = copilot()
+    probe = result()["probes"]["shell-timeout"]
+    assert probe["status"] == "pass"
+    assert "sleep 125" in " ".join(probe["evidence"]["outcomes"])
+    assert "125 s after the start marker" in probe["evidence"]["observation"]
+    assert adapter.block["shell_timeout_s"] == {"value": 125, "verified": "true",
+                                                "delegate": "supported"}
+    assert adapter.block["shell_timeout_s"]["value"] >= 120 and adapter.delegate_supported
+    env = adapter.child_env({"HOME": "/h", "PATH": "/b"}, "REQ-901", None, "/g", True)
+    assert "ADLC_DISABLE_DELEGATE" not in env
+    failing = reading({"shell-timeout": "fail"})
+    cached = [dict(row, status="fail") if row["id"] == "shell-timeout" else row
+              for row in adapter.block["probes"]]
+    claimed = ev.verdict(with_exec(adapter, probes=cached), failing, COPILOT_VERSION)
+    assert claimed.subjects == ["shell-timeout"]
+    assert "delegate supported needs pass" in claimed.summary()
+    short = with_exec(adapter, probes=cached, shell_timeout_s={
+        "value": 125, "verified": "true", "delegate": "unsupported"})
+    assert ev.verdict(short, failing, COPILOT_VERSION).verified
+    assert short.child_env({"HOME": "/h"}, "REQ-901", None, "/g", True)[
+        "ADLC_DISABLE_DELEGATE"] == "1"
+
+
+def test_copilot_child_env_is_closed_and_pinned():
+    """ADR-12, BR-22: the child gets the passthrough list, the declared env_set values (the
+    version pin, the resume directory pin and the login-shell environment off) and the
+    engine's own variables; no forbidden_env variable reaches it from the operator's
+    environment, and none is in the passthrough list."""
+    adapter = copilot()
+    block = adapter.block
+    assert block["env_set"] == {"COPILOT_AUTO_UPDATE": "false",
+                                "COPILOT_DISABLE_RESUME_AUTO_CD": "1",
+                                "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1"}
+    forbidden = block["forbidden_env"]
+    assert {"COPILOT_ALLOW_ALL", "COPILOT_HOME"} <= set(forbidden)
+    assert not set(forbidden) & set(block["env_passthrough"])
+    environ = dict({name: "x" for name in forbidden}, HOME="/h", PATH="/b", OTHER="y",
+                   COPILOT_AUTO_UPDATE="true")
+    env = adapter.child_env(environ, "REQ-901", "scoped", "/g", False)
+    assert env == {"HOME": "/h", "PATH": "/b", "COPILOT_AUTO_UPDATE": "false",
+                   "COPILOT_DISABLE_RESUME_AUTO_CD": "1",
+                   "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1", "ADLC_EXEC_RUN": "REQ-901",
+                   "GH_CONFIG_DIR": "/g", "GH_TOKEN": "scoped"}
+    assert adapter.adapter["version_lookup"] == {
+        "argv": ["--no-auto-update", "--version"], "env": {"COPILOT_AUTO_UPDATE": "false"}}
+
+
+def test_copilot_census_golden_is_fresh_and_has_no_direct_route():
+    """BR-3, AC-24, ADR-8: Copilot is exec-capable, its block loads with fence_runner, and its
+    committed census is a fresh one with no `direct` route and none unrouted: with no
+    measurement of Copilot's statement matching, every fence goes through the runner. The
+    Step 0 branch push is the one push the runner makes."""
+    adapter = copilot()
+    assert adapter.block["fence_runner"] == "tools/adlc/fence-run"
+    assert "allow_extra" not in adapter.block and "allow_extra_exact" not in adapter.block
+    assert "copilot" in [a.name for a in fc.exec_adapters(TOOLKIT)]
+    records = fc.census(TOOLKIT, adapter)
+    with open(os.path.join(TOOLKIT, fc.golden_path("copilot")), encoding="utf-8") as fh:
+        assert fh.read() == fc.dumps(fc.golden_doc(records)), "run fence_census.py --write"
+    assert [r["id"] for r in records if r["route"] == "direct"] == []
+    assert fc.unrouted(records) == []
+    [push] = [r for r in records if r.get("push")]
+    assert push["route"] == "runner" and push["push"] == fc.BRANCH_PUSH
+    assert push["id"].startswith("proceed/phase-0-setup.md#")
+
+
+def test_copilot_forbidden_flags_cover_the_installed_bypasses():
+    """BR-16, ADR-13: forbidden_flags holds the engine's six and every bypass the installed
+    help lists, and leaves out `-p` (the prompt flag, refused off the template by the closed
+    world), `--resume` (the resume template holds it) and `--sandbox` (Codex's launch holds
+    it). Each is refused as an operator flag and wherever it lands in the argv, in its
+    `--flag=value` spelling too."""
+    adapter = copilot()
+    forbidden = adapter.block["forbidden_flags"]
+    assert set(ea.ENGINE_FORBIDDEN_FLAGS) <= set(forbidden)
+    missing = [flag for flag in INSTALLED_BYPASSES if flag not in forbidden]
+    assert missing == []
+    for kept in ("-p", "--resume", "--sandbox", "-C"):
+        assert kept not in forbidden, kept
+    tokens = set(adapter.template("launch")) | set(adapter.template("resume")) | set(
+        adapter.block["config_isolation"]) | set(adapter.block["operator_flags"])
+    assert not tokens & set(forbidden)
+    allow, deny = adapter.tiers(BRANCH, result=result())
+    for flag in INSTALLED_BYPASSES:
+        with pytest.raises(ea.ExecRefused):
+            adapter.launch_argv("/bin/copilot", allow, deny, extra=[flag], settings=SETTINGS,
+                                values=VALUES)
+        argv = ["/bin/copilot"] + PINNED + [flag + "=x" if flag.startswith("--") else flag]
+        assert ea.forbidden_in(argv, adapter.forbidden) is not None, flag

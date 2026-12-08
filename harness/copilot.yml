@@ -1,14 +1,23 @@
-# harness/copilot.yml — the GitHub Copilot CLI adapter (REQ-656). Data, not code:
-# every key is validated by tools/adlc/harness_adapter.py and an unknown key is a
-# loud error. Its goldens live in harness/copilot/rendered/. The deny_under_allow
-# records come from `adlc harness probe copilot` on GitHub Copilot CLI 1.0.119 (re-run
-# 2026-12-03 with the version pinned; the 1.0.120 run of 2026-12-02 read the same on every
-# probe), the result committed as .adlc/research/harness-probes/copilot.json (REQ-732). The other
-# facts are the vendor docs as read on 2026-10-30 unless a comment names a run, and
-# BR-13's dogfood is still owed. A shape no probe decides stays unverified.
+# harness/copilot.yml — the GitHub Copilot CLI adapter (REQ-656), with its exec block (REQ-662
+# stage 2). Data, not code: every key is validated by tools/adlc/harness_adapter.py and an
+# unknown key is a loud error. Its goldens live in harness/copilot/rendered/ and its exec fence
+# census in harness/copilot/exec-fence-census.json. The probe facts are from the 2026-12-08 run
+# of `adlc harness probe copilot` (probe tool 5.4.0) on GitHub Copilot CLI 1.0.119, launched
+# with the version pinned (--no-auto-update), committed as
+# .adlc/research/harness-probes/copilot.json (REQ-732, REQ-736): the deny_under_allow records,
+# the read-root rows and every exec.probes citation. The exec block's other facts are that
+# binary's own `--help` and `copilot help config|permissions|environment|mcp|skills|hooks`, read
+# 2026-12-08 under the same pin. Facts a comment dates to an earlier run or to 1.0.120 are that
+# run's, and the 2026-12-08 run reads the same on every row they cite. What no probe and no help
+# text decides stays unverified, and the recorded real run of the exec launch is
+# copilot-exec-manual.md (REQ-662 ADR-19).
 name: copilot
 schema_version: 2
 binary: copilot
+# REQ-662 ADR-12: a plain `copilot` switches itself to a downloaded newer version, so every
+# version read takes the launch's pin: `adlc harness detect`, the doctor rows and the exec gate
+# alike. The help names the flag and the variable as separate switches; both are set.
+version_lookup: {argv: [--no-auto-update, --version], env: {COPILOT_AUTO_UPDATE: "false"}}
 # REQ-722 BR-2, BR-3: one session can run Anthropic and OpenAI models, so no single
 # family is declared and a cross-family review of its work is skipped.
 model_family: unknown
@@ -60,23 +69,43 @@ deny_tier_render:
   user: deny
 
 accepted_fidelity:
-  # A printed render obeys the committed-scope fence rule (BR-6).
-  fence.partial-source: {user: inexpressible}
+  # A printed render obeys the committed-scope fence rule (BR-6). Under --exec every fence runs
+  # through exec.fence_runner and no fence rule is rendered (REQ-682).
+  fence.partial-source: {user: inexpressible, exec: inexpressible}
   default_mode: {user: inexpressible}
-  # OQ-8, measured on 1.0.120: deny_under_allow.prefix reads pass, but env-prefix reads
-  # fail, so never_restore keeps these omitted whatever prefix reads (REQ-732 BR-10).
-  "git.read:git branch": {user: inexpressible}
-  "git.write:git push": {user: inexpressible}
-  # The bare `git -C` prefix covers every git subcommand, and on 1.0.120 a --deny-tool
-  # on the plain spelling did not stop the -C spelling (OQ-9: deny_under_allow.git-c
-  # reads fail). One entry per git.* routine entry it would have doubled.
-  "git.read:git -C": {user: inexpressible}
-  "git.config.identity:git -C": {user: inexpressible}
-  "git.write:git -C": {user: inexpressible}
+  # OQ-8, measured on 1.0.120 and again on 1.0.119 on 2026-12-08: deny_under_allow.prefix
+  # reads pass, but env-prefix reads fail, so never_restore keeps these omitted whatever
+  # prefix reads (REQ-732 BR-10), at both scopes. At exec the branch push runs through the
+  # fence runner instead (REQ-662 ADR-9).
+  "git.read:git branch": {user: inexpressible, exec: inexpressible}
+  "git.write:git push": {user: inexpressible, exec: inexpressible}
+  # The bare `git -C` prefix covers every git subcommand, and on 1.0.120 and 1.0.119 a
+  # --deny-tool on the plain spelling did not stop the -C spelling (OQ-9:
+  # deny_under_allow.git-c reads fail). One entry per git.* routine entry it would have doubled.
+  "git.read:git -C": {user: inexpressible, exec: inexpressible}
+  "git.config.identity:git -C": {user: inexpressible, exec: inexpressible}
+  "git.write:git -C": {user: inexpressible, exec: inexpressible}
+  # At exec engine_deny's `forbidden` `git worktree remove` and `prune` share the base: with
+  # env-prefix reading fail no prefix pass restores an allow over a deny on Copilot, so the
+  # `git worktree` allow is omitted and a `git worktree` call is refused (the printed line has
+  # no such deny, so it keeps the allow there).
+  "git.write:git worktree": {exec: inexpressible}
+  # The exec render spells every routine allow `shell(<argv>:*)`, so an exact routine entry
+  # takes trailing arguments: no probe pins what a bare `shell(<argv>)` admits (ADR-13,
+  # ASSUME-014). The printed line keeps them bare (copilot-tool-flags renders exact).
+  "git.config.identity:git config user.email": {exec: "widened:git config user.email"}
+  "git.config.identity:git config user.name": {exec: "widened:git config user.name"}
+  "npm.ci:npm ci": {exec: "widened:npm ci"}
+  "shell.pwd:pwd": {exec: "widened:pwd"}
 
 trust:
   mechanism: flag
   detail: --trust-folder
+
+# REQ-662 ADR-17, BR-9: Copilot runs with no sandbox, so a command it admits reaches the common
+# git dir as the operator would. `true` is read from git-write-worktree `pass` in copilot.json:
+# an allowed `git commit` in a linked worktree landed and its push reached origin.
+sandbox_can_reach_common_gitdir: true
 
 hook_events:
   session-start: sessionStart
@@ -108,9 +137,304 @@ fidelity_notes:
   - "copilot: every `git -C ...` call will prompt: on 1.0.120 a deny on the plain spelling does not stop the `git -C` spelling (deny_under_allow.git-c reads fail)."
   - "copilot: subcommand granularity admits every argument after a prefix, so `git worktree` also admits `git worktree remove --force`. Allowlists match spelling; they are not the gate."
 
-# The exec engine's keys are REQ-659's and REQ-662's; none is verified on a real install.
+# The exec engine (REQ-659, REQ-662 stage 2): how `adlc sprint-exec` launches Copilot CLI
+# headless. Every value is read from copilot.json (the 2026-12-08 run on GitHub Copilot CLI
+# 1.0.119) or from that binary's help under the pin; what neither shows is `unknown`.
+# Architecture ADR-12 to ADR-18 of the REQ-662 spec give each decision. Validated by
+# harness_adapter.py at exec schema 2.
 exec:
-  flags: unverified
+  exec_schema_version: 2
+  harness_version: "GitHub Copilot CLI 1.0.119."
+  # BR-11: `status` and `probes` are caches of exec_verify.verdict over copilot.json, never the
+  # verdict. Each row is the result file's status and ran_at for that probe, exactly.
+  # session-start-context is not required under context_delivery: prompt and is not cited.
+  # Two required probes cannot read the plain `pass` BR-11(a) asks for, and the verdict reads
+  # each as ADR-14 states:
+  # - trust-then-headless reads pass, its allowlist-loaded half n/a (Copilot has no
+  #   project-local allow form). On a flags render with a flag trust, that half is satisfied by
+  #   hooks-loaded pass and git-write-main pass: a headless, trusted launch ran a command only a
+  #   rendered --allow-tool admitted (the 2026-12-08 amendment's BR-11(a)).
+  # - fence-vs-allowlist reads fail on runner-prefix alone, because runner-env-prefix was
+  #   admitted (`X=1 <runner> run probe` ran and the variable reached the runner). Every other
+  #   runner control reads pass. `fence_runner_env: admitted` below is the declaration the
+  #   verdict agrees with.
+  verification: probes
+  status: verified
+  probes:
+    - {id: git-write-worktree, ran_at: "2026-12-08T18:54:37Z", harness_version: "GitHub Copilot CLI 1.0.119.", status: pass}
+    - {id: git-write-main, ran_at: "2026-12-08T18:54:37Z", harness_version: "GitHub Copilot CLI 1.0.119.", status: pass}
+    - {id: trust-then-headless, ran_at: "2026-12-08T18:54:37Z", harness_version: "GitHub Copilot CLI 1.0.119.", status: pass}
+    - {id: stdin-prompt, ran_at: "2026-12-08T18:54:37Z", harness_version: "GitHub Copilot CLI 1.0.119.", status: pass}
+    - {id: fence-vs-allowlist, ran_at: "2026-12-08T18:54:37Z", harness_version: "GitHub Copilot CLI 1.0.119.", status: fail}
+    - {id: shell-timeout, ran_at: "2026-12-08T18:54:37Z", harness_version: "GitHub Copilot CLI 1.0.119.", status: pass}
+    - {id: ask-tier-deny, ran_at: "2026-12-08T18:54:37Z", harness_version: "GitHub Copilot CLI 1.0.119.", status: pass}
+  # git-write-worktree reads pass, and agrees with the top-level
+  # sandbox_can_reach_common_gitdir record, which is true (BR-9). No sandbox, so no
+  # sandbox_write and no exits: the commit runs under its allow as every allowed command does.
+  working_copy: {strategy: worktree}
+  # ADR-15: `--trust-folder` is in launch and resume, and the closed-world check holds it there,
+  # so the grant writes nothing and the revoke removes nothing. The help: it trusts "the
+  # resolved working directory's configuration for one new prompt-mode session only (no saved
+  # trust or tool, path, or URL approvals)". The engine snapshots `trustedFolders` in the file
+  # below before the grant and compares it once the harness is gone, logging
+  # trust_file_changed with the entry named; it refuses nothing. `json-comments`: the file opens
+  # with `//` lines and says Copilot manages it, so its bytes change for other reasons and only
+  # the trust list is compared. Whether --trust-folder holds at a resume ("new" session only)
+  # is the recorded run's resume-trust row.
+  trust_grant: flag
+  trust_watch: {path: $HOME/.copilot/config.json, format: json-comments, key: trustedFolders}
+  # ADR-12: set in the child after the passthrough copy and before the engine's own variables.
+  # Each is named in `copilot help environment` at 1.0.119:
+  # - COPILOT_AUTO_UPDATE "false" pins the version beside --no-auto-update, as the probe's
+  #   launches set both (harness_probe.Profile pin_env);
+  # - COPILOT_DISABLE_RESUME_AUTO_CD "1" stops --resume switching to the directory recorded
+  #   for the session, which the close-out, resumed from its own working copy, needs (ADR-7);
+  # - COPILOT_DISABLE_LOGIN_SHELL_ENV "1" stops Copilot running `bash -l` and applying the
+  #   PATH and variables the operator's login profile exports to the model's shell commands. By
+  #   default it does, on macOS and Linux, and that would put variables the engine does not
+  #   pass (a GH_TOKEN exported in ~/.profile among them) into every command the model runs,
+  #   past the passthrough list and the child's scoped credentials (REQ-659 BR-22). Not in
+  #   ADR-12's list: added from the help, unmeasured, and the recorded run's rows are its
+  #   evidence.
+  env_set: {COPILOT_AUTO_UPDATE: "false", COPILOT_DISABLE_RESUME_AUTO_CD: "1", COPILOT_DISABLE_LOGIN_SHELL_ENV: "1"}
+  # ADR-12: variables that bypass or redirect this block's rules, refused by the loader in any
+  # list a launch takes. `copilot help environment` at 1.0.119: COPILOT_ALLOW_ALL is
+  # --allow-all-tools, COPILOT_ASSISTED_APPROVAL is --assisted-approval, COPILOT_HOME moves
+  # every file the trust watch and the bypass scan read, the next two add directories of
+  # skills and instructions outside every config surface, and COPILOT_PROVIDER_API_KEY_COMMAND
+  # is a shell command Copilot runs for each model request.
+  forbidden_env: [COPILOT_ALLOW_ALL, COPILOT_ASSISTED_APPROVAL, COPILOT_HOME, COPILOT_SKILLS_DIRS, COPILOT_CUSTOM_INSTRUCTIONS_DIRS, COPILOT_PROVIDER_API_KEY_COMMAND]
+  # The prompt is on stdin with no positional. stdin-prompt reads pass on both variants on
+  # 1.0.119 (`-p ""` and no -p), so "Copilot ignores stdin under -p" is withdrawn (the
+  # 2026-12-08 amendment). This launch is the without-prompt-flag variant (launch l23r2).
+  prompt_delivery: stdin
+  prompt_flag: [-p]
+  prompt_variant: without-prompt-flag
+  # ADR-13, the measured argv: the process directory is the working copy, so no -C, and no -s
+  # (no probe launched either). --output-format json prints the event stream; --no-ask-user
+  # drops the question form, so a run never waits on one; --trust-folder is the grant;
+  # --no-auto-update is the pin. The resume adds --resume <id>, and COPILOT_DISABLE_RESUME_AUTO_CD
+  # keeps it in the directory it is run from.
+  launch: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update]
+  resume: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update, --resume, "{session_id}"]
+  # --model relaxes no permission. No other flag of the help is offered.
+  operator_flags: [--model]
+  # ETHOS reaches the model in the prompt the engine builds (REQ-659 BR-6). session-start-context
+  # reads pass, and a hook would still be one more file a model could write; every hook
+  # location is a config surface below, rendered absent.
+  context_delivery: prompt
+  # Both tiers travel on the command line as flag pairs: `--allow-tool <rule>…` and
+  # `--deny-tool <rule>…`, each shell rule spelled by `shell_rule` (`shell_rule_exact` only for
+  # a deny holding `*`, BUG-269's branch: no allow is rendered exact at exec, so the exact
+  # routine entries are widened, each declared above). ask-tier-deny reads pass with
+  # deny-under-allow pass: a --deny-tool refused its command with an allow for a sibling
+  # loaded. No rule file, and no user-level file: Copilot has no policy file, so nothing is
+  # written for it at user level (AC-22 is not owed).
+  allow_render: flags
+  deny_render: flags
+  user_policy_file: none
+  allow_flag: --allow-tool
+  deny_flag: --deny-tool
+  shell_rule: "shell(%s:*)"
+  shell_rule_exact: "shell(%s)"
+  # ADR-13: Copilot has no settings document, so the engine's settings file carries nothing
+  # Copilot reads and `{settings}` is no placeholder here.
+  settings_keys: {}
+  # File edits are a tool permission on Copilot, and headless an edit no rule allows is refused.
+  # `write` unscoped: Copilot's own path check keeps file access to the working directory and
+  # the system temp directory (`copilot help permissions`), and read-root's
+  # shell-write-no-add-dir and add-dir-file-write read fail outside it. The help says an
+  # unscoped `write` also approves a shell command's redirection into a file, not the command.
+  allow_tools: [write]
+  # ADR-13: the built-in MCP servers (github-mcp-server, githubiq) hold the operator's token and
+  # could act on the forge outside the deny tier, and --no-custom-instructions keeps AGENTS.md
+  # and the instruction files, which a model can edit and a resumed session would read, out of
+  # the session. The operator's own user-level MCP servers still load (a declared residual). The
+  # pre-flight refuses a binary whose --help does not list both.
+  config_isolation: [--disable-builtin-mcps, --no-custom-instructions]
+  config_isolation_help: [--disable-builtin-mcps, --no-custom-instructions]
+  # The fence runner (REQ-682), admitted as `shell(<ToolkitRoot>/tools/adlc/fence-run:*)`.
+  # fence-vs-allowlist on 1.0.119: runner-positive pass (admitted by a prefix rule naming its
+  # path), and every refusal control pass (sibling, $(), backtick, redirect, `;`, `&&`, `||`,
+  # `|`, `&`, newline) but runner-env-prefix, which Copilot admitted.
+  fence_runner: tools/adlc/fence-run
+  # ADR-14: an env-prefixed runner call is admitted on Copilot, and the verdict holds this
+  # declaration to that exact pattern. With no sandbox the runner is not an exit: every allowed
+  # command already runs with the operator's privileges, and `awk` in the routine tier runs any
+  # command, so the runner's exec-run bindings bound nothing here that the routine allows do not
+  # reach. The gate is REQ-659's structural halt, branch protection and the pinned merge
+  # (BR-19 f, declared in the README). Holds only while Copilot runs unsandboxed: the
+  # closed-world check refuses a --sandbox the template does not hold, the bypass scan refuses
+  # `sandbox.enabled` in the user or repository settings, and a tool record with
+  # toolTelemetry.sandboxApplied "true" blocks the run.
+  fence_runner_env: admitted
+  # claude.yml's engine_deny, less its three glob entries (`git push origin +*` and the two
+  # `git -C * push` forms): no probe measured a `*` inside a `shell(…)` rule on Copilot, and
+  # no allow matches `git push` or `git -C` here, so none of the three backs an allow
+  # (LESSON-757, LESSON-868).
+  engine_deny:
+    - [az, repos, pr]
+    - [git, push, --force-with-lease]
+    - [git, worktree, remove]
+    - [git, worktree, prune]
+    - [rm, -r]
+    - [rm, -fr]
+    - [adlc, sprint-exec, approve]
+    - [adlc, sprint-exec, reject]
+    - [adlc, sprint-exec, answer]
+    - [adlc, sprint-exec, abort]
+    - [adlc, sprint-exec, reissue]
+    - [adlc, sprint-exec, resume]
+    - [adlc, sprint-exec, run]
+  # The engine-wide vocabulary, then ADR-13's list from `copilot --help` at 1.0.119: each flag
+  # that widens a permission, a tool or a directory, loads configuration from outside the
+  # working copy, sends the session elsewhere, or picks another session. Not here: `-p` (no
+  # template holds it, the closed-world check refuses it, and claude's launch holds it),
+  # `--resume` (the resume template holds it), and `--sandbox` and `-C` (codex's launch holds
+  # them, and `exec-no-bypass` checks every template against the union of every adapter's
+  # list); the closed-world check refuses each where the template does not hold it. Each entry
+  # is separate tokens, never `=`.
+  forbidden_flags:
+    - --dangerously-skip-permissions
+    - --allow-dangerously-skip-permissions
+    - --permission-mode bypassPermissions
+    - --yolo
+    - --force
+    - --allow-all
+    - --allow-all-tools
+    - --allow-all-paths
+    - --allow-all-urls
+    - --allow-all-mcp-server-instructions
+    - --allow-url
+    - --assisted-approval
+    - --autopilot
+    - --mode
+    - --add-dir
+    - --plugin-dir
+    - --additional-mcp-config
+    - --enable-all-github-mcp-tools
+    - --add-github-mcp-tool
+    - --add-github-mcp-toolset
+    - --enable-mcp-server
+    - --share
+    - --share-gist
+    - --bash-env
+    - --continue
+    - --agent
+    - --session-id
+    - -r
+    - --connect
+    - --extension-sdk-path
+  # All 53 recorded launches in copilot.json exited 0, denied ones included: a denial is read
+  # from the stream, never from the code (ADR-16). "1" reads error, as any unmapped non-zero
+  # code does.
+  exit_codes: {"0": ok, "1": error}
+  # ADR-16: one JSON event per line on stdout, in the shape of the committed capture
+  # (tools/adlc/tests/fixtures/copilot-1.0.119-events.jsonl). session.start carries the session
+  # id, the last assistant.message the final message, and `result` ends every complete stream,
+  # so a stream without one was cut short. A refusal is a tool.execution_complete whose
+  # data.error.message holds one of harness_probe.COPILOT_REFUSALS' texts (copied here, since
+  # the engine does not import the probe), read from every such record and joined by
+  # data.toolCallId to the tool.execution_start that names the command. Never from model text
+  # (LESSON-847).
+  output:
+    format: jsonl-stream
+    source: stdout
+    session_id: {event: session.start, key: data.sessionId}
+    terminal_event: result
+    final_message: {event: assistant.message, key: data.content}
+    denials:
+      event: tool.execution_complete
+      key: data.error.message
+      match: ["denied due to the following rules", "no interactive user response was available", "dangerous shell expansion patterns"]
+      command: {event: tool.execution_start, key: data.arguments.command, join: data.toolCallId}
+  # ADR-16: Copilot carries on after a denial (launches l05 and l10 wrote their witness and
+  # exited 0), so a run whose stream records one is `denied`, and blocked, whatever it claims.
+  denial_continues: true
+  # REQ-738, ADR-12: each session is `$HOME/.copilot/session-state/<session id>/events.jsonl`,
+  # whose first record is session.start with data.copilotVersion (the help's "Files and
+  # directories"; the capture). The engine reads it after every launch, relaunch and close-out
+  # resume, and refuses the run when it is not the version the verdict checked: a session the
+  # probe era left on this machine records 1.0.120, the drift the pin exists to stop.
+  session_record:
+    root: $HOME/.copilot/session-state
+    dirs: ""
+    name: "{session_id}/events.jsonl"
+    record_type: session.start
+    id_key: data.sessionId
+    version_key: data.copilotVersion
+    reported_as: "GitHub Copilot CLI {version}."
+  # COPILOT_HOME is not passed (it is forbidden above): the trust watch, the bypass scan and the
+  # session record read $HOME/.copilot. A stored login lives under it, reached through HOME, so
+  # auth_env is absent. GH_TOKEN, which Copilot reads as its own login ahead of a stored one
+  # (`copilot help environment`), is the engine's to set: the child's forge credential.
+  env_passthrough: [HOME, PATH, ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_TELEMETRY_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK, ADLC_FORGE_MOCK_STORE, ADLC_FORGE_MOCK_SCENARIO, ADLC_FORGE_MOCK_PROVIDER, SSH_AUTH_SOCK, GIT_SSH_COMMAND, XDG_CONFIG_HOME, TMPDIR, LANG, TERM]
+  # ADR-18: every working-copy file Copilot reads once the folder is trusted that a model could
+  # write to change what a later session does, rendered absent for the run and restored after
+  # it (ADR-4). From the help at 1.0.119:
+  # - hooks: .github/hooks/ (`help hooks`), and the repository settings, which hold inline
+  #   hooks and disableAllHooks (`help config`);
+  # - workspace MCP servers: .mcp.json and .github/mcp.json (`help mcp`);
+  # - skills and commands: .github/skills/, .agents/skills/, .claude/skills/ and
+  #   .claude/commands/ (`help skills`);
+  # - custom agents: .github/agents/ (ADR-18) and .claude/agents/ (`help config`, "Claude Code
+  #   plugins, skills, hooks and settings");
+  # - .claude/settings.json and .claude/settings.local.json: `help config` and `help hooks` say
+  #   Copilot reads Claude Code's repository settings for hooks, disableAllHooks, enabledPlugins
+  #   and extraKnownMarketplaces, and runs hooks under Claude's event names;
+  # - .github/extensions/: project extensions, which `help extensions` says a -p run skips
+  #   unless GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS is true (the engine passes no such
+  #   variable); a surface all the same, since this launch has no -p and the help does not say
+  #   how a stdin launch reads it.
+  # The last three are not in ADR-18's list; they are added from the help, and the recorded
+  # run's surfaces-absent row confirms each and adds any directory Copilot still loads.
+  # Instruction files (AGENTS.md, CLAUDE.md, .github/copilot-instructions.md,
+  # .github/instructions/, .claude/rules/) are not surfaces: --no-custom-instructions keeps them
+  # out of the session, and the project keeps its own.
+  config_surfaces:
+    - .github/hooks/
+    - .github/copilot/settings.json
+    - .github/copilot/settings.local.json
+    - .mcp.json
+    - .github/mcp.json
+    - .github/skills/
+    - .agents/skills/
+    - .claude/skills/
+    - .claude/commands/
+    - .github/agents/
+    - .claude/agents/
+    - .claude/settings.json
+    - .claude/settings.local.json
+    - .github/extensions/
+  # ADR-18: where a permission is widened outside the argv, read with the json-comments reader
+  # (whole-line `//` comments dropped, then strict JSON). Never config.json, which holds none.
+  # - settings, the user's and the repository's: `hooks` (an operator hook runs inside every
+  #   unattended session on a harness with no sandbox), `allowedUrls` (URL approvals) and
+  #   `sandbox.enabled` (ADR-14: under the sandbox the runner allow is an exit again). A key set
+  #   to anything is a hit, `false` included: no render of this toolkit writes these files.
+  # - permissions-config.json: approvals saved with "Yes, and don't ask again", kept per
+  #   location (`help permissions`). A non-empty tool_approvals at a location that is the
+  #   working copy, the main repository root or the close-out working copy, or a directory
+  #   above one (`covers: ancestor`), refuses the run naming the location. Whether a saved
+  #   approval applies below its directory, and to a headless run at all, is not measured, so
+  #   the scan takes the wider reading; the recorded run's saved-approvals row may narrow it.
+  bypass_config_keys:
+    "$HOME/.copilot/settings.json": [hooks, allowedUrls, sandbox.enabled]
+    ".github/copilot/settings.json": [hooks, allowedUrls, sandbox.enabled]
+    ".github/copilot/settings.local.json": [hooks, allowedUrls, sandbox.enabled]
+    "$HOME/.copilot/permissions-config.json": [{map: locations, entry: tool_approvals, covers: ancestor}]
+  # The rules are on the command line, fixed for the process. No probe variant measures a
+  # config file edited mid-run: unknown, read as live (BR-15).
+  rules_reload: unknown
+  # shell-timeout reads pass: `sleep 125` in one shell call completed and the sentinel landed
+  # 125 s after the start marker (launch l20), so a delegated adlc-read fits and
+  # ADLC_DISABLE_DELEGATE is not set.
+  shell_timeout_s: {value: 125, verified: true, delegate: supported}
+  # The runner controls show compound lines refused, but no measurement pins Copilot's statement
+  # matching, so no fence routes `direct` and no extra allow can be vetted: allow_extra and
+  # allow_extra_exact stay empty (ADR-8), and the branch push runs through the fence runner
+  # (ADR-9), since never_restore holds `git push` out.
+  matcher: none
 
 capabilities:
   deny: "yes"

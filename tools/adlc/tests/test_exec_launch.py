@@ -148,8 +148,10 @@ def test_forbidden_flag_on_the_cli(shipped):
 
 
 def test_engine_selection(box, monkeypatch):
+    # An adapter whose stage has not run is refused naming REQ-662 (copilot is staged since
+    # stage 2).
     with pytest.raises(se.Refused, match="REQ-662"):
-        box.start(harness="copilot", shared=True)
+        box.start(harness="antigravity", shared=True)
     orch = box.orch(PATH="/usr/bin:/bin")
     with pytest.raises(se.Refused, match="not on PATH"):
         box.start(orch=orch, shared=True)
@@ -1713,16 +1715,34 @@ def test_the_sandbox_path_reaches_no_real_harness(tmp_path, monkeypatch):
 UPGRADED = "0.0.0 (an upgraded binary)"
 
 
-def test_allow_unverified_is_cli_only(tmp_path, monkeypatch):
+#: Per adapter the test runs on: the fence-vs-allowlist reading that turns its result file
+#: unverified. The fixture requires runner-prefix to pass; Copilot's block declares
+#: `fence_runner_env: admitted`, which a runner-env-prefix that passes contradicts (ADR-14).
+UNVERIFYING_READING = {
+    "fake-exec-file": ("fence-vs-allowlist/runner-prefix", "fail"),
+    "copilot": ("fence-vs-allowlist/runner-env-prefix", "pass"),
+}
+
+
+@pytest.mark.parametrize("harness", sorted(UNVERIFYING_READING))
+def test_allow_unverified_is_cli_only(tmp_path, monkeypatch, harness):
     """REQ-662 AC-15: the flag reaches the engine from the command line alone (`run`'s, or an
     `answer`'s for its relaunch). Config, state and the environment do nothing; on the command
     line it lets every launch on with a loud line, and a forbidden flag, a failed pre-flight and
     the approval gate still stand.
-    The adapter is a `verification: probes` block whose result file, under the sandbox
-    ToolkitRoot, reads `fail` for fence-vs-allowlist's runner-prefix variant."""
-    box = eh.probes_sandbox(tmp_path, monkeypatch, reqs=("REQ-901", "REQ-902"))
+    The adapter is a `verification: probes` block, the fixture's or Copilot's as shipped, whose
+    result file under the sandbox ToolkitRoot reads fence-vs-allowlist so the verdict fails
+    on that probe alone."""
+    reqs = ("REQ-901", "REQ-902")
+    if harness == "fake-exec-file":
+        box = eh.probes_sandbox(tmp_path, monkeypatch, reqs=reqs)
+        isolation = eh.ISOLATION_HELP
+    else:
+        box = eh.adapter_sandbox(tmp_path, harness, reqs=reqs)
+        isolation = "".join("%s\n" % flag
+                            for flag in box.adapter().block["config_isolation_help"])
     assert box.orch().preflight(box.reqs, harness=box.harness, shared=True).verdict.verified
-    box.write_result(eh.with_reading(box.result, "fence-vs-allowlist/runner-prefix", "fail"))
+    box.write_result(eh.with_reading(box.result, *UNVERIFYING_READING[harness]))
     orch = box.orch(ADLC_ALLOW_UNVERIFIED="1", ALLOW_UNVERIFIED="1",
                     ADLC_SPRINT_EXEC_ALLOW_UNVERIFIED="1")
     with pytest.raises(se.Refused, match="launch is refused.*fence-vs-allowlist"):
@@ -1740,7 +1760,7 @@ def test_allow_unverified_is_cli_only(tmp_path, monkeypatch):
         box.start(shared=True)
     for path in states:
         path.unlink()
-    assert not box.launches()
+    assert not box.launches() and not box.argvs()
     parser = se._parser()
     assert parser.parse_args(["run", "REQ-901", "--allow-unverified"]).allow_unverified is True
     assert parser.parse_args(["run", "REQ-901"]).allow_unverified is False
@@ -1753,16 +1773,17 @@ def test_allow_unverified_is_cli_only(tmp_path, monkeypatch):
     # Passed on the command line, it bypasses nothing else.
     with pytest.raises(se.Refused, match="--yolo"):
         box.start(shared=True, flags=["--yolo"], allow_unverified=True)
-    box.write_scenario(help="--setting-sources <s>\n--settings <f>\n")
+    # A help that lists every isolation flag but the last.
+    box.write_scenario(help="".join(isolation.splitlines(True)[:-1]))
     with pytest.raises(se.Refused, match="config-isolation flags"):
         box.start(shared=True, allow_unverified=True)
-    box.write_scenario(help=eh.ISOLATION_HELP)
-    assert not box.launches()
+    box.write_scenario(help=isolation)
+    assert not box.launches() and not box.argvs()
     orch = box.go(shared=True, allow_unverified=True)
     text = box.out.getvalue()
     for req in box.reqs:
-        assert ("WARNING: --allow-unverified: %s launch on harness fake-exec-file, which is "
-                "UNVERIFIED: fence-vs-allowlist\n" % req) in text
+        assert ("WARNING: --allow-unverified: %s launch on harness %s, which is "
+                "UNVERIFIED: fence-vs-allowlist\n" % (req, harness)) in text
         run = orch.runs[req]
         # The approval gate stands: the run halts there and nothing merges.
         assert run.status == "awaiting_approval"
@@ -3179,7 +3200,8 @@ def test_every_version_read_takes_the_declared_lookup(tmp_path, monkeypatch):
     assert hd.installed_version(plain) == "fake-exec-flags --version"
     assert _calls(log) == [pinned_line, plain_line]
 
-    # detect: the shipped adapter of the name it probes (Copilot's lands in TASK-345).
+    # detect: the shipped adapter of the name it probes. Copilot's own pin shipped in
+    # TASK-345; the fixture's stands in for it so the stub records the same call.
     copilot, copilot_log = _version_stub(folder, "copilot")
     assert shutil.which("copilot") == copilot
     real = ha.resolve_adapter

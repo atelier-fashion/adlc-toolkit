@@ -699,8 +699,8 @@ def trust_sandbox(tmp_path, monkeypatch, **kw):
 
 # ---- the shipped adapters end to end (REQ-662 TASK-267) ---------------------------------------
 #: The exec-capable adapters the approval protocol runs over: each shipped one whose stage has
-#: run (REQ-662 Amendments, 2026-11-17).
-EXEC_ADAPTERS = ("claude", "codex")
+#: run (REQ-662 Amendments, 2026-11-17; Copilot's stage 2, 2026-12-08).
+EXEC_ADAPTERS = ("claude", "codex", "copilot")
 #: An operator's own rule file in a user policy folder, beside the toolkit's: no run changes it.
 OPERATOR_RULES = 'prefix_rule(pattern = ["make", "lint"], decision = "allow")\n'
 

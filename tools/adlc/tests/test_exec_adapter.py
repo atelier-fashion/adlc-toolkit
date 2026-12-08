@@ -48,10 +48,11 @@ def test_exec_block_validates(adapter, tmp_path):
 
 def test_no_exec_block_names_the_sibling_req():
     """An adapter whose stage has not run (REQ-662 Amendments) is refused naming REQ-662; codex
-    has its block since stage 1."""
+    has its block since stage 1, and copilot since stage 2."""
     with pytest.raises(ea.ExecRefused, match="REQ-662"):
-        ea.load("copilot", TOOLKIT)
+        ea.load("antigravity", TOOLKIT)
     assert ea.load("codex", TOOLKIT).name == "codex"
+    assert ea.load("copilot", TOOLKIT).name == "copilot"
     with pytest.raises(ea.ExecRefused, match="no adapter ships"):
         ea.load("gemini", TOOLKIT)
 
@@ -319,10 +320,10 @@ def test_fence_runner_outside_the_root_refuses_the_launch(adapter, tmp_path):
 
 # ---------------------------------------------------------------- exec schema 2 (REQ-662)
 FIX = os.path.join(HERE, "fixtures", "harness")
-#: The schema-2 blocks: the two shipped ones (the migrated claude block and codex's, REQ-662
-#: stage 1) and one fixture of each render form. A check proven on one of them has only
-#: proven that one's branches (LESSON-756).
-SHIPPED_2 = ("claude", "codex")
+#: The schema-2 blocks: the three shipped ones (the migrated claude block, codex's from REQ-662
+#: stage 1 and copilot's from stage 2) and one fixture of each render form. A check proven on
+#: one of them has only proven that one's branches (LESSON-756).
+SHIPPED_2 = ("claude", "codex", "copilot")
 SCHEMA_2 = SHIPPED_2 + ("fake-exec-flags", "fake-exec-file")
 
 
@@ -923,7 +924,7 @@ def test_resume_needs_a_declared_template(adapter):
         no_resume.launch_argv("/bin/fake", [], [], resume="abc-1")
 
 
-@pytest.mark.parametrize("name", ("copilot", "antigravity"))
+@pytest.mark.parametrize("name", ("antigravity",))
 def test_unstaged_adapters_load_and_are_refused_by_name(name):
     """REQ-662 Amendments 2026-11-17: an adapter whose stage has not run keeps its placeholder
     block, which the loader leaves opaque, and the engine refuses it by name."""
@@ -1001,6 +1002,20 @@ def test_launch_argv_snapshot():
     assert _launch(flags, extra=["--model=m"])[0] == (
         ["/bin/fake", "-s", "--output-format", "json", "--no-ask-user", "-C", WT, "--model=m",
          "--allow-tool"] + ALLOW + ["--deny-tool"] + DENY)
+    # Copilot's is the argv its probe measured (REQ-662 ADR-13): no -p, -s or -C, the working
+    # copy is the process directory, and the isolation flags follow the template.
+    copilot = _schema2("copilot")
+    pinned = ["/bin/fake", "--output-format", "json", "--no-ask-user", "--trust-folder",
+              "--no-auto-update"]
+    isolation = ["--disable-builtin-mcps", "--no-custom-instructions"]
+    tiers = ["--allow-tool"] + ALLOW + ["--deny-tool"] + DENY
+    fresh = _launch(copilot, extra=["--model", "m"])[0]
+    assert fresh == pinned + ["--model", "m"] + isolation + tiers
+    resumed = _launch(copilot, resume="S-1")[0]
+    assert resumed == pinned + ["--resume", "S-1"] + isolation + tiers
+    for argv in (fresh, resumed):
+        assert not {"-p", "-s", "-C"} & set(argv)
+        assert ea.forbidden_in(argv, copilot.forbidden) is None
 
 
 def test_placeholders_are_whole_tokens(tmp_path):
@@ -1597,16 +1612,16 @@ def test_no_exec_block_says_which_harnesses_are_staged():
     """REQ-662 Amendments 2026-11-17: the refusal is REQ-662's own, not a sibling's, and says
     what is true: one harness per stage, and which are staged, read from the adapters' data."""
     with pytest.raises(ea.ExecRefused) as exc:
-        ea.load("copilot", TOOLKIT)
+        ea.load("antigravity", TOOLKIT)
     message = str(exc.value)
     assert "sibling" not in message
-    assert message == ("harness copilot has no exec block yet (REQ-662 ships one harness per "
-                       "stage; codex is staged)")
+    assert message == ("harness antigravity has no exec block yet (REQ-662 ships one harness "
+                       "per stage; copilot, codex are staged)")
     assert ea.EXEC_ADAPTERS_REQ == "REQ-662"
 
 
 # --------------------------------------------------------------------------- BUG-287
-@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "copilot"])
 def test_bug287_child_env_carries_the_outcomes_log_and_the_mock_store(harness):
     """The first real run: the session's telemetry fences wrote the operator's default log
     while the engine wrote the one it was given, and the session's forge calls answered from
@@ -2191,13 +2206,20 @@ def test_a_denial_outranks_the_claim_only_where_the_harness_carries_on(tmp_path)
     clean = dict(result, denials=[])
     assert adapter.exit_class(0, clean, "completed") == "ok"
     assert adapter.exit_class(1, clean, "completed") == "error"
-    # The same block declaring false, and the shipped blocks: the claim first.
+    # The same block declaring false, and the shipped blocks that do not declare it: the claim
+    # first. The shipped copilot block declares true and reads the capture as the shaped one.
     plain = _with(adapter, denial_continues="false")
     assert not plain.denial_continues
     assert plain.exit_class(0, result, "completed") == "ok"
     assert plain.exit_class(0, result, None) == "denied"
     for name in SHIPPED_2:
         shipped = ea.load(name, TOOLKIT)
+        if name == "copilot":
+            assert shipped.denial_continues
+            read = shipped.parse_result(_capture())
+            assert read["denials"] == result["denials"]
+            assert shipped.exit_class(0, read, "awaiting_approval") == "denied"
+            continue
         assert not shipped.denial_continues
         denied = {"denials": [{"tool_name": "Bash"}], "error": None}
         assert shipped.exit_class(0, denied, "awaiting_approval") == "ok"
