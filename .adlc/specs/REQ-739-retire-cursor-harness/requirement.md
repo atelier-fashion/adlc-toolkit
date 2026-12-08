@@ -1,7 +1,7 @@
 ---
 id: REQ-739
 title: "Retire the Cursor harness: remove the adapter, its renders, its plugin manifest and its probe and fake-harness profiles, and refuse `cursor` by name"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-08
 updated: 2026-12-08
@@ -48,7 +48,7 @@ This REQ removes Cursor as a supported harness everywhere the toolkit offers it.
 
 - [ ] BR-1: **The adapter is gone.** `harness/cursor.yml` and `harness/cursor/` (its README and the `rendered/` goldens) are removed. The loader, `adlc harness render`, `install`, `doctor` and `detect`, and every lint that walks `harness/*.yml`, see four adapters: `claude`, `copilot`, `codex` and `antigravity`.
 - [ ] BR-2: **Its render formats are gone.** The `cursor-cli-json` and `cursor-terminal-allowlist` permission formats are removed from the format table, along with their formatter functions and any render or check code that exists only for them, such as the special case for `.cursor/permissions.json` being the IDE's own file. The adapter schema and the loader's key set are unchanged. A framework feature that only Cursor used (`mode: via:<harness>`, a surface's `also:` list) stays, and keeps its test coverage through a test-only adapter (`--adapter-path`), the way REQ-662 tests a shared behaviour its first adapter does not exercise (informed by REQ-657, REQ-662).
-- [ ] BR-3: **`cursor` is refused by name, with a reason.** `adlc harness render|install|doctor|probe --harness cursor` and `/init --harness <list containing cursor>` refuse with a non-zero exit and write nothing. The message says Cursor is no longer supported, gives the rename and the decision date, names this REQ, and says how to remove a project's existing `.cursor/` files. The text comes from one RetiredHarness entry that every refusing surface reads. No surface spells out its own copy. The refusal is keyed on data, not a per-harness code branch (informed by REQ-658). Any other unknown name keeps today's error.
+- [ ] BR-3: **`cursor` is refused by name, with a reason.** `adlc harness render|install|doctor|drift --harness cursor`, `adlc harness probe cursor` and `/init --harness <list containing cursor>` refuse with a non-zero exit and write nothing. The message says Cursor is no longer supported, gives the rename and the decision date, names this REQ, and says how to remove a project's existing `.cursor/` files. The text comes from one RetiredHarness entry that every refusing surface reads. No surface spells out its own copy. The refusal is keyed on data, not a per-harness code branch (informed by REQ-658). Any other unknown name keeps today's error.
 - [ ] BR-4: **Detection drops it.** `adlc harness detect` no longer looks for `agent` or `cursor-agent` and reports no `cursor` row. The doctor's skills-view and mount messages no longer list Cursor among the harnesses that read `~/.agents/skills`.
 - [ ] BR-5: **The plugin manifest is gone.** `.cursor-plugin/` is removed. The `manifest-parity` registry is `claude` and `copilot`, and the lint's checks, fixtures and tests drop the Cursor manifest. The README's "Cursor (pinned plugin)" section and `RELEASING.md`'s Cursor manifest step are removed (reverses REQ-665 BR-1's three-manifest set, informed by REQ-665).
 - [ ] BR-6: **The probe tool and the fake harness drop it.** The `cursor` HarnessProfile is removed from `harness_probe.py`, and so is every probe branch that exists only for it, such as the hook-reported transcript path. The fake harness loses its Cursor behaviour. A probe or fake-harness test that used Cursor only as an example harness is rewritten against a remaining harness or a fixture, not deleted, if it tests shared behaviour (informed by REQ-664).
@@ -67,7 +67,7 @@ This REQ removes Cursor as a supported harness everywhere the toolkit offers it.
   - the README's cleanup note;
   - the BR-10 globs and non-harness uses;
   - `.adlc/context/` sentences stating that Cursor was retired.
-- [ ] AC-2: `adlc harness render --harness cursor`, `adlc harness install --harness cursor`, `adlc harness doctor --harness cursor` and `adlc harness probe cursor` each exit non-zero, print the RetiredHarness reason and cleanup lines, and leave the working tree and `$HOME` unchanged. A test asserts all four print the same text, read from the one entry.
+- [ ] AC-2: `adlc harness render --harness cursor`, `adlc harness install --harness cursor`, `adlc harness doctor --harness cursor`, `adlc harness drift --harness cursor` and `adlc harness probe cursor` each exit non-zero, print the RetiredHarness reason and cleanup lines, and leave the working tree and `$HOME` unchanged. A test asserts all five print the same text, read from the one entry.
 - [ ] AC-3: `adlc harness render --harness nosuch` prints the unknown-harness error it prints today, not the retirement message.
 - [ ] AC-4: `/init --harness claude,cursor` stops before writing any file, and shows the retirement message.
 - [ ] AC-5: `adlc harness detect` lists `claude`, `copilot`, `codex`, `gemini` and `antigravity`, and does not probe for `agent` or `cursor-agent`.
@@ -93,7 +93,7 @@ This REQ removes Cursor as a supported harness everywhere the toolkit offers it.
 
 ## Open Questions
 
-- [ ] OQ-1: Should the RetiredHarness refusal be permanent, or dropped after one release? Proposed: permanent. It is one table entry, and a stale `--harness cursor` in a script or doc can turn up at any time.
+- [x] OQ-1: Should the RetiredHarness refusal be permanent, or dropped after one release? Resolved 2026-12-08: permanent. It is one table entry, and a stale `--harness cursor` in a script or doc can turn up at any time.
 
 ## Out of Scope
 
