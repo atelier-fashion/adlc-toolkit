@@ -23,3 +23,7 @@ carries on, as `tools/delegate/install.sh` does, and doctor's `launchctl` check 
 ## Resolution
 
 Open. Owed to a real run on a real machine, in REQ-663's `## Owed` (AC-2).
+
+REQ-663 closed on 2026-12-07 without a real run, on the operator's decision, so this stays
+unresolved as a declared residual. AC-2 is declared unmet in REQ-663's `## Owed`. The first real `--migrate-home` run is the
+evidence that would resolve it.

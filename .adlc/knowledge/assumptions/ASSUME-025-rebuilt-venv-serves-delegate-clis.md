@@ -23,3 +23,7 @@ is a rebuilt venv that installs and misbehaves, not a half-migrated machine.
 ## Resolution
 
 Open. Owed to the same real run as AC-2.
+
+REQ-663 closed on 2026-12-07 without a real run, on the operator's decision, so this stays
+unresolved as a declared residual. Declared with AC-2. The first real `--migrate-home` run is the
+evidence that would resolve it.

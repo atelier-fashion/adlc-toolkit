@@ -22,3 +22,7 @@ the same assumption.
 ## Resolution
 
 Open. Holds on the reference machine as far as the walk can tell, which is what it assumes.
+
+REQ-663 closed on 2026-12-07 without a real run, on the operator's decision, so this stays
+unresolved as a declared residual. Declared in REQ-663's `## Owed`. The first real `--migrate-home` run is the
+evidence that would resolve it.
