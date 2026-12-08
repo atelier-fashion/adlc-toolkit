@@ -80,7 +80,7 @@ def test_json_round_trips(tmp_path):
         assert set(d) == {"name", "binary", "state", "path", "version", "mount",
                           "last_probe", "probe_file"}
     assert data[0]["state"] == "present" and data[0]["mount"] == "mounted"
-    assert data[4]["binary"] == "agent" and data[4]["state"] == "absent"
+    assert data[4]["binary"] == "agy" and data[4]["state"] == "absent"
 
 
 def test_hanging_version_is_unknown(tmp_path):
@@ -97,20 +97,54 @@ def test_hanging_version_is_unknown(tmp_path):
     assert elapsed < 30, elapsed
 
 
-def test_failing_version_and_cursor_alias(tmp_path):
-    """A non-zero --version is unknown, never an error; Cursor's `cursor-agent`
-    alias counts when `agent` is absent; a harness with a binary but no mount is
-    not-mounted."""
+def test_failing_version_is_unknown(tmp_path):
+    """A non-zero --version is unknown, never an error; a harness with a binary but no
+    mount is not-mounted."""
     bindir = str(tmp_path / "bin")
     _fake(bindir, "gemini", "echo boom >&2; exit 3")
-    _fake(bindir, "cursor-agent", "echo '2026.10.01'")
+    _fake(bindir, "copilot", "echo '1.0.119'")
     out = _run(tmp_path, bindir, "detect", "--json")
     assert out.returncode == 0, out.stderr
     data = {d["name"]: d for d in json.loads(out.stdout)}
     assert data["gemini"]["version"] == "unknown"
-    assert data["cursor"]["binary"] == "cursor-agent"
-    assert data["cursor"]["version"] == "2026.10.01"
-    assert data["cursor"]["mount"] == "not-mounted"
+    assert data["copilot"]["version"] == "1.0.119"
+    assert data["copilot"]["mount"] == "not-mounted"
+
+
+def test_a_second_executable_name_counts(tmp_path, monkeypatch):
+    """A harness may list more than one executable name: the first found on PATH counts,
+    and absent, the row names the first."""
+    bindir = tmp_path / "bin"
+    _fake(str(bindir), "alias-two", "echo '2026.10.01'")
+    monkeypatch.setenv("PATH", str(bindir) + ":" + SYSTEM_PATH)
+    monkeypatch.setattr(harness, "HARNESSES",
+                        (("twoname", ("alias-one", "alias-two"), "agents"),))
+    p = harness.probe("twoname")
+    assert (p.binary, p.state, p.version) == ("alias-two", "present", "2026.10.01")
+    os.unlink(str(bindir / "alias-two"))
+    p = harness.probe("twoname")
+    assert (p.binary, p.state, p.version) == ("alias-one", "absent", "n/a")
+
+
+def test_detect_lists_the_shipped_harnesses_only(tmp_path):
+    """REQ-739 BR-4, AC-5: five rows, and a retired harness's binaries are never run."""
+    bindir = str(tmp_path / "bin")
+    ran = tmp_path / "ran"
+    for name in ("agent", "cursor-agent"):
+        _fake(bindir, name, "echo %s >> '%s'; echo 1.0" % (name, ran))
+    _fake(bindir, "copilot", "echo 1.0")
+    out = _run(tmp_path, bindir, "detect", "--json")
+    assert out.returncode == 0, out.stderr
+    data = json.loads(out.stdout)
+    assert [d["name"] for d in data] == ["claude", "copilot", "codex", "gemini", "antigravity"]
+    assert harness.NAMES == ("claude", "copilot", "codex", "gemini", "antigravity")
+    assert {d["binary"] for d in data} == {"claude", "copilot", "codex", "gemini", "agy"}
+    assert next(d for d in data if d["name"] == "copilot")["state"] == "present"
+    assert not ran.exists(), "a retired harness's binary was probed"
+    out = _run(tmp_path, bindir, "detect")
+    assert out.returncode == 0, out.stderr
+    assert [line.split()[0] for line in out.stdout.splitlines()[1:]] == list(harness.NAMES)
+    assert not ran.exists()
 
 
 def test_agents_mount_is_read_through_the_view(tmp_path):
@@ -186,7 +220,7 @@ def test_last_probe_column(tmp_path):
     rows = {line.split()[0]: line.split() for line in out.stdout.splitlines()[1:]}
     assert out.stdout.splitlines()[0].split()[-1] == "last_probe"
     assert rows["codex"][-1] == "2026-10-27"
-    assert all(rows[h][-1] == "never" for h in ("claude", "copilot", "gemini", "cursor"))
+    assert all(rows[h][-1] == "never" for h in ("claude", "copilot", "gemini", "antigravity"))
     out = _run_in(repo, tmp_path, "detect", "--json")
     assert out.returncode == 0, out.stderr
     data = {d["name"]: d for d in json.loads(out.stdout)}

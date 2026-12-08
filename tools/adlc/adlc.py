@@ -113,7 +113,8 @@ SUBCOMMANDS = {
     "harness": {
         "handler": _cmd_harness,
         "help": "agent harnesses: detect [--json] (read-only); probe <name> (§6 experiments); "
-                "install | render | doctor | drift --harness <name> (REQ-657 adapters)",
+                "install | render | doctor | drift --harness <name> (REQ-657 adapters); "
+                "check-name <name>... (read-only, REQ-739)",
     },
     "regression-check": {
         "handler": _cmd_regression_check,

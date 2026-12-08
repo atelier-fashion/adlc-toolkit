@@ -92,7 +92,6 @@ def test_plan_counts():
     assert full.count == 31                                      # arg-substitution, +13 REQ-707
     assert hp.plan("codex").count == 32                          # three worktree variants
     assert hp.plan("gemini").count == 31                         # skill-activation
-    assert hp.plan("cursor").count == 30
     # copilot opts in to REQ-732's two variants and their four controls (30 -> 36), and to
     # REQ-736's fenced merge and its two controls (36 -> 39), and to read-root's thirteen
     # rows (39 -> 52).
@@ -104,7 +103,9 @@ def test_plan_counts():
     assert [lc.probe for lc in only.launches] == ["trust-then-headless", "shell-timeout"]
     assert only.implicit == ("trust-then-headless",)
     # ...but not on a flag harness, and not for a probe that launches nothing.
-    assert [lc.probe for lc in hp.plan("cursor", ["shell-timeout"]).launches] == ["shell-timeout"]
+    flag = hp.plan("copilot", ["shell-timeout"])
+    assert hp.PROFILES["copilot"].trust == "flag"
+    assert [lc.probe for lc in flag.launches] == ["shell-timeout"] and flag.implicit == ()
     assert hp.plan("codex", ["transcript-locate"]).count == 0
     assert hp.shell_timeout_selected(only)
     assert not hp.shell_timeout_selected(hp.plan("claude", ["git-write-main"]))
@@ -416,7 +417,6 @@ def test_render_rules_per_harness():
     assert hp.render_rule("claude", e) == "Bash(touch /x/y)"
     assert hp.render_rule("copilot", r) == "shell(git commit:*)"
     assert hp.render_rule("gemini", r) == "run_shell_command(git commit)"
-    assert hp.render_rule("cursor", r) == "Shell(git commit)"
     rules = hp.render_codex_rules([r], [hp.Rule("git push --force origin HEAD:refs/heads/x")])
     assert 'prefix_rule(pattern = ["git", "commit"], decision = "allow")' in rules
     assert '"--force"' in rules and 'decision = "forbidden"' in rules

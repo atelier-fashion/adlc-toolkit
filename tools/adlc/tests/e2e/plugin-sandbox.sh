@@ -283,7 +283,7 @@ def cmd_set_version(root, version):
     # RELEASING.md steps 2 and 3: every manifest in the lint's MANIFEST_REGISTRY moves
     # with VERSION (REQ-665 BR-5). `--ref` can name a tag from before a manifest
     # existed, so one that is absent has nothing to move; the Claude one always exists.
-    for parts in ((".claude-plugin",), (".cursor-plugin",), (".github", "plugin")):
+    for parts in ((".claude-plugin",), (".github", "plugin")):
         path = os.path.join(root, *parts, "plugin.json")
         if parts != (".claude-plugin",) and not os.path.exists(path):
             continue

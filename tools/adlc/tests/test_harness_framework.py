@@ -860,7 +860,8 @@ def test_no_renderer_branches_on_a_harness_name():
     for fn in FRAMEWORK_MODULES:
         text = open(os.path.join(adlc_dir, fn)).read()
         assert "if harness == " not in text, fn
-        assert not re.search(r"""==\s*["'](claude|copilot|codex|gemini|cursor)["']""", text), fn
+        assert not re.search(r"""==\s*["'](claude|copilot|codex|gemini|antigravity)["']""",
+                             text), fn
     for fn in ("harness.py", "checks.py", "doctor.py", "adlc.py"):
         assert "if harness == " not in open(os.path.join(adlc_dir, fn)).read(), fn
 

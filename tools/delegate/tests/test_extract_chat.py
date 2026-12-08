@@ -21,8 +21,8 @@ CLAUDE_JSONL = os.path.join(FIXTURES, "claude.jsonl")
 CLAUDE_EXPECTED = os.path.join(FIXTURES, "claude.expected.txt")
 CLAUDE_PROVENANCE = os.path.join(FIXTURES, "claude.provenance.md")
 
-FORMATS = ("claude", "codex", "copilot", "gemini", "cursor", "antigravity")
-UNPROVEN_FORMATS = ("codex", "copilot", "gemini", "cursor", "antigravity")
+FORMATS = ("claude", "codex", "copilot", "gemini", "antigravity")
+UNPROVEN_FORMATS = ("codex", "copilot", "gemini", "antigravity")
 
 
 def _run(jsonl_path, *extra):
@@ -221,6 +221,21 @@ def test_format_bogus_names_values(tmp_path):
     r = _raw("--format", "bogus", CLAUDE_JSONL, "-o", str(target))
     assert r.returncode != 0
     stderr = r.stderr.decode("utf-8")
+    for name in FORMATS:
+        assert name in stderr, stderr
+    assert not target.exists()
+
+
+def test_format_cursor_is_an_unknown_format(tmp_path):
+    """REQ-739 BR-7, AC-8: Cursor is retired, so `cursor` is refused like any unknown
+    value — argparse's exit 2 naming the accepted values — not an unproven format."""
+    target = tmp_path / "out.txt"
+    r = _raw("--format", "cursor", CLAUDE_JSONL, "-o", str(target))
+    assert r.returncode == 2, r.stderr
+    assert r.stdout == b""
+    stderr = r.stderr.decode("utf-8")
+    assert "invalid choice: 'cursor'" in stderr, stderr
+    assert "has no parser" not in stderr, stderr
     for name in FORMATS:
         assert name in stderr, stderr
     assert not target.exists()

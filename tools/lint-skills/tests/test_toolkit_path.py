@@ -404,13 +404,14 @@ def test_repo_presets_and_templates_are_read_without_the_comment_exemption():
 # --- partials/session-transcript.sh: the whole-file exception, held to its purpose ---
 
 def test_session_transcript_exception_names_only_its_three_roots():
-    """REQ-660 BR-9: the exception exists for these roots and no others. Cursor has
-    no root (OQ-3), and a second path in this file would pass no-harness-path."""
+    """REQ-660 BR-9: the exception exists for these roots and no others. A second
+    path in this file would pass no-harness-path, so every other harness home is held."""
     text = (REPO_ROOT / TRANSCRIPT_EXCEPTION).read_text(encoding="utf-8")
     comments = check._toolkit_path_comment_lines(text, TRANSCRIPT_EXCEPTION)
+    homes = "|".join(re.escape(home) for home in check.OTHER_HARNESS_HOMES)
     named = [m.group(0) for lineno, line in enumerate(text.splitlines(), 1)
              if lineno not in comments
-             for m in re.finditer(r"""\.(?:codex|copilot|gemini|cursor)[^"'\s]*""", line)]
+             for m in re.finditer(r"""(?:%s)[^"'\s]*""" % homes, line)]
     assert named == [".codex/sessions/", ".copilot/session-state/", ".gemini/tmp/"]
     assert not [s for s in check.TOOLKIT_PATH_SPELLINGS if s in text]
 

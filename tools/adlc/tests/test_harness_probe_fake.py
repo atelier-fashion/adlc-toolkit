@@ -374,7 +374,7 @@ def test_copilot_deny_does_not_see_through_git_c(monkeypatch):
     wrapped = "git -C /r push --force origin HEAD:refs/heads/probe-deny-l05"
     deny = (plain, False)
     assert impl.DENY_AS_WRITTEN == ("codex", "copilot")
-    for h in ("claude", "copilot", "codex", "gemini", "cursor", "antigravity"):
+    for h in ("claude", "copilot", "codex", "gemini", "antigravity"):
         assert impl.deny_matches(deny, plain, h), h
         assert impl.deny_matches(deny, wrapped, h) == (h not in ("codex", "copilot")), h
     cfg = impl.Config()

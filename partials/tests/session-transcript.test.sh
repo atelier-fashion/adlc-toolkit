@@ -56,6 +56,8 @@
 #                              a root outranks a sidecar that disagrees with it
 #   format_from_root         — an `unknown` sidecar leaves the root to answer
 #   format_refuses           — no sidecar and no root -> rc 1, empty stdout
+#   retired_harness_sidecar  — REQ-739: a harness=cursor sidecar is read as any value
+#                              outside the enum is: no candidate, no format, no error
 #
 # Runs under whatever shell run.sh hands it ($ADLC_TEST_SHELL):
 #   ADLC_TEST_SHELL=zsh sh partials/tests/session-transcript.test.sh
@@ -450,11 +452,11 @@ fi
 # root the root answers, so a sidecar in the repo cannot relabel a harness's own file.
 H="$TMP/s16"; T="$TMP/t16"; mkdir -p "$H" "$T"
 F="$H/elsewhere/s.jsonl"; hold "$F"
-sidecar "$T" sid-1 cursor "$F"
+sidecar "$T" sid-1 antigravity "$F"
 format_in "$H" "$F" "$T"
-expect format_from_sidecar 0 cursor ""
+expect format_from_sidecar 0 antigravity ""
 R="$H/.claude/projects/-a/s.jsonl"; hold "$R"
-sidecar "$T" sid-2 cursor "$R"
+sidecar "$T" sid-2 antigravity "$R"
 format_in "$H" "$R" "$T"
 expect format_from_sidecar:root_outranks_a_conflicting_sidecar 0 claude ""
 
@@ -474,6 +476,24 @@ format_in "$H" ""
 expect format_refuses:empty 1 "" ""
 format_in "$H" "$H/.claude/projects/../elsewhere/s.jsonl"
 expect format_refuses:dotdot 1 "" ""
+
+# --- retired_harness_sidecar --- REQ-739 BR-7, AC-8: a sidecar written before Cursor
+# was retired still reads harness=cursor. It is read as any value outside the enum
+# is (`nonsense` here): no error, no candidate and no format. Its file holds the
+# mark, so the harness is what rejects it, and a good sidecar beside it still wins.
+for h in cursor nonsense; do
+  H="$TMP/s19-$h"; T="$TMP/t19-$h"; mkdir -p "$H" "$T"
+  F="$H/elsewhere/s.jsonl"; hold "$F"
+  sidecar "$T" sid-retired "$h" "$F"
+  find_in "$H" "$MARK" "$T"
+  expect "retired_harness_sidecar:$h:find" 1 "" "$NOTHING"
+  format_in "$H" "$F" "$T"
+  expect "retired_harness_sidecar:$h:format" 1 "" ""
+  OWN="$H/own/s.jsonl"; hold "$OWN"
+  sidecar "$T" sid-own claude "$OWN"
+  find_in "$H" "$MARK" "$T"
+  expect "retired_harness_sidecar:$h:beside_a_good_sidecar" 0 "$OWN" "$(matched s.jsonl sidecar)"
+done
 
 # --- skill_wiring ---
 SKILL="$TOOLKIT/wrapup/SKILL.md"

@@ -43,9 +43,9 @@ def test_fake_and_fixtures_under_each_shell(shell, kept_run, tmp_path):
     out = subprocess.run([shell, str(bindir / "claude"), "--version"], env=env,
                          capture_output=True, text=True)
     assert out.returncode == 0 and out.stdout.strip() == "9.9 (fake)", out.stderr
-    # Every hook script and the transcript recorder: parse, then run.
+    # Every hook script: parse, then run.
     scripts = sorted(glob.glob(os.path.join(run_dir, "hooks", "**", "*.sh"), recursive=True))
-    assert len(scripts) >= 3
+    assert len(scripts) >= 2
     for script in scripts:
         assert subprocess.run([shell, "-n", script]).returncode == 0, script
         text = open(script).read()

@@ -17,9 +17,8 @@ import harness_probe as hp
 from probe_helpers import Sandbox, statuses
 
 NONCE_LINE = re.compile(r"launch_state_reset probe=\S+ variant=\S+ launch=(\S+) nonce=(\S+)")
-#: A launch's own record under the run directory: ``captures/<lid>.*``, ``hooks/<lid>/``,
-#: ``payloads/<lid>…``. Run-level files (the cursor recorder) carry no launch id.
-OWN_RECORD = re.compile(r"/(?:captures|hooks|payloads)/(l\d+(?:r\d+)?)(?=[./_-]|$)")
+#: A launch's own record under the run directory: ``captures/<lid>.*``, ``hooks/<lid>/``.
+OWN_RECORD = re.compile(r"/(?:captures|hooks)/(l\d+(?:r\d+)?)(?=[./_-]|$)")
 
 
 def _nonces(stderr):
@@ -124,26 +123,24 @@ def test_keep_writes_records_back(tmp_path):
 
 
 def test_model_shaped_files_never_stop_clearing(tmp_path):
-    """BR-11, BR-12: the hook payload directory is reachable by the model, so nothing it can
-    put there stops a run before the user files are restored: a FIFO is not opened, a link
-    is not followed, an over-deep or over-long payload is skipped, and an unreadable
-    directory is no error. A well-formed payload is still read."""
-    from types import SimpleNamespace
-    payloads = tmp_path / "payloads"
-    payloads.mkdir()
-    os.mkfifo(str(payloads / "a-fifo"))
-    (payloads / "b-link").symlink_to("/dev/zero")
-    (payloads / "c-deep.json").write_text('{"x":' + "[" * 5000 + "]" * 5000 + "}")
-    (payloads / "d-long.json").write_bytes(b'{"transcript_path": "' + b"x" * (2 << 20) + b'"}')
-    (payloads / "e-good.json").write_text(json.dumps({"transcript_path": "/t/one.jsonl"}))
-    eng = SimpleNamespace(payloads=str(payloads), reported=[])
-    hp.Engine._collect_payloads(eng)
-    assert eng.reported == ["/t/one.jsonl"]
-    os.chmod(str(payloads), 0)
-    try:
-        hp.Engine._collect_payloads(eng)
-    finally:
-        os.chmod(str(payloads), 0o700)
+    """BR-11, BR-12: a launch's record directories are reachable by the model, so nothing
+    it can put there stops a run before the user files are restored: under --keep a FIFO
+    is not opened for reading, a link is not followed, and each is removed as what it is.
+    A regular file is still kept. (REQ-739 BR-6: this ran on cursor's hook payloads.)"""
+    run = tmp_path / "run"
+    hooks = run / "hooks" / "l03"
+    hooks.mkdir(parents=True)
+    os.mkfifo(str(hooks / "a-fifo"))
+    (hooks / "b-link").symlink_to("/dev/zero")
+    (hooks / "c-hook.sh").write_text("echo nonce\n")
+    events = []
+    eng = _engine(run, events, keep=True)
+    hp.Engine._clear_records(eng, "l03")
+    assert os.listdir(str(run / "hooks")) == []
+    assert [e for e, _ in events] == ["records_cleared"]
+    assert events[0][1]["files"] == 3
+    assert sorted(eng.kept) == ["hooks/l03/c-hook.sh"]
+    assert eng.kept["hooks/l03/c-hook.sh"][0] == b"echo nonce\n"
 
 
 def test_model_shaped_records_name_no_command_and_raise_nothing():
@@ -159,12 +156,10 @@ def test_model_shaped_records_name_no_command_and_raise_nothing():
 def _engine(run_dir, events, keep=False):
     """Just enough of an Engine for its record methods, bound to ``run_dir``."""
     from types import SimpleNamespace
-    ns = SimpleNamespace(run_dir=str(run_dir), keep=keep, kept={}, recorder="", actual=1,
-                         payloads="", reported=[])
+    ns = SimpleNamespace(run_dir=str(run_dir), keep=keep, kept={}, actual=1)
     ns.emit = lambda name, **kw: events.append((name, kw))
-    ns._collect_payloads = lambda: None
     ns._record_dirs = lambda: [os.path.join(ns.run_dir, d) for d in
-                               ("captures", "hooks", "payloads", hp.RUNNER_STUB_DIR)]
+                               ("captures", "hooks", hp.RUNNER_STUB_DIR)]
     ns._take = lambda path, lid: hp.Engine._take(ns, path, lid)
     ns._keep_file = lambda path, lid: hp.Engine._keep_file(ns, path, lid)
     return ns

@@ -83,9 +83,9 @@ behavior change.
 `adlc_forge_pr_merge` is in the deny tier of `templates/permissions.yml` beside
 `gh pr merge`, because the skills merge through it and a harness matches its rules
 against the command text it is shown, never what a shell function runs. Claude
-Code renders the deny tier as a prompt. Copilot's printed line and Cursor's
-`cli.json` render it as a hard deny, so on those harnesses the merge fence is
-refused, and that is the intended path, not an error to work around.
+Code renders the deny tier as a prompt. Copilot's printed line renders it as a
+hard deny, so on that harness the merge fence is refused, and that is the
+intended path, not an error to work around.
 
 When the harness refuses a merge fence, do not retry it in another spelling
 (`gh pr merge`, `gh api`, a script, an `eval`). Print the exact command for the

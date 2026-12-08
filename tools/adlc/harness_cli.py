@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""harness_cli — ``adlc harness install | render | doctor | drift`` (REQ-657 BR-2).
+"""harness_cli — ``adlc harness install | render | doctor | drift | check-name`` (REQ-657 BR-2).
 
 Data-driven verbs over the adapter framework. The project root is the caller's
 (``git rev-parse --show-toplevel`` from the cwd, else the cwd); toolkit assets —
@@ -24,6 +24,12 @@ the other (LESSON-397).
   the project has the main file of.
 * ``family``   prints the model family of the harness this process runs under, one
   ``ModelFamily`` value, and exits 0 (REQ-722 ADR-2); read-only.
+* ``check-name`` exits 0 when every name it is given ships an adapter, else prints the
+  first bad name's refusal and exits 2, so `/init` can check its whole list before it
+  writes (REQ-739 ADR-3); read-only.
+
+A retired harness name (``harness.RETIRED``) is refused by every verb before it reads,
+resolves or writes anything, with the entry's text and exit 2 (REQ-739 ADR-2).
 
 ``--adapter-path <file>`` is the only way a non-detect adapter loads; ``install
 --all`` refuses it. Pure standard library.
@@ -40,7 +46,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import harness_adapter as ha  # noqa: E402
 import harness_render as hr  # noqa: E402
 
-VERBS = ("install", "render", "doctor", "drift", "family")
+VERBS = ("install", "render", "doctor", "drift", "family", "check-name")
 
 #: The exec engine sets this to the run's REQ id in every child it launches (REQ-662 ADR-9).
 EXEC_RUN_ENV = "ADLC_EXEC_RUN"
@@ -56,7 +62,7 @@ CLAUDE_CODE_ENTRY_ENV = "CLAUDE_CODE_ENTRYPOINT"
 #: Variables another harness sets for the commands it runs. A shell started by Claude Code
 #: passes its markers on to whatever it launches, so a Codex session started from one carries
 #: ``CLAUDECODE=1`` too; Codex sets these in its sandboxed children. Only exact names count:
-#: a configuration or terminal variable (``CODEX_HOME``, ``CURSOR_TRACE_ID``) says nothing
+#: a configuration or terminal variable (``CODEX_HOME``, ``TERM_PROGRAM``) says nothing
 #: about which harness runs this process. A harness that sets no child marker of its own is a
 #: recorded residual.
 OTHER_HARNESS_ENV = ("CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED")
@@ -153,8 +159,26 @@ def _streams(out, err):
     return (sys.stdout if out is None else out), (sys.stderr if err is None else err)
 
 
+def _refuse_retired(name, err):
+    """2, with the retirement text on ``err``, when ``name`` is a retired harness; else 0.
+
+    Each verb calls it first, before a path is built from the name or anything is read or
+    written (REQ-739 ADR-2). The text is ``harness.retired_message``'s, printed as it is,
+    so every verb prints the same bytes. ``resolve_adapter`` raises ``HarnessRetired`` with
+    the same text for any caller that does not come through here.
+    """
+    import harness
+    message = harness.retired_message(name)
+    if message is None:
+        return 0
+    err.write(message + "\n")
+    return 2
+
+
 def cmd_render(args, out=None, err=None):
     out, err = _streams(out, err)
+    if _refuse_retired(args.harness, err):
+        return 2
     toolkit = ha.toolkit_dir()
     if args.check or args.write_goldens:
         if args.adapter_path:
@@ -342,6 +366,8 @@ def _install_exec(args, toolkit, out, err):
 
 def cmd_install(args, out=None, err=None):
     out, err = _streams(out, err)
+    if _refuse_retired(args.harness, err):
+        return 2
     import harness_doctor
     toolkit = ha.toolkit_dir()
     if getattr(args, "exec_policy", False):
@@ -361,6 +387,10 @@ def cmd_install(args, out=None, err=None):
     else:
         err.write("adlc harness install: name a harness (--harness <name>) or --all\n")
         return 2
+    # Every name is checked before the first one is written (REQ-739 ADR-2).
+    for name in names:
+        if _refuse_retired(name, err):
+            return 2
     rc = 0
     for name in names:
         try:
@@ -393,6 +423,8 @@ def cmd_install(args, out=None, err=None):
 
 def cmd_doctor(args, out=None, err=None):
     out, err = _streams(out, err)
+    if _refuse_retired(args.harness, err):
+        return 2
     import harness_doctor
     toolkit = ha.toolkit_dir()
     if args.adapter_path:
@@ -448,6 +480,8 @@ def _drift_adapters(args, root, toolkit):
 
 def cmd_drift(args, out=None, err=None):
     out, err = _streams(out, err)
+    if _refuse_retired(args.harness, err):
+        return 2
     toolkit = ha.toolkit_dir()
     root = project_root()
     try:
@@ -553,6 +587,36 @@ def cmd_family(args, out=None, err=None):
     return 0
 
 
+def cmd_check_name(args, out=None, err=None):
+    """Exit 0 when every name ships an adapter. Otherwise print the first bad name's
+    refusal, the retirement text or the loader's own error, and exit 2 (REQ-739 ADR-3).
+
+    Read-only. `/init` renders one harness at a time, so it runs this over its whole
+    ``--harness`` list first: a retired name later in the list must stop it before the
+    first file is written. Each argument may be a comma-separated list, split here with
+    empty entries skipped, so `/init` passes its value whole and no shell filter (whose
+    ``[a-z]`` a locale can widen) decides which names are checked. The checks are the
+    verbs' own (``_refuse_retired``, then ``resolve_adapter``), so the text is the one
+    entry's.
+    """
+    out, err = _streams(out, err)
+    toolkit = ha.toolkit_dir()
+    for name in [n for arg in args.names for n in arg.split(",") if n]:
+        if _refuse_retired(name, err):
+            return 2
+        try:
+            ha.resolve_adapter(name, None, toolkit)
+        except ha.AdapterError as exc:
+            err.write("adlc harness check-name: %s\n" % exc)
+            return 2
+        except Exception as exc:  # noqa: BLE001 — a loader defect still stops /init's write
+            # Not a bad name: say so, so the user is not sent to fix a list that is fine.
+            err.write("adlc harness check-name: internal error while checking %r, not a "
+                      "problem with the name: %s: %s\n" % (name, type(exc).__name__, exc))
+            return 2
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="adlc harness", add_help=True)
     sub = parser.add_subparsers(dest="verb")
@@ -589,6 +653,10 @@ def build_parser():
     t.add_argument("--json", action="store_true")
     sub.add_parser("family", help="the implementer's model family for this process "
                                   "(REQ-722; one value, exit 0)")
+    c = sub.add_parser("check-name", help="exit 0 when every name ships an adapter; else "
+                                          "the first refusal and exit 2 (REQ-739)")
+    c.add_argument("names", nargs="+", metavar="name",
+                   help="a harness name or a comma-separated list; empty entries are skipped")
     return parser
 
 
@@ -597,10 +665,20 @@ def main(argv):
     if args.verb == "family":
         # Reads no machine state under ADLC_HOME, and its contract is one value and exit 0.
         return cmd_family(args)
+    if args.verb == "check-name":
+        # Read-only, and reads nothing under ADLC_HOME: a bad ADLC_HOME must not hide
+        # which name is wrong.
+        return cmd_check_name(args)
+    # A retired name is refused before ADLC_HOME is checked, so the retirement text is
+    # what a broken ADLC_HOME and a retired name print together (REQ-739 BR-3).
+    retired = _refuse_retired(getattr(args, "harness", None), sys.stderr)
+    if retired:
+        return retired
     import adlc_home
     problem = adlc_home.validate()
     if problem:
         sys.stderr.write("adlc harness: %s\n" % problem)
         return 2
     return {"render": cmd_render, "install": cmd_install, "doctor": cmd_doctor,
-            "drift": cmd_drift, "family": cmd_family}[args.verb](args)
+            "drift": cmd_drift, "family": cmd_family,
+            "check-name": cmd_check_name}[args.verb](args)

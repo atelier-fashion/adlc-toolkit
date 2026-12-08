@@ -347,7 +347,7 @@ a general markdown linter and NOT a general shell linter.
     it absorbed REQ-669's `plugin-manifest` and kept every rule and its arming):
     every plugin manifest stays in step with the tree, with the other manifests
     and with `VERSION`. This repo is both the Claude Code marketplace and the
-    plugin, and Cursor and Copilot CLI read manifests of their own. The set is
+    plugin, and Copilot CLI reads a manifest of its own. The set is
     `MANIFEST_REGISTRY`, defined once in `check.py`. Each entry also lists the
     top-level keys its vendor documents. Adding a harness starts with one entry
     and one file; the bump in `RELEASING.md` and `plugin-sandbox.sh`, and the
@@ -356,7 +356,6 @@ a general markdown linter and NOT a general shell linter.
     | Harness | Manifest | Companion | `agents` | `hooks` |
     |---|---|---|---|---|
     | `claude` | `.claude-plugin/plugin.json` | `.claude-plugin/marketplace.json` | `canonical`: absent, or lists every `agents/*.md` | `default`: no shape rule, `hooks/hooks.json` is read by default, and `execution-key` refuses an inline definition |
-    | `cursor` | `.cursor-plugin/plugin.json` | none | `empty`: present and `[]` | `empty`: present and `{}` |
     | `copilot` | `.github/plugin/plugin.json` | none | `empty`: present and `[]` | `empty`: present and `{}` |
 
     Each rule leads its finding's message, so a line reads
@@ -407,7 +406,7 @@ a general markdown linter and NOT a general shell linter.
     (`VERSION` plus a root-level `<dir>/SKILL.md`). Either one arms it, so
     deleting every manifest turns into findings, not a silent pass (LESSON-019).
     `scan_plugin_manifest` also returns the number of manifests and companions
-    it read, 4 on a complete root, and every test asserts it is non-zero.
+    it read, 3 on a complete root, and every test asserts it is non-zero.
     The acceptance tests are `tests/test_manifest_parity.py`, one firing test per
     rule, and REQ-669's cases stay in `tests/test_plugin_manifest.py`. Fixture
     trees are in `tests/fixtures/plugin-manifest/`, a name ADR-1 kept. Their
@@ -535,9 +534,10 @@ a general markdown linter and NOT a general shell linter.
     `TOOLKIT_PATH_EXCEPTIONS` whole): no literal harness home path on the
     plugin-reachable surface. In the Markdown families (`*/SKILL.md`,
     `proceed/phase*.md`, `*/references/*.md`, `agents/*.md`, `partials/*.md`, and Markdown under
-    `presets/` and `templates/`) that is any home of the five harnesses:
+    `presets/` and `templates/`) that is any of five harness homes:
     `~/.claude`, `$HOME/.claude` in every brace and default form, and the same
-    for `.codex`, `.copilot`, `.gemini` and `.cursor`. In code it is the toolkit
+    for `.codex`, `.copilot`, `.gemini` and `.cursor` (`.cursor` stays after
+    REQ-739 retired that harness, as a protective entry). In code it is the toolkit
     spellings below and the four other harness homes (`OTHER_HARNESS_SPELLINGS`);
     a general `~/.claude` path in code is item 17's (`adlc-home`), which leaves
     a line holding a toolkit spelling to this check, so each line is reported
@@ -931,7 +931,7 @@ a general markdown linter and NOT a general shell linter.
 - **`harness-loss-table`** (REQ-656) holds each `<!-- harness-loss: <name> -->` block in
   the root `README.md` to its adapter. It derives the expected facts from the adapter
   and a fresh render (committed allowlist, granularity, deny mechanism, the omitted
-  bases and prefixes, the widths) and fails on a missing row, a contradicted fact, a
+  bases and prefixes) and fails on a missing row, a contradicted fact, a
   missing declared-residuals statement, a claim that the allowlist is the gate, or a
   claim that Copilot's chained-command matching is verified. `LOSS_TABLE_HARNESSES`
   names the harnesses it holds. Codex's section also carries its own rows, and

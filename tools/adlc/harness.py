@@ -9,8 +9,8 @@ depend on nothing it reports on.
 For each harness the toolkit knows it reports:
 
 * **binary** — the first of the harness's executable names found on ``PATH``,
-  ``present`` or ``absent``. Cursor's CLI installs as ``agent``, with a possible
-  ``cursor-agent`` alias, and either counts.
+  ``present`` or ``absent``. A harness may list more than one name, and any of them
+  counts.
 * **version** — the first line ``<binary> --version`` prints, under a short
   timeout. A non-zero exit, a timeout, an OS error or empty output is
   ``unknown``: never an error, and never a guess (LESSON-581).
@@ -30,10 +30,16 @@ For each harness the toolkit knows it reports:
 
 Absence of every harness is a result, so the command exits 0 whenever it ran.
 
+A harness the toolkit once supported and has retired is in :data:`RETIRED`, never in
+:data:`HARNESSES`: detect does not look for it, and every harness command that is given
+its name refuses with the entry's text (REQ-739). That entry is the only copy of the
+text.
+
 ``adlc harness probe`` (REQ-664) lives in ``harness_probe.py``, which is pure
 standard library and imports nothing from the toolkit (its AC-14). This module
 hands it the toolkit services it needs as a :class:`harness_probe.Deps` value:
-the version lookup above, ``ADLC_HOME``, and the tool's own version.
+the version lookup above, ``ADLC_HOME``, the tool's own version, and :data:`RETIRED`'s
+text, so ``adlc harness probe <retired name>`` refuses as the other verbs do.
 """
 
 import argparse
@@ -57,10 +63,42 @@ HARNESSES: Tuple[Tuple[str, Tuple[str, ...], str], ...] = (
     ("copilot", ("copilot",), "agents"),
     ("codex", ("codex",), "agents"),
     ("gemini", ("gemini",), "agents"),
-    ("cursor", ("agent", "cursor-agent"), "agents"),
     ("antigravity", ("agy",), "skills-config"),
 )
 NAMES = tuple(h[0] for h in HARNESSES)
+
+
+@dataclass(frozen=True)
+class RetiredHarness:
+    """A harness the toolkit no longer supports (REQ-739 ADR-1): why, and what a project
+    rendered for it is left holding."""
+
+    reason: str
+    cleanup: str
+
+
+#: Retired harness names, each with the one text every refusing surface prints (REQ-739
+#: BR-3). A later retirement is one more entry, never a branch on a name. Permanent: a
+#: stale ``--harness <name>`` in a script or a doc can turn up at any time (OQ-1).
+RETIRED = {
+    "cursor": RetiredHarness(
+        reason="Cursor is no longer supported: it was renamed Grok Build on 2026-11-30, "
+               "and on 2026-12-08 the toolkit retired it rather than support Grok Build "
+               "(REQ-739).",
+        cleanup="A project rendered for it keeps .cursor/cli.json and "
+                ".cursor/permissions.json; the toolkit no longer renders or checks them, so "
+                "delete them by hand "
+                "(rm .cursor/cli.json .cursor/permissions.json) if nothing else uses them."),
+}
+
+
+def retired_message(name) -> Optional[str]:
+    """The two lines a command prints when given a retired harness name, or ``None``."""
+    entry = RETIRED.get(name) if isinstance(name, str) else None
+    if entry is None:
+        return None
+    return "%s\n%s" % (entry.reason, entry.cleanup)
+
 
 #: Seconds a ``--version`` probe may take before it is ``unknown``. Kept short:
 #: doctor runs one per harness, and a binary that blocks (a login prompt, a
@@ -308,7 +346,8 @@ def probe_deps():
     return harness_probe.Deps(version_of=_version, adlc_home=adlc_home.adlc_home,
                               tool_version=_probe_tool_version,
                               commit_roots=sandbox_roots.sandbox_commit_roots,
-                              copilot_printed_denies=harness_render.copilot_printed_denies)
+                              copilot_printed_denies=harness_render.copilot_printed_denies,
+                              retired={n: retired_message(n) for n in RETIRED})
 
 
 def _cmd_probe(argv) -> int:
@@ -330,7 +369,7 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "probe":
         return _cmd_probe(argv[1:])
-    if argv and argv[0] in ("install", "render", "doctor", "drift", "family"):
+    if argv and argv[0] in ("install", "render", "doctor", "drift", "family", "check-name"):
         # REQ-657: the adapter framework's verbs (harness_cli.py).
         import harness_cli
         return harness_cli.main(argv)
@@ -347,7 +386,8 @@ def main(argv=None) -> int:
                        ("render", "render any surface through an adapter; --check is parity"),
                        ("doctor", "harness:<name> and render-currency:<name> (REQ-657)"),
                        ("drift", "template-posture drift of the project layer (read-only)"),
-                       ("family", "the implementer's model family for this process (REQ-722)")):
+                       ("family", "the implementer's model family for this process (REQ-722)"),
+                       ("check-name", "exit 0 when every name ships an adapter (REQ-739)")):
         sub.add_parser(verb, add_help=False, help=text)
     detect = sub.add_parser("detect", help="report the known harnesses (read-only)")
     detect.add_argument("--json", action="store_true",

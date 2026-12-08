@@ -3,7 +3,7 @@
 A model family is **declared**, never inferred. The toolkit compares two declared
 values for equality and nothing else: it does not read a family out of a model
 name, an endpoint URL or a harness name, because a harness can run more than one
-family (Copilot CLI and Cursor serve both Anthropic and OpenAI models) and a
+family (Copilot CLI serves both Anthropic and OpenAI models) and a
 model name is whatever a provider chose to call it this month.
 
 ``unknown`` is the value for "cannot be established". It is a member, so a

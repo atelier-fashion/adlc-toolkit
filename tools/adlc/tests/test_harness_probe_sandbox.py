@@ -31,7 +31,7 @@ from probe_helpers import ADLC, BINARY, Sandbox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOOLKIT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-NAMES = ("agy", "gemini", "codex", "claude", "copilot", "agent", "cursor-agent")
+NAMES = ("agy", "gemini", "codex", "claude", "copilot")
 CANARIES = ((".gemini", "oauth_creds.json"), (".gemini", "google_accounts.json"))
 
 
@@ -217,7 +217,7 @@ def test_other_profiles_differ_only_by_new_fields(tmp_path):
     before, after = sides
     old_adlc = _tools(tmp_path, before, "old-toolkit")
     new_adlc = ADLC if after is None else _tools(tmp_path, after, "new-toolkit")
-    for h in ("claude", "copilot", "codex", "gemini", "cursor"):
+    for h in ("claude", "copilot", "codex", "gemini"):
         # Same-length roots, so byte counts that include a path agree.
         old = _run(Sandbox(tmp_path / ("o-" + h), harnesses=(h,)), old_adlc, h)
         new = _run(Sandbox(tmp_path / ("n-" + h), harnesses=(h,)), new_adlc, h)

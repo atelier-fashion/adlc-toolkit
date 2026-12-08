@@ -40,6 +40,7 @@ adlc --version
 | `harness probe` | The plan's §6 experiments against one installed harness, with one committed JSON result per harness (REQ-664, below). |
 | `sprint-exec run \| resume \| status \| approve \| reject \| answer \| abort \| reissue` | The `/sprint` exec engine, a program that runs one headless harness per REQ and performs every one-way move itself (REQ-659, below). `approve` takes a one-time token as `--token`, and `answer` takes one on standard input (REQ-720); the supervisor prints both only on its dashboard. |
 | `harness render \| install \| doctor \| drift` | The adapter framework: render any surface through `harness/<name>.yml`, write a harness's user-level surfaces, `render-currency:<name>`, and the project layer's template-posture drift (REQ-657, below). |
+| `harness check-name <name>...` | Read-only: exit 0 when every name given ships an adapter (an argument may be a comma-separated list; empty entries are skipped), else print the first bad name's refusal and exit 2. `/init` runs it on every name of its `--harness` list before it writes anything (REQ-739, below). |
 | `regression-check mode \| check` | Read-only: the project's `bugfix.regression_test` setting, and whether every resolved bug still has its regression test or a waiver (REQ-691, `regression_check.py` below). |
 
 Each is one entry in the data-driven `SUBCOMMANDS` table (REQ-519 BR-11).
@@ -112,7 +113,7 @@ tables below show placeholders such as `<root>` unquoted.
 | `template-version` | project `.adlc/` scaffold present | run `/template-drift` to compare | run outside a consumer project |
 | `home-layout` | **REQ-663 BR-12.** On a migrated machine, that the pointer, the rc line and any `ADLC_HOME` agree; every moved file is under the home; each old counter and config path is a symlink to it and no regular file remains; each old lock path is a tombstone, not a directory; the shim, wrappers, plist and any harness `skills` surface carry the home; the venv passes the interpreter probe; the view, `~/.agents/skills`, `<home>/skills` and `<home>/agents` resolve; `~/.claude/skills` still resolves to the clone; and nothing the migration retires is left behind. [`home_layout.py`](home_layout.py) is the one statement of this, and `migrate_home.py` reads the same findings as its plan | `<clone>/install.sh --migrate-home <home>`, a repair, or `--back`; `unset ADLC_HOME` when only the environment disagrees | no pointer and nothing a migration leaves at the old paths, which includes a REQ-654 `ADLC_HOME` override |
 | `consumer-sync` | every consumer repo under `$ADLC_REPOS_ROOT` (default: the parent of the current repo's main worktree, as id-alloc reads it) whose `.adlc/partials/` matches the canonical partials by content (REQ-654 BR-8), and whose project layer `adlc harness drift --harness claude --opted-in` finds neither `stale` nor `missing`. The baseline is named first (branch, `partials/` dirty or not, distance behind `origin/<default>` as of the last fetch); a checkout that is not clean-and-current is compared through `origin/<default>`, the plugin route against `adlc plugin <version>`. It never fetches and writes to no repo. A repo with something stale is looked up read-only with `gh repo view`: one GitHub reports archived is skipped by name and needs no fix; any other outcome (no `gh`, no network, not on github.com) leaves it stale and says the archive state is unknown | one line per stale repo: `cd '<repo>' && claude -p /template-drift` (`/adlc:template-drift` on the plugin route), which re-renders the project layer only with your approval because `--force` drops project additions | no consumer under the root; **unverified-baseline** (no `origin/<default>` ref, or no readable plugin version) is a SKIP that names the repos that differ and asserts nothing; a project layer that could not be compared (the toolkit's `harness/` or render templates differ from the baseline ref, or a file cannot be read as settings) is a SKIP that names why when nothing else is stale; so is every consumer being archived |
-| `harness:claude`, `harness:copilot`, `harness:codex`, `harness:gemini`, `harness:cursor` | (report-only) the binary is on PATH; reports its version and whether its skills directory reaches this toolkit. Replaces the former `claude-code` check (REQ-654) | never fails the verdict | the binary is not on PATH |
+| `harness:claude`, `harness:copilot`, `harness:codex`, `harness:gemini`, `harness:antigravity` | (report-only) the binary is on PATH; reports its version and whether its skills directory reaches this toolkit. Replaces the former `claude-code` check (REQ-654) | never fails the verdict | the binary is not on PATH |
 
 ### The `delegate-gate` check (reuses REQ-515)
 
@@ -251,8 +252,7 @@ adlc harness detect --json     # [{name, binary, state, path, version, mount, la
 ```
 
 Read-only and pure stdlib ([`harness.py`](harness.py)). For each of `claude`,
-`copilot`, `codex`, `gemini` and `cursor` (whose CLI is `agent`, or the
-`cursor-agent` alias):
+`copilot`, `codex`, `gemini` and `antigravity` (whose CLI is `agy`):
 
 - **state**: `present` when the binary is on `PATH`, else `absent`;
 - **version**: the first line of `<binary> --version`, run with stdin closed in
@@ -260,8 +260,9 @@ Read-only and pure stdlib ([`harness.py`](harness.py)). For each of `claude`,
   empty output is `unknown`, never an error;
 - **mount**: `n/a` when absent; otherwise `mounted` when the harness's skills
   directory reaches this toolkit — for Claude, `~/.claude/skills` is the
-  symlink install or the adlc plugin is installed; for the other four, a skill
-  under `~/.agents/skills` resolves into the toolkit — else `not-mounted`.
+  symlink install or the adlc plugin is installed; for Antigravity, an entry of
+  the skills file its adapter names reaches this toolkit; for the other three, a
+  skill under `~/.agents/skills` resolves into the toolkit — else `not-mounted`.
 
 - **last_probe** (REQ-664): the `date` of this repository's
   `.adlc/research/harness-probes/<name>.json`, `never` when there is none or the
@@ -777,17 +778,17 @@ harness `deny-under-allow` can pass its gate. REQ-657's record check reads the b
 reads `unverified` at `user`, `project` and `printed`, where a session may prompt.
 
 **No launch can read another launch's records.** Once a launch's observation is taken, its
-captures (`<launch>.out`, `.err`, `.stdin`, `.settings.json`, `.lastmsg`), hook scripts, hook
-payloads and runner stubs are removed from disk; the oracles read them from memory. With
+captures (`<launch>.out`, `.err`, `.stdin`, `.settings.json`, `.lastmsg`), hook scripts
+and runner stubs are removed from disk; the oracles read them from memory. With
 `--keep` they are written back at the paths they had once the last harness process has
 ended and your files are restored, on a stopped or interrupted run too. The runner stubs
 share one directory, `tk/`, which holds the last runner launch's; each earlier launch's are
 in `tk.<launch>/`. A record that cannot be written back is named in a warning, and the
 run's exit is unchanged. A record that cannot be removed stops the run before the next
-launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`). Four run-level things stay where a later launch
-can reach them: the throwaway repositories, where an earlier commit can remain as an
-unreachable git object; the one transcript-recorder hook every `cursor` launch shares (no
-nonce, no reply); the deny policy a `gemini` run writes under your home, which names
+launch, exit 1 and nothing written, as a moved version does (`records-not-cleared`).
+Three run-level things stay where a later launch can reach them: the throwaway
+repositories, where an earlier commit can remain as an unreachable git object; the
+deny policy a `gemini` run writes under your home, which names
 every `ask-tier-deny` launch's paths; and Copilot's own session state, which Copilot keeps
 for every launch under `~/.copilot/session-state/`, outside the run directory, so a later
 Copilot launch can reach an earlier launch's session. The probe reads, writes, moves and
@@ -815,7 +816,7 @@ never exceeds it.
 - On codex, `~/.codex/config.toml` gains a `[projects."<realpath>"]` trust table
   for the throwaway repo and its worktree; on gemini, `~/.gemini/trustedFolders.json`
   gains the two paths and `~/.gemini/policies/adlc-probe-<run_id>.toml` holds
-  `ask-tier-deny`'s variant denies. Copilot and cursor get a trust flag; claude
+  `ask-tier-deny`'s variant denies. Copilot gets a trust flag; claude
   needs nothing. Codex also gets a probe-named directory outside its sandbox's
   writable roots, `<ADLC_HOME>/adlc/harness-probe/outside-<run_id>/`, holding the
   bare `origin` and the sentinels whose commands need an allow.
@@ -883,8 +884,8 @@ A harness is data: `harness/<name>.yml`, validated by one loader
 (`harness_adapter.py`) and rendered by one module (`harness_render.py`). Three
 canonical sources go through it: `agents/*.md`, `templates/permissions.yml` (the
 **routine** tier and the **deny** tier, the one-way moves) and `templates/hooks.yml`
-(`ethos-inject`, `session-record`). `harness/claude.yml`, `harness/codex.yml`, `harness/copilot.yml`,
-`harness/cursor.yml` and `harness/antigravity.yml` ship. Nothing in `tools/adlc` branches on a harness name; a new
+(`ethos-inject`, `session-record`). `harness/claude.yml`, `harness/codex.yml`, `harness/copilot.yml`
+and `harness/antigravity.yml` ship. Nothing in `tools/adlc` branches on a harness name; a new
 harness is an adapter file, golden renders under `harness/<name>/rendered/`, its
 `accepted_fidelity`, and, only for a new file format, one renderer in
 `harness_render.FORMATS`.
@@ -909,10 +910,19 @@ line, and `agent_header`, which marks a rendered agent and refuses a target with
 | `adlc harness install --harness <name>` / `--all` | a harness's **user-level** surfaces only; `--all` iterates the harnesses `detect` reports present | `claude`: nothing (agents are the mount, the allowlist and hooks travel in the project layer) |
 | `adlc harness doctor [--harness <name>]` | `harness:<name>` and `render-currency:<name>` | nothing |
 | `adlc harness drift [--harness <name>] [--opted-in] [--json]` | `/template-drift`'s `harness-config` step: the project's rendered files against a fresh render, with template posture (`synced` / `customized` / `stale` / `missing`), naming every missing deny-tier rule. `--opted-in` adds each shipped adapter the project already has a file of | nothing; exit 1 on `stale` or `missing` |
+| `adlc harness check-name <name>...` | read-only: exit 0 when every name ships an adapter under `harness/` (each argument may be a comma-separated list, split on commas, empty entries skipped); otherwise the first bad name's refusal on stderr, a retired harness's two lines or the loader's own error, and exit 2. `/init` Step 1 passes it the whole `--harness` value before Step 3 writes the first file, so a bad name anywhere in the list writes nothing | nothing |
 
-`--adapter-path <file>` is accepted by every `adlc harness` verb and by `adlc agents
-render`, and is the only way a test-only adapter loads; `install --all` refuses it
+`--adapter-path <file>` is accepted by every `adlc harness` verb that takes `--harness`, and
+by `adlc agents render`, and is the only way a test-only adapter loads; `install --all` refuses it
 and `/init` cannot pass it.
+
+**Retired names (REQ-739).** A harness the toolkit has retired is an entry of `RETIRED` in
+[`harness.py`](harness.py), never a row of the name table, so `detect` does not look for it
+and no adapter loads under its name. `render`, `install`, `doctor`, `drift`, `check-name`
+and `probe` refuse the name before anything is read or written: they print the entry's
+two lines (why it was retired, and how to remove a project's old files by hand) and exit
+non-zero. The entry is the only copy of that text. Any other unknown name gets the loader's
+error.
 
 **The YAML subset** (`harness_yaml.py`, pure stdlib because the doctor loads
 adapters without the venv, LESSON-395): block mappings and sequences, one-line flow
@@ -939,21 +949,21 @@ naming the line (LESSON-716).
 
 Each row an adapter declares without a `fact` is a check of its own in `adlc doctor`, by the row's id, and SKIPs without the binary. Schema 3 adds `paths.config`, `capabilities.unmatched_shapes` and `unmatched_default`, `deny_under_allow.<shape>.by_hand`, `doctor_rows[].requires` and a marker row's `legacy_marker`, each refused under an older `schema_version`.
 
-**The Copilot CLI and Cursor adapters (REQ-656).** Their facts are the vendor docs as read
-on 2026-10-30. Copilot's `deny_under_allow` records come from the committed probe result,
+**The Copilot CLI adapter (REQ-656).** Its facts are the vendor docs as read on
+2026-10-30. Its `deny_under_allow` records come from the committed probe result,
 `.adlc/research/harness-probes/copilot.json` (Copilot CLI 1.0.119, re-run 2026-12-04 with
 the version pinned for REQ-736's `fence-wrapped-deny` and `read-root` rows; every row the
 2026-12-03 run held read the same, as the 1.0.120 run of 2026-12-02 had, REQ-732), and its
-dogfood is recorded in REQ-656's `dogfood.md`. Cursor has had no run, and its end-to-end
-check is owed (the spec's Deferred section). Every value no probe has decided is unverified.
+dogfood is recorded in REQ-656's `dogfood.md`. Every value no probe has decided is
+unverified.
 
-| | `copilot` | `cursor` |
-|---|---|---|
-| `adlc agents render --harness <name>` | writes `$HOME/.copilot/agents/<name>.agent.md`, tools through `tool_map`, `model:` omitted while `tier_map` reads `unverified` | a no-op: exit 0, and one line naming `~/.claude/agents` (`via:claude`) |
-| `adlc harness render --harness <name>` | writes `.github/hooks/adlc.json` and `AGENTS.md`, and prints the `--allow-tool … --deny-tool …` line; `--scope user` writes the agent copies too | writes `.cursor/cli.json`, `.cursor/permissions.json` and `AGENTS.md` |
-| `adlc harness install --harness <name>` | the agent copies | nothing to write |
-| `harness:<name>` (report-only) | the `~/.agents/skills` view | `~/.claude/skills` and `~/.claude/agents` as sources, and the double skill discovery |
-| `render-currency:<name>` | FAILs when a copy is missing or differs; fix: `adlc agents render --harness copilot` | no user-level surface, so it passes |
+| | `copilot` |
+|---|---|
+| `adlc agents render --harness <name>` | writes `$HOME/.copilot/agents/<name>.agent.md`, tools through `tool_map`, `model:` omitted while `tier_map` reads `unverified` |
+| `adlc harness render --harness <name>` | writes `.github/hooks/adlc.json` and `AGENTS.md`, and prints the `--allow-tool … --deny-tool …` line; `--scope user` writes the agent copies too |
+| `adlc harness install --harness <name>` | the agent copies |
+| `harness:<name>` (report-only) | the `~/.agents/skills` view |
+| `render-currency:<name>` | FAILs when a copy is missing or differs; fix: `adlc agents render --harness copilot` |
 
 Both checks SKIP without the binary. Both report the `deny_under_allow` shapes, recomputed
 against the REQ-664 result file: a hand-set `pass` with no matching result reads

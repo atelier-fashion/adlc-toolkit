@@ -16,14 +16,29 @@ You are setting up the `.adlc/` directory structure for spec-driven development.
 
 The target is the argument: whatever follows `/init` in the invocation (on Claude Code it can also arrive as an `ARGUMENTS:` line appended to this text), a directory to initialize. With none, the current working directory.
 
-A `--harness <name>[,<name>…]` flag in the argument names the agent harnesses whose project layer Step 8 renders (REQ-657 BR-11). Strip it before reading the directory. Without it the harness list is `claude` alone. A non-Claude harness's project layer is written only when the flag names it, never because `adlc harness detect` found its binary, and only the adapters shipped under the toolkit's `harness/` directory can be named.
+A `--harness <name>[,<name>…]` flag in the argument names the agent harnesses whose project layer Step 8 renders (REQ-657 BR-11). Strip it before reading the directory. Without it the harness list is `claude` alone. A non-Claude harness's project layer is written only when the flag names it, never because `adlc harness detect` found its binary, and only the adapters shipped under the toolkit's `harness/` directory can be named. Step 1 checks every name before anything is written.
 
 ## Instructions
 
 ### Step 1: Determine Target Directory
 1. If given a path, use that as the target
 2. If no argument, use the current working directory
-3. Check if `.adlc/` already exists — if so, report what's already there and ask if the user wants to reinitialize or fill gaps
+3. Check the harness list before anything is written (REQ-739 AC-4). Steps 3 to 7 write files and Step 8 renders one harness at a time, so a name with no shipped adapter is caught here, before the first write. Replace `'<harnesses>'`, quotes included, with the `--harness` value as one single-quoted literal, or with `''` when the argument has none:
+
+   ```bash
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   if [ ! -f "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" ]; then
+     echo "ERROR: the adlc CLI was not found at $ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py. Ensure the adlc toolkit is installed (plugin route or symlink route, see Step 6)."
+     exit 1
+   fi
+   harnesses='<harnesses>'
+   [ -n "$harnesses" ] || harnesses=claude
+   # The list goes in whole: check-name splits it on commas and checks every non-empty entry.
+   python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" harness check-name -- "$harnesses" || { echo "Stopped before writing anything: adlc harness check-name refused the --harness list, for the reason above."; exit 2; }
+   ```
+
+   A non-zero exit stops `/init` here, with nothing written. No shell filter picks the names to check, because a locale can widen a shell's `[a-z]`: every non-empty entry is checked, so a malformed one (`Claude`, `claude ` with a space) stops `/init` too. The check refuses a name `adlc harness detect` lists but no adapter ships for, such as `gemini`, and a harness the toolkit has retired (REQ-739). Show the user the refusal verbatim: for a retired harness it says how to remove that harness's old files by hand. Run `/init` (`/adlc:init` on the plugin install) again only with a corrected list the user gives you.
+4. Check if `.adlc/` already exists — if so, report what's already there and ask if the user wants to reinitialize or fill gaps
 
 ### Step 2: Gather Project Context
 Ask the user for the following (skip any that are already known from existing files):
@@ -246,7 +261,7 @@ them has not yet landed in this project. The two lists MUST stay in agreement:
 - `partials` — `cp "$ADLC_TOOLKIT_ROOT/partials"/*.sh .adlc/partials/`
 - `agents` — `cp "$ADLC_TOOLKIT_ROOT/agents"/*.md .adlc/agents/`
 - `workflow-runtime` — `cp "$ADLC_TOOLKIT_ROOT/workflows"/*.workflow.js` + `README.md` → `.adlc/workflows/`
-- `harness-config` — `adlc harness render --harness <name>` → each named harness's project layer (Step 8; `claude`: `.claude/settings.json`; `copilot`: `.github/hooks/adlc.json`; `cursor`: `.cursor/cli.json`, `.cursor/permissions.json`)
+- `harness-config` — `adlc harness render --harness <name>` → each named harness's project layer (Step 8; `claude`: `.claude/settings.json`; `copilot`: `.github/hooks/adlc.json`)
 <!-- /sync-surfaces -->
 
 (Note: `/template-drift` checks one additional surface — `workflow-test-landmine`, a stale
@@ -305,12 +320,11 @@ printf '%s\n' "$harnesses" | tr ',' '\n' | while IFS= read -r harness; do
 done
 ```
 
+Step 1 has already checked every non-empty name in the list with `adlc harness check-name` (REQ-739 AC-4), so each name this loop renders ships an adapter, and its skip line is met only by an empty entry.
+
 The render prints one line per file (`written`, `unchanged` or `kept`), and on stderr every allowlist entry the harness cannot express, what will prompt because of it, and the user-level remedy where one exists. When `CLAUDE.md` kept its lines, tell the user the follow-up: harness-neutral lines belong in `AGENTS.md`, and `CLAUDE.md` keeps only the Claude-specific ones below its `@AGENTS.md` line.
 
-**Copilot CLI and Cursor (REQ-656).** Each is rendered only when the flag names it. Neither writes a second instruction file: `AGENTS.md` is the one both read.
-
-- `copilot` writes `.github/hooks/adlc.json` and **prints** one `copilot --allow-tool … --deny-tool …` line, because Copilot has no committed allowlist. Show that line to the user verbatim and tell them to paste it into a shell alias or profile, and say which commands will prompt: the report names them. A line labelled "WIDENING, not applied" is a separate remedy; never add it to the paste-ready line. The rendered agents are user-level, so this step does not write them: the render prints the command that does (`adlc harness install --harness copilot`).
-- `cursor` writes `.cursor/cli.json` and `.cursor/permissions.json`. Cursor reads its agents and hooks from Claude Code's paths, so a project needs `.claude/settings.json` too: use `--harness claude,cursor`. `--harness cursor` alone leaves that surface unserved, and the session starts without the ETHOS hook. Tell the user `git` and `gh` will prompt, and that a denied one-way move (`rm`, `terraform`, `./deploy.sh`) is run from their own shell.
+**Copilot CLI (REQ-656).** It is rendered only when the flag names it, and it writes no second instruction file: `AGENTS.md` is the one it reads. `copilot` writes `.github/hooks/adlc.json` and **prints** one `copilot --allow-tool … --deny-tool …` line, because Copilot has no committed allowlist. Show that line to the user verbatim and tell them to paste it into a shell alias or profile, and say which commands will prompt: the report names them. A line labelled "WIDENING, not applied" is a separate remedy; never add it to the paste-ready line. The rendered agents are user-level, so this step does not write them: the render prints the command that does (`adlc harness install --harness copilot`).
 
 **Codex CLI (REQ-655).** `--harness codex` writes the adapter's rules, hooks and config into the project's Codex directory, and `AGENTS.md`. The config is merged: a key you own stays, and a project that already says `danger-full-access` or `approval_policy = "never"`, or a config file the merge cannot classify, is left alone and the render exits non-zero, because the deny-tier `prompt` rules then provide nothing. Report that line to the user verbatim. Tell the user two steps remain, both theirs: **trust the project** in their Codex user config (the project table the render's report names), or the whole layer is ignored; then **review the hooks** with `/hooks` in the Codex TUI, or no ETHOS reaches a session, because `codex exec` skips an unreviewed hook without a word. The review is per hook and per absolute path, so a fresh clone or a linked worktree needs it again. Never write that approval yourself. The rendered agents are user-level, so run `adlc harness install --harness codex` for them. When the render prints a `[sandbox_workspace_write]` stanza, show it; it goes in the user config, by `adlc harness install --harness codex --writable-root <path>`, never in the committed file.
 

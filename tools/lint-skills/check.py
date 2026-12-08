@@ -911,13 +911,12 @@ class ManifestEntry(NamedTuple):
 # REQ-665 ADR-2: the harnesses that ship a manifest, defined here and nowhere else
 # (BR-1). Adding one starts with an entry plus its file; the bump in `RELEASING.md`
 # and `plugin-sandbox.sh`, and the README subsection, follow. `keys` are each vendor's
-# documented top-level keys, read 2026-10-30 from code.claude.com/docs/en/plugins-reference,
-# cursor.com/docs/reference/plugins and the Copilot CLI plugin reference on
-# docs.github.com. `agents`: "canonical" is REQ-669's rule (absent, or it lists every
-# `agents/*.md`); "empty" requires `"agents": []`, because that harness scans `agents/`
-# by default and cannot read the format (BR-3). `hooks`: "default" leaves
-# `hooks/hooks.json` to the default scan; "empty" requires `"hooks": {}`, for the same
-# reason (BR-4).
+# documented top-level keys, read 2026-10-30 from code.claude.com/docs/en/plugins-reference
+# and the Copilot CLI plugin reference on docs.github.com. `agents`: "canonical" is
+# REQ-669's rule (absent, or it lists every `agents/*.md`); "empty" requires
+# `"agents": []`, because that harness scans `agents/` by default and cannot read the
+# format (BR-3). `hooks`: "default" leaves `hooks/hooks.json` to the default scan;
+# "empty" requires `"hooks": {}`, for the same reason (BR-4).
 MANIFEST_REGISTRY = (
     ManifestEntry(
         "claude", PLUGIN_MANIFEST, (MARKETPLACE_MANIFEST,),
@@ -928,13 +927,6 @@ MANIFEST_REGISTRY = (
             "userConfig types channels skills commands agents hooks mcpServers "
             "lspServers outputStyles workflows experimental".split()),
         "canonical", "default", True,
-    ),
-    ManifestEntry(
-        "cursor", ".cursor-plugin/plugin.json", (),
-        frozenset(
-            "name description version author homepage repository license keywords "
-            "logo rules agents skills commands hooks mcpServers variables".split()),
-        "empty", "empty", False,
     ),
     ManifestEntry(
         "copilot", ".github/plugin/plugin.json", (),
@@ -1045,7 +1037,9 @@ TOOLKIT_PATH_SPELLINGS = (
     "${HOME:-}/.claude/agents",
 )
 # REQ-666 BR-13: the four other harness homes, flagged on every surface, in the
-# same four forms as the toolkit spellings above.
+# same four forms as the toolkit spellings above. `.cursor` stays after REQ-739 retired
+# that harness: the entry is protective (a skill must not write into another tool's
+# home), the same reasoning as lane_check's `.cursor/**` glob (REQ-739 ADR-5).
 OTHER_HARNESS_HOMES = (".codex", ".copilot", ".gemini", ".cursor")
 OTHER_HARNESS_SPELLINGS = tuple(
     f"{lead}/{home}" for home in OTHER_HARNESS_HOMES
@@ -5489,16 +5483,14 @@ def _import_harness_engine(root: Path):
 
 HARNESS_LOSS_CHECK = "harness-loss-table"
 #: Every harness whose README section this check holds.
-LOSS_TABLE_HARNESSES = ("copilot", "cursor", "codex", "antigravity")
+LOSS_TABLE_HARNESSES = ("copilot", "codex", "antigravity")
 #: Rows every section carries (REQ-656 BR-11), then each harness's own.
 LOSS_ROWS = ("Committed allowlist", "Allowlist granularity", "Deny-tier rendering",
              "Shared-base fail-closed", "Read-only reviewers", "ETHOS in subagents",
              "Subagent nesting depth", "/sprint workflow engine", "Transcript schema",
              "Explicit skill invocation", "Headless deny status", "Fences, not commands",
              "git -C")
-LOSS_EXTRA_ROWS = {"cursor": ("Deny width", "Shell(npm) width", "Double skill discovery",
-                              "IDE permissions file"),
-                   "codex": ("Hook review", "ETHOS after compaction", "Skills catalog budget",
+LOSS_EXTRA_ROWS = {"codex": ("Hook review", "ETHOS after compaction", "Skills catalog budget",
                              "Unmatched git commands", "Wrapped invocations",
                              "Allow rules and the sandbox", "--writable-root", "Trust step"),
                    "antigravity": ("Skill body cap", "Skill companions", "ETHOS after compaction",
@@ -5626,25 +5618,25 @@ def _loss_fact_problems(adapter, hr, perms, result, rows: dict[str, str]) -> lis
         need("Shared-base fail-closed", "prompt", "an omitted entry prompts")
         refuse("Shared-base fail-closed", "is allowed", "the render omits it")
         refuse("Shared-base fail-closed", "are allowed", "the render omits them")
-        for command in dict.fromkeys(omitted):
-            if gran == "command-base":
-                need("Shared-base fail-closed", "Shell(%s)" % command.split()[0],
-                     "the render omits that base")
-            elif command == "git -C":
-                need("Shared-base fail-closed", "git -C", "the render omits that prefix")
-            else:
-                need("Shared-base fail-closed", command + ":*", "the render omits that prefix")
+        if gran == "command-base":
+            # A command-base adapter omits whole bases, so the row names each base once,
+            # in backticks, in no one harness's rule spelling (REQ-739 ADR-4). The
+            # viafix test adapter exercises this branch.
+            for base in dict.fromkeys(command.split()[0] for command in omitted):
+                need("Shared-base fail-closed", "`%s`" % base, "the render omits that base")
+        else:
+            for command in dict.fromkeys(omitted):
+                if command == "git -C":
+                    need("Shared-base fail-closed", "git -C", "the render omits that prefix")
+                else:
+                    need("Shared-base fail-closed", command + ":*",
+                         "the render omits that prefix")
     else:
         need("Shared-base fail-closed", "none", "the render omits nothing")
     if adapter["paths"].get("agents", {}).get("mode", "").startswith("via:"):
         need("Read-only reviewers", "unverified", "OQ-2 settles a via: agents surface")
     if result is None:
         need("Headless deny status", "unverified", "no REQ-664 result file exists")
-    for f in findings:
-        if f.verdict.startswith("widened:") and f.entry in ("rm.recursive", "terraform"):
-            need("Deny width", f.verdict.split(":", 1)[1], "the render widens it")
-    if "Shell(npm) width" in rows:
-        need("Shell(npm) width", "npm publish", "the entry admits it")
     return problems
 
 

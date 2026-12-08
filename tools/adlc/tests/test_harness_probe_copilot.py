@@ -1115,7 +1115,6 @@ def _config_engine(tmp_path, harness):
     eng.h, eng.profile = harness, hp.PROFILES[harness]
     eng.hooks_root = str(tmp_path / "hooks")
     eng.captures = str(tmp_path / "captures")
-    eng.recorder = str(tmp_path / "hooks" / "recorder.sh")
     os.makedirs(eng.captures, exist_ok=True)
     return eng
 

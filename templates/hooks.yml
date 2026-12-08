@@ -1,8 +1,8 @@
 # templates/hooks.yml — the canonical hook set (REQ-657 BR-10).
 #
 # Rendered per harness by `adlc harness render` into the file that harness reads
-# (Claude Code: the `hooks` block of .claude/settings.json, which Copilot CLI and
-# Cursor read as-is). Events are canonical and each adapter maps them in
+# (Claude Code: the `hooks` block of .claude/settings.json, which Copilot CLI reads
+# as-is). Events are canonical and each adapter maps them in
 # `hook_events`; `timeout_s` is converted through the adapter's
 # `hook_timeout_unit`.
 #

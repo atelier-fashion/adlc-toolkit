@@ -54,7 +54,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ADLC = os.path.join(os.path.dirname(HERE), "adlc.py")
 TOOLKIT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 COPILOT_YML = os.path.join(TOOLKIT, "harness", "copilot.yml")
-CURSOR_YML = os.path.join(TOOLKIT, "harness", "cursor.yml")
+#: The test-only adapter whose permissions surface is rendered (REQ-739 ADR-4).
+VIAFIX_YML = os.path.join(HERE, "fixtures", "harness", "viafix.yml")
 ANTIGRAVITY_YML = os.path.join(TOOLKIT, "harness", "antigravity.yml")
 FAKE_PREFIX_YML = os.path.join(HERE, "fixtures", "harness", "fake-prefix.yml")
 GOLDEN = os.path.join(TOOLKIT, "harness", "copilot", "rendered", "printed-permissions.txt")
@@ -712,8 +713,8 @@ GRANTED = "copilot-granted"
 
 
 @pytest.mark.parametrize("src, edits, needle", [
-    # Cursor's permissions surface is rendered, so no root is resolved at print time.
-    (CURSOR_YML, [("  never_restore: [env-prefix, shell-opener]\n",
+    # A rendered permissions surface resolves no root at print time.
+    (VIAFIX_YML, [("  never_restore: [env-prefix, shell-opener]\n",
                    "  never_restore: [env-prefix, shell-opener]\n"
                    "  printed_read_roots: [skills]\n")],
      "needs paths.permissions.mode: printed"),
