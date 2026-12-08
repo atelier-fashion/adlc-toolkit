@@ -1,7 +1,7 @@
 ---
 id: TASK-337
 title: "Knowledge loop drops Cursor: extract-chat, model_family, session partials, census goldens"
-status: draft
+status: complete
 parent: REQ-739
 created: 2026-12-08
 updated: 2026-12-08
@@ -30,9 +30,9 @@ unrecognised value. `model_family.py` and `tools/delegate/README.md` stop naming
 
 ## Acceptance Criteria
 
-- [ ] `extract-chat --format cursor` exits non-zero as an unknown format; the other formats are unchanged
-- [ ] Neither partial lists `cursor`; a sidecar with `harness=cursor` is read without error, as an unrecognised value
-- [ ] Partial tests, `test_extract_chat.py`, `test_session_record_table.py` and the fence census test pass
+- [x] `extract-chat --format cursor` exits non-zero as an unknown format; the other formats are unchanged
+- [x] Neither partial lists `cursor`; a sidecar with `harness=cursor` is read without error, as an unrecognised value
+- [x] Partial tests, `test_extract_chat.py`, `test_session_record_table.py` and the fence census test pass
 
 ## Verification
 
@@ -42,6 +42,15 @@ unrecognised value. `model_family.py` and `tools/delegate/README.md` stop naming
 | BR-7 | test-case | `partials/tests/session-transcript.test.sh`: harness=cursor sidecar | yes |
 | BR-13 | test-case | `tools/adlc/tests/test_fence_census.py` | no |
 | AC-8 | test-case | `tools/delegate/tests/test_extract_chat.py`, `partials/tests/session-transcript.test.sh` | yes |
+
+Cases: `test_format_cursor_is_an_unknown_format` (exit 2, argparse's invalid choice,
+not the unproven-format refusal); `retired_harness_sidecar` runs `cursor` beside the
+out-of-enum `nonsense` and asserts the same find, format and good-sidecar results for
+both; `hooks.test.sh` adds `cursor` to the names `--harness` records as `unknown`.
+`test_fence_census.py` passed unchanged, so no census golden moved.
+`test_session_record_table.py` passes against this change and is left to TASK-335,
+which owns its edit. Lessons: LESSON-748 (the Cursor spelling is deleted; the portable
+rule, that an unrecognised harness or format is refused, is kept and now tested with it).
 
 ## Technical Notes
 

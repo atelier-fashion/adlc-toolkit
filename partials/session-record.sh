@@ -5,7 +5,7 @@
 # adlc_session_record [--harness <name>] [--field <item>=<payload key>]...
 #   Reads the harness's session-start payload (JSON) on stdin and writes the session
 #   sidecar .adlc/.session/<id>, mode 600, as key=value lines in this order:
-#     harness=          claude, copilot, codex, gemini, cursor, antigravity or unknown
+#     harness=          claude, copilot, codex, gemini, antigravity or unknown
 #     session_id=       the harness's id when it is safe, else gen-<16 hex>
 #     transcript_path=  an absolute path under $HOME, else empty
 #     cwd=              the payload's working tree, else the current directory
@@ -19,7 +19,7 @@
 #
 #   --harness names the harness, and --field names the payload key for session_id,
 #   cwd and transcript_path; an item with no --field is not read. Without --harness
-#   (the shared `claude` render, which Copilot CLI and Cursor read as-is) the harness
+#   (the shared `claude` render, which Copilot CLI reads as-is) the harness
 #   comes from TABLE, and a payload matching no row reads the claude keys and records
 #   `unknown`. A row is added from a captured payload, never from a survey:
 #   tools/adlc/tests/test_session_record_table.py holds each one equal to its
@@ -39,7 +39,7 @@ import json, os, re, select, stat, sys, time
 
 TABLE = {"claude": {"session_id": "session_id", "cwd": "cwd", "transcript_path": "transcript_path", "marker": "/.claude/projects/"}}
 
-HARNESSES = ("claude", "copilot", "codex", "gemini", "cursor", "antigravity", "unknown")
+HARNESSES = ("claude", "copilot", "codex", "gemini", "antigravity", "unknown")
 ITEMS = ("session_id", "cwd", "transcript_path")
 SESSION_DIR = ".adlc/.session"
 RETENTION_S = 30 * 86400

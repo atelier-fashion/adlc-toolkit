@@ -17,8 +17,8 @@
 #
 # The implementer family comes from the real `adlc harness family` with CLAUDECODE=1
 # and CLAUDE_CODE_ENTRYPOINT=cli (it needs both), which reads harness/claude.yml:
-# `anthropic`. `env -i` keeps any CODEX_* or CURSOR_* variable, which would make it
-# `unknown`, out of the child.
+# `anthropic`. `env -i` keeps any CODEX_* variable, which would make it `unknown`,
+# out of the child.
 #
 # Each case runs the function in a child shell under `env -i` (HOME, USER, LOGNAME,
 # PATH and TMPDIR passed through), so nothing from the developer's environment

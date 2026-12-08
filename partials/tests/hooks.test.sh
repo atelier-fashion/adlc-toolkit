@@ -415,11 +415,12 @@ check "case_session_record_harness_arg: every named item is read" "gemini:T-9:$t
   "$(field "$SC" harness):$(field "$SC" session_id):$(field "$SC" transcript_path):$(field "$SC" cwd)"
 
 next_project noid
-run_hook "$RECORD_CMD --harness cursor" '{"session_id":"not-named"}' "$TOOLKIT"
+run_hook "$RECORD_CMD --harness copilot" '{"session_id":"not-named"}' "$TOOLKIT"
 check "case_session_record_harness_arg: no --field session_id — a generated id" "yes" "$(is_generated)"
-check "case_session_record_harness_arg: a harness in the enum needs no table row" "cursor" "$(field "$PROJ/.adlc/.session/$(sidecars)" harness)"
+check "case_session_record_harness_arg: a harness in the enum needs no table row" "copilot" "$(field "$PROJ/.adlc/.session/$(sidecars)" harness)"
 
-for bad in fake CLAUDE 'a/b' '../x' '""'; do
+# cursor is retired (REQ-739 BR-7): it records unknown like any name outside the enum.
+for bad in fake CLAUDE cursor 'a/b' '../x' '""'; do
   next_project badharness
   run_hook "$RECORD_CMD --harness $bad --field session_id=sid" '{"sid":"T-9"}' "$TOOLKIT"
   check "case_session_record_harness_arg: invalid harness $bad records unknown" "unknown" "$(field "$PROJ/.adlc/.session/T-9" harness)"

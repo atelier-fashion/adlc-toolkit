@@ -115,9 +115,9 @@ def _iter_turns(fh):
 # Every value `--format` accepts. The flag takes all five so `/wrapup` can pass a
 # session's harness through unchanged; a name with no `_PARSERS` entry refuses
 # (REQ-660 ADR-5). An entry lands only with a transcript captured from a real
-# session (BR-11), so `cursor` is not an alias of `claude` until one proves the
-# shapes identical.
-FORMATS = ("claude", "codex", "copilot", "gemini", "cursor", "antigravity")
+# session (BR-11). A name not listed here is an unknown format: argparse exits 2
+# and names these values.
+FORMATS = ("claude", "codex", "copilot", "gemini", "antigravity")
 _PARSERS = {"claude": _iter_turns}
 
 

@@ -78,9 +78,10 @@ adlc_transcript_mark() {
 # <name> once per root. A root is that harness's own data directory, not toolkit
 # machine state, so it is spelled from HOME and does not move with ADLC_HOME (REQ-654
 # ADR-1). Callers check that HOME is set first, so a `set -u` caller with HOME unset
-# never expands it. Cursor has no root (OQ-3). The trailing slash follows a root that
-# is itself a symlink, as a harness home moved to another volume is (BUG-253): the
-# walk may then read outside HOME, and returns a file only if it holds the mark.
+# never expands it. Antigravity has no root, so only its sidecar names its transcript.
+# The trailing slash follows a root that is itself a symlink, as a harness home moved
+# to another volume is (BUG-253): the walk may then read outside HOME, and returns a
+# file only if it holds the mark.
 _ADLC_TF_WINDOW_MIN=60
 # A hostile repo can commit sidecars, so how many are read is bounded (BR-16).
 _ADLC_TF_MAX_SIDECARS=64
@@ -165,7 +166,7 @@ _adlc_tf_sidecars() {
     [ -n "$_adlc_tfs_f" ] || continue
     _adlc_tfs_h=$(command sed -n 's/^harness=//p' "$_adlc_tfs_f" 2>/dev/null | command head -n 1)
     case "$_adlc_tfs_h" in
-      claude|copilot|codex|gemini|cursor|antigravity) ;;
+      claude|copilot|codex|gemini|antigravity) ;;
       *) continue ;;
     esac
     _adlc_tfs_p=$(command sed -n 's/^transcript_path=//p' "$_adlc_tfs_f" 2>/dev/null | command head -n 1)
@@ -237,7 +238,8 @@ adlc_transcript_format() {
     */../*|*/..) return 1 ;;
   esac
   # The root first: it is the harness's own directory, where a sidecar is repo content
-  # that can disagree. A sidecar answers only for a path under no root, such as Cursor's.
+  # that can disagree. A sidecar answers only for a path under no root, such as
+  # Antigravity's.
   _adlc_tfm_name=""
   _adlc_tf_each_root _adlc_tf_format_root
   if [ -n "$_adlc_tfm_name" ]; then
