@@ -1,7 +1,7 @@
 ---
 id: TASK-347
 title: "Docs: the Copilot exec section, its declared residuals, and the stage's records"
-status: draft
+status: complete
 parent: REQ-662
 repo: adlc-toolkit
 created: 2026-12-08
