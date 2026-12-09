@@ -304,11 +304,14 @@ is cut per `RELEASING.md`.
   1.0.119 while a bare `copilot --version` on the same machine reported a downloaded 1.0.120,
   which the pin keeps out. **The verify pass:** the bypass scan also refuses a run while
   `~/.copilot/hooks/` holds a hook file or `~/.copilot/extensions/` an extension
-  (`bypass_config_dirs`), since Copilot loads both in every repository; a denial blocks the run
-  even when its stream is cut short or ends with no final message; the launcher's path is kept
-  for the run, so a resume or close-out under another `TMPDIR` refuses, and the temp directory
-  must be private (yours or root's, sticky if shared, not `HOME`, the toolkit or a working
-  copy); `COPILOT_DISABLE_LOGIN_SHELL_ENV=1` keeps the login shell's exports out of the
+  (`bypass_config_dirs`), since Copilot loads both in every repository, and refuses one it
+  cannot read whole within its bounds (4 folders deep, 5000 entries, no link followed below the
+  folder); a denial blocks the run even when its stream is cut short or ends with no final
+  message, and an empty `assistant.message` is passed over as the final message only when it
+  requests tools; the launcher's path is kept for the run, so a resume or close-out under
+  another `TMPDIR` refuses, and the temp directory must be private (yours or root's, sticky if
+  shared, and neither it nor `/tmp` may be, hold or sit inside `HOME`, the toolkit, a working
+  copy or the primary repository); `COPILOT_DISABLE_LOGIN_SHELL_ENV=1` keeps the login shell's exports out of the
   model's commands, recorded: their PATH was the child's; a runner line whose `--arg state=`
   names the primary repository's `pipeline-state.json`, outside the working copy and temp, was
   recorded admitted, because Copilot reads `state=<path>` as one relative token; and more
@@ -317,8 +320,10 @@ is cut per `RELEASING.md`.
   env-prefixed runner call skips the push's REQ-id binding and REQ-726's launch-record hold; a
   session can rewrite the runner's launcher; the operator's own user-level MCP servers, skills
   and agents load in every run, and the hooks and extensions an installed plugin brings are not
-  scanned; a refusal worded other than Copilot's three refusal texts reads as no denial; and
-  the state argument's admission rests on how the pinned version parses it. Antigravity CLI is a later stage of REQ-662 and is still refused by name.
+  scanned; an older version's `.copilot` data, which Copilot moves from the XDG default folders
+  into `~/.copilot` at startup, arrives after the bypass scan; a refusal worded other than
+  Copilot's three refusal texts reads as no denial; and the state argument's admission rests on
+  how the pinned version parses it. Antigravity CLI is a later stage of REQ-662 and is still refused by name.
 - **`install.sh --migrate-home` and `--back` (REQ-663).** P7b of the multi-harness plan: the
   opt-in move of the toolkit's machine state out of `~/.claude`, and its exact reverse. A
   plain install never migrates. Stage then flip, inside both homes' allocation locks, with

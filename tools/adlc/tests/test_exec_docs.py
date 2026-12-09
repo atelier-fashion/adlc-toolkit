@@ -849,8 +849,9 @@ def test_copilot_section_states_the_verify_pass():
     """REQ-662 ADR-21, the verify pass: the Copilot section states the user hook and extension
     folders the scan refuses on, as the yml declares them; the plugin-hooks and refusal-wording
     residuals; the pre-flight's `ghp_` refusal; a denial that still blocks a stream cut short;
-    the launcher's `TMPDIR` and the private temp directory; and the runner's `state` argument
-    as the recorded run read it. A statement whose key has not landed is held as prose."""
+    the launcher's `TMPDIR` and the private temp directory, `/tmp` with it; the runner's `state`
+    argument as the recorded run read it; and the XDG move, a declared residual. A statement
+    whose key has not landed is held as prose."""
     section = _copilot_section()
     flat = _flat(section)
     adapter, block, result = _copilot()
@@ -905,6 +906,21 @@ def test_copilot_section_states_the_verify_pass():
     assert _manual_row("login-shell-env") == "measured"
     assert "the commands' `PATH` was the child's" in flat
 
+    # The XDG move, a declared residual held to the yml: `COPILOT_HOME` is forbidden and neither
+    # XDG variable reaches the child, so Copilot reads the XDG defaults and may move an older
+    # version's data into `~/.copilot` after the scan.
+    assert "COPILOT_HOME" in block["forbidden_env"]
+    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "COPILOT_HOME"):
+        assert name not in block["env_passthrough"] and name not in block["env_set"], name
+    assert "**An older version's data can move into `~/.copilot` after the scan.**" in residuals
+    for word in ("does not pass `XDG_CONFIG_HOME` or `XDG_STATE_HOME`", "`~/.config`",
+                 "`~/.local/state`", "whether the move is skipped once `~/.copilot` exists"):
+        assert word in residuals, word
+    assert "Not passing it does not stop Copilot moving an older version's data" in flat
+    # `/tmp`, which Copilot admits beside TMPDIR, is guarded with it.
+    assert ea.DEFAULT_TEMP == "/tmp"
+    assert "Whatever `TMPDIR` names, `/tmp` must not be, hold or sit inside" in flat
+
     # The same decisions in the spec's ADR-21, the adapter contract, and the other documents.
     arch = _flat(read(".adlc", "specs", "REQ-662-exec-adapters-copilot-codex-gemini-cursor",
                       "architecture.md"))
@@ -915,8 +931,19 @@ def test_copilot_section_states_the_verify_pass():
                  "**A classic `ghp_` child token is refused at the pre-flight",
                  "**A denial outranks a parse failure on a `denial_continues` block",
                  "**The runner's `state` argument is admitted",
-                 "%d of the %d runner fences take `--arg state=`" % (with_state, of)):
+                 "%d of the %d runner fences take `--arg state=`" % (with_state, of),
+                 "`/tmp` is checked as well, whatever `TMPDIR` names",
+                 "**The final message skips an empty `assistant.message` only when it carries "
+                 "tool requests",
+                 "**The scan of a user folder is bounded",
+                 "**An older version's data can move into `$HOME/.copilot` after the scan "
+                 "(declared residual).**"):
         assert word in adr, word
+    # ADR-18's `ancestor` is amended where it stands, to the `exact` the yml ships.
+    [paths] = [keys for keys in block["bypass_config_keys"].values() if isinstance(keys[0], dict)]
+    assert paths[0]["covers"] == "exact"
+    assert "Copilot ships `covers: ancestor` (amended by ADR-21: the block ships `covers: " \
+           "exact`" in arch
     left_out = {("git", "push", "origin", "+*"), ("git", "-C", "*", "push", "--force"),
                 ("git", "-C", "*", "push", "-f")}
     assert not left_out & {tuple(e) for e in block["engine_deny"]}
@@ -925,8 +952,9 @@ def test_copilot_section_states_the_verify_pass():
     contract = read("tools", "adlc", "README.md")
     assert "`codex` and `copilot` declare it" in contract
     assert "Only `codex` declares it" not in contract
-    # The skill reference names no harness home path (the `no-harness-path` lint).
-    for doc, hooks in ((("harness", "copilot", "README.md"), "`~/.copilot/hooks/`"),
+    # The skill reference names no harness home path (the `no-harness-path` lint), and nothing
+    # under harness/ spells one with `~` (test_harness_adapters' test_no_literal_home_in_harness).
+    for doc, hooks in ((("harness", "copilot", "README.md"), "`$HOME/.copilot/hooks/`"),
                        (("CHANGELOG.md",), "`~/.copilot/hooks/`"),
                        (("sprint", "references", "exec-engine.md"), "user hook folder")):
         text = _flat(read(*doc))

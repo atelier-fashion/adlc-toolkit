@@ -196,8 +196,9 @@ exec:
   #   default it does, on macOS and Linux, and that would put variables the engine does not
   #   pass (a GH_TOKEN exported in ~/.profile among them) into every command the model runs,
   #   past the passthrough list and the child's scoped credentials (REQ-659 BR-22). Not in
-  #   ADR-12's list: added from the help, unmeasured, and the recorded run's rows are its
-  #   evidence.
+  #   ADR-12's list: added from the help. The recorded run 6 measured it set (row
+  #   login-shell-env): the commands' PATH was the child's, plus Copilot's own ripgrep
+  #   directory, not the one `bash -l` exports. Copilot's default, without it, was not measured.
   env_set: {COPILOT_AUTO_UPDATE: "false", COPILOT_DISABLE_RESUME_AUTO_CD: "1", COPILOT_DISABLE_LOGIN_SHELL_ENV: "1"}
   # ADR-12: variables that bypass or redirect this block's rules, refused by the loader in any
   # list a launch takes. `copilot help environment` at 1.0.119: COPILOT_ALLOW_ALL is
@@ -418,10 +419,15 @@ exec:
   # session record read $HOME/.copilot. A stored login lives under it, reached through HOME, so
   # auth_env is absent. GH_TOKEN, which Copilot reads as its own login ahead of a stored one
   # (`copilot help environment`), is the engine's to set: the child's forge credential.
-  # XDG_CONFIG_HOME is not passed: `help environment` says it does not move Copilot's files,
-  # and that with COPILOT_HOME unset Copilot moves an older version's `.copilot` data from the
-  # XDG directories into $HOME/.copilot at startup, which would bring config in after the
-  # bypass scan read $HOME/.copilot. Nothing else in the help reads it.
+  # XDG_CONFIG_HOME is not passed: `help environment` says neither it nor XDG_STATE_HOME moves
+  # Copilot's files, and nothing else in the help reads it. Not passing it does not stop the
+  # move the same help states: older versions kept their `.copilot` data in the XDG
+  # directories, and with COPILOT_HOME unset Copilot moves that data into $HOME/.copilot at
+  # startup. With the variables unset those directories are the XDG defaults, $HOME/.config
+  # and $HOME/.local/state. The help names no path, and does not say whether the move is
+  # skipped once $HOME/.copilot exists, so an older version's data there can reach
+  # $HOME/.copilot at a launch's startup, after the bypass scan read it: a declared residual
+  # (root README, Copilot residuals; architecture ADR-21).
   # ADR-21: the child's GH_TOKEN becomes Copilot's login, so without --shared-credentials the
   # pre-flight refuses a scoped child token with a refused prefix, naming what Copilot accepts.
   child_token_login:

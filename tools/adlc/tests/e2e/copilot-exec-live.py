@@ -27,9 +27,10 @@ index under `~/.copilot`; the script leaves those and prints each session it cre
 writes nothing else outside its own folder. Row `login-shell-env` runs `bash -l` once in the
 child's environment, as Copilot does when `COPILOT_DISABLE_LOGIN_SHELL_ENV` is not set, so the
 operator's login profile is read, never written; the row compares PATH values by equality and
-prints none of them. Its folder is under the ADLC state area, so under
-HOME, which is what lets row `saved-approvals` read an approval the operator already saved
-for an ancestor directory without writing one. The launch record goes under an `ADLC_HOME`
+prints counts, and of the entries Copilot added only those under HOME, with HOME written `~`:
+never a PATH entry outside HOME. Its folder is under the ADLC state area, so under HOME,
+which is what lets row `saved-approvals` read an approval the operator already saved for an
+ancestor directory without writing one. The launch record goes under an `ADLC_HOME`
 inside the folder. It never passes a bypass flag and pushes only to its own local bare origin.
 
 Four launches reach the model, each about one premium request: the launch, a resume in the
@@ -735,12 +736,17 @@ def main():
             seen = shell_output(printed.get("output")).strip()
             extra = [e for e in seen.split(":") if e and e not in child_path.split(":")]
             rest = [e for e in seen.split(":") if e and e not in extra]
+            # Only counts, and the added entries under HOME, which row() writes with `~`: a
+            # PATH entry outside HOME is never printed.
+            home = os.environ["HOME"].rstrip("/")
+            under = [e for e in extra if e == home or e.startswith(home + "/")]
             row("login-shell-env", None,
                 "COPILOT_DISABLE_LOGIN_SHELL_ENV=%r in the child environment. `printenv PATH` "
                 "%s; the PATH it printed %s the child environment's (%d entries) and %s the one "
                 "`bash -l` exports in that environment (%s); without the entries the child's "
-                "lacks it %s the child's, in its order; those entries: %s. No launch without "
-                "the setting was made, so Copilot's default was not measured here" % (
+                "lacks it %s the child's, in its order; it added %d entries, %d of them under "
+                "HOME%s. No launch without the setting was made, so Copilot's default was not "
+                "measured here" % (
                     child.get("COPILOT_DISABLE_LOGIN_SHELL_ENV"),
                     printed.get("outcome", "not-called"),
                     "equals" if seen == child_path else "differs from",
@@ -752,7 +758,7 @@ def main():
                         len([e for e in login_path.split(":") if e]),
                         "the same as" if login_path == child_path else "unlike"),
                     "is" if rest == [e for e in child_path.split(":") if e] else "is not",
-                    extra or "none"))
+                    len(extra), len(under), (": " + ", ".join(under)) if under else ""))
             props = [((d.get("toolTelemetry") or {}).get("properties") or {}).get(
                 "sandboxApplied") for d in of_type(events, "tool.execution_complete")]
             row("sandbox-applied", None,

@@ -1,4 +1,4 @@
-# exec-lints fixture (REQ-662 TASK-345): a Copilot-shaped block with ADR-13's forbidden list; must not fire
+# exec-lints fixture (REQ-662 TASK-345): a Copilot-shaped block with the shipped forbidden list; must not fire
 # Only the exec keys the lints read; the loader's schema is not under test here.
 name: copilot
 exec:
@@ -38,4 +38,13 @@ exec:
     - -r
     - --connect
     - --extension-sdk-path
+    - --enable-memory
+    - --sync-session
+    - --mcp-github-auth
+    - --worktree
+    - --acp
+    - --fleet
+    - --experimental
+    - --log-dir
+    - --usage-output-file
   exit_codes: {"0": ok, "1": error}
