@@ -347,12 +347,19 @@ def test_a_refusal_blocks_the_run_and_the_row_keeps_it(tmp_path, harness):
         go.write_text("")
     box.wait(orch)
     one_refusal(runs["REQ-901"], "awaiting_approval")
-    # The close-out's session is scripted apart: the same refusal, in the resumed session.
-    box.req("REQ-901", closeout=refusal(harness))
+    # The close-out's session is scripted apart: the same refusal, in the resumed session, which
+    # also writes a key of its own into its copy of the state.
+    box.req("REQ-901", closeout=dict(refusal(harness),
+                                     state_extra={"carriedMarker": "the close-out's"}))
     assert box.approve(orch, "REQ-901") == "approved"
     run = runs["REQ-901"]
     assert run.status == "merged"
-    assert run.read_primary_state()["closeOut"]["status"] != "ok"
+    state = run.read_primary_state()
+    assert state["closeOut"]["status"] == "failed", state["closeOut"]
+    assert state["closeOut"]["reason"].startswith("the harness was denied: "), state["closeOut"]
+    # Nothing the denied session wrote is carried back (REQ-662 ADR-16, ADR-7).
+    assert "carriedMarker" not in state
+    assert "close_out_state_carried" not in [r["kind"] for r in box.log(run)]
     assert [(e["launch"], e["kind"], e["line"]) for e in events(run)] == [
         (1, "refused", words), ("close-out", "refused", words)]
     row = se.render_row(se.Run.load(run.path))

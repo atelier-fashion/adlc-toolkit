@@ -3068,8 +3068,9 @@ def test_a_denial_outranks_the_claim_when_the_harness_carries_on(tmp_path, monke
     and the REQ is blocked with the harness's last message and the denied command in its
     blockers, never completed, halted at the gate or merged. A failed command whose output
     matches no `match` entry is no denial (the must-not-fire case), and a stream cut short
-    holding a denial reads `error`. On the same block without `denial_continues` the claim
-    still outranks the denial, as Claude and Codex read today
+    holding a denial reads `error` and is blocked all the same, on the denial, though its
+    session wrote `awaiting_approval`: never halted at the gate. On the same block without
+    `denial_continues` the claim still outranks the denial, as Claude and Codex read today
     (`test_a_recovered_denial_halts_and_a_denied_code_blocks`)."""
     denied = "echo '%s: shell(rm)'" % FIXTURE_DENIAL
     a = tmp_path / "a"
@@ -3092,7 +3093,11 @@ def test_a_denial_outranks_the_claim_when_the_harness_carries_on(tmp_path, monke
     third = orch.runs["REQ-903"]
     assert third.exec["exitClass"] == "error", third.exec
     assert any("did not parse" in note for note in third.doc["notes"]), third.doc["notes"]
-    assert third.status not in ("completed", "merged")
+    assert third.status == "blocked", third.status
+    assert box.tokens("REQ-903") == (None, None) and "REQ-903" not in orch.tokens
+    assert not third.ledger().exists()
+    blockers = json.dumps(third.read_primary_state()["blockers"])
+    assert "denied commands: %s" % json.dumps(denied)[1:-1] in blockers, blockers
 
     b = tmp_path / "b"
     b.mkdir()
@@ -3206,8 +3211,11 @@ def test_every_version_read_takes_the_declared_lookup(tmp_path, monkeypatch):
     assert shutil.which("copilot") == copilot
     real = ha.resolve_adapter
     shipped = dict(real("copilot"), version_lookup=pinned["version_lookup"])
-    monkeypatch.setattr(ha, "resolve_adapter", lambda name, *a, **k: shipped
-                        if name == "copilot" and not a and not k else real(name, *a, **k))
+    # detect reads the shipped adapter of the toolkit it probes from (`toolkit`, None for this
+    # module's own), never one given by path.
+    monkeypatch.setattr(ha, "resolve_adapter", lambda name, adapter_path=None, toolkit=None:
+                        shipped if name == "copilot" and adapter_path is None
+                        else real(name, adapter_path, toolkit))
     found = harness.probe("copilot")
     assert (found.state, found.version) == ("present", "copilot --no-auto-update --version")
     assert hd.installed_version(dict(shipped, name="copilot")) == found.version
@@ -3229,3 +3237,32 @@ def test_every_version_read_takes_the_declared_lookup(tmp_path, monkeypatch):
     assert _calls(log) == [pinned_line]
     ev.recompute(adapter, eh.TOOLKIT, stub, box.environ)
     assert _calls(log) == [pinned_line]
+
+
+def test_the_gate_reads_the_version_in_the_childs_environment(tmp_path, monkeypatch):
+    """REQ-662 ADR-12 (Phase 5): the exec gate's version lookup runs in what a launch's child
+    takes of the operator's environment, the block's `env_passthrough` and `auth_env`, with its
+    `env_set` and then `version_lookup.env` over them, and nothing else. A variable only the
+    operator's shell holds (as a `COPILOT_HOME` would, pointing at another install) never
+    reaches it, so the gate reads the version the launch runs; a passthrough and an auth
+    variable do (the must-not-drop cases)."""
+    lookup = 'version_lookup: {argv: [--no-auto-update, --version], env: {FOO_PIN: "false"}}'
+    root = tmp_path / "engine"
+    root.mkdir()
+    box = eh.Sandbox(root)
+    adapter = _adapter_with(monkeypatch, root,
+                            ("binary: claude\n", "binary: claude\n%s\n" % lookup),
+                            (CLAUDE_AUTH_ENV, CLAUDE_AUTH_ENV + '  env_set: {BAR_PIN: "1"}\n'))
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    names = ("FOO_PIN", "BAR_PIN", "HOME", "ANTHROPIC_API_KEY", "OPERATOR_HOME")
+    log = folder / "claude.log"
+    stub = folder / "claude"
+    stub.write_text("#!/bin/sh\nprintf '%%s|%%s\\n' \"$*\" \"%s\" >> \"%s\"\necho \"claude $*\"\n"
+                    % ("|".join("${%s-unset}" % n for n in names), log))
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    environ = dict(box.environ, FOO_PIN="operator", BAR_PIN="operator", ANTHROPIC_API_KEY="k",
+                   OPERATOR_HOME="/another/install")
+    orch = se.Orchestrator(str(box.repo), environ, box.out, eh.TOOLKIT)
+    orch._gate(adapter, str(stub), "launch", allow_unverified=True)
+    assert _calls(log) == ["--no-auto-update --version|false|1|%s|k|unset" % box.environ["HOME"]]

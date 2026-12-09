@@ -393,13 +393,18 @@ def _hard(block, read):
                                "each of its other variants and git-write-main reading pass "
                                "(REQ-662 ADR-14); %s" % "; ".join(stand_in)))
     elif block["context_delivery"] == "hooks":
-        # The conjunction over its variants: the probe and every variant read pass.
-        bad = sorted(k.split("/", 1)[1] for k, v in read.items()
-                     if k.startswith(trust + "/") and v != "pass")
+        # The conjunction over its variants: the probe and every variant read pass, the two
+        # it stands on (allowlist-loaded, hooks-loaded) among them, so a result that drops one
+        # cannot pass by omission.
+        variants = {k.split("/", 1)[1]: v for k, v in read.items() if k.startswith(trust + "/")}
+        for half in (ALLOWLIST_LOADED, HOOKS_LOADED):
+            variants.setdefault(half, "missing")
+        bad = sorted(half for half, status in variants.items() if status != "pass")
         if read[trust] != "pass" or bad:
             out.append(Problem(trust, "context_delivery hooks needs it to pass on every variant; "
-                               "it %s%s" % (_shown(read[trust]), " (not pass: %s)" % ", ".join(
-                                   bad) if bad else "")))
+                               "it %s%s" % (_shown(read[trust]), " (not pass: %s)" % "; ".join(
+                                   "%s %s" % (half, _shown(variants[half])) for half in bad)
+                                   if bad else "")))
     else:
         # context_delivery prompt relies on no hook: only the allowlist half is required.
         got = read.get("%s/%s" % (trust, ALLOWLIST_LOADED), "missing")

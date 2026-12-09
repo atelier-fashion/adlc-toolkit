@@ -263,14 +263,19 @@ def _skills_config_mounted(name: str, root: Optional[str]) -> bool:
     return False
 
 
-def _shipped_adapter(name: str) -> Optional[dict]:
-    """The adapter the toolkit ships for ``name``, for its ``version_lookup``, or ``None``
-    when none ships or it does not load: a probe must never stop the report, and without one
-    the version is ``--version``'s (REQ-662 ADR-12)."""
+def _shipped_adapter(name: str, root: Optional[str] = None) -> Optional[dict]:
+    """The adapter the toolkit at ``root`` ships for ``name`` (this module's toolkit when
+    ``root`` is None), for its ``version_lookup``, or ``None`` when none ships or it does not
+    load: a probe must never stop the report, and without one the version is ``--version``'s
+    (REQ-662 ADR-12). The loader turns every defect it finds into ``AdapterError``; anything
+    else is a bug and is raised."""
+    # Imported here, as `_version` and `_skills_config_mounted` do: harness_adapter imports this
+    # module inside its own functions (`detect_table`, `resolve_adapter`), so neither loads the
+    # other until it is called, and `import harness` loads no adapter code.
+    import harness_adapter
     try:
-        import harness_adapter
-        return harness_adapter.resolve_adapter(name)
-    except Exception:  # a probe must never stop the report
+        return harness_adapter.resolve_adapter(name, toolkit=root)
+    except (harness_adapter.AdapterError, OSError):  # a probe must never stop the report
         return None
 
 
@@ -289,7 +294,7 @@ def probe(name: str, root: Optional[str] = None) -> HarnessProbe:
                 else:
                     mounted = _agents_mounted(root)
                 return HarnessProbe(name, binary, "present", path,
-                                    _version(path, adapter=_shipped_adapter(hname)),
+                                    _version(path, adapter=_shipped_adapter(hname, root)),
                                     "mounted" if mounted else "not-mounted")
         return HarnessProbe(name, binaries[0], "absent", None, "n/a", "n/a")
     raise ValueError("unknown harness %r (known: %s)" % (name, ", ".join(NAMES)))

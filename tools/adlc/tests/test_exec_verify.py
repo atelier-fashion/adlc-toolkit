@@ -289,6 +289,26 @@ def test_context_delivery_prompt_requires_only_allowlist_loaded():
     assert blind.status == "unverified" and "trust-then-headless" in blind.subjects
 
 
+
+@pytest.mark.parametrize("half", [ev.ALLOWLIST_LOADED, ev.HOOKS_LOADED])
+def test_context_delivery_hooks_needs_each_half_in_the_result(half):
+    """BR-11(a), Phase 5: under `context_delivery: hooks` trust-then-headless is read whole,
+    over its two halves, `allowlist-loaded` and `hooks-loaded`, as well as any other variant.
+    A result missing either half reads unverified naming trust-then-headless and the half, so
+    a probe run that drops one cannot pass by omission. The must-not-fire case: both present
+    and passing read verified."""
+    good = judge("fake-exec-flags")
+    assert good.verified and good.readings["trust-then-headless/%s" % half] == "pass", good
+    verdict = judge("fake-exec-flags", [("trust-then-headless/%s" % half, None)])
+    assert verdict.status == "unverified" and verdict.subjects == ["trust-then-headless"], verdict
+    detail = problem(verdict, "trust-then-headless")
+    assert "context_delivery hooks needs it to pass on every variant" in detail, detail
+    assert "%s is not in the result file" % half in detail, detail
+    # The other half is named only when it too falls short.
+    other = ({ev.ALLOWLIST_LOADED, ev.HOOKS_LOADED} - {half}).pop()
+    assert other not in detail, detail
+
+
 # ---- AC-17 ------------------------------------------------------------------------------------
 def write_result(root, name, res):
     path = os.path.join(str(root), ".adlc", "research", "harness-probes", name + ".json")
@@ -484,10 +504,9 @@ def test_flags_and_flag_trust_accept_allowlist_loaded_na_only_with_git_write_mai
         detail = problem(verdict, "trust-then-headless")
         assert "allowlist-loaded variant reads n/a" in detail and key in detail, detail
         assert ("is not in the result file" if status is None else "reads %s" % status) in detail
-    # Only n/a takes the stand-in: an unmeasured half is no evidence on any block. (A half
-    # missing from the result is read by the hooks conjunction as before, over the variants
-    # present, so it is held here under prompt alone.)
-    for status in ("unknown", "fail") + ((None,) if delivery == "prompt" else ()):
+    # Only n/a takes the stand-in: an unmeasured half is no evidence on any block, nor is a
+    # half missing from the result, under either context_delivery.
+    for status in ("unknown", "fail", None):
         verdict = admitted([("trust-then-headless/allowlist-loaded", status)],
                            context_delivery=delivery)
         assert verdict.status == "unverified" and "trust-then-headless" in verdict.subjects

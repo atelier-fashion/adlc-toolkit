@@ -12,6 +12,8 @@ import importlib
 import json
 import os
 import re
+import shutil
+import stat
 import sys
 
 import pytest
@@ -981,3 +983,334 @@ def test_the_copilot_live_script_calls_what_the_engine_has():
     for name in REQUIRED_ROWS:
         assert name in printed, name
         assert rows.get(name) == OPEN_ROWS.get(name, "pass"), name
+
+
+# ---- Phase 5: the engine's routing on Copilot's block --------------------------------------
+#: A command Copilot's deny tier refuses (`shell(rm:*)`), as the fake records the refusal.
+DENIED = "rm -rf build"
+#: A key the close-out's session writes into its copy of the state, which only a carry brings
+#: back to the primary path's.
+MARKER = {"carriedMarker": "written by the close-out's session"}
+
+
+def _gone(run):
+    """Whether the run's launcher folder is gone."""
+    return not os.path.lexists(os.path.dirname(run.doc["runnerLauncher"]))
+
+
+def _kinds(box, run):
+    return [r["kind"] for r in box.log(run)]
+
+
+@pytest.mark.parametrize("shape", [{"stream": "cut"}, {"no_last_message": True}],
+                         ids=["cut-short", "no-final-message"])
+def test_a_denial_never_halts_a_launch_whose_stream_reads_error(tmp_path, shape):
+    """ADR-16, BR-6, BR-8 (Phase 5 F1): Copilot carries on after a denial. A launch whose
+    stream holds one and ends with no final message reads `exitClass: error` as BR-6 says, and
+    is blocked on the denial all the same, though its session wrote `awaiting_approval`, its
+    blocker naming the denied command. A stream cut short loses Copilot's last record,
+    `result`, and the session id with it, so REQ-738 cannot confirm the version and the run
+    ends failed. Either way it is never halted at the gate: no approve token minted, no
+    ledger, nothing merged. Its launcher's folder is gone (F5). (A stream cut short with its
+    session id intact is blocked on its denial: test_exec_launch's
+    `test_a_denial_outranks_the_claim_when_the_harness_carries_on`.)"""
+    box, _systemp = _launcher_box(tmp_path)
+    box.req(refused=[DENIED], **shape)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.exec["exitClass"] == "error", run.exec
+    assert any("did not parse" in note for note in run.doc["notes"]), run.doc["notes"]
+    assert box.tokens("REQ-901") == (None, None) and "REQ-901" not in orch.tokens
+    assert not run.ledger().exists() and not box.calls("pr_merge")
+    state = run.read_primary_state()
+    if shape.get("stream") == "cut":
+        assert run.exec["sessionId"] is None
+        assert run.status == "failed" and state["status"] == "failed", run.status
+        assert run.exec["sessionVersion"]["result"] != "match"
+    else:
+        assert run.status == "blocked" and state["status"] == "blocked", run.status
+        blockers = json.dumps(state["blockers"])
+        assert "the harness was denied" in blockers, blockers
+        assert "denied commands: %s" % DENIED in blockers, blockers
+    assert [e["kind"] for e in run.doc["lineEvents"]] == ["refused"]
+    assert _gone(run)
+
+
+@pytest.mark.parametrize("shape", [{}, {"stream": "cut"}, {"no_last_message": True}],
+                         ids=["whole", "cut-short", "no-final-message"])
+def test_a_denial_in_the_close_out_carries_nothing_back(tmp_path, shape):
+    """ADR-16, ADR-7 (Phase 5 F1): a close-out whose resumed session was denied a command
+    fails, its stream whole, cut short or with no final message, whatever its exit class:
+    nothing the session wrote into its copy of the state is carried back, no chore PR is
+    opened, and the REQ's merge stands. Its launcher's folder is gone (F5). The must-not-fire
+    case, the same close-out with no denial carrying its key back, is the test below."""
+    box, _systemp = _launcher_box(tmp_path)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    box.req(closeout=dict(refused=[DENIED], state_extra=MARKER, **shape))
+    assert box.approve(orch) == "approved"
+    assert run.status == "merged"
+    state = run.read_primary_state()
+    closing = state["closeOut"]
+    assert closing["status"] == "failed", closing
+    assert "the harness was denied" in closing["reason"] and DENIED in closing["reason"]
+    assert "carriedMarker" not in state, state
+    assert "close_out_state_carried" not in _kinds(box, run)
+    assert "chore_pushed" not in _kinds(box, run)
+    assert _gone(run)
+
+
+def test_a_close_out_with_no_denial_carries_its_state_back(tmp_path):
+    """The must-not-fire case of the test above: the same close-out, refused nothing, carries
+    the key its session wrote back and closes out."""
+    box, _systemp = _launcher_box(tmp_path)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    box.req(closeout={"state_extra": MARKER})
+    assert box.approve(orch) == "approved"
+    state = run.read_primary_state()
+    assert state["closeOut"]["status"] == "ok", state["closeOut"]
+    assert state["carriedMarker"] == MARKER["carriedMarker"]
+    assert "close_out_state_carried" in _kinds(box, run)
+
+
+def test_a_sandboxed_tool_record_fails_the_close_out_and_carries_nothing_back(tmp_path):
+    """ADR-14, BR-15 (Phase 5 F4): the resumed session's stream records a tool call that ran
+    in Copilot's sandbox (`toolTelemetry.properties.sandboxApplied: "true"`) on a block
+    declaring `fence_runner_env: admitted`: a Rule B violation, recorded, so the close-out
+    fails and nothing it wrote is carried back; the REQ's merge stands."""
+    box, _systemp = _launcher_box(tmp_path)
+    assert box.adapter().fence_runner_env == "admitted"
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    box.req(closeout={"commands": ["printf ok"], "sandbox_applied": True,
+                      "state_extra": MARKER})
+    assert box.approve(orch) == "approved"
+    assert run.status == "merged"
+    state = run.read_primary_state()
+    closing = state["closeOut"]
+    assert closing["status"] == "failed", closing
+    assert se.PROTOCOL in closing["reason"] and "sandboxApplied" in closing["reason"]
+    assert "fence_runner_env: admitted" in closing["reason"]
+    assert "carriedMarker" not in state
+    assert "close_out_state_carried" not in _kinds(box, run)
+    assert any("ran 1 tool call in its sandbox" in v for v in se.violations_of(run))
+    assert _gone(run)
+
+
+def test_the_launcher_folder_goes_at_every_end_of_a_launch(tmp_path, monkeypatch):
+    """Fact 3, Phase 5 F5: the launcher's folder is gone after a denied launch, a failed one
+    (exit 1, `exitClass: error`) and one refused before its harness started (the binary gone
+    once the launcher was written), each read through the engine; and after an aborted one,
+    present while the harness ran."""
+    (tmp_path / "denied").mkdir()
+    box, _systemp = _launcher_box(tmp_path / "denied")
+    box.req(refused=[DENIED])
+    run = box.go(shared=True).runs["REQ-901"]
+    assert run.status == "blocked" and run.exec["exitClass"] == "denied"
+    assert _gone(run)
+
+    (tmp_path / "failed").mkdir()
+    box, _systemp = _launcher_box(tmp_path / "failed")
+    box.req(exit_early=1, text="")
+    run = box.go(shared=True).runs["REQ-901"]
+    assert run.status == "failed" and run.exec["exitClass"] == "error", run.exec
+    assert _gone(run)
+
+    (tmp_path / "refused").mkdir()
+    box, _systemp = _launcher_box(tmp_path / "refused")
+    orch = box.orch()
+    batch = orch.preflight(box.reqs, harness=box.harness, shared=True)
+    with monkeypatch.context() as patch:
+        # The version lookups still run (`--no-auto-update --version`), so the gate admits it.
+        eh.popen_fails(patch, batch.binary, lambda argv, env: "--version" not in argv)
+        orch.launch_batch(box.reqs, batch)
+    run = orch.runs["REQ-901"]
+    assert run.status == "failed" and not orch.children and not box.argvs()
+    assert "runner_launcher_written" in _kinds(box, run)
+    assert _gone(run)
+
+    (tmp_path / "aborted").mkdir()
+    box, _systemp = _launcher_box(tmp_path / "aborted")
+    go = tmp_path / "aborted" / "go"
+    box.req(wait_for=str(go))
+    orch = box.start(shared=True)
+    run = orch.runs["REQ-901"]
+    try:
+        eh.until(lambda: se.pid_alive(run.exec.get("pid")), what="the harness to start")
+        assert os.path.isfile(run.doc["runnerLauncher"])
+        orch.abort("REQ-901", by="operator")
+    finally:
+        go.write_text("")
+    assert run.status == "failed" and run.exec["abortedFrom"] == "running"
+    assert _gone(run)
+
+
+def test_a_launcher_folder_the_session_opened_is_left_with_one_note(tmp_path):
+    """Phase 5 F5: a session that makes the launcher's folder another mode leaves a folder the
+    engine does not remove (``exec_adapter.remove_launcher`` touches only a private one): the
+    run says so in one note, however many ends of the launch meet it, and the next write of
+    the launcher refuses that folder."""
+    box, _systemp = _launcher_box(tmp_path)
+    box.req(commands=['chmod 755 "$(dirname {runner})"'])
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    folder = os.path.dirname(run.doc["runnerLauncher"])
+    try:
+        assert os.path.isdir(folder) and stat.S_IMODE(os.lstat(folder).st_mode) == 0o755
+        note = "the fence runner's launcher could not be removed: %s" % run.doc["runnerLauncher"]
+        assert run.doc["notes"].count(note) == 1, run.doc["notes"]
+        assert "runner_launcher_removed" not in _kinds(box, run)
+        with pytest.raises(se.Refused, match="mode 0700"):
+            orch._write_launcher(run, orch._child_env(run))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+
+def test_a_resume_under_another_temp_directory_is_refused_unlaunched(tmp_path):
+    """Fact 3, Phase 5 F6: the run's launcher path was chosen under the temp directory its
+    launch's child had. A close-out from an invocation whose TMPDIR names another directory
+    cannot write it where the harness would run it (`exec_adapter.write_launcher` refuses),
+    and the engine turns that into a refused close-out: its harness is never resumed, nothing
+    is written under either directory, and the REQ's merge stands."""
+    box, systemp = _launcher_box(tmp_path)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval"
+    launcher = run.doc["runnerLauncher"]
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    later = box.orch(TMPDIR=str(moved))
+    later.resume()
+    assert box.approve(later) == "approved"
+    run = later.runs["REQ-901"]
+    assert run.status == "merged"
+    closing = run.read_primary_state()["closeOut"]
+    assert closing["status"] == "failed", closing
+    assert "the fence runner's launcher could not be written" in closing["reason"]
+    assert "not directly under the harness's temp directory" in closing["reason"]
+    assert len(box.argvs()) == 1 and "--resume" not in box.argvs()[0]
+    assert not os.path.lexists(os.path.dirname(launcher))
+    assert os.listdir(str(moved)) == [] and not [
+        name for name in os.listdir(systemp) if name.startswith(ea.LAUNCHER_DIR_PREFIX)]
+
+
+# ---- Phase 5: a classic token where the child's token is the harness's login (ADR-21) -------
+#: What `exec.child_token_login` declares for Copilot (ADR-21): the token GH_TOKEN carries is
+#: its login, and it rejects a classic personal access token at authentication.
+TOKEN_LOGIN = {"refused_prefixes": ["ghp_"], "refused": "a classic personal access token",
+               "accepted": "a fine-grained personal access token with the Copilot Requests "
+                           "permission, or an OAuth token"}
+CLASSIC = "ghp_" + "Z" * 36
+
+
+def _token_login_box(tmp_path, monkeypatch, token):
+    """A Copilot launcher sandbox whose block declares `child_token_login` (the shipped one, or
+    :data:`TOKEN_LOGIN` where it does not yet), with ``token`` in the child-token variable."""
+    box, _systemp = _launcher_box(tmp_path)
+    base = box.adapter()
+    adapter = base if "child_token_login" in base.block else ea.ExecAdapter(
+        dict(base.adapter, exec=dict(base.block, child_token_login=TOKEN_LOGIN)), box.toolkit)
+    monkeypatch.setattr(ea, "load", lambda name, toolkit=None, adapter_path=None: adapter)
+    box.environ["CHILD_GH"] = token
+    return box
+
+
+def test_a_classic_token_is_refused_where_it_becomes_the_harness_login(tmp_path, monkeypatch):
+    """ADR-21 (Phase 5, operator decision): on a block whose child token is the harness's own
+    login, the pre-flight refuses a classic `ghp_` token in the child-token variable without
+    `--shared-credentials`, saying what Copilot takes instead, and launches nothing. The token
+    is never printed. With `--shared-credentials` the same variable is not the child's token,
+    and the pre-flight goes on (the must-not-fire case)."""
+    box = _token_login_box(tmp_path, monkeypatch, CLASSIC)
+    with pytest.raises(se.Refused) as caught:
+        box.start(shared=False)
+    said = str(caught.value)
+    assert "CHILD_GH" in said and "classic personal access token" in said
+    assert "fine-grained personal access token with the Copilot Requests permission" in said
+    assert "OAuth token" in said and "--shared-credentials" in said
+    assert CLASSIC not in said and CLASSIC not in box.out.getvalue()
+    assert not box.argvs()
+    box.orch().preflight(box.reqs, harness=box.harness, shared=True)
+
+
+def test_a_fine_grained_token_launches_where_it_becomes_the_harness_login(tmp_path,
+                                                                           monkeypatch):
+    """ADR-21, the benign path: a fine-grained `github_pat_` token in the child-token variable
+    passes the pre-flight and the run reaches the gate on it, the child's GH_TOKEN; an OAuth
+    `gho_` token and an adapter that declares nothing are not refused either."""
+    token = "github_pat_" + "Z" * 40
+    box = _token_login_box(tmp_path, monkeypatch, token)
+    orch = box.go(shared=False)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    adapter = box.adapter()
+    assert se.login_token_refusal(adapter, "gho_" + "Z" * 36, "CHILD_GH") is None
+    assert se.login_token_refusal(adapter, CLASSIC, "CHILD_GH")
+    claude = ea.ExecAdapter(ha.resolve_adapter("claude", None, TOOLKIT), TOOLKIT)
+    assert "child_token_login" not in claude.block
+    assert se.login_token_refusal(claude, CLASSIC, "CHILD_GH") is None
+
+
+# ---- Phase 5: the trust watch logs a config it cannot place or open (ADR-15) -----------------
+def test_the_trust_watch_logs_a_config_it_cannot_place_or_open(tmp_path):
+    """ADR-15, BR-5 (Phase 5): the watched `trustedFolders` is read before a grant and after its
+    revoke. A config this run's environment cannot place (no HOME) is recorded `unreadable` on
+    both sides, logged, and the note says "before and after" and why; one that cannot be
+    opened before the grant (a directory in its place) and reads after is logged with
+    `unreadable` before; a readable file, or none, on both sides logs nothing (the must-not-fire
+    cases). An adapter that names no user config takes no baseline, HOME or not."""
+    box, _systemp = _launcher_box(tmp_path)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    wc = run.wc
+    config = os.path.join(str(box.home), ".copilot", "config.json")
+
+    def cycle():
+        before = len(eh.events(box, run, "trust_file_changed"))
+        orch.grant_trust(run, wc)
+        taken = dict(run.doc["trustBaseline"][wc])
+        orch.revoke_trust(run, wc)
+        return taken, eh.events(box, run, "trust_file_changed")[before:]
+
+    assert not os.path.exists(config)
+    assert cycle()[1] == []
+    os.makedirs(os.path.dirname(config), exist_ok=True)
+    with open(config, "w", encoding="utf-8") as fh:
+        fh.write('// managed\n{"trustedFolders": ["/srv/other"]}\n')
+    assert cycle()[1] == []
+
+    os.unlink(config)
+    os.mkdir(config)
+    orch.grant_trust(run, wc)
+    assert run.doc["trustBaseline"][wc]["sha256"] == se.UNREADABLE
+    os.rmdir(config)
+    with open(config, "w", encoding="utf-8") as fh:
+        fh.write('// managed\n{"trustedFolders": ["/srv/other"]}\n')
+    notes = len(run.doc.get("notes") or [])
+    orch.revoke_trust(run, wc)
+    [changed] = eh.events(box, run, "trust_file_changed")
+    assert changed["before"] == se.UNREADABLE and changed["after"] != se.UNREADABLE
+    [note] = run.doc["notes"][notes:]
+    assert "could not be read before the trust grant for %s" % wc in note, note
+    assert se.OPEN_FAILED_WHY in note and "before and after" not in note
+
+    home = orch.environ.pop("HOME")
+    try:
+        notes = len(run.doc.get("notes") or [])
+        taken, changed = cycle()
+        assert taken["sha256"] == se.UNREADABLE and taken["placed"] is False
+        [changed] = changed
+        assert changed["before"] == changed["after"] == se.UNREADABLE
+        assert changed["config"] == "$HOME/.copilot/config.json"
+        said = [n for n in run.doc["notes"][notes:] if "trust grant" in n]
+        assert len(said) == 1, said
+        assert "could not be read before and after the trust grant for %s" % wc in said[0]
+        assert "$HOME is not an absolute path" in said[0], said[0]
+        claude = ea.ExecAdapter(ha.resolve_adapter("claude", None, TOOLKIT), TOOLKIT)
+        assert orch._trust_baseline(run, "/elsewhere", claude) is False
+        assert "/elsewhere" not in run.doc.get("trustBaseline", {})
+    finally:
+        orch.environ["HOME"] = home
