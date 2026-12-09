@@ -2,7 +2,7 @@
 
 The probe's REQ-725 rules are tested against the fake, so the fake is held here to what
 those rules assume of it: its ``antigravity`` transcript has the committed ``agy``
-1.5.15 fixture's record keys, ``--version`` can be scripted, a late transcript outlives
+fixture's record keys (1.5.27, from the 2026-12-09 probe run), ``--version`` can be scripted, a late transcript outlives
 the launch's process group, and a silent deny leaves nothing on stdout or stderr while
 the transcript keeps the call. Each case runs the fake directly on a sandbox HOME, PATH
 and TMPDIR (``probe_helpers.Sandbox``); nothing here starts a real harness.

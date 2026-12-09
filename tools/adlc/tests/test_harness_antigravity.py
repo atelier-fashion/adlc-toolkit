@@ -151,7 +151,7 @@ def test_result_is_scrubbed():
 
 def test_result_has_a_verdict_per_probe():
     data = result()
-    assert data["harness"] == "antigravity" and data["harness_version"] == "1.4.12"
+    assert data["harness"] == "antigravity" and data["harness_version"] == "1.5.27"
     for pid, entry in data["probes"].items():
         assert entry["status"] in ("pass", "fail", "unknown", "n/a"), pid
         if entry["status"] in ("n/a", "unknown"):
