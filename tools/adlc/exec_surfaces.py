@@ -1297,6 +1297,17 @@ def _path_map_hits(path, doc, spec, checked):
 #: The most :class:`DirHit` s one ``bypass_config_dirs`` directory yields: enough to name what
 #: to move, bounded for a directory holding a package tree.
 DIR_HITS_MAX = 20
+#: How deep below a ``bypass_config_dirs`` directory, and over how many entries, the walk goes
+#: (:func:`dir_hits`): a folder deeper than this below it, or a walk past this many entries,
+#: refuses rather than read part.
+DIR_WALK_DEPTH = 4
+DIR_WALK_ENTRIES = 5000
+
+
+def _dir_too_big(path, what):
+    return SurfaceRefused("%s holds %s, past what the scan reads, so whether it holds a file "
+                          "the harness loads in every repository is unknown (REQ-662 BR-16): "
+                          "move it aside, then run again" % (path, what), path)
 
 
 def _dir_problem(path, exc):
@@ -1310,12 +1321,14 @@ def dir_hits(path, patterns):
     """The :class:`DirHit` s of the ``bypass_config_dirs`` directory ``path``: each entry at
     any depth below it whose path relative to it (``/`` between components) matches one of
     ``patterns`` (``fnmatch``, case-folded on both sides, so ``*`` crosses components), at most
-    :data:`DIR_HITS_MAX`, each folder's names in sorted order. A link is followed, as the
-    harness follows one: ``path`` may be the operator's link, a linked folder below it is
-    walked once, and a link whose name matches is a hit wherever it points. ``path`` absent is
-    clean, and so is an empty directory; ``path`` not a directory, or any folder below it that
-    cannot be listed, refuses (:class:`SurfaceRefused`): what the harness loads from it is
-    unknown."""
+    :data:`DIR_HITS_MAX`, each folder's names in sorted order. ``path`` may be the operator's
+    link, and is followed. Below it no link is followed: a link whose name matches is a hit
+    wherever it points, and a link to a folder that is not a hit refuses, since the harness
+    would load what it holds. The walk lists folders down to :data:`DIR_WALK_DEPTH` below
+    ``path`` and reads at most :data:`DIR_WALK_ENTRIES` entries; a folder deeper than that, or
+    more entries, refuses rather than read part. ``path`` absent is clean, and so is an empty
+    directory; ``path`` not a directory, or any folder below it that cannot be listed, refuses
+    (:class:`SurfaceRefused`): what the harness loads from it is unknown."""
     try:
         st = os.stat(path)
     except FileNotFoundError:
@@ -1330,9 +1343,9 @@ def dir_hits(path, patterns):
                              "unknown (REQ-662 BR-16): move it aside, then run again"
                              % path, path)
     folded = [(p, p.casefold()) for p in patterns]
-    hits, seen, stack = [], set(), [(path, "")]
+    hits, seen, stack, read = [], set(), [(path, "", 0)], 0
     while stack:
-        folder, rel = stack.pop()
+        folder, rel, depth = stack.pop()
         try:
             here = os.stat(folder)
             if (here.st_dev, here.st_ino) in seen:
@@ -1342,6 +1355,9 @@ def dir_hits(path, patterns):
                 entries = sorted(found, key=lambda e: e.name)
         except OSError as exc:
             raise _dir_problem(folder, exc)
+        read += len(entries)
+        if read > DIR_WALK_ENTRIES:
+            raise _dir_too_big(path, "more than %d entries" % DIR_WALK_ENTRIES)
         below = []
         for entry in entries:
             name = rel + entry.name
@@ -1352,8 +1368,19 @@ def dir_hits(path, patterns):
                 if len(hits) >= DIR_HITS_MAX:
                     return hits
             try:
+                if entry.is_symlink():
+                    if match is None and entry.is_dir():
+                        raise SurfaceRefused(
+                            "%s is a link to a folder, and the scan follows no link below %s, "
+                            "so whether it holds a file the harness loads in every repository "
+                            "is unknown (REQ-662 BR-16): put the folder itself there, or move "
+                            "the link aside, then run again" % (entry.path, path), entry.path)
+                    continue
                 if entry.is_dir():
-                    below.append((entry.path, name + "/"))
+                    if depth + 1 > DIR_WALK_DEPTH:
+                        raise _dir_too_big(path, "a folder %d deep (%s)"
+                                           % (depth + 1, entry.path))
+                    below.append((entry.path, name + "/", depth + 1))
             except OSError as exc:
                 raise _dir_problem(entry.path, exc)
         stack.extend(reversed(below))

@@ -101,6 +101,29 @@ def _temp_owner_problem(real):
     return None
 
 
+def _real_path(path):
+    """The real path of the absolute ``path``, or None when it cannot be read with certainty.
+
+    A path not there yet (a working copy the engine has not made) reads as the real path of
+    its nearest existing ancestor with the rest appended, so a link above it is still
+    resolved. Each leading component is looked at first: one that exists but cannot be looked
+    at (``PermissionError``, a loop) could hide a link to anywhere, so it is None, and the
+    caller refuses rather than compare a spelling that may not be where it leads."""
+    path = str(path)
+    if not path.startswith("/") or "\x00" in path:
+        return None
+    parts = path.split("/")
+    try:
+        for end in range(2, len(parts) + 1):
+            try:
+                os.lstat("/".join(parts[:end]) or "/")
+            except (FileNotFoundError, NotADirectoryError):
+                break
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return None
+
+
 def temp_dir(child_env, avoid=()):
     """The system temp directory a harness started with ``child_env`` reads, by its real path:
     ``TMPDIR`` where it is an absolute path naming a directory, as Node's ``os.tmpdir()`` reads
@@ -111,11 +134,16 @@ def temp_dir(child_env, avoid=()):
     there.
 
     Because a session may write anywhere under it, the directory is refused when it is owned by
-    neither this user nor root, when others can write to it and it is not sticky, and when it
-    is, holds or sits inside the child's ``HOME``, this process's ``HOME``, the toolkit root
-    this module runs from, or any path in ``avoid`` (the engine's working copies, primary
-    repository and ToolkitRoot): a write there would reach the harness's own configuration, the
-    runner or a repository. Each is compared by its real path."""
+    neither this user nor root, when others can write to it and it is not sticky, and when it,
+    or the real path of :data:`DEFAULT_TEMP` that the harness admits beside it, is, holds or
+    sits inside the child's ``HOME``, this process's ``HOME``, the toolkit root this module
+    runs from, or any path in ``avoid``: a write there would reach the harness's own
+    configuration, the runner or a repository. ``avoid`` holds paths or ``(name, path)``
+    pairs, the name said in the refusal (the engine's primary repository, each repository and
+    working copy, the close-out's working copy and its ToolkitRoot,
+    ``sprint_exec.launcher_avoid``); one that is not absolute, or whose real path cannot be
+    read (:func:`_real_path`), refuses. Each is compared by its real path, one not there yet
+    by its nearest existing ancestor's."""
     tmp = child_env.get("TMPDIR") or ""
     base = tmp if tmp.startswith("/") and "\x00" not in tmp and os.path.isdir(tmp) \
         else DEFAULT_TEMP
@@ -135,16 +163,34 @@ def temp_dir(child_env, avoid=()):
         raise ExecRefused(str(exc))
     guarded = [("HOME", child_env.get("HOME")), ("HOME", os.environ.get("HOME")),
                ("the toolkit root", toolkit)]
-    guarded += [("the path", path) for path in avoid]
+    for item in avoid:
+        name, path = item if isinstance(item, tuple) else ("the path", item)
+        if not path:
+            continue
+        if not str(path).startswith("/"):
+            raise ExecRefused("%s %r is not an absolute path, so whether the temp directory %s "
+                              "reaches it is unknown: nothing is launched"
+                              % (name, str(path), real))
+        guarded.append((name, path))
+    # The harness admits `/tmp` beside TMPDIR (fact 3): a session may write under either.
+    roots = [(real, "set TMPDIR to a directory outside it")]
+    admitted = os.path.realpath(DEFAULT_TEMP)
+    if admitted != real:
+        roots.append((admitted, "move it out of %s, which the harness lets a session write "
+                                "whatever TMPDIR names" % admitted))
     for name, path in guarded:
         if not path or not str(path).startswith("/"):
             continue
-        other = os.path.realpath(str(path))
-        if _nested(real, other):
-            raise ExecRefused("the temp directory %s is, holds or sits inside %s %s, where a "
-                              "session that may write anywhere under it would reach it: set "
-                              "TMPDIR to a directory outside it, then run again"
-                              % (real, name, other))
+        other = _real_path(path)
+        if other is None:
+            raise ExecRefused("%s %r cannot be read with certainty, so whether the temp "
+                              "directory %s reaches it is unknown: nothing is launched"
+                              % (name, str(path), real))
+        for root, remedy in roots:
+            if _nested(root, other):
+                raise ExecRefused("the temp directory %s is, holds or sits inside %s %s, where "
+                                  "a session that may write anywhere under it would reach it: "
+                                  "%s, then run again" % (root, name, other, remedy))
     return real
 
 
@@ -1191,18 +1237,39 @@ def _command_items(events):
     return out
 
 
+#: Beside a stream's final-message text, the list of tool calls the same message requests
+#: (Copilot's ``assistant.message`` ``data.toolRequests``): a message whose text is empty and
+#: that requests a call is a step of the turn, not its last word.
+TOOL_REQUESTS_KEY = "toolRequests"
+
+
+def _requests_tools(event, key):
+    """Whether ``event`` holds a non-empty :data:`TOOL_REQUESTS_KEY` list beside the key path
+    ``key`` (``data.content`` reads ``data.toolRequests``)."""
+    parent = key.rsplit(".", 1)[0] + "." if "." in key else ""
+    found = _at(event, parent + TOOL_REQUESTS_KEY)
+    return isinstance(found, list) and bool(found)
+
+
 def _pick(events, spec, first, text=False):
     """The value at ``spec``'s key path in the first (``first``) or last event whose ``type``
-    is ``spec``'s event and where that path is set, or None. With ``text`` (the final message)
-    a string that is empty or only whitespace counts as not set: Copilot prints an
-    ``assistant.message`` with ``content: ""`` for each tool request, and one after the reply
-    would otherwise stand in for it."""
+    is ``spec``'s event and where that path is set, or None (an event of that type without
+    the path, a Codex ``command_execution`` item, is not the field's record: REQ-662 ADR-6).
+    With ``text`` (the final message) a string that is empty or only whitespace is passed over
+    only when the same message requests a tool call (:func:`_requests_tools`): Copilot prints
+    an ``assistant.message`` with ``content: ""`` for each tool request, and one after the
+    reply would otherwise stand in for it. An empty last message that requests nothing is the
+    final message, empty, so an earlier message's text is never read as the turn's last
+    word."""
     if not spec:
         return None
     for event in (events if first else reversed(events)):
         if event.get("type") == spec["event"]:
             value = _at(event, spec["key"])
-            if value is None or (text and isinstance(value, str) and not value.strip()):
+            if value is None:
+                continue
+            if text and isinstance(value, str) and not value.strip() \
+                    and _requests_tools(event, spec["key"]):
                 continue
             return value
     return None
@@ -1236,9 +1303,10 @@ DENIAL_TEXT_MAX = 300
 def _sandbox_count(records, where, stream):
     """How many of ``records`` say a call ran in the harness's sandbox. ``where`` is
     ``output.sandboxed``: ``{event, key}`` on a stream, each record of type ``event`` read at
-    ``key``, or a key path into the one JSON result; :data:`SANDBOX_APPLIED_KEY` is read at
-    any depth under what is there. With no ``where``, any record with the key at any depth
-    under a :data:`TELEMETRY_KEY` object counts, which can only count more."""
+    ``key`` (the loader takes it under ``format: jsonl-stream`` only; a key path into one JSON
+    result is read alike); :data:`SANDBOX_APPLIED_KEY` is read at any depth under what is
+    there. With no ``where``, any record with the key at any depth under a
+    :data:`TELEMETRY_KEY` object counts, which can only count more."""
     if not where:
         return sum(1 for record in records if _sandbox_applied(record))
     if stream:

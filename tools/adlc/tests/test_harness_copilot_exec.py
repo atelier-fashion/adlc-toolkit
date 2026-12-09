@@ -1314,3 +1314,113 @@ def test_the_trust_watch_logs_a_config_it_cannot_place_or_open(tmp_path):
         assert "/elsewhere" not in run.doc.get("trustBaseline", {})
     finally:
         orch.environ["HOME"] = home
+
+
+# ---- REQ-662 stage 2, the re-verify findings: the engine passes the temp guard its paths -----
+def test_a_temp_directory_over_the_repository_refuses_the_run_before_any_launch(tmp_path):
+    """The re-verify findings (must-fix): the engine hands `exec_adapter.temp_dir` the run's
+    primary repository, each repository and working copy and its ToolkitRoot
+    (`sprint_exec.launcher_avoid`). A TMPDIR that holds the primary repository refuses the run
+    while it is prepared, naming the repository: no harness starts, no working copy is made and
+    nothing is written under that directory. The benign case: the same run with TMPDIR beside
+    the repository, not over it, launches."""
+    box, systemp = _launcher_box(tmp_path)
+    holder = tmp_path / "holder"
+    holder.mkdir()
+    os.rename(str(box.repo), str(holder / "widgets"))
+    box.repo = holder / "widgets"
+    box.write_scenario()
+    box.environ["TMPDIR"] = str(holder)
+    with pytest.raises(se.Refused) as caught:
+        box.start(shared=True)
+    said = str(caught.value)
+    assert "the temp directory %s is, holds or sits inside the primary repository %s" % (
+        os.path.realpath(str(holder)), os.path.realpath(str(box.repo))) in said, said
+    assert not box.argvs()
+    assert os.listdir(str(holder)) == ["widgets"]
+    assert not (box.repo / ".worktrees" / "REQ-901").exists()
+    box.environ["TMPDIR"] = systemp
+    run = box.go(shared=True).runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    assert os.path.dirname(os.path.dirname(run.doc["runnerLauncher"])) == systemp
+    names = [name for name, _path in se.launcher_avoid(run.doc, box.toolkit)]
+    assert names == ["the primary repository", "repository widgets",
+                     "the working copy of widgets", "the toolkit root"], names
+
+
+def test_a_temp_directory_inside_a_working_copy_is_refused_at_the_write(tmp_path):
+    """The re-verify findings: the launcher's write reads the same paths, the close-out's
+    working copy among them once the record holds it. A close-out from an invocation whose
+    TMPDIR sits inside the run's working copy (in its ignored `.worktrees/`, so the tree stays
+    clean) is refused at the write, before its harness is resumed, naming the directory; the
+    merge stands and nothing is written there."""
+    box, _systemp = _launcher_box(tmp_path)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    launcher = run.doc["runnerLauncher"]
+    inside = os.path.join(run.wc, ".worktrees", "scratch")
+    os.makedirs(inside)
+    later = box.orch(TMPDIR=inside)
+    later.resume()
+    assert box.approve(later) == "approved"
+    run = later.runs["REQ-901"]
+    assert run.status == "merged"
+    closing = run.read_primary_state()["closeOut"]
+    assert closing["status"] == "failed", closing
+    assert "the fence runner's launcher could not be written" in closing["reason"]
+    assert "the temp directory %s is, holds or sits inside the primary repository" % (
+        os.path.realpath(inside)) in closing["reason"], closing["reason"]
+    assert len(box.argvs()) == 1 and "--resume" not in box.argvs()[0]
+    assert not os.path.lexists(os.path.dirname(launcher))
+    assert not os.path.isdir(inside) or os.listdir(inside) == []
+    doc = dict(run.doc, closeOutWorkingCopy="/abs/close-out")
+    assert ("the close-out working copy", "/abs/close-out") in se.launcher_avoid(doc, None)
+
+
+def test_a_classic_token_set_after_the_preflight_is_refused_before_the_close_out(
+        tmp_path, monkeypatch):
+    """The re-verify findings (ADR-21): the child token is read again for every relaunch,
+    resume and close-out (`_child_env`), and the pre-flight's login check runs there too, so a
+    classic token set in a later invocation gets the engine's named refusal before anything
+    starts, never a failure at the harness's authentication. The token is never said."""
+    box = _token_login_box(tmp_path, monkeypatch, "github_pat_" + "Z" * 40)
+    orch = box.go(shared=False)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    later = box.orch(CHILD_GH=CLASSIC)
+    later.resume()
+    with pytest.raises(se.Refused) as caught:
+        later._child_env(later.runs["REQ-901"])
+    assert "CHILD_GH" in str(caught.value) and "classic personal access token" in str(
+        caught.value) and CLASSIC not in str(caught.value)
+    assert box.approve(later) == "approved"
+    run = later.runs["REQ-901"]
+    assert run.status == "merged"
+    closing = run.read_primary_state()["closeOut"]
+    assert closing["status"] == "failed", closing
+    assert "classic personal access token" in closing["reason"], closing["reason"]
+    assert CLASSIC not in closing["reason"] and CLASSIC not in box.out.getvalue()
+    assert len(box.argvs()) == 1 and "--resume" not in box.argvs()[0]
+
+
+def test_a_long_denied_commands_list_is_cut_and_marked():
+    """The re-verify findings: the refused commands a denied run's blocker quotes, joined, are
+    cut to `REFUSED_COMMANDS_MAX` and end with `…` when there were more; a list within it is
+    quoted whole and unmarked. Copilot's block declares no `denied_stderr`, so its stderr arm
+    reads nothing there (Codex's block is the one that declares it)."""
+    head = "denied commands: "
+    many = ["rm -rf build-%03d" % i for i in range(100)]
+    result = {"denials": [{"message": "m", "command": c} for c in many], "text": ""}
+    part = se.Orchestrator._refusals(result, None)[0]
+    assert part.startswith(head) and part.endswith("…")
+    assert len(part) == len(head) + se.REFUSED_COMMANDS_MAX
+    assert part[len(head):-1] == "; ".join(many)[:se.REFUSED_COMMANDS_MAX - 1]
+    exact = "x" * se.REFUSED_COMMANDS_MAX
+    assert se.Orchestrator._refusals({"denials": [{"command": exact}]}, None)[0] == head + exact
+    assert se.Orchestrator._refusals({"denials": [{"command": "rm -rf a"}]}, None)[0] == \
+        head + "rm -rf a"
+    copilot = ea.load("copilot", TOOLKIT)
+    assert "denied_stderr" not in copilot.block
+    assert copilot.refusal_line("Permission denied: rm -rf build\n") is None
+    assert "denied_stderr" in ea.load("codex", TOOLKIT).block

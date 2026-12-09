@@ -270,7 +270,8 @@ _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: model's final message (BUG-309). ``sandboxed`` is the object of the harness's own tool record
 #: under which ``sandboxApplied`` says a call ran in its sandbox (REQ-662 ADR-14): read only
 #: there, so a model-written argument holding the key counts for nothing; a block without it is
-#: read anywhere under a ``toolTelemetry`` object, which can only count more.
+#: read anywhere under a ``toolTelemetry`` object, which can only count more. It is declared
+#: under ``format: jsonl-stream`` only.
 _EXEC_OUTPUT_PATHS = ("session_id", "final_message", "is_error", "num_turns", "cost", "denials",
                       "error_message", "sandboxed")
 #: The one stream field that may also carry ``match`` (REQ-662 ADR-16): the substrings that make
@@ -1375,6 +1376,10 @@ def _exec_output(src, block):
             raise AdapterError(src, "exec.output.failed_event", "is the terminal_event %r: "
                                "every completed turn would read as one the harness ended"
                                % (event,))
+    if "sandboxed" in out and fmt != "jsonl-stream":
+        raise AdapterError(src, "exec.output.sandboxed", "is read under format: jsonl-stream "
+                           "only: it names the event of the harness's own tool record, and a "
+                           "json result has none (REQ-662 ADR-14)")
     for key in _EXEC_OUTPUT_PATHS:
         if key not in out:
             continue

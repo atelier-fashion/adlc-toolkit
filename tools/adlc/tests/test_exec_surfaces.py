@@ -1679,9 +1679,12 @@ def test_a_file_in_the_user_hooks_or_extensions_folder_refuses_the_run(tmp_path)
     """The verify findings (F3): Copilot runs every `*.json` in ~/.copilot/hooks/ and loads
     each ~/.copilot/extensions/<name>/extension.{mjs,cjs,js} in every repository, so the
     shipped block's `bypass_config_dirs` makes a file matching either a hit naming it, at any
-    depth and in any letter case; a link is followed and a link whose name matches is a hit.
-    Absent and empty folders pass, and so do files that match no pattern. `hit_text` names the
-    file, the pattern and the folder, never the file's text."""
+    depth and in any letter case; the folder itself may be a link, and below it a link whose
+    name matches is a hit wherever it points, while a linked folder whose name does not match
+    refuses (the re-verify findings: no link below the folder is followed, and what the
+    harness would load through it is unknown). Absent and empty folders pass, and so do files
+    that match no pattern. `hit_text` names the file, the pattern and the folder, never the
+    file's text."""
     home, env, copilot = _copilot_home(tmp_path)
     assert esf.bypass_scan(copilot, [], env) == []
     hooks, ext = home / ".copilot" / "hooks", home / ".copilot" / "extensions"
@@ -1722,10 +1725,34 @@ def test_a_file_in_the_user_hooks_or_extensions_folder_refuses_the_run(tmp_path)
     hooks.symlink_to(elsewhere)
     assert [h.entry for h in esf.bypass_scan(copilot, [], env)] == ["inner/x.json"]
     (elsewhere / "inner" / "x.json").unlink()
-    (elsewhere / "loop").symlink_to(elsewhere)
     assert esf.bypass_scan(copilot, [], env) == []
+    (elsewhere / "loop").symlink_to(elsewhere)
+    with pytest.raises(esf.SurfaceRefused, match="is a link to a folder") as caught:
+        esf.bypass_scan(copilot, [], env)
+    assert caught.value.path == str(hooks / "loop")
+    assert "follows no link below %s" % hooks in str(caught.value)
+    (elsewhere / "loop").unlink()
+    # A linked folder whose name matches is a hit, not walked; a linked file that matches no
+    # pattern is nothing.
+    (elsewhere / "linked.json").symlink_to(elsewhere / "inner")
+    (elsewhere / "inner" / "x.json").write_text("{}")
+    (elsewhere / "notes.txt").symlink_to(elsewhere / "inner" / "x.json")
+    assert [h.entry for h in esf.bypass_scan(copilot, [], env)] == ["linked.json",
+                                                                    "inner/x.json"]
+    for name in ("linked.json", "notes.txt", "inner/x.json"):
+        (elsewhere / name).unlink()
     (elsewhere / "gone.json").symlink_to(tmp_path / "nowhere")
     assert [h.entry for h in esf.bypass_scan(copilot, [], env)] == ["gone.json"]
+    (elsewhere / "gone.json").unlink()
+    # An extension folder that is a link: what Copilot would load through it is unread, so the
+    # run refuses rather than pass it.
+    away = tmp_path / "away-extension"
+    away.mkdir()
+    (away / "extension.mjs").write_text("export {}")
+    (ext / "linked-tool").symlink_to(away)
+    with pytest.raises(esf.SurfaceRefused, match="is a link to a folder") as caught:
+        esf.bypass_scan(copilot, [], env)
+    assert caught.value.path == str(ext / "linked-tool")
 
 
 def test_a_hooks_folder_that_cannot_be_listed_refuses(tmp_path):
@@ -1757,6 +1784,38 @@ def test_a_hooks_folder_that_cannot_be_listed_refuses(tmp_path):
     for i in range(esf.DIR_HITS_MAX + 5):
         (hooks / ("h%02d.json" % i)).write_text("{}")
     assert len(esf.bypass_scan(copilot, [], env)) == esf.DIR_HITS_MAX
+
+
+def test_the_bypass_folder_walk_is_capped_and_refuses_at_the_cap(tmp_path, monkeypatch):
+    """The re-verify findings: the walk of a `bypass_config_dirs` folder lists folders down to
+    `DIR_WALK_DEPTH` (4) below it and reads at most `DIR_WALK_ENTRIES` (5000) entries; a
+    folder deeper than that, or more entries, refuses naming the folder, rather than read on
+    or pass what it did not read. At the cap exactly it passes."""
+    assert (esf.DIR_WALK_DEPTH, esf.DIR_WALK_ENTRIES) == (4, 5000)
+    home, env, copilot = _copilot_home(tmp_path)
+    hooks = home / ".copilot" / "hooks"
+    deep = hooks.joinpath(*["d%d" % i for i in range(1, esf.DIR_WALK_DEPTH + 1)])
+    deep.mkdir(parents=True)
+    (deep / "notes.txt").write_text("x")
+    assert esf.bypass_scan(copilot, [], env) == []
+    (deep / "x.json").write_text("{}")
+    [hit] = esf.bypass_scan(copilot, [], env)
+    assert hit.entry == "d1/d2/d3/d4/x.json"
+    (deep / "x.json").unlink()
+    (deep / "d5").mkdir()
+    with pytest.raises(esf.SurfaceRefused, match="a folder 5 deep") as caught:
+        esf.bypass_scan(copilot, [], env)
+    assert caught.value.path == str(hooks) and "move it aside" in str(caught.value)
+    shutil.rmtree(str(hooks / "d1"))
+    monkeypatch.setattr(esf, "DIR_WALK_ENTRIES", 12)
+    (hooks / "sub").mkdir()
+    for i in range(11):
+        (hooks / "sub" / ("n%02d.txt" % i)).write_text("x")
+    assert esf.bypass_scan(copilot, [], env) == []
+    (hooks / "sub" / "n11.txt").write_text("x")
+    with pytest.raises(esf.SurfaceRefused, match="more than 12 entries") as caught:
+        esf.bypass_scan(copilot, [], env)
+    assert caught.value.path == str(hooks)
 
 
 def test_case_insensitive_probe_and_covers_on_a_case_sensitive_filesystem(tmp_path,

@@ -1935,7 +1935,11 @@ STAGE2_REFUSALS = [
     ("sandboxed event map under json", "fake-exec-flags",
      [("sub", "    denials: denied\n",
        "    denials: denied\n    sandboxed: {event: e, key: k}\n")],
-     "exec.output.sandboxed", "must be a key path into the JSON result"),
+     "exec.output.sandboxed", "is read under format: jsonl-stream only"),
+    # The re-verify findings: `output.sandboxed` is declared under `jsonl-stream` alone.
+    ("sandboxed key path under json", "fake-exec-flags",
+     [("sub", "    denials: denied\n", "    denials: denied\n    sandboxed: telemetry\n")],
+     "exec.output.sandboxed", "is read under format: jsonl-stream only"),
     # `forbidden_env` names no variable the engine sets itself (GH_TOKEN stays the engine's).
     ("forbidden_env engine variable", "fake-exec-flags",
      [("add", "forbidden_env: [GITHUB_TOKEN, GH_TOKEN]")], "exec.forbidden_env[1]",
@@ -2626,9 +2630,10 @@ def test_the_final_message_is_the_last_one_with_text(tmp_path):
     blank = _records({"type": "session.start", "data": {"sessionId": "s-1"}}, _message(""),
                      _message(" \n"), {"type": "result", "sessionId": "s-1", "exitCode": 0})
     out = adapter.parse_result(blank)
-    assert out["text"] == "" and out["error"] == "the final message is empty"
+    assert out["text"].strip() == "" and out["error"] == "the final message is empty"
     later = _records({"type": "session.start", "data": {"sessionId": "s-1"}}, _message("first"),
-                     _message("second"), _message(""), {"type": "result", "sessionId": "s-1"})
+                     _message("second"), _message("", [("call_x", "ls")]),
+                     {"type": "result", "sessionId": "s-1"})
     assert adapter.parse_result(later)["text"] == "second"
     flags = ea.ExecAdapter(_loads(tmp_path, "fake-exec-flags"), TOOLKIT)
     assert flags.parse_result(json.dumps({"session": {"id": "s"}, "result": {"text": " "}}))[
@@ -2670,17 +2675,13 @@ def test_sandboxed_is_read_only_where_output_sandboxed_points(tmp_path):
     assert shipped.parse_result(_capture())["sandboxed"] == 0
     assert shipped.parse_result(_one_call_stream(start))["sandboxed"] == 0
     assert shipped.parse_result(_one_call_stream(done))["sandboxed"] == 1
-    # On `format: json` it is a key path into the result, read below it at any depth.
-    flags = ea.ExecAdapter(ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
-        "fake-exec-flags", [("sub", "    denials: denied\n",
-                             "    denials: denied\n    sandboxed: telemetry\n")])),
-        toolkit=TOOLKIT), TOOLKIT)
-    result = {"session": {"id": "s"}, "result": {"text": "t"},
-              "telemetry": {"a": {"sandboxApplied": "true"}},
-              "args": {"toolTelemetry": {"sandboxApplied": "true"}}}
-    assert flags.parse_result(json.dumps(result))["sandboxed"] == 1
-    del result["telemetry"]
-    assert flags.parse_result(json.dumps(result))["sandboxed"] == 0
+    # The re-verify findings: it names a stream's tool record, so `format: json` refuses it.
+    with pytest.raises(ha.AdapterError, match="jsonl-stream only") as caught:
+        ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+            "fake-exec-flags", [("sub", "    denials: denied\n",
+                                 "    denials: denied\n    sandboxed: telemetry\n")])),
+            toolkit=TOOLKIT)
+    assert caught.value.field == "exec.output.sandboxed"
 
 
 def _start(cid, command):
@@ -2874,3 +2875,106 @@ def test_the_shipped_copilot_block_after_the_verify_findings():
         {"map": "locations", "entry": "tool_approvals", "covers": "exact"}]
     assert block["output"]["sandboxed"] == {"event": "tool.execution_complete",
                                             "key": "data.toolTelemetry"}
+
+
+# ---- REQ-662 stage 2, the re-verify findings: the final message and the temp guard ----------
+def test_an_empty_last_message_is_passed_over_only_when_it_requests_a_tool():
+    """The re-verify findings: an `assistant.message` whose text is empty is passed over only
+    when it requests a tool call (a non-empty `data.toolRequests` beside `data.content`), as
+    Copilot prints one per request. An empty last message that requests nothing (an empty
+    list, as the capture's own final message carries, or no list at all) is the final
+    message, empty: a parse error, so the reply earlier in the turn is never read as its last
+    word. A message with no `content` at all is not the field's record (ADR-6: the key must be
+    set), as before. Read on the committed capture's shape."""
+    adapter = ea.load("copilot", TOOLKIT)
+    lines = _capture().splitlines(True)
+    assert adapter.parse_result("".join(lines))["text"] == "DONE"
+    at = max(i for i, line in enumerate(lines) if json.loads(line)["type"] == "result")
+    requesting = _message("", [("call_late", "git status")])
+    assert requesting["data"]["toolRequests"]
+    bare = _message("")
+    unlisted = _message("  \n")
+    del unlisted["data"]["toolRequests"]
+    silent = _message("")
+    del silent["data"]["content"]
+    for late, want in ((requesting, "DONE"), (bare, ""), (unlisted, ""), (silent, "DONE")):
+        out = adapter.parse_result("".join(lines[:at]) + _records(late) + "".join(lines[at:]))
+        assert out["text"].strip() == want, late
+        assert out["error"] == (None if want else "the final message is empty"), late
+    # A requesting message after an empty one that requested nothing: the empty one is final.
+    out = adapter.parse_result("".join(lines[:at]) + _records(bare, requesting)
+                               + "".join(lines[at:]))
+    assert out["text"] == "" and out["error"] == "the final message is empty"
+
+
+def test_temp_dir_reads_a_path_not_made_yet_by_its_nearest_ancestor(tmp_path):
+    """The re-verify findings: an `avoid` path the engine has not made yet (a working copy)
+    is compared by the real path of its nearest existing ancestor, so a link above it is still
+    resolved; a `(name, path)` pair is refused by its name. A relative path, and one below a
+    folder that cannot be looked at (a link there could point anywhere), refuse: fail closed.
+    A temp directory beside each passes."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / "link").symlink_to(repo)
+    side = tmp_path / "side"
+    side.mkdir()
+    planned = str(tmp_path / "link" / ".worktrees" / "REQ-901")
+    assert not os.path.lexists(planned)
+    avoid = [("the working copy of widgets", planned)]
+    with pytest.raises(ea.ExecRefused) as caught:
+        ea.temp_dir({"TMPDIR": str(repo)}, avoid)
+    said = str(caught.value)
+    assert "is, holds or sits inside the working copy of widgets %s" % os.path.join(
+        os.path.realpath(str(repo)), ".worktrees", "REQ-901") in said, said
+    assert ea.temp_dir({"TMPDIR": str(side)}, avoid) == os.path.realpath(str(side))
+    with pytest.raises(ea.ExecRefused, match="is not an absolute path"):
+        ea.temp_dir({"TMPDIR": str(side)}, [("the primary repository", "relative/repo")])
+    if os.getuid() != 0:
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        os.chmod(str(locked), 0)
+        try:
+            with pytest.raises(ea.ExecRefused, match="cannot be read with certainty"):
+                ea.temp_dir({"TMPDIR": str(side)}, [str(locked / "inner" / "wc")])
+        finally:
+            os.chmod(str(locked), 0o700)
+        assert ea.temp_dir({"TMPDIR": str(side)}, [str(locked / "inner" / "wc")]) == \
+            os.path.realpath(str(side))
+
+
+def test_temp_dir_refuses_home_the_toolkit_or_a_repository_under_tmp(tmp_path, monkeypatch):
+    """The re-verify findings, fact 3: Copilot lets a session write `/tmp` (by its real path)
+    beside TMPDIR, so a HOME (the child's or this process's), the toolkit root or an `avoid`
+    path under `/tmp`'s real path refuses whatever TMPDIR names, its spelling resolved (a link
+    into `/tmp` counts). The default case passes: HOME outside `/tmp` (on macOS under
+    `/Users`), with TMPDIR set or not."""
+    tmp = os.path.realpath("/tmp")
+    side = tmp_path / "side"
+    side.mkdir()
+    under = "/tmp/adlc-req662-%s" % os.urandom(6).hex()
+    assert not os.path.lexists(under)
+    (tmp_path / "to-tmp").symlink_to("/tmp")
+    linked = str(tmp_path / "to-tmp" / os.path.basename(under))
+    home = "/Users/adlc-req662-nobody"
+    for env, avoid, name in (({"HOME": under}, (), "HOME"),
+                             ({"HOME": linked}, (), "HOME"),
+                             ({"HOME": home}, [("the primary repository", under)],
+                              "the primary repository")):
+        with pytest.raises(ea.ExecRefused) as caught:
+            ea.temp_dir(dict(env, TMPDIR=str(side)), avoid)
+        said = str(caught.value)
+        assert "the temp directory %s is, holds or sits inside %s %s" % (
+            tmp, name, os.path.join(tmp, os.path.basename(under))) in said, said
+        assert "move it out of %s" % tmp in said, said
+    monkeypatch.setenv("HOME", under)
+    with pytest.raises(ea.ExecRefused, match="sits inside HOME"):
+        ea.temp_dir({"HOME": home, "TMPDIR": str(side)})
+    monkeypatch.setenv("HOME", home)
+    real_root = toolkit_root.toolkit_root
+    monkeypatch.setattr(toolkit_root, "toolkit_root", lambda: under)
+    with pytest.raises(ea.ExecRefused, match="sits inside the toolkit root"):
+        ea.temp_dir({"HOME": home, "TMPDIR": str(side)})
+    monkeypatch.setattr(toolkit_root, "toolkit_root", real_root)
+    assert ea.temp_dir({"HOME": home, "TMPDIR": str(side)}) == os.path.realpath(str(side))
+    assert ea.temp_dir({"HOME": home}) == tmp
+    assert not os.path.lexists(under)

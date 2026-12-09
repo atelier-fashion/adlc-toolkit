@@ -129,6 +129,7 @@ REFUSED_LINE = ("launch %d: the harness refused a command, and a refused line ru
                 "commands, so the session's account may follow from the refusal: %s")
 #: The most characters of the refused commands a denied run's blocker and note quote, joined
 #: (REQ-662 ADR-16): room for a few whole command lines, and the blocker stays one row's worth.
+#: A longer list is cut to it and ends with ``…``.
 REFUSED_COMMANDS_MAX = 600
 #: Git's own line when it cannot create its index lock (BUG-291), as launch 11's stream held it
 #: for a `git add` chained after a command with no allow. Matched in the launch's own log.
@@ -547,6 +548,24 @@ def trust_snapshot(path, fmt=None, key=None):
     text = _ENGINE_BLOCK_RE.sub("", text)
     return (hashlib.sha256(text.encode("utf-8")).hexdigest(),
             et.project_tables(text))
+
+
+def launcher_avoid(doc, toolkit):
+    """What the temp directory a run's fence-runner launcher goes under must neither be, hold
+    nor sit inside (``exec_adapter.temp_dir``'s ``avoid``), as ``(name, path)`` pairs: the
+    run's primary repository, each repository's path and working copy (one not made yet is
+    compared by its nearest existing ancestor), the close-out's working copy once the record
+    holds one, and the ToolkitRoot the engine runs from. A session may write anywhere under
+    that directory (copilot-exec-manual.md fact 3), so a write there would reach a repository
+    or the runner."""
+    pairs = [("the primary repository", doc.get("primary"))]
+    for rid, spec in sorted((doc.get("repos") or {}).items()):
+        spec = spec if isinstance(spec, dict) else {}
+        pairs.append(("repository %s" % rid, spec.get("path")))
+        pairs.append(("the working copy of %s" % rid, spec.get("workingCopy")))
+    pairs.append(("the close-out working copy", doc.get("closeOutWorkingCopy")))
+    pairs.append(("the toolkit root", toolkit))
+    return [(name, path) for name, path in pairs if path]
 
 
 def login_token_refusal(adapter, token, var):
@@ -1246,7 +1265,7 @@ class Orchestrator(object):
             # prompt names it, and `_spawn` writes the file before each (`_write_launcher`).
             try:
                 doc["runnerLauncher"] = ea.new_launcher(batch.adapter.child_env(
-                    self.environ, req, None, run_dir, True))
+                    self.environ, req, None, run_dir, True), launcher_avoid(doc, self.toolkit))
             except ea.ExecRefused as exc:
                 raise Refused(str(exc))
         run = Run(run_dir, doc)
@@ -1976,7 +1995,8 @@ class Orchestrator(object):
             launcher = self._launcher(run, adapter)
             if launcher is None:
                 return
-            ea.write_launcher(launcher, adapter.fence_runner(), child_env)
+            ea.write_launcher(launcher, adapter.fence_runner(), child_env,
+                              launcher_avoid(run.doc, self.toolkit))
         except (ea.ExecRefused, OSError) as exc:
             raise Refused("the fence runner's launcher could not be written: %s" % exc)
         self.box(run).log("runner_launcher_written", [launcher], None, 0)
@@ -2010,6 +2030,12 @@ class Orchestrator(object):
             if not token:
                 raise Refused("%s is not set in this shell, and the child's token comes from it"
                               % var)
+            # The pre-flight's check again, for a relaunch, resume or close-out an invocation
+            # makes later: a classic token set since then gets the same named refusal before
+            # anything starts, not a failure at the harness's authentication (ADR-21).
+            why = login_token_refusal(adapter, token, var)
+            if why:
+                raise Refused(why)
         env = adapter.child_env(self.environ, run.req, token, run.file("gh-empty"),
                                 run.doc["sharedCredentials"])
         env[RUN_TAG_ENV] = run_tag(run.path)
@@ -2984,7 +3010,11 @@ class Orchestrator(object):
         commands = [d["command"] for d in result["denials"] or []
                     if isinstance(d, dict) and isinstance(d.get("command"), str)]
         if commands:
-            parts.append("denied commands: %s" % "; ".join(commands)[:REFUSED_COMMANDS_MAX])
+            joined = "; ".join(commands)
+            if len(joined) > REFUSED_COMMANDS_MAX:
+                # Cut, and marked as cut: the reader knows more was refused than is quoted.
+                joined = joined[:REFUSED_COMMANDS_MAX - 1] + "…"
+            parts.append("denied commands: %s" % joined)
         if result["denials"]:
             parts.append("denials %s" % json.dumps(result["denials"])[:300])
         if refusal:
