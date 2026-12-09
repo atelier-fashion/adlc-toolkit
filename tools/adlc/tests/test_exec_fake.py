@@ -220,6 +220,14 @@ def test_copilot_profile_records_match_the_committed_capture(tmp_path):
         assert event["type"] in shapes, event["type"]
         assert skeleton(event) in shapes[event["type"]], event
     assert {e["type"] for e in mine} >= set(PARSED) | {"user.message"}
+    # Two-way for what the engine reads: each key shape the capture holds for a parsed type,
+    # the fake prints too, so a field the engine reads cannot be missing from the fake alone.
+    printed = {}
+    for event in mine:
+        printed.setdefault(event["type"], set()).add(json.dumps(skeleton(event), sort_keys=True))
+    for kind in PARSED:
+        held = {json.dumps(shape, sort_keys=True) for shape in shapes[kind]}
+        assert held <= printed.get(kind, set()), (kind, sorted(held - printed.get(kind, set())))
 
     assert hp.copilot_outcomes(ours.stdout) == hp.copilot_outcomes(theirs) == [
         ("echo ok", "ran"), ("rm -f x", "denied-by-rule"), ("touch y", "denied-no-approval"),

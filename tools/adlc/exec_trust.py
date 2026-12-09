@@ -98,6 +98,7 @@ class JsonCommentsError(ValueError):
 
 
 def _unique_pairs(pairs):
+    """``json.loads``' object hook: the pairs as a dict, a key seen twice refused."""
     seen = {}
     for key, value in pairs:
         if key in seen:

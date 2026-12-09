@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -1485,8 +1486,15 @@ def test_path_keyed_saved_approvals_refuse_only_covering_locations(tmp_path):
         assert str(saved) in said and json.dumps(place) in said
     # Nothing to approve at a covering location: no hit.
     for empty in ({"tool_approvals": []}, {"tool_approvals": {}}, {"tool_approvals": None},
-                  {}, {"other": [1]}):
+                  {}, {"other": []}, {"other": ""}, {"tool_approvals": [], "other": None}):
         assert scan(ancestor, {str(main): empty}) == [], empty
+    # The verify findings: any other key with a value at a covering location is read as an
+    # approval too, the known entry named first; at a location covering nothing it is ignored.
+    for other in ({"other": [1]}, {"url_approvals": ["x"]}, {"flag": False}, {"n": 0}):
+        [found] = scan(ancestor, {str(main): other, "/elsewhere/x.y": other})
+        assert found.key == "locations[%s].%s" % (json.dumps(str(main)), next(iter(other)))
+    both = scan(exact, {str(wc): {"zeta": 1, "tool_approvals": ["a"], "alpha": {"b": 1}}})
+    assert [h.key.rsplit(".", 1)[1] for h in both] == ["tool_approvals", "alpha", "zeta"]
     assert scan(ancestor, {}) == []
     saved.write_text('{"version": 1}\n')
     assert esf.bypass_scan(ancestor, [str(wc)], env, checked=[str(main)]) == []
@@ -1655,3 +1663,123 @@ def test_copilot_surfaces_render_absent_and_repair(tmp_path):
     with pytest.raises(esf.SurfaceRefused, match="is a symlink"):
         esf.render(str(linked), plan, block)
     assert sorted(os.listdir(str(outside / "hooks"))) == ["theirs.json"]
+
+
+# ---- the verify findings: bypass_config_dirs, and covers on a case-sensitive filesystem -------
+COPILOT_DIRS = ("$HOME/.copilot/hooks", "$HOME/.copilot/extensions")
+
+
+def _copilot_home(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    return home, {"HOME": str(home)}, ea.load("copilot", TOOLKIT).adapter
+
+
+def test_a_file_in_the_user_hooks_or_extensions_folder_refuses_the_run(tmp_path):
+    """The verify findings (F3): Copilot runs every `*.json` in ~/.copilot/hooks/ and loads
+    each ~/.copilot/extensions/<name>/extension.{mjs,cjs,js} in every repository, so the
+    shipped block's `bypass_config_dirs` makes a file matching either a hit naming it, at any
+    depth and in any letter case; a link is followed and a link whose name matches is a hit.
+    Absent and empty folders pass, and so do files that match no pattern. `hit_text` names the
+    file, the pattern and the folder, never the file's text."""
+    home, env, copilot = _copilot_home(tmp_path)
+    assert esf.bypass_scan(copilot, [], env) == []
+    hooks, ext = home / ".copilot" / "hooks", home / ".copilot" / "extensions"
+    hooks.mkdir(parents=True)
+    ext.mkdir()
+    assert esf.bypass_scan(copilot, [], env) == []
+    (hooks / "README.md").write_text("notes\n")
+    (hooks / ".DS_Store").write_text("x")
+    (ext / "tool").mkdir()
+    (ext / "tool" / "extension.json").write_text("{}")
+    (ext / "tool" / "notes.mjs").write_text("x")
+    assert esf.bypass_scan(copilot, [], env) == []
+    (hooks / "audit.json").write_text('{"version": 1, "hooks": {"preToolUse": []}}')
+    [hit] = esf.bypass_scan(copilot, [], env)
+    assert hit == esf.DirHit(str(hooks), "audit.json", "*.json")
+    said = esf.hit_text(copilot, hit)
+    assert str(hooks) in said and "audit.json" in said and "*.json" in said
+    assert "in every repository" in said and "preToolUse" not in said
+    (hooks / "audit.json").unlink()
+    for rel in ("sub/deep/HOOK.JSON", "Upper.Json"):
+        path = hooks / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+    assert [h.entry for h in esf.bypass_scan(copilot, [], env)] == ["Upper.Json",
+                                                                    "sub/deep/HOOK.JSON"]
+    shutil.rmtree(str(hooks))
+    hooks.mkdir()
+    for name in ("extension.mjs", "extension.cjs", "extension.js"):
+        (ext / "tool" / name).write_text("export {}")
+        [hit] = esf.bypass_scan(copilot, [], env)
+        assert hit == esf.DirHit(str(ext), "tool/" + name, "*/" + name)
+        (ext / "tool" / name).unlink()
+    # Links: a linked hooks folder, a linked folder inside it, a dangling link named *.json.
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "inner").mkdir(parents=True)
+    (elsewhere / "inner" / "x.json").write_text("{}")
+    os.rmdir(str(hooks))
+    hooks.symlink_to(elsewhere)
+    assert [h.entry for h in esf.bypass_scan(copilot, [], env)] == ["inner/x.json"]
+    (elsewhere / "inner" / "x.json").unlink()
+    (elsewhere / "loop").symlink_to(elsewhere)
+    assert esf.bypass_scan(copilot, [], env) == []
+    (elsewhere / "gone.json").symlink_to(tmp_path / "nowhere")
+    assert [h.entry for h in esf.bypass_scan(copilot, [], env)] == ["gone.json"]
+
+
+def test_a_hooks_folder_that_cannot_be_listed_refuses(tmp_path):
+    """The verify findings: a `bypass_config_dirs` folder that is not a directory, a link to
+    nothing, or a folder (or one below it) the engine cannot list refuses the run naming it:
+    what Copilot loads from it is unknown. The hits stop at `DIR_HITS_MAX`."""
+    home, env, copilot = _copilot_home(tmp_path)
+    hooks = home / ".copilot" / "hooks"
+    hooks.parent.mkdir()
+    hooks.write_text("not a folder")
+    with pytest.raises(esf.SurfaceRefused, match="is not a directory") as caught:
+        esf.bypass_scan(copilot, [], env)
+    assert caught.value.path == str(hooks)
+    hooks.unlink()
+    hooks.symlink_to(tmp_path / "nowhere")
+    with pytest.raises(esf.SurfaceRefused, match="a link to nothing"):
+        esf.bypass_scan(copilot, [], env)
+    hooks.unlink()
+    (hooks / "locked").mkdir(parents=True)
+    if os.getuid() != 0:
+        for folder in (hooks / "locked", hooks):
+            os.chmod(str(folder), 0)
+            try:
+                with pytest.raises(esf.SurfaceRefused, match="cannot be listed") as caught:
+                    esf.bypass_scan(copilot, [], env)
+                assert caught.value.path == str(folder)
+            finally:
+                os.chmod(str(folder), 0o700)
+    for i in range(esf.DIR_HITS_MAX + 5):
+        (hooks / ("h%02d.json" % i)).write_text("{}")
+    assert len(esf.bypass_scan(copilot, [], env)) == esf.DIR_HITS_MAX
+
+
+def test_case_insensitive_probe_and_covers_on_a_case_sensitive_filesystem(tmp_path,
+                                                                         monkeypatch):
+    """The verify findings: `covers` folds case only where the filesystem holding the checked
+    path compares names without case. The probe reads this machine's filesystem (macOS:
+    without case); where it cannot tell (no cased letter, nothing on disk) it reads yes, which
+    can only refuse more. Told the filesystem is case-sensitive, a saved approval spelled in
+    another case covers nothing, while the exact spelling still does; told it is not, it
+    covers."""
+    work = tmp_path / "Work"
+    work.mkdir()
+    swapped = tmp_path / "wORK"
+    folded = os.path.exists(str(swapped)) and os.path.samefile(str(work), str(swapped))
+    assert esf.case_insensitive(str(work)) is folded
+    assert esf.case_insensitive("/") is True
+    assert esf.case_insensitive(str(tmp_path / "1" / "2")) is esf.case_insensitive(str(tmp_path))
+    other = str(work).replace("/Work", "/WORK")
+    monkeypatch.setattr(esf, "case_insensitive", lambda path: False)
+    assert esf.covers(str(work), str(work), "exact")
+    assert not esf.covers(other, str(work), "exact")
+    upper = str(tmp_path).upper()
+    assert upper != str(tmp_path) and not esf.covers(upper, str(work), "ancestor")
+    assert esf.covers(str(tmp_path), str(work), "ancestor")
+    monkeypatch.setattr(esf, "case_insensitive", lambda path: True)
+    assert esf.covers(other, str(work), "exact") and esf.covers(upper, str(work), "ancestor")

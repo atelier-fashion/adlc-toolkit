@@ -793,10 +793,19 @@ def test_show_through_a_launcher_names_it_in_every_runner_line(cached, capsys):
     launcher = "/private/tmp/adlc-fence-%s/fence-run" % ("a" * 32)
     assert fr.called_as({ep.RUNNER_ENV: launcher}) == launcher
     assert fr.called_as({}) is None
+    # The verify findings: only the launcher's own shape (`exec_adapter.is_launcher`), or the
+    # runner's own path under the root it is given; any other plain path named fence-run is no
+    # launcher.
+    hexed = "adlc-fence-" + "a" * 32
     for bad in ("", "relative/fence-run", "/tmp/x/fence-run-x", "/tmp/a b/fence-run",
                 "/tmp/../x/fence-run", "/tmp//x/fence-run", "/tmp/./x/fence-run",
-                "/tmp/x/fence-run;id", "/tmp/x/fence-run/"):
+                "/tmp/x/fence-run;id", "/tmp/x/fence-run/", "/tmp/x/fence-run",
+                "/tmp/adlc-fence-%s/fence-run" % ("A" * 32), "/tmp/%s/fence-run/" % hexed,
+                "/tmp//%s/fence-run" % hexed, fr.runner_path(TOOLKIT)):
         assert fr.called_as({ep.RUNNER_ENV: bad}) is None, bad
+    assert fr.called_as({ep.RUNNER_ENV: fr.runner_path(TOOLKIT)}, TOOLKIT) == \
+        fr.runner_path(TOOLKIT)
+    assert fr.called_as({ep.RUNNER_ENV: "/tmp/x/fence-run"}, TOOLKIT) is None
     assert fr.show("validate/SKILL.md", TOOLKIT, environ={ep.RUNNER_ENV: launcher}) == 0
     out = capsys.readouterr().out
     ids = [rec["id"] for rec in cached

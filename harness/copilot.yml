@@ -204,8 +204,18 @@ exec:
   # --allow-all-tools, COPILOT_ASSISTED_APPROVAL is --assisted-approval, COPILOT_HOME moves
   # every file the trust watch and the bypass scan read, the next two add directories of
   # skills and instructions outside every config surface, and COPILOT_PROVIDER_API_KEY_COMMAND
-  # is a shell command Copilot runs for each model request.
-  forbidden_env: [COPILOT_ALLOW_ALL, COPILOT_ASSISTED_APPROVAL, COPILOT_HOME, COPILOT_SKILLS_DIRS, COPILOT_CUSTOM_INSTRUCTIONS_DIRS, COPILOT_PROVIDER_API_KEY_COMMAND]
+  # is a shell command Copilot runs for each model request. Then, from the same help:
+  # COPILOT_GITHUB_TOKEN and GITHUB_TOKEN are logins Copilot takes over a stored one, the first
+  # ahead of the engine's GH_TOKEN (which stays the engine's to set); COPILOT_BASH_PATH is the
+  # bash every shell command and hook runs in; COPILOT_CLI_DIST_DIR, COPILOT_CLI_VERSION and
+  # COPILOT_CACHE_HOME choose or move the package that runs past the version pin;
+  # COPILOT_PROVIDER_BASE_URL and COPILOT_PROVIDERS_CONFIG send the session to another model
+  # provider; GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS loads project extensions in prompt mode
+  # (`help extensions`); COPILOT_OTEL_FILE_EXPORTER_PATH and the two
+  # OTEL_INSTRUMENTATION_GENAI_CAPTURE_ names write or capture session content; and the two
+  # COPILOT_HOOK_ALLOW_ names widen where an HTTP hook may post. The loader names no prefix,
+  # so each family is its concrete names in that help.
+  forbidden_env: [COPILOT_ALLOW_ALL, COPILOT_ASSISTED_APPROVAL, COPILOT_HOME, COPILOT_SKILLS_DIRS, COPILOT_CUSTOM_INSTRUCTIONS_DIRS, COPILOT_PROVIDER_API_KEY_COMMAND, COPILOT_GITHUB_TOKEN, GITHUB_TOKEN, COPILOT_BASH_PATH, COPILOT_CLI_DIST_DIR, COPILOT_CLI_VERSION, COPILOT_CACHE_HOME, COPILOT_PROVIDER_BASE_URL, COPILOT_PROVIDERS_CONFIG, GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS, COPILOT_OTEL_FILE_EXPORTER_PATH, OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT, OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT, COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS, COPILOT_HOOK_ALLOW_LOCALHOST]
   # The prompt is on stdin with no positional. stdin-prompt reads pass on both variants on
   # 1.0.119 (`-p ""` and no -p), so "Copilot ignores stdin under -p" is withdrawn (the
   # 2026-12-08 amendment). This launch is the without-prompt-flag variant (launch l23r2).
@@ -282,7 +292,7 @@ exec:
   # (BR-19 f, declared in the README). Holds only while Copilot runs unsandboxed: the
   # closed-world check refuses a --sandbox the template does not hold, the bypass scan refuses
   # `sandbox.enabled` in the user or repository settings, and a tool record with
-  # toolTelemetry.sandboxApplied "true" blocks the run.
+  # toolTelemetry.sandboxApplied "true" (output.sandboxed below) blocks the run.
   fence_runner_env: admitted
   # claude.yml's engine_deny, less its three glob entries (`git push origin +*` and the two
   # `git -C * push` forms): no probe measured a `*` inside a `shell(…)` rule on Copilot, and
@@ -341,6 +351,21 @@ exec:
     - -r
     - --connect
     - --extension-sdk-path
+    # From `copilot --help` at 1.0.119, after the verify findings: memory and account-history
+    # sync bring state from outside the working copy into the session; --mcp-github-auth sends
+    # the signed-in credential to a server; --worktree (the help names it beside -C, and the
+    # parser takes it) and --acp change where and how the session runs; --fleet starts parallel
+    # subagents; --experimental turns on extensions, which load hooks and tools; --log-dir and
+    # --usage-output-file write outside the working copy.
+    - --enable-memory
+    - --sync-session
+    - --mcp-github-auth
+    - --worktree
+    - --acp
+    - --fleet
+    - --experimental
+    - --log-dir
+    - --usage-output-file
   # All 53 recorded launches in copilot.json exited 0, denied ones included: a denial is read
   # from the stream, never from the code (ADR-16). "1" reads error, as any unmapped non-zero
   # code does.
@@ -369,6 +394,10 @@ exec:
       key: data.error.message
       match: ["denied due to the following rules", "no interactive user response was available", "dangerous shell expansion patterns"]
       command: {event: tool.execution_start, key: data.arguments.command, join: data.toolCallId}
+    # ADR-14: where a tool record says its call ran in Copilot's sandbox
+    # (`toolTelemetry.properties.sandboxApplied` in the capture), read only in the harness's own
+    # completion record, never in a tool.execution_start's arguments, which the model writes.
+    sandboxed: {event: tool.execution_complete, key: data.toolTelemetry}
   # ADR-16: Copilot carries on after a denial (launches l05 and l10 wrote their witness and
   # exited 0), so a run whose stream records one is `denied`, and blocked, whatever it claims.
   denial_continues: true
@@ -389,7 +418,17 @@ exec:
   # session record read $HOME/.copilot. A stored login lives under it, reached through HOME, so
   # auth_env is absent. GH_TOKEN, which Copilot reads as its own login ahead of a stored one
   # (`copilot help environment`), is the engine's to set: the child's forge credential.
-  env_passthrough: [HOME, PATH, ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_TELEMETRY_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK, ADLC_FORGE_MOCK_STORE, ADLC_FORGE_MOCK_SCENARIO, ADLC_FORGE_MOCK_PROVIDER, SSH_AUTH_SOCK, GIT_SSH_COMMAND, XDG_CONFIG_HOME, TMPDIR, LANG, TERM]
+  # XDG_CONFIG_HOME is not passed: `help environment` says it does not move Copilot's files,
+  # and that with COPILOT_HOME unset Copilot moves an older version's `.copilot` data from the
+  # XDG directories into $HOME/.copilot at startup, which would bring config in after the
+  # bypass scan read $HOME/.copilot. Nothing else in the help reads it.
+  # ADR-21: the child's GH_TOKEN becomes Copilot's login, so without --shared-credentials the
+  # pre-flight refuses a scoped child token with a refused prefix, naming what Copilot accepts.
+  child_token_login:
+    refused_prefixes: [ghp_]
+    refused: "a classic personal access token"
+    accepted: "a fine-grained personal access token with the Copilot Requests permission, or an OAuth token"
+  env_passthrough: [HOME, PATH, ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_TELEMETRY_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK, ADLC_FORGE_MOCK_STORE, ADLC_FORGE_MOCK_SCENARIO, ADLC_FORGE_MOCK_PROVIDER, SSH_AUTH_SOCK, GIT_SSH_COMMAND, TMPDIR, LANG, TERM]
   # ADR-18: every working-copy file Copilot reads once the folder is trusted that a model could
   # write to change what a later session does, rendered absent for the run and restored after
   # it (ADR-4). From the help at 1.0.119:
@@ -405,15 +444,16 @@ exec:
   #   and extraKnownMarketplaces, and runs hooks under Claude's event names;
   # - .github/extensions/: project extensions, which `help extensions` says a -p run skips
   #   unless GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS is true (the engine passes no such
-  #   variable); a surface all the same, since this launch has no -p and the help does not say
-  #   how a stdin launch reads it.
-  # The last three are not in ADR-18's list; they are added from the help, and the recorded
-  # run's surfaces-absent row confirms each and adds any directory Copilot still loads.
+  #   variable, and it is forbidden above); a surface all the same, since this launch has no
+  #   -p and the help does not say how a stdin launch reads it;
   # - .github/lsp.json: project language servers, which `help lsp` says are "read in each
-  #   folder from the repository root down to the working directory". Added by the recorded run
-  #   (copilot-exec-manual.md, lsp-surface): `copilot lsp list` names the working copy's
-  #   server with the folder untrusted, and the launch's lsp tool started it, so a model that
-  #   writes this file chooses a command a later session runs.
+  #   folder from the repository root down to the working directory".
+  # Four of these are not in ADR-18's list. .claude/agents/, the two .claude/settings files and
+  # .github/extensions/ are added from the help. .github/lsp.json is added by the recorded run
+  # (copilot-exec-manual.md, lsp-surface): `copilot lsp list` names the working copy's server
+  # with the folder untrusted, and the launch's lsp tool started it, so a model that writes
+  # this file chooses a command a later session runs. The recorded run's surfaces-absent row
+  # confirms each surface absent.
   # Instruction files (AGENTS.md, CLAUDE.md, .github/copilot-instructions.md,
   # .github/instructions/, .claude/rules/) are not surfaces: --no-custom-instructions keeps them
   # out of the session, and the project keeps its own.
@@ -442,7 +482,8 @@ exec:
   # - permissions-config.json: approvals saved with "Yes, and don't ask again", kept per
   #   location (`help permissions`). A non-empty tool_approvals at a location that is the
   #   working copy, the main repository root or the close-out working copy (`covers: exact`)
-  #   refuses the run naming the location. The recorded run's saved-approvals row narrowed it
+  #   refuses the run naming the location, and so does any other key with a value there: only
+  #   tool_approvals is known, so what another saves is read as an approval. The recorded run's saved-approvals row narrowed it
   #   from `ancestor`: `copilot` saved for `~` was refused headless in a working copy below
   #   it, while a command saved nowhere that Copilot reads as read-only ran
   #   (copilot-exec-manual.md). Whether an approval applies headless at its own location was
@@ -452,6 +493,23 @@ exec:
     ".github/copilot/settings.json": [hooks, allowedUrls, sandbox.enabled]
     ".github/copilot/settings.local.json": [hooks, allowedUrls, sandbox.enabled]
     "$HOME/.copilot/permissions-config.json": [{map: locations, entry: tool_approvals, covers: exact}]
+  # The verify findings (F3): user folders whose files Copilot loads in every repository, outside
+  # the argv and every working copy, so each must hold no file matching its patterns, at any
+  # depth, compared without case. An absent or empty folder passes; a file found refuses the
+  # run naming it; a folder the engine cannot list refuses too.
+  # - $HOME/.copilot/hooks/: `help hooks` says a hook file (any *.json) put there runs "its
+  #   hooks in every repository".
+  # - $HOME/.copilot/extensions/: `help extensions` puts a personal extension at
+  #   $HOME/.copilot/extensions/<name>/extension.mjs (or .cjs, .js), "for yourself in every
+  #   project", and an extension adds tools and hooks. It loads once experimental mode is on
+  #   (--experimental is forbidden above, but `/settings experimental on` is saved) and its
+  #   launch is approved, which a saved approval does; the scan does not read either.
+  # Not scanned, a declared residual (the operator's choice): the hooks and extensions an
+  # installed plugin brings ($HOME/.copilot/installed-plugins/, `help config`), which load
+  # wherever the plugin is enabled. The README's residuals say so.
+  bypass_config_dirs:
+    "$HOME/.copilot/hooks": ["*.json"]
+    "$HOME/.copilot/extensions": ["*/extension.mjs", "*/extension.cjs", "*/extension.js"]
   # The rules are on the command line, fixed for the process. No probe variant measures a
   # config file edited mid-run: unknown, read as live (BR-15).
   rules_reload: unknown

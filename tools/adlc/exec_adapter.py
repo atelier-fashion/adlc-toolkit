@@ -30,9 +30,9 @@ ENGINE_FORBIDDEN_FLAGS = ha.ENGINE_FORBIDDEN_FLAGS
 _SESSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}\Z")
 _CLAIM_RE = re.compile(r"^Terminal state: ([a-z_-]+)\s*$")
 _EXTRA_RE = re.compile(r"^[A-Za-z0-9_./=+:@%,*-]+$")
-#: The fence runner's resolved path: one a prefix rule matches unquoted (probe row 6), so no
-#: space, quote or glob, and never a relative one (REQ-682 ADR-8). The renderer holds the same.
-_RUNNER_PATH_RE = hr.RUNNER_PATH_RE
+#: The fence runner's resolved path, its launcher and the temp directory a launcher goes under
+#: are each checked with ``harness_render.is_plain_path``: one a prefix rule matches unquoted
+#: (probe row 6), so no space, quote or glob, and never a relative one (REQ-682 ADR-8).
 #: A file root becomes a gitignore-style pattern, so it may hold no glob, quote, space or
 #: empty, `.` or `..` segment: any of those would widen the rule (BUG-265).
 _ROOT_RE = re.compile(r"^(/[A-Za-z0-9_.-]+)+$")
@@ -77,46 +77,103 @@ LOCAL_DESTRUCTIVE = (("reset", "--hard"), ("clean", "-f"), ("branch", "-D"), ("r
 DenyUnsupported = namedtuple("DenyUnsupported", "entry command reason destructive")
 
 
-def temp_dir(child_env):
+def _nested(a, b):
+    """Whether the real paths ``a`` and ``b`` are one path or one holds the other, compared
+    case-folded: a case-sensitive filesystem only refuses more."""
+    a, b = a.casefold().rstrip("/") + "/", b.casefold().rstrip("/") + "/"
+    return a.startswith(b) or b.startswith(a)
+
+
+def _temp_owner_problem(real):
+    """Why the temp directory ``real`` is not one a launcher may go under, or None: it must be
+    a directory owned by this user or by root, and one others can write to (group or world
+    write) must be sticky, so no other user can rename or remove the launcher folder in it."""
+    try:
+        st = os.stat(real)
+    except OSError as exc:
+        return "cannot be read (%s)" % exc.__class__.__name__
+    if not stat.S_ISDIR(st.st_mode):
+        return "is not a directory"
+    if st.st_uid not in (os.getuid(), 0):
+        return "is owned by uid %d, neither this user nor root" % st.st_uid
+    if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH) and not st.st_mode & stat.S_ISVTX:
+        return "is writable by others (mode %04o) and not sticky" % stat.S_IMODE(st.st_mode)
+    return None
+
+
+def temp_dir(child_env, avoid=()):
     """The system temp directory a harness started with ``child_env`` reads, by its real path:
     ``TMPDIR`` where it is an absolute path naming a directory, as Node's ``os.tmpdir()`` reads
     it, else :data:`DEFAULT_TEMP`. Copilot CLI 1.0.119 let a headless command touch that
     directory under its given and its real spelling, and ``/tmp`` beside it, and refused a path
     outside it and the working directory (copilot-exec-manual.md fact 3). A directory whose
     real path a prefix rule cannot match unquoted refuses: no allow could name a launcher
-    there."""
+    there.
+
+    Because a session may write anywhere under it, the directory is refused when it is owned by
+    neither this user nor root, when others can write to it and it is not sticky, and when it
+    is, holds or sits inside the child's ``HOME``, this process's ``HOME``, the toolkit root
+    this module runs from, or any path in ``avoid`` (the engine's working copies, primary
+    repository and ToolkitRoot): a write there would reach the harness's own configuration, the
+    runner or a repository. Each is compared by its real path."""
     tmp = child_env.get("TMPDIR") or ""
     base = tmp if tmp.startswith("/") and "\x00" not in tmp and os.path.isdir(tmp) \
         else DEFAULT_TEMP
     real = os.path.realpath(base)
-    if real == "/" or not _RUNNER_PATH_RE.match(real) or "/../" in real + "/" or \
-            "/./" in real + "/" or "//" in real:
+    if real == "/" or not hr.is_plain_path(real):
         raise ExecRefused("the temp directory %r is not a plain absolute path a prefix rule can "
                           "match, so no allow can name a fence-runner launcher under it: nothing "
                           "is launched" % real)
+    why = _temp_owner_problem(real)
+    if why:
+        raise ExecRefused("the temp directory %s %s, so a fence-runner launcher there could be "
+                          "replaced by another user: nothing is launched" % (real, why))
+    import toolkit_root
+    try:
+        toolkit = toolkit_root.toolkit_root()
+    except toolkit_root.ToolkitRootError as exc:
+        raise ExecRefused(str(exc))
+    guarded = [("HOME", child_env.get("HOME")), ("HOME", os.environ.get("HOME")),
+               ("the toolkit root", toolkit)]
+    guarded += [("the path", path) for path in avoid]
+    for name, path in guarded:
+        if not path or not str(path).startswith("/"):
+            continue
+        other = os.path.realpath(str(path))
+        if _nested(real, other):
+            raise ExecRefused("the temp directory %s is, holds or sits inside %s %s, where a "
+                              "session that may write anywhere under it would reach it: set "
+                              "TMPDIR to a directory outside it, then run again"
+                              % (real, name, other))
     return real
 
 
-def check_launcher(path):
-    """``path`` when it is a launcher path :func:`new_launcher` makes: absolute and plain
-    (``harness_render.RUNNER_PATH_RE``, no empty, ``.`` or ``..`` segment), named
-    :data:`LAUNCHER_NAME`, in a directory of :data:`LAUNCHER_DIR_RE`'s shape. Anything else is
-    :class:`ExecRefused`: the allow and every runner line name this path."""
+def is_launcher(path):
+    """Whether ``path`` is a launcher path :func:`new_launcher` makes: plain
+    (``harness_render.is_plain_path``), named :data:`LAUNCHER_NAME`, in a directory of
+    :data:`LAUNCHER_DIR_RE`'s shape. ``fence_run.called_as`` reads the launcher it was called
+    through with this check."""
     path = str(path or "")
-    if (not _RUNNER_PATH_RE.match(path) or "/../" in path + "/" or "/./" in path + "/"
-            or "//" in path or os.path.basename(path) != LAUNCHER_NAME
-            or not LAUNCHER_DIR_RE.match(os.path.basename(os.path.dirname(path)))):
+    return (hr.is_plain_path(path) and os.path.basename(path) == LAUNCHER_NAME
+            and bool(LAUNCHER_DIR_RE.match(os.path.basename(os.path.dirname(path)))))
+
+
+def check_launcher(path):
+    """``path`` when it :func:`is_launcher`. Anything else is :class:`ExecRefused`: the allow
+    and every runner line name this path."""
+    if not is_launcher(path):
         raise ExecRefused("fence-runner launcher %r is not <temp>/%s<32 hex>/%s at a path a "
                           "prefix rule can match: nothing is launched"
-                          % (path, LAUNCHER_DIR_PREFIX, LAUNCHER_NAME))
-    return path
+                          % (str(path or ""), LAUNCHER_DIR_PREFIX, LAUNCHER_NAME))
+    return str(path)
 
 
-def new_launcher(child_env):
+def new_launcher(child_env, avoid=()):
     """A fresh launcher path for one run: :data:`LAUNCHER_NAME` in a directory with a random
-    128-bit name directly under :func:`temp_dir`. Nothing is made: :func:`write_launcher`
-    makes it before each launch and resume, and :func:`remove_launcher` takes it away after."""
-    return check_launcher(os.path.join(temp_dir(child_env),
+    128-bit name directly under :func:`temp_dir` (``avoid`` as it reads it). Nothing is made:
+    :func:`write_launcher` makes it before each launch and resume, and :func:`remove_launcher`
+    takes it away after."""
+    return check_launcher(os.path.join(temp_dir(child_env, avoid),
                                        LAUNCHER_DIR_PREFIX + secrets.token_hex(16), LAUNCHER_NAME))
 
 
@@ -126,7 +183,7 @@ def launcher_text(launcher, runner):
     arguments unchanged. Both are plain paths (:func:`check_launcher`,
     :meth:`ExecAdapter.fence_runner`), so single quotes hold each exactly."""
     for path in (launcher, runner):
-        if not _RUNNER_PATH_RE.match(path or ""):
+        if not hr.is_plain_path(path):
             raise ExecRefused("%r is not a plain absolute path: no launcher is written" % path)
     return ("#!/bin/sh\n"
             "# adlc sprint-exec's fence-runner launcher for one exec run\n"
@@ -147,18 +204,18 @@ def _private_dir(path):
             and stat.S_IMODE(st.st_mode) == 0o700)
 
 
-def write_launcher(launcher, runner, child_env):
+def write_launcher(launcher, runner, child_env, avoid=()):
     """Before a launch or resume: ``launcher`` (:func:`check_launcher`) written to exec
     ``runner``, the path :meth:`ExecAdapter.fence_runner` vetted, as :func:`launcher_text`
-    spells it. Its directory must sit directly under :func:`temp_dir` of ``child_env``, the
-    harness's own: anywhere else the harness refuses every runner call. The directory is made,
-    mode 0700, when absent; one that is there must be a directory, not a link, owned by this
-    user with mode 0700. The file is a fresh temp file in it, mode 0700, renamed over the
-    launcher, so a link or a file a session left there is replaced and never followed or
-    written through. Any failure is :class:`ExecRefused` or ``OSError``."""
+    spells it. Its directory must sit directly under :func:`temp_dir` of ``child_env`` (with
+    ``avoid``), the harness's own: anywhere else the harness refuses every runner call. The
+    directory is made, mode 0700, when absent; one that is there must be a directory, not a
+    link, owned by this user with mode 0700. The file is a fresh temp file in it, mode 0700,
+    renamed over the launcher, so a link or a file a session left there is replaced and never
+    followed or written through. Any failure is :class:`ExecRefused` or ``OSError``."""
     check_launcher(launcher)
     folder = os.path.dirname(launcher)
-    home = temp_dir(child_env)
+    home = temp_dir(child_env, avoid)
     if os.path.dirname(folder) != home:
         raise ExecRefused("fence-runner launcher %s is not directly under the harness's temp "
                           "directory %s, where it would refuse every runner call: run with the "
@@ -591,8 +648,7 @@ class ExecAdapter(object):
         root = os.path.realpath(self.toolkit or toolkit_root.toolkit_root())
         path = os.path.join(root, rel)
         real = os.path.realpath(path)
-        if (not _RUNNER_PATH_RE.match(path) or "/../" in path + "/" or "/./" in path + "/"
-                or not os.path.isfile(path) or os.path.islink(path)
+        if (not hr.is_plain_path(path) or not os.path.isfile(path) or os.path.islink(path)
                 or os.path.commonpath([real, root]) != root):
             raise ExecRefused("fence runner %r is not a regular file under the toolkit root at "
                               "a path a prefix rule can match: nothing is launched" % path)
@@ -888,7 +944,8 @@ class ExecAdapter(object):
         ADR-16): every event of its type whose value at its key holds one of the substrings is
         a denial, ``{message, command}`` (:func:`_collect_denials`), wherever it stands in the
         stream. ``sandboxed`` counts the records whose ``toolTelemetry`` says the call ran in
-        the harness's sandbox (:func:`_sandbox_applied`, REQ-662 ADR-14)."""
+        the harness's sandbox (:func:`_sandbox_count`, REQ-662 ADR-14): read only where
+        ``output.sandboxed`` points, the harness's own tool record, when the block declares it."""
         spec = self.output
         out = {"present": False, "session_id": None, "is_error": None, "num_turns": None,
                "text": "", "cost": None, "denials": [], "error": None, "harness_error": None,
@@ -901,7 +958,7 @@ class ExecAdapter(object):
             out["present"] = doc is not None
             records = [doc] if doc is not None else []
 
-            def field(key, first=False):
+            def field(key, first=False, text=False):
                 return _at(doc, spec.get(key)) if doc is not None else None
         else:
             failed = spec.get("failed_event")
@@ -909,8 +966,8 @@ class ExecAdapter(object):
             out["present"] = bool(events)
             records = events
 
-            def field(key, first=False):
-                return _pick(events, spec.get(key), first)
+            def field(key, first=False, text=False):
+                return _pick(events, spec.get(key), first, text)
             if failed and error is None:
                 # The last turn's end decides: a stream whole on either event has one.
                 last = [e["type"] for e in events if e["type"] in (spec["terminal_event"],
@@ -933,7 +990,7 @@ class ExecAdapter(object):
             if body is None and error is None:
                 error = "the harness wrote no last-message file"
         else:
-            body = field("final_message")
+            body = field("final_message", text=True)
         out["text"] = body if isinstance(body, str) else ""
         if error is None and not out["text"].strip() and not failed_turn:
             error = "the final message is empty"
@@ -947,7 +1004,8 @@ class ExecAdapter(object):
             denied = field("denials")
             if isinstance(denied, list):
                 out["denials"] = denied
-        out["sandboxed"] = sum(1 for record in records if _sandbox_applied(record))
+        out["sandboxed"] = _sandbox_count(records, spec.get("sandboxed"),
+                                          spec["format"] == "jsonl-stream")
         out["error"] = error
         return out
 
@@ -1133,16 +1191,20 @@ def _command_items(events):
     return out
 
 
-def _pick(events, spec, first):
+def _pick(events, spec, first, text=False):
     """The value at ``spec``'s key path in the first (``first``) or last event whose ``type``
-    is ``spec``'s event and where that path is set, or None."""
+    is ``spec``'s event and where that path is set, or None. With ``text`` (the final message)
+    a string that is empty or only whitespace counts as not set: Copilot prints an
+    ``assistant.message`` with ``content: ""`` for each tool request, and one after the reply
+    would otherwise stand in for it."""
     if not spec:
         return None
     for event in (events if first else reversed(events)):
         if event.get("type") == spec["event"]:
             value = _at(event, spec["key"])
-            if value is not None:
-                return value
+            if value is None or (text and isinstance(value, str) and not value.strip()):
+                continue
+            return value
     return None
 
 
@@ -1159,19 +1221,40 @@ def _at(doc, path):
 
 
 #: Where a tool record says its call ran in the harness's sandbox (REQ-662 ADR-14): a
-#: ``sandboxApplied`` of ``"true"`` (or ``true``) at any depth under a ``toolTelemetry``
-#: object. Read from the harness's own records, never from the model's text (LESSON-847).
+#: ``sandboxApplied`` of ``"true"`` (or ``true``) at any depth under the object
+#: ``output.sandboxed`` names (Copilot's ``data.toolTelemetry`` of a
+#: ``tool.execution_complete``), or, on a block that names none, under any ``toolTelemetry``
+#: object of any record. Read from the harness's own records, never from the model's text
+#: (LESSON-847): a declared location keeps a model-written argument object holding the key
+#: from counting.
 TELEMETRY_KEY = "toolTelemetry"
 SANDBOX_APPLIED_KEY = "sandboxApplied"
 #: The longest denial message or refused command a collected denial keeps.
 DENIAL_TEXT_MAX = 300
 
 
-def _sandbox_applied(record):
+def _sandbox_count(records, where, stream):
+    """How many of ``records`` say a call ran in the harness's sandbox. ``where`` is
+    ``output.sandboxed``: ``{event, key}`` on a stream, each record of type ``event`` read at
+    ``key``, or a key path into the one JSON result; :data:`SANDBOX_APPLIED_KEY` is read at
+    any depth under what is there. With no ``where``, any record with the key at any depth
+    under a :data:`TELEMETRY_KEY` object counts, which can only count more."""
+    if not where:
+        return sum(1 for record in records if _sandbox_applied(record))
+    if stream:
+        nodes = [_at(record, where["key"]) for record in records
+                 if record.get("type") == where["event"]]
+    else:
+        nodes = [_at(record, where) for record in records]
+    return sum(1 for node in nodes if _sandbox_applied(node, True))
+
+
+def _sandbox_applied(record, under=False):
     """Whether ``record``, one parsed event or result, says a call ran in the harness's
-    sandbox (:data:`SANDBOX_APPLIED_KEY` under :data:`TELEMETRY_KEY`). Walked without
-    recursion, so no nesting the parser accepted can stop the walk."""
-    stack = [(record, False)]
+    sandbox (:data:`SANDBOX_APPLIED_KEY` under :data:`TELEMETRY_KEY`, or anywhere in it when
+    ``under``: ``record`` is then the telemetry object itself). Walked without recursion, so no
+    nesting the parser accepted can stop the walk."""
+    stack = [(record, under)]
     while stack:
         node, under = stack.pop()
         if isinstance(node, dict):
@@ -1211,14 +1294,18 @@ def _request_command(events, index, spec):
     """The command the denial ``events[index]`` refused, as ``output.denials.command``
     declares (``{event, key, join}``): the string at ``key`` in the latest event of type
     ``event``, the denial itself included, whose value at ``join`` equals the denial's, or in
-    the denial itself when ``join`` is left out. None when no such event holds one."""
+    the denial itself when ``join`` is left out. None when no such event holds one, and when
+    the denial's own join value is missing, empty or not a scalar: an empty id never names a
+    request, so it never joins to a request whose id is empty too. Only events before the
+    denial are read, so a request printed after it is never the one it refused."""
     denial = events[index]
     join = spec.get("join")
     if join is None:
         request = denial if denial.get("type") == spec["event"] else None
     else:
         want = _at(denial, join)
-        if want is None or isinstance(want, (dict, list)):
+        if want is None or isinstance(want, (dict, list, bool)) or \
+                (isinstance(want, str) and not want.strip()):
             return None
         request = next((event for event in reversed(events[:index + 1])
                         if event.get("type") == spec["event"] and _at(event, join) == want),

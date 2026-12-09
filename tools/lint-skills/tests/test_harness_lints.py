@@ -188,12 +188,70 @@ def test_codex_exec_section_sits_outside_the_loss_block():
     assert check.check_harness_loss_tables(REPO_ROOT) == []
 
 
+#: The exec docs REQ-662 stage 2 writes or extends for Copilot (BR-14), each with what it must
+#: carry: the Codex stage's twins.
+COPILOT_EXEC_DOCS = {
+    "README.md": ("### Copilot CLI under `/sprint --exec`", "<!-- exec-residuals: copilot -->",
+                  "`copilot` (`--harness copilot`)"),
+    "harness/copilot/README.md": ("## The exec block (REQ-662 stage 2)",),
+    "CHANGELOG.md": ("The `/sprint` exec engine on Copilot CLI (REQ-662, stage 2)",),
+}
+
+
+def test_exec_docs_carry_the_copilot_stage():
+    """REQ-662 BR-14 (stage 2): every doc the Copilot stage names carries its exec surface."""
+    for rel, needles in COPILOT_EXEC_DOCS.items():
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for needle in needles:
+            assert needle in text, (rel, needle)
+
+
+def test_copilot_exec_section_sits_outside_the_loss_block():
+    """REQ-662 BR-14 (stage 2): the Copilot exec section and its residuals are their own
+    section, after the interactive one's `harness-loss: copilot` block, so that block keeps
+    describing a session and the `harness-loss-table` lint stays clean on the tree."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    _lineno, block = check._loss_blocks(readme)["copilot"]
+    text = "\n".join(block)
+    assert "exec-residuals" not in text and "### Copilot CLI under" not in text
+    close = readme.index("<!-- /harness-loss: copilot -->")
+    assert close < readme.index("### Copilot CLI under `/sprint --exec`")
+    assert close < readme.index("<!-- exec-residuals: copilot -->")
+    assert check.check_harness_loss_tables(REPO_ROOT) == []
+
+
+def _changelog_entry(text, title):
+    """The CHANGELOG bullet whose bold title starts ``title``, to the next bullet or heading."""
+    lo = text.index("- **" + title)
+    ends = [i for i in (text.find("\n- **", lo + 1), text.find("\n#", lo + 1)) if i != -1]
+    return text[lo:min(ends) if ends else len(text)]
+
+
+def _copilot_exec_section(readme):
+    lo = readme.index("### Copilot CLI under `/sprint --exec`")
+    hi = readme.find("\n### ", lo + 1)
+    return readme[lo:hi if hi != -1 else len(readme)]
+
+
 def test_exec_docs_do_not_call_the_allowlist_a_gate():
     """REQ-662 BR-19, Rule B: the exec docs describe the allowlist as a convenience for the
-    routine tier, never as what stops a deny-tier command."""
+    routine tier, never as what stops a deny-tier command. Stage 2's Copilot docs are read as
+    well: the README's Copilot section, the adapter's README and the CHANGELOG's stage-2
+    entry."""
     import re
     bad = re.compile(r"(allowlist|deny_tier_render|allowlist-fidelity)[^.\n]{0,60}"
                      r"\b(prevents|blocks|stops|guarantees)\b", re.I)
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    for name, text in (
+            ("README.md Copilot section", _copilot_exec_section(readme)),
+            ("harness/copilot/README.md",
+             (REPO_ROOT / "harness" / "copilot" / "README.md").read_text(encoding="utf-8")),
+            ("CHANGELOG.md stage 2", _changelog_entry(
+                changelog, "The `/sprint` exec engine on Copilot CLI (REQ-662, stage 2)"))):
+        assert not bad.search(text), (name, bad.search(text).group(0))
+    # The scan reads what it says: a planted claim in the Copilot section is found.
+    assert bad.search(_copilot_exec_section(readme) + " The allowlist blocks pushes.")
     for rel in tuple(EXEC_DOCS) + (
             ".adlc/specs/REQ-662-exec-adapters-copilot-codex-gemini-cursor/requirement.md",
             ".adlc/specs/REQ-662-exec-adapters-copilot-codex-gemini-cursor/architecture.md"):

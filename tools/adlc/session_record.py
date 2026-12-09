@@ -14,10 +14,10 @@ session id is the one the launch's own stdout reported and must match ``SESSION_
 file is looked for only in the dated directories the declaration names, for the dates of the
 launch's start and of the read (the root itself where it names none), or, where the harness
 files each session in a directory of its own (REQ-662 ADR-12), only in the sub-directories of
-those whose name the declaration gives the session id; exactly one file may match; its real path lies inside the
-real path of the declared root; it is a regular file, opened without following a link; it was
-modified at or after the launch started; and only its first line is read, at most
-``SESSION_RECORD_READ_CAP`` bytes. The file is never written, moved or deleted.
+those whose name the declaration gives the session id; exactly one file may match; its real
+path lies inside the real path of the declared root; it is a regular file, opened without
+following a link; it was modified at or after the launch started; and only its first line is
+read, at most ``SESSION_RECORD_READ_CAP`` bytes. The file is never written, moved or deleted.
 
 Standard library only.
 """
@@ -120,6 +120,7 @@ def name_regex(spec, session_id):
 
 
 def _listing(directory):
+    """The names in ``directory``, sorted, or ``[]`` when it cannot be listed."""
     try:
         return sorted(os.listdir(directory))
     except OSError:

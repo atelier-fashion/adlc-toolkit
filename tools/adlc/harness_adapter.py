@@ -226,10 +226,12 @@ ENGINE_ENV = (ENGINE_ENV_PREFIX, "GH_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT"
 #: own event.
 DENIAL_COMMAND_KEYS = ("event", "key", "join")
 #: A ``bypass_config_keys`` path-keyed map (REQ-662 ADR-18): ``{map, entry, covers}``, every
-#: key required. ``covers`` says which checked paths an entry keyed by a path applies to.
+#: key required. ``covers`` says which checked paths an entry keyed by a path applies to. No
+#: shipped adapter declares ``ancestor`` (Copilot narrowed to ``exact`` on the recorded run's
+#: evidence); it is kept for a harness whose saved approval applies below its location.
 BYPASS_MAP_KEYS = ("map", "entry", "covers")
 BYPASS_COVERS = ("ancestor", "exact")
-_EXEC_REQUIRED =("working_copy", "trust_grant", "launch", "forbidden_flags", "exit_codes",
+_EXEC_REQUIRED = ("working_copy", "trust_grant", "launch", "forbidden_flags", "exit_codes",
                   "output", "env_passthrough", "engine_deny", "fence_runner",
                   "harness_version", "verification", "status", "prompt_delivery",
                   "prompt_flag", "prompt_variant", "context_delivery", "allow_render",
@@ -255,14 +257,22 @@ _EXEC_KEYS = set(_EXEC_REQUIRED) | {
     # REQ-662 stage 2 (ADR-12, ADR-14, ADR-15, ADR-16).
     "env_set", "forbidden_env", "fence_runner_env", "trust_watch", "denial_continues",
     # copilot-exec-manual.md fact 3: the runner reached through a launcher under temp.
-    "fence_runner_launcher"} | {
+    "fence_runner_launcher",
+    # The verify findings (F3): user directories whose files the harness loads in every
+    # repository, which must hold none.
+    "bypass_config_dirs",
+    # REQ-662 ADR-21: the child's GH_TOKEN is the harness's own login too.
+    "child_token_login"} | {
     key for _form, required, optional in _EXEC_FORM_KEYS for key in required + optional}
 _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: Where the parsed output holds each field. ``denials`` is the list a run's refusals land in.
 #: ``error_message`` is the harness's own message on a turn it ended itself, kept apart from the
-#: model's final message (BUG-309).
+#: model's final message (BUG-309). ``sandboxed`` is the object of the harness's own tool record
+#: under which ``sandboxApplied`` says a call ran in its sandbox (REQ-662 ADR-14): read only
+#: there, so a model-written argument holding the key counts for nothing; a block without it is
+#: read anywhere under a ``toolTelemetry`` object, which can only count more.
 _EXEC_OUTPUT_PATHS = ("session_id", "final_message", "is_error", "num_turns", "cost", "denials",
-                      "error_message")
+                      "error_message", "sandboxed")
 #: The one stream field that may also carry ``match`` (REQ-662 ADR-16): the substrings that make
 #: a record at ``{event, key}`` a denial, read from every event of that type.
 _EXEC_OUTPUT_MATCHED = ("denials",)
@@ -1039,6 +1049,11 @@ def _exec_env(src, block, data):
                                % (name,))
         if name in forbidden[:i]:
             raise AdapterError(src, ifield, "%r is listed twice" % name)
+        if engine_env(name):
+            raise AdapterError(src, ifield, "%s is a variable the engine sets in every launch's "
+                               "child itself (one of %s, a name ending `_` standing for each "
+                               "it starts), so forbidding it would contradict the launch "
+                               "(REQ-662 ADR-12)" % (name, ", ".join(ENGINE_ENV)))
     where = [("exec.%s[%d]" % (key, i), name) for key, names in lists
              for i, name in enumerate(names)]
     where += [("exec.env_set." + name, name) for name in env_set]
@@ -1198,6 +1213,94 @@ def _exec_surfaces(src, block):
         raise AdapterError(src, "exec.bypass_config_keys", "must name, per config surface, the "
                            "keys that relax approval or sandboxing; it may be empty only where "
                            "config_isolation keeps the harness from reading its config")
+
+
+#: A ``bypass_config_dirs`` pattern: a glob relative to its directory, matched case-folded
+#: against each entry's path below it with ``/`` between components (``*`` crosses them).
+_DIR_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]!/-]+\Z")
+
+
+def _exec_bypass_dirs(src, block):
+    """``bypass_config_dirs`` (the verify findings, F3): optional, a map from a user directory
+    (``$HOME/`` or ``$ADLC_HOME/``, no ``..``) to a non-empty list of glob patterns, each
+    relative to it with no ``..`` segment. The harness loads every file there in every
+    repository, so an entry below it that matches a pattern refuses the run; an absent or
+    empty directory passes, and one the engine cannot list refuses
+    (``exec_surfaces.bypass_scan``). Working-copy directories are config surfaces instead."""
+    if "bypass_config_dirs" not in block:
+        return
+    dirs = _need_map(src, "exec.bypass_config_dirs", block["bypass_config_dirs"])
+    for path, patterns in dirs.items():
+        field = "exec.bypass_config_dirs." + str(path)
+        if not isinstance(path, str) or not _user_path(path) or \
+                path.rstrip("/") in [p.rstrip("/") for p in _USER_PATH_PREFIXES]:
+            raise AdapterError(src, field, "must be a directory under $HOME/ or $ADLC_HOME/ "
+                               "without '..': the scan reads the operator's own directories; "
+                               "a working-copy directory is a config surface")
+        items = _need_list(src, field, patterns)
+        if not items:
+            raise AdapterError(src, field, "must not be empty: list the patterns of the files "
+                               "the harness loads from it")
+        for k, pattern in enumerate(items):
+            pfield = "%s[%d]" % (field, k)
+            _need_str(src, pfield, pattern)
+            if pattern.startswith("/") or ".." in pattern.split("/") or \
+                    not _DIR_PATTERN_RE.match(pattern):
+                raise AdapterError(src, pfield, "%r is not a glob relative to the directory "
+                                   "(letters, digits, `_.-/`, `*?[]!`, no leading `/` and no "
+                                   "`..` segment)" % pattern)
+
+
+#: ``exec.child_token_login``'s keys, every one required (REQ-662 ADR-21).
+CHILD_TOKEN_LOGIN_KEYS = ("refused_prefixes", "refused", "accepted")
+
+
+def _exec_child_token_login(src, block):
+    """``child_token_login: {refused_prefixes, refused, accepted}`` (REQ-662 ADR-21), optional:
+    the harness takes the child's ``GH_TOKEN`` as its own login, so the pre-flight refuses a
+    scoped child token starting with one of ``refused_prefixes`` (a non-empty list of non-empty
+    strings) unless the run shares the operator's credentials, naming ``refused`` (the kind of
+    token) and ``accepted`` (what the harness takes instead), each a non-empty string. Absent,
+    no token is checked (``sprint_exec.login_token_refusal``)."""
+    if "child_token_login" not in block:
+        return
+    field = "exec.child_token_login"
+    spec = _need_map(src, field, block["child_token_login"])
+    _unknown(src, field + ".", spec, set(CHILD_TOKEN_LOGIN_KEYS))
+    for key in CHILD_TOKEN_LOGIN_KEYS:
+        if key not in spec:
+            raise AdapterError(src, "%s.%s" % (field, key), "is required: child_token_login is "
+                               "{refused_prefixes, refused, accepted} (REQ-662 ADR-21)")
+    prefixes = _need_list(src, field + ".refused_prefixes", spec["refused_prefixes"])
+    if not prefixes:
+        raise AdapterError(src, field + ".refused_prefixes", "must not be empty: name the "
+                           "prefixes of the tokens the harness rejects as its login")
+    for i, prefix in enumerate(prefixes):
+        _need_str(src, "%s.refused_prefixes[%d]" % (field, i), prefix)
+    for key in ("refused", "accepted"):
+        _need_str(src, "%s.%s" % (field, key), spec[key])
+
+
+def _exec_denial_continues(src, block):
+    """``denial_continues`` (REQ-662 ADR-16): ``true`` or ``false``. ``true`` says the harness
+    carries on after a denial, so a run is ``denied`` only by the denials the stream records;
+    it is refused unless ``output.format`` is ``jsonl-stream`` and ``output.denials`` carries
+    ``match``, the collector that reads them. Without it no denial would be read, and a run
+    the harness refused mid-stream would end ``ok``."""
+    if "denial_continues" not in block:
+        return
+    value = _enum(src, "exec.denial_continues", block["denial_continues"], BOOLEANS)
+    if value != "true":
+        return
+    out = block.get("output") if isinstance(block.get("output"), dict) else {}
+    denials = out.get("denials")
+    if out.get("format") != "jsonl-stream" or not isinstance(denials, dict) or \
+            "match" not in denials:
+        raise AdapterError(src, "exec.denial_continues", "true needs output.format: "
+                           "jsonl-stream and an output.denials collector with match: a "
+                           "harness that carries on after a denial is read as denied only from "
+                           "the denials its stream records, and this block reads none "
+                           "(REQ-662 ADR-16)")
 
 
 def _exec_shell_timeout(src, spec):
@@ -1369,8 +1472,6 @@ def _exec_block(src, block, data, toolkit=None):
     _exec_trust_watch(src, block)
     _exec_fence_runner_env(src, block, data)
     _exec_fence_runner_launcher(src, block, data)
-    if "denial_continues" in block:
-        _enum(src, "exec.denial_continues", block["denial_continues"], BOOLEANS)
     _need_str(src, "exec.harness_version", block["harness_version"])
     _enum(src, "exec.status", block["status"], EXEC_STATUSES)
     _exec_probes(src, block, _enum(src, "exec.verification", block["verification"],
@@ -1413,6 +1514,7 @@ def _exec_block(src, block, data, toolkit=None):
                                "file (this block declares %s); declare none"
                                % block["deny_render"])
     _exec_surfaces(src, block)
+    _exec_bypass_dirs(src, block)
     _exec_shell_timeout(src, block["shell_timeout_s"])
     if "denied_stderr" in block:
         pattern = _need_str(src, "exec.denied_stderr", block["denied_stderr"])
@@ -1422,6 +1524,8 @@ def _exec_block(src, block, data, toolkit=None):
             raise AdapterError(src, "exec.denied_stderr", "is not a regular expression: %s"
                                % exc)
     _exec_output(src, block)
+    _exec_denial_continues(src, block)
+    _exec_child_token_login(src, block)
     _exec_session_record(src, block)
     for i, item in enumerate(block.get("allow_tools", [])):
         if item in EXEC_FILE_TOOLS:

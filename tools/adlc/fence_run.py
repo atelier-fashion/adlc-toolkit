@@ -150,14 +150,16 @@ def runner_path(root):
     return "%s/%s" % (root, RUNNER_REL)
 
 
-def called_as(environ):
+def called_as(environ, root=None):
     """The launcher this call came through, from ``exec_prompt.RUNNER_ENV``, which only a
-    launcher the engine wrote sets (``exec_adapter.launcher_text``), or None. Only a plain
-    absolute path named ``fence-run``, one a prefix rule matches unquoted, is taken: anything
-    else reads as no launcher. It chooses the words :func:`show` prints and nothing that runs."""
+    launcher the engine wrote sets (``exec_adapter.launcher_text``), or None. Only a path of
+    the launcher's own shape is taken (``exec_adapter.is_launcher``: plain, as
+    ``harness_render.is_plain_path`` reads it, ``<temp>/adlc-fence-<32 hex>/fence-run``), or
+    the runner's own path under ``root``: anything else reads as no launcher. It chooses the
+    words :func:`show` prints and nothing that runs."""
+    import exec_adapter as ea
     value = environ.get(ep.RUNNER_ENV) or ""
-    if (ROOT_RE.match(value) and value.endswith("/" + os.path.basename(RUNNER_REL))
-            and "/../" not in value + "/" and "/./" not in value + "/" and "//" not in value):
+    if ea.is_launcher(value) or (root is not None and value == runner_path(root)):
         return value
     return None
 
@@ -258,7 +260,7 @@ def show(rel, root, out=None, err=None, environ=None):
     try:
         records = fc.census(root)
         text = show_text(rel, root, records, environ.get(ep.SANDBOX_ENV) == "sandbox",
-                         called_as(environ))
+                         called_as(environ, root))
     except (fc.CensusError, ep.PromptBuildError) as exc:
         return refuse("show %s" % rel, str(exc), err)
     hits = ep.scan(text, "close-out" if rel == fc.CLOSEOUT_FILE else "pipeline")

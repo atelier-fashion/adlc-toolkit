@@ -35,7 +35,11 @@ uses (LESSON-716), and a file that cannot be read with certainty refuses the run
 whose value spans lines is a hit that names its lines, never its text (REQ-721 BR-8, BR-17).
 On a harness that sandboxes what no rule matches, the working-copy config also names the
 commit roots the engine resolved for that working copy (REQ-726 ADR-1), and the scan accepts
-exactly those there and nothing in the user config.
+exactly those there and nothing in the user config. Each ``bypass_config_dirs`` directory, a
+user folder whose files the harness loads in every repository, must hold no file matching its
+patterns: one that does refuses the run naming the file, and a folder that cannot be listed
+refuses too. Path-keyed saved approvals (REQ-662 ADR-18) are compared case-folded only where
+the filesystem compares names without case (:func:`covers`).
 
 What the render writes or removes in a working copy is hidden from git for the run, best
 effort (BR-17): a tracked path is marked ``skip-worktree`` and restored from the blob oid
@@ -48,6 +52,7 @@ only.
 """
 
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
@@ -93,6 +98,9 @@ Change = namedtuple("Change", "path expected found")
 #: ``"""`` or ``'''`` delimiter, ``value`` is None and ``lines`` the lines it is on, so no
 #: text from inside it is kept (REQ-721 ADR-6, BR-17).
 Hit = namedtuple("Hit", "path key value lines", defaults=(None,))
+#: One file found in a ``bypass_config_dirs`` directory: the directory, the entry's path below
+#: it (``/`` between components) and the pattern it matched. Names the file, never its text.
+DirHit = namedtuple("DirHit", "path entry pattern")
 #: One config surface: its path, and whether it is a directory.
 Surface = namedtuple("Surface", "rel directory")
 
@@ -1191,26 +1199,69 @@ def _json_hits(path, text, keys, owned, checked=()):
 
 #: The longest text of a path-keyed entry's value a :class:`Hit` keeps.
 _MAP_VALUE_MAX = 200
+#: A path-keyed entry's value that saves nothing: absent, null, or an empty list, object or
+#: string. Anything else under a covering location, under any key, is read as an approval.
+_MAP_EMPTY = ([], {}, "")
+
+
+def case_insensitive(path):
+    """Whether the filesystem holding ``path`` compares names without case: the deepest
+    component of its real path that exists and holds a cased letter, spelled with its case
+    swapped, is the same file. True where the probe cannot tell (no such component, or a probe
+    that errs), since folding case can only find more."""
+    parts = os.path.realpath(str(path)).split("/")
+    for i in range(len(parts) - 1, 0, -1):
+        swapped = parts[i].swapcase()
+        if swapped == parts[i]:
+            continue
+        try:
+            here = os.lstat("/".join(parts[:i + 1]))
+        except OSError:
+            continue
+        try:
+            there = os.lstat("/".join(parts[:i] + [swapped]))
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return _same(here, there)
+    return True
+
+
+def _path_key(path, fold_case):
+    """``path`` as :func:`covers` compares it: one Unicode normal form (NFD), case-folded only
+    when ``fold_case``, and ``posixpath.normpath``'s segments."""
+    text = unicodedata.normalize("NFD", str(path))
+    if fold_case:
+        text = unicodedata.normalize("NFD", text.casefold())
+    return posixpath.normpath(text) if text else text
 
 
 def covers(location, target, how):
     """Whether an entry a path-keyed map holds for ``location`` applies at ``target``
-    (REQ-662 ADR-18): both resolved (``realpath``) and compared as :func:`fold` compares
-    paths, ``exact`` when they are one path and ``ancestor`` also when ``location`` is a
-    directory above ``target``. A key is never split on dots."""
-    loc, tgt = fold(os.path.realpath(location)), fold(os.path.realpath(target))
+    (REQ-662 ADR-18): both resolved (``realpath``) and compared in one Unicode normal form,
+    case-folded where the filesystem holding ``target`` compares names without case
+    (:func:`case_insensitive`, which reads unsure as yes), ``exact`` when they are one path and
+    ``ancestor`` also when ``location`` is a directory above ``target``. A key is never split
+    on dots."""
+    fold_case = case_insensitive(target)
+    loc = _path_key(os.path.realpath(location), fold_case)
+    tgt = _path_key(os.path.realpath(target), fold_case)
     if loc == tgt:
         return True
     return how == "ancestor" and tgt.startswith(loc.rstrip("/") + "/")
 
 
 def _path_map_hits(path, doc, spec, checked):
-    """REQ-662 ADR-18: a :class:`Hit` for each entry of the path-keyed map ``spec["map"]`` in
-    the JSON config ``doc`` whose ``spec["entry"]`` is not empty and whose path covers one of
-    ``checked`` (:func:`covers`, under ``spec["covers"]``): an approval saved outside the argv
-    for a working copy or a main repository root. The hit's key names the map, the location
-    and the entry. A map, a location or an entry the scan cannot read with certainty refuses,
-    naming the file and the location, as a file that does not parse does."""
+    """REQ-662 ADR-18: a :class:`Hit` for each key with a value that is not empty
+    (:data:`_MAP_EMPTY`) in each entry of the path-keyed map ``spec["map"]`` in the JSON config
+    ``doc`` whose path covers one of ``checked`` (:func:`covers`, under ``spec["covers"]``): an
+    approval saved outside the argv for a working copy or a main repository root.
+    ``spec["entry"]`` is the key the harness is known to save approvals under, and is listed
+    first; any other key with a value is read as one too, since what it saves is unknown (fail
+    closed). The hit's key names the map, the location and the key. A map, a location or an
+    entry the scan cannot read with certainty refuses, naming the file and the location, as a
+    file that does not parse does."""
     node, name = doc, spec["map"]
     for part in name.split("."):
         node = node.get(part) if isinstance(node, dict) else None
@@ -1230,14 +1281,82 @@ def _path_map_hits(path, doc, spec, checked):
         if not isinstance(value, dict):
             raise SurfaceRefused(unreadable_text(path, "%s is not an object" % where,
                                                  JSON_ADVICE), path)
-        found = value.get(spec["entry"])
-        if found is None or found in ([], {}, ""):
+        if not any(covers(location, target, spec["covers"]) for target in checked):
             continue
-        if any(covers(location, target, spec["covers"]) for target in checked):
+        for key in sorted(value, key=lambda k: (k != spec["entry"], k)):
+            found = value[key]
+            if found is None or found in _MAP_EMPTY:
+                continue
             text = json.dumps(found)
             if len(text) > _MAP_VALUE_MAX:
                 text = text[:_MAP_VALUE_MAX - 1] + "…"
-            hits.append(Hit(path, "%s.%s" % (where, spec["entry"]), text))
+            hits.append(Hit(path, "%s.%s" % (where, key), text))
+    return hits
+
+
+#: The most :class:`DirHit` s one ``bypass_config_dirs`` directory yields: enough to name what
+#: to move, bounded for a directory holding a package tree.
+DIR_HITS_MAX = 20
+
+
+def _dir_problem(path, exc):
+    return SurfaceRefused("%s cannot be listed (%s), so whether it holds a file the harness "
+                          "loads in every repository is unknown (REQ-662 BR-16): make it "
+                          "readable or move it aside, then run again"
+                          % (path, exc.__class__.__name__), path)
+
+
+def dir_hits(path, patterns):
+    """The :class:`DirHit` s of the ``bypass_config_dirs`` directory ``path``: each entry at
+    any depth below it whose path relative to it (``/`` between components) matches one of
+    ``patterns`` (``fnmatch``, case-folded on both sides, so ``*`` crosses components), at most
+    :data:`DIR_HITS_MAX`, each folder's names in sorted order. A link is followed, as the
+    harness follows one: ``path`` may be the operator's link, a linked folder below it is
+    walked once, and a link whose name matches is a hit wherever it points. ``path`` absent is
+    clean, and so is an empty directory; ``path`` not a directory, or any folder below it that
+    cannot be listed, refuses (:class:`SurfaceRefused`): what the harness loads from it is
+    unknown."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        if os.path.lexists(path):
+            raise SurfaceRefused("%s is a link to nothing, so what the harness loads from it "
+                                 "is unknown (REQ-662 BR-16)" % path, path)
+        return []
+    except OSError as exc:
+        raise _dir_problem(path, exc)
+    if not stat.S_ISDIR(st.st_mode):
+        raise SurfaceRefused("%s is not a directory, so what the harness loads from it is "
+                             "unknown (REQ-662 BR-16): move it aside, then run again"
+                             % path, path)
+    folded = [(p, p.casefold()) for p in patterns]
+    hits, seen, stack = [], set(), [(path, "")]
+    while stack:
+        folder, rel = stack.pop()
+        try:
+            here = os.stat(folder)
+            if (here.st_dev, here.st_ino) in seen:
+                continue
+            seen.add((here.st_dev, here.st_ino))
+            with os.scandir(folder) as found:
+                entries = sorted(found, key=lambda e: e.name)
+        except OSError as exc:
+            raise _dir_problem(folder, exc)
+        below = []
+        for entry in entries:
+            name = rel + entry.name
+            match = next((p for p, f in folded if fnmatch.fnmatchcase(name.casefold(), f)),
+                         None)
+            if match is not None:
+                hits.append(DirHit(path, name, match))
+                if len(hits) >= DIR_HITS_MAX:
+                    return hits
+            try:
+                if entry.is_dir():
+                    below.append((entry.path, name + "/"))
+            except OSError as exc:
+                raise _dir_problem(entry.path, exc)
+        stack.extend(reversed(below))
     return hits
 
 
@@ -1265,12 +1384,17 @@ def bypass_scan(adapter, roots, environ, commit_roots=None, checked=()):
 
     A file whose list is one path-keyed map (REQ-662 ADR-18) hits on each non-empty entry
     whose location covers a working copy in ``roots`` or a path in ``checked`` (the main
-    repository roots); it is read in a JSON config only."""
+    repository roots); it is read in a JSON config only.
+
+    Each ``bypass_config_dirs`` directory is listed first (:func:`dir_hits`): a file there the
+    harness loads in every repository is a :class:`DirHit`."""
     data = _data(adapter)
     block = data.get("exec") or {}
     commit_roots = commit_roots or {}
     targets = list(roots) + [p for p in checked if p not in roots]
     hits = []
+    for rel, patterns in (block.get("bypass_config_dirs") or {}).items():
+        hits += dir_hits(user_path(rel, environ).rstrip("/") or "/", list(patterns))
     for rel, keys in (block.get("bypass_config_keys") or {}).items():
         user = is_user_path(rel)
         if user:
@@ -1301,7 +1425,12 @@ def bypass_scan(adapter, roots, environ, commit_roots=None, checked=()):
 def hit_text(data, hit):
     """The refusal for one :class:`Hit`: ``sets <key> = <value>`` for a one-line value, and
     ``sets <key> (<lines>)`` for one that spans lines, which quotes nothing from it (REQ-721
-    ADR-6, BR-17)."""
+    ADR-6, BR-17). For a :class:`DirHit`, the file found, never its text."""
+    if isinstance(hit, DirHit):
+        return ("harness %s: %s holds %s, a file matching %s that the harness loads in every "
+                "repository (bypass_config_dirs), so the run is refused (REQ-662 BR-16): move "
+                "it out of %s, then run again"
+                % (data.get("name"), hit.path, hit.entry, hit.pattern, hit.path))
     if hit.lines is not None:
         sets = "%s (%s)" % (hit.key, hit.lines)
     else:

@@ -49,6 +49,11 @@ def vocabulary(case):
     ("config-override", "launch", "-c"),
     ("isolation", "config_isolation", "--allow-all"),
     ("allow-all-tools", "launch", "--allow-all-tools"),
+    # The verify findings: Copilot's other permission widenings, each on its own.
+    ("copilot-yolo", "launch", "--yolo"),
+    ("copilot-allow-all-paths", "launch", "--allow-all-paths"),
+    ("copilot-allow-all-urls", "launch", "--allow-all-urls"),
+    ("copilot-autopilot", "launch", "--autopilot"),
 ])
 def test_exec_no_bypass_fires_on_each_spelling(case, key, entry):
     """AC-2: each spelling, `=` and two-token forms and a Codex `-c` override included."""
