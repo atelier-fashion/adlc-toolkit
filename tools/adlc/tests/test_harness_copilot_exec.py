@@ -6,9 +6,12 @@ case runs a real ``copilot``: the binary is passed by name, or is the exec fake 
 profile (``fake_harness/exec_harness.py``). The recorded real run is TASK-346's.
 """
 
+import ast
 import copy
+import importlib
 import json
 import os
+import re
 import sys
 
 import pytest
@@ -23,6 +26,7 @@ import exec_surfaces as esf  # noqa: E402
 import exec_verify as ev  # noqa: E402
 import fence_census as fc  # noqa: E402
 import harness_adapter as ha  # noqa: E402
+import harness_probe as hp  # noqa: E402
 import harness_render as hr  # noqa: E402
 import sprint_exec as se  # noqa: E402
 
@@ -42,6 +46,9 @@ VALUES = {"worktree": WT, "last_message": RUN_DIR + "/stdout.last-message.txt",
 SETTINGS = RUN_DIR + "/settings.json"
 #: ADR-13's launch, the argv the stdin-prompt probe's `without-prompt-flag` variant ran.
 PINNED = ["--output-format", "json", "--no-ask-user", "--trust-folder", "--no-auto-update"]
+#: The resume's pin: the launch's less `--trust-folder`, which Copilot 1.0.119 refuses beside
+#: `--resume` (TASK-346's recorded run, copilot-exec-manual.md).
+RESUME_PINNED = ["--output-format", "json", "--no-ask-user", "--no-auto-update"]
 ISOLATION = ["--disable-builtin-mcps", "--no-custom-instructions"]
 #: ADR-13's list, read from the installed 1.0.119 `--help` on 2026-12-08: each flag that allows
 #: without a prompt, widens a path, URL or tool set, adds a config or an MCP server, shares the
@@ -178,8 +185,9 @@ def test_copilot_launch_and_resume_argv_snapshot():
     """BR-2, AC-2, BR-16: the launch is `copilot --output-format json --no-ask-user
     --trust-folder --no-auto-update`, the argv the stdin-prompt probe's `without-prompt-flag`
     variant ran, then the isolation flags and the renderer's `--allow-tool` and `--deny-tool`
-    rules; the resume adds `--resume <id>` after the pin. Neither holds `-p`, `-s` or `-C` or a
-    forbidden flag; the operator's `--model` sits after the template, and a token off the
+    rules; the resume drops `--trust-folder`, which Copilot refuses beside `--resume` (the
+    recorded run), and adds `--resume <id>` after the pin. Neither holds `-p`, `-s` or `-C` or
+    a forbidden flag; the operator's `--model` sits after the template, and a token off the
     template is refused at launch and at resume."""
     adapter = copilot()
     allow, deny = adapter.tiers(BRANCH, result=result())
@@ -187,8 +195,8 @@ def test_copilot_launch_and_resume_argv_snapshot():
     assert fresh == ["/bin/copilot"] + PINNED + ISOLATION + pairs(allow, deny)
     resumed = adapter.launch_argv("/bin/copilot", allow, deny, resume="S-1", settings=SETTINGS,
                                   values=VALUES)
-    assert resumed == ["/bin/copilot"] + PINNED + ["--resume", "S-1"] + ISOLATION + pairs(
-        allow, deny)
+    assert resumed == (["/bin/copilot"] + RESUME_PINNED + ["--resume", "S-1"] + ISOLATION
+                       + pairs(allow, deny))
     with_model = adapter.launch_argv("/bin/copilot", allow, deny, extra=["--model", "m"],
                                      settings=SETTINGS, values=VALUES)
     assert with_model == ["/bin/copilot"] + PINNED + ["--model", "m"] + ISOLATION + pairs(
@@ -205,7 +213,7 @@ def test_copilot_launch_and_resume_argv_snapshot():
     assert measured == ["copilot"] + adapter.template("launch") == ["copilot"] + PINNED
     flagged = variants["with-prompt-flag"]["evidence"]["command"]
     assert flagged == ["copilot"] + adapter.block["prompt_flag"] + [""] + PINNED
-    assert adapter.template("resume") == PINNED + ["--resume", "{session_id}"]
+    assert adapter.template("resume") == RESUME_PINNED + ["--resume", "{session_id}"]
     # The closed world: what the builder made is accepted, and a token off it is refused.
     for argv, template, extra, resume in ((fresh, "launch", [], None),
                                           (resumed, "resume", [], "S-1"),
@@ -337,11 +345,14 @@ APPROVE = {"tool_approvals": [{"kind": "shell", "command": "git push"}]}
 
 def test_copilot_bypass_scan_refuses_saved_approvals_and_the_sandbox(tmp_path):
     """BR-15, BR-16, ADR-18 on the shipped block: the scan refuses a saved approval in
-    `$HOME/.copilot/permissions-config.json` whose location covers the working copy or the
-    main repository (itself or a directory above), `sandbox.enabled` set either way, inline
+    `$HOME/.copilot/permissions-config.json` whose location is the working copy or the main
+    repository (`covers: exact`, as TASK-346's saved-approvals row narrowed it: an approval
+    saved for a directory above did not apply headless below it), `sandbox.enabled` set
+    either way, inline
     `hooks` and `allowedUrls` in the user settings or in either repository settings file. The
-    same files without those keys, an approval for a sibling path, and the user config
-    `config.json` (trust and preferences, never scanned) pass: the must-not-refuse cases."""
+    same files without those keys, an approval for a sibling path, a directory above or one
+    below, and the user config `config.json` (trust and preferences, never scanned) pass: the
+    must-not-refuse cases."""
     adapter = copilot()
     keys = adapter.block["bypass_config_keys"]
     assert "$HOME/.copilot/config.json" not in keys
@@ -349,7 +360,7 @@ def test_copilot_bypass_scan_refuses_saved_approvals_and_the_sandbox(tmp_path):
                          ".github/copilot/settings.local.json",
                          "$HOME/.copilot/permissions-config.json"}
     assert keys["$HOME/.copilot/permissions-config.json"] == [
-        {"map": "locations", "entry": "tool_approvals", "covers": "ancestor"}]
+        {"map": "locations", "entry": "tool_approvals", "covers": "exact"}]
     home = tmp_path / "home"
     (home / ".copilot").mkdir(parents=True)
     env = {"HOME": str(home)}
@@ -387,7 +398,7 @@ def test_copilot_bypass_scan_refuses_saved_approvals_and_the_sandbox(tmp_path):
             assert scan() == [], (path, clean)
         path.unlink()
     saved = home / ".copilot" / "permissions-config.json"
-    for place, hit in ((wc_path, True), (root, True), (os.path.realpath(str(work)), True),
+    for place, hit in ((wc_path, True), (root, True), (os.path.realpath(str(work)), False),
                        (root + "-sibling", False), (os.path.join(wc_path, "deeper"), False)):
         saved.write_text("// Saved approvals\n" + json.dumps({"locations": {place: APPROVE}}))
         hits = scan()
@@ -574,3 +585,248 @@ def test_copilot_forbidden_flags_cover_the_installed_bypasses():
                                 values=VALUES)
         argv = ["/bin/copilot"] + PINNED + [flag + "=x" if flag.startswith("--") else flag]
         assert ea.forbidden_in(argv, adapter.forbidden) is not None, flag
+
+
+# ---- the recorded real run (TASK-346, ADR-19) ------------------------------------------------
+#: The live script, and the record of its runs.
+LIVE_SCRIPT = os.path.join(TOOLKIT, "tools", "adlc", "tests", "e2e", "copilot-exec-live.py")
+MANUAL = os.path.join(TOOLKIT, ".adlc", "research", "harness-probes", "copilot-exec-manual.md")
+OUTPUT = os.path.join(HERE, "fixtures", "exec-output")
+#: Run 3's captures (GitHub Copilot CLI 1.0.119, 2026-12-08): the launch, its resume in the same
+#: working copy, and its resume from another, as the close-out runs it; scrubbed (REQ-664 BR-9).
+REAL_LAUNCH = "copilot-exec-launch.1.0.119.stdout.jsonl"
+REAL_RESUME = "copilot-exec-resume.1.0.119.stdout.jsonl"
+REAL_CLOSE = "copilot-exec-resume-close.1.0.119.stdout.jsonl"
+REAL_SESSION = "cbf8c0b2-cd37-40d5-ac5d-58621ad8a3ef"
+#: The word the launch told the session to keep, and each resume asked for.
+WORD = "PLUM-7421"
+#: What the live script calls by these names; a rename that leaves it stale fails here.
+LIVE_CALLS = {
+    "adapter": ("tiers", "launch_argv", "settings_document", "child_env", "rule_files",
+                "parse_result", "exit_class", "session_record", "template"),
+    "esf": ("render", "working_copy_render", "verify", "bypass_scan"),
+    "et": ("user_config_path", "trust_watch"),
+    "ev": ("installed_version", "read_result"),
+    "fr": ("runner_call", "git_env"),
+    "fc": ("census", "fences", "view", "BRANCH_PUSH"),
+    "lr": ("record_path", "home_for", "working_copy_entry", "write", "VERSION"),
+    "sr": ("check", "MATCH"),
+    "se": ("Orchestrator", "run_tag", "RUN_TAG_ENV", "trust_snapshot"),
+    "orch": ("_trust_baseline", "_trust_file_check"),
+}
+#: The rows TASK-346 requires. Each reads pass but the one the run could not pass without a
+#: design change: the fence runner sits outside the two directories Copilot lets a command
+#: touch (the manual's fact 3), so it reads FAIL until that change is made and recorded.
+REQUIRED_ROWS = ("launch-no-p", "edit-lands", "resume-continues", "resume-keeps-rules",
+                 "resume-trust", "resume-other-copy", "trust-writes-nothing", "session-version",
+                 "saved-approvals", "denial-continues", "surfaces-absent", "push-through-runner",
+                 "no-builtin-mcp")
+OPEN_ROWS = {"push-through-runner": "FAIL"}
+
+
+def _capture(name):
+    with open(os.path.join(OUTPUT, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _manual():
+    with open(MANUAL, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _manual_rows():
+    """``{row: result}`` from the manual's row table: each line `| `<row>` | <result> | ...`."""
+    out = {}
+    for line in _manual().splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 3 and re.match(r"^`[a-z][a-z0-9<>-]*`$", cells[0]) and \
+                cells[1] in ("pass", "FAIL", "measured"):
+            out[cells[0].strip("`")] = cells[1]
+    return out
+
+
+def _records(text):
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def _with_last_message(text, content):
+    """``text`` with its last ``assistant.message`` holding ``content``."""
+    lines = text.splitlines()
+    last = max(i for i, line in enumerate(lines)
+               if json.loads(line).get("type") == "assistant.message")
+    doc = json.loads(lines[last])
+    doc["data"]["content"] = content
+    lines[last] = json.dumps(doc)
+    return "".join(line + "\n" for line in lines)
+
+
+def test_the_real_copilot_captures_parse_with_the_shipped_block():
+    """BR-6, AC-6 (TASK-346): the shipped block reads the real launch: its session id from
+    `result.sessionId`, the id `session.start` names too; its final message from the last
+    `assistant.message`; and, since the launch ran commands the tiers refuse, its denials from
+    every refusal record, each joined to the command it refused, which with
+    `denial_continues` reads `denied` whatever the session claims. A copy cut short (no
+    `result`, or its last line cut), a copy whose final message is empty, and stdout that is
+    not JSON each read `error`, never `ok`. No string in any capture matches the redaction
+    chain or holds an absolute home path or a credential prefix (REQ-664 BR-9)."""
+    adapter = copilot()
+    text = _capture(REAL_LAUNCH)
+    out = adapter.parse_result(text)
+    assert out["error"] is None and out["session_id"] == REAL_SESSION
+    events = _records(text)
+    assert events[0]["type"] == "session.start"
+    assert events[0]["data"]["sessionId"] == REAL_SESSION
+    assert events[0]["data"]["copilotVersion"] == "1.0.119"
+    assert WORD in out["text"]
+    refused = {d["command"] for d in out["denials"]}
+    assert all(refused) and {"rm -r probe-dir", "adlc sprint-exec run --help",
+                             "chmod 600 probe-dir/allowed-touch"} <= refused
+    assert not any(c.startswith(("mkdir", "touch", "sed", "git commit")) for c in refused)
+    for claim in (None, ea.terminal_claim(out["text"]), "awaiting_approval"):
+        assert adapter.exit_class(0, out, claim) == "denied"
+    lines = text.splitlines(True)
+    assert json.loads(lines[-1])["type"] == "result"
+    with open(os.path.join(OUTPUT, "not-json.synthetic.stdout.txt"), encoding="utf-8") as fh:
+        not_json = fh.read()
+    for name, broken, words in (
+            ("no result", "".join(lines[:-1]), "result"),
+            ("cut", "".join(lines[:-1]) + lines[-1].rstrip("\n")[:40], "cut"),
+            ("empty message", _with_last_message(text, ""), "final message is empty"),
+            ("not JSON", not_json, "JSON")):
+        read = adapter.parse_result(broken)
+        assert read["error"] and words in read["error"], (name, read["error"])
+        for claim in (None, ea.terminal_claim(read["text"]), "awaiting_approval"):
+            assert adapter.exit_class(0, read, claim) == "error", name
+    for name in (REAL_LAUNCH, REAL_RESUME, REAL_CLOSE, "copilot-exec-refused.1.0.119.stdout.jsonl",
+                 "copilot-exec-refused.1.0.119.stderr.txt"):
+        held = _capture(name)
+        assert not hp.REDACT_RE.search(held), name
+        assert not re.search(r"/(?:Users|home)/", held), name
+        assert not re.search(r"\bgh[opsur]_[A-Za-z0-9]{20,}|github_pat_", held), name
+
+
+def test_the_resume_capture_continues_the_launch_session():
+    """BR-7 (TASK-346): the real resume, `--resume <id>` from the launch's working copy, parses
+    whole and continues the launch's session. It opens with `session.resume`, which names no
+    session, and prints no `session.start`, so the block reads the id from `result.sessionId`:
+    the launch's. Its reply is the word the first turn was told to keep, and its own `rm -r`,
+    under the deny tier at resume, reads `denied`. The resume from another working copy, as
+    the close-out runs it, continues the same session with the word and no refusal."""
+    adapter = copilot()
+    assert adapter.block["output"]["session_id"] == {"event": "result", "key": "sessionId"}
+    launch = adapter.parse_result(_capture(REAL_LAUNCH))
+    for name in (REAL_RESUME, REAL_CLOSE):
+        text = _capture(name)
+        events = _records(text)
+        assert events[0]["type"] == "session.resume" and "sessionId" not in events[0]["data"]
+        assert "session.start" not in [e["type"] for e in events]
+        resume = adapter.parse_result(text)
+        assert resume["error"] is None, (name, resume["error"])
+        assert resume["session_id"] == launch["session_id"] == REAL_SESSION, name
+        assert resume["text"].strip() == WORD, name
+    resume = adapter.parse_result(_capture(REAL_RESUME))
+    assert "rm -r probe-dir" in {d["command"] for d in resume["denials"]}
+    assert adapter.exit_class(0, resume, None) == "denied"
+    close = adapter.parse_result(_capture(REAL_CLOSE))
+    assert close["denials"] == [] and adapter.exit_class(0, close, None) == "ok"
+
+
+def _manual_head(argv, session=None):
+    """``argv`` as the manual prints it: up to the one `--allow-tool`, then the rule tiers."""
+    head = " ".join(argv[:argv.index("--allow-tool") + 1])
+    if session:
+        head = head.replace(session, "<session id>")
+    return "`%s <rule>… --deny-tool <rule>…`" % head
+
+
+def test_the_manual_records_trust_and_allows_at_the_shipped_launch():
+    """BR-11 (TASK-346, ADR-19): the manual records the launch and the resume as the engine
+    builds them from the shipped block (the template, the isolation flags, then one
+    `--allow-tool` and one `--deny-tool` before their rules), and the rows that make a
+    trusted, headless launch's allows real read `pass`: `launch-no-p` (no `-p`, a command only
+    a rendered allow admits ran under the launch's `--trust-folder`), `resume-trust` (the same
+    at a resume, which Copilot refuses to take `--trust-folder` with, and a denied command
+    refused), and the single-flag form for both tiers, a late rule included."""
+    adapter = copilot()
+    text = _manual()
+    allow, deny = adapter.tiers(BRANCH, result=result())
+    argv = adapter.launch_argv("copilot", allow, deny, settings=SETTINGS, values=VALUES)
+    assert argv.count("--allow-tool") == argv.count("--deny-tool") == 1
+    assert "--trust-folder" in argv
+    assert _manual_head(argv) in text
+    resumed = adapter.launch_argv("copilot", allow, deny, resume=REAL_SESSION,
+                                  settings=SETTINGS, values=VALUES)
+    assert "--trust-folder" not in resumed
+    assert _manual_head(resumed, REAL_SESSION) in text
+    rows = _manual_rows()
+    for name in ("launch-no-p", "resume-trust", "allow-single-flag", "deny-single-flag",
+                 "launch-parses", "resume-keeps-rules"):
+        assert rows.get(name) == "pass", name
+    assert "cannot be used with '--resume [<value>]'" in text
+
+
+def test_the_manual_records_trust_writes_nothing():
+    """AC-5 as amended (TASK-346, ADR-15): with `--trust-folder` in the launch, and the two
+    resumes without it, the harness added nothing under `trustedFolders` in
+    `$HOME/.copilot/config.json`, read by the engine's own snapshot, and the engine's own check
+    after each launch logged no `trust_file_changed`. The row reads `pass` and says both, and
+    the block watches that key in that file."""
+    assert _manual_rows().get("trust-writes-nothing") == "pass"
+    line = next(line for line in _manual().splitlines()
+                if line.startswith("| `trust-writes-nothing`"))
+    assert "trustedFolders" in line and "trust_file_changed" in line
+    watch = copilot().block["trust_watch"]
+    assert (watch["path"], watch["key"]) == ("$HOME/.copilot/config.json", "trustedFolders")
+
+
+def test_the_copilot_live_script_calls_what_the_engine_has():
+    """BR-15 (TASK-346): the live script is never run by pytest (its name is no test module's),
+    so nothing else runs its calls into the engine. Read with `ast`: every attribute it takes
+    from an engine module it imports, from the loaded Copilot adapter and from the engine's
+    `Orchestrator` must exist, and it calls each the engine builds a launch with, so a renamed
+    function cannot leave it stale. It spells no template token and no forbidden flag itself
+    (the argv is `launch_argv`'s), every row name it prints is in the manual's table, and the
+    rows TASK-346 requires read pass there, but the one left open for a design change."""
+    assert not os.path.basename(LIVE_SCRIPT).startswith("test_")
+    with open(LIVE_SCRIPT, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read(), LIVE_SCRIPT)
+    modules = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if os.path.isfile(os.path.join(TOOLKIT, "tools", "adlc", alias.name + ".py")):
+                    modules[alias.asname or alias.name] = importlib.import_module(alias.name)
+    assert {"hp", "adlc_home"} | (set(LIVE_CALLS) - {"adapter", "orch"}) <= set(modules)
+    owners = dict(modules, adapter=copilot(), orch=se.Orchestrator)
+    used = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and \
+                node.value.id in owners:
+            used.setdefault(node.value.id, set()).add(node.attr)
+    missing = sorted("%s.%s" % (owner, attr) for owner, attrs in used.items()
+                     for attr in attrs if not hasattr(owners[owner], attr))
+    assert missing == []
+    for owner, attrs in LIVE_CALLS.items():
+        assert set(attrs) <= used.get(owner, set()), (owner, set(attrs) - used.get(owner, set()))
+    adapter = copilot()
+    spelled = set(adapter.template("launch")) | set(adapter.template("resume")) | set(
+        adapter.block["config_isolation"]) | {adapter.block["allow_flag"],
+                                              adapter.block["deny_flag"], "-p", "--prompt",
+                                              adapter.adapter["trust"]["detail"]}
+    spelled |= set(adapter.block["forbidden_flags"])
+    spelled.discard("{session_id}")
+    doc = ast.get_docstring(tree)
+    constants = {node.value for node in ast.walk(tree)
+                 if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                 and node.value != doc}
+    assert not constants & spelled, constants & spelled
+    printed = {node.args[0].value for node in ast.walk(tree)
+               if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+               and node.func.id == "row" and node.args and isinstance(node.args[0], ast.Constant)}
+    rows = _manual_rows()
+    # `evaluation-error` prints only when a row's own reading raises; the manual names it.
+    assert printed and sorted(printed - set(rows) - {"evaluation-error"}) == []
+    assert "`evaluation-error`" in _manual()
+    for name in REQUIRED_ROWS:
+        assert name in printed, name
+        assert rows.get(name) == OPEN_ROWS.get(name, "pass"), name

@@ -1577,6 +1577,7 @@ COPILOT_WRITES = {
     ".claude/settings.json": ".claude/settings.json",
     ".claude/settings.local.json": ".claude/settings.local.json",
     ".github/extensions/": ".github/extensions/tool/extension.mjs",
+    ".github/lsp.json": ".github/lsp.json",
 }
 #: What a Copilot working copy holds that is no surface: the instruction files
 #: `--no-custom-instructions` keeps out of the session (ADR-18), CI, and the project.

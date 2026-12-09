@@ -792,20 +792,22 @@ def test_json_parser_is_unchanged_and_fails_closed(adapter):
 
 def test_output_fixtures_say_where_they_come_from():
     """REQ-662 BR-6: every parser fixture says in its name whether it is a real capture (the
-    harness version it was captured from), cut from one, or written by hand; and no fixture
-    holds an absolute home path."""
+    harness version it was captured from: codex-cli 0.166.0, or GitHub Copilot CLI 1.0.119 for
+    TASK-346's recorded run), cut from one, or written by hand; and no fixture holds an
+    absolute home path."""
     names = sorted(os.listdir(OUTPUT))
     assert "README.md" in names and "synthetic" in _fixture("README.md")
     kinds = set()
     for name in names:
         if name != "README.md":
-            kind = next((k for k in (".synthetic.", ".derived.", ".0.166.0.") if k in name), None)
+            kind = next((k for k in (".synthetic.", ".derived.", ".0.166.0.", ".1.0.119.")
+                         if k in name), None)
             assert kind, name
             kinds.add(kind)
         text = _fixture(name)
         for home in ("/Users/", "/home/", "/root/"):
             assert home not in text, (name, home)
-    assert kinds == {".synthetic.", ".derived.", ".0.166.0."}
+    assert kinds == {".synthetic.", ".derived.", ".0.166.0.", ".1.0.119."}
 
 
 def test_denied_stderr_reads_the_harness_stderr_only():
@@ -1012,7 +1014,10 @@ def test_launch_argv_snapshot():
     fresh = _launch(copilot, extra=["--model", "m"])[0]
     assert fresh == pinned + ["--model", "m"] + isolation + tiers
     resumed = _launch(copilot, resume="S-1")[0]
-    assert resumed == pinned + ["--resume", "S-1"] + isolation + tiers
+    # The resume holds no --trust-folder: Copilot 1.0.119 refuses it beside --resume
+    # (TASK-346's recorded run).
+    assert resumed == [t for t in pinned if t != "--trust-folder"] + ["--resume", "S-1"] \
+        + isolation + tiers
     for argv in (fresh, resumed):
         assert not {"-p", "-s", "-C"} & set(argv)
         assert ea.forbidden_in(argv, copilot.forbidden) is None

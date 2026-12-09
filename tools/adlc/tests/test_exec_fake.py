@@ -77,7 +77,7 @@ def copilot_adapter(directory):
          "  launch: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update]\n"),
         ('  resume: [-s, --output-format, json, --no-ask-user, -C, "{worktree}", --resume, '
          '"{session_id}"]\n',
-         "  resume: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update, "
+         "  resume: [--output-format, json, --no-ask-user, --no-auto-update, "
          '--resume, "{session_id}"]\n'),
         ("  settings_keys: {allow: [permissions, allow], deny: [permissions, deny]}\n",
          "  settings_keys: {}\n  allow_tools: [write]\n"
@@ -88,7 +88,7 @@ def copilot_adapter(directory):
             if "    - %s\n" % flag not in old_forbidden)),
         (old_output,
          "  output:\n    format: jsonl-stream\n    source: stdout\n"
-         "    session_id: {event: session.start, key: data.sessionId}\n"
+         "    session_id: {event: result, key: sessionId}\n"
          "    terminal_event: result\n"
          "    final_message: {event: assistant.message, key: data.content}\n"
          "    denials: {event: tool.execution_complete, key: data.error.message, "
@@ -384,9 +384,11 @@ def test_copilot_profile_refuses_p_and_runs_the_clean_argv(tmp_path):
     `--prompt=x`) exits 86 naming it, because Copilot's templates hold none; an option Copilot
     does not take and a positional prompt are usage errors (exit 2). The engine's launch argv
     runs clean: exit 0, no refusal, a whole stream. The engine's resume argv, with the session
-    id the launch printed, runs the close-out clean too: exit 0, the same session, its records
-    appended to the session's `events.jsonl`. REQ-738's guard, reading ADR-12's declaration,
-    finds that file and reads the declared version from it after each (REQ-662 ADR-12)."""
+    id the launch printed, runs the close-out clean too: exit 0, the same session (named by
+    `result.sessionId`: the resume opens with `session.resume`, as Copilot's did in TASK-346's
+    recorded run), its records appended to the session's `events.jsonl`. REQ-738's guard,
+    reading ADR-12's declaration, finds that file and reads the declared version from it after
+    each (REQ-662 ADR-12)."""
     box = copilot_box(tmp_path)
     argv = engine_argv(box)
     for extra, named in ((["-p", "x"], "-p"), (["-px"], "-p"), (["--prompt", "x"], "--prompt"),
@@ -428,10 +430,58 @@ def test_copilot_profile_refuses_p_and_runs_the_clean_argv(tmp_path):
     assert closed["text"].startswith("Terminal state: closed-out")
     assert box.launches()[-1]["opts"]["session"] == launched["session_id"]
     lines = records(eh.read_text(state))
-    assert lines[0] == first and [e["type"] for e in lines].count("session.start") == 2
+    kinds = [e["type"] for e in lines]
+    assert lines[0] == first and (kinds.count("session.start"), kinds.count("session.resume")) \
+        == (1, 1)
+    assert "session.start" not in [e["type"] for e in records(res.stdout)]
     found = sr.check(SESSION_RECORD, closed["session_id"], started, DECLARED, str(box.home),
                      wait=0, created=started)
     assert found["result"] == sr.MATCH, found
+
+
+#: A launch Copilot CLI 1.0.119 refused before the session ran (an empty HOME: no login), as
+#: TASK-346's recorded run captured it (fixtures/exec-output/README.md).
+REFUSED = os.path.join(HERE, "fixtures", "exec-output", "copilot-exec-refused.1.0.119")
+
+
+def test_copilot_profile_prints_a_refused_turn_as_the_recorded_run_did(tmp_path):
+    """TASK-346: a turn Copilot refuses before the session runs prints `Error: <message>` on
+    stderr and one `result` record on stdout, `exitCode` 1 and no premium request, with no
+    `session.start` and no message, and exits 1, as the recorded run's refused launches did;
+    the fake's record has the real one's keys. The engine reads it `error` (an empty final
+    message), and the session its `result` names was never filed. `--trust-folder` beside
+    `--resume` is Copilot's usage error, exit 1 with nothing on stdout, and the engine's resume
+    holds no `--trust-folder`."""
+    with open(REFUSED + ".stdout.jsonl", encoding="utf-8") as fh:
+        [real] = records(fh.read())
+    with open(REFUSED + ".stderr.txt", encoding="utf-8") as fh:
+        real_err = fh.read()
+    assert real_err.startswith("Error: No authentication information found.")
+    box = copilot_box(tmp_path)
+    box.req(refuse_turn="No authentication information found.", exit=1)
+    res = fake(box, *engine_argv(box), prompt="the task\n")
+    assert res.returncode == 1, res.stderr
+    assert res.stderr.startswith("Error: No authentication information found.")
+    [done] = records(res.stdout)
+    assert skeleton(done) == skeleton(real)
+    assert (done["type"], done["exitCode"], done["usage"]["premiumRequests"]) == (
+        real["type"], real["exitCode"], real["usage"]["premiumRequests"]) == ("result", 1, 0)
+    for stdout, stderr in ((res.stdout, res.stderr),
+                           (json.dumps(real) + "\n", real_err)):
+        parsed = box.copilot.parse_result(stdout)
+        assert parsed["session_id"] == records(stdout)[0]["sessionId"], parsed
+        assert parsed["error"] == "the final message is empty", parsed
+        assert box.copilot.exit_class(1, parsed, ea.terminal_claim(parsed["text"]),
+                                      stderr) == "error"
+    assert not (box.home / ".copilot" / "session-state").exists()
+
+    resume = engine_argv(box, resume="S-1")
+    assert "--trust-folder" not in resume and "--trust-folder" in engine_argv(box)
+    at = resume.index("--resume")
+    res = fake(box, *(resume[:at] + ["--trust-folder"] + resume[at:]), prompt="x\n")
+    assert (res.returncode, res.stdout) == (1, "")
+    assert res.stderr == ("error: the argument '--trust-folder' cannot be used with "
+                          "'--resume [<value>]'\n")
 
 
 def test_copilot_profile_writes_a_trusted_folder_when_scripted(tmp_path):

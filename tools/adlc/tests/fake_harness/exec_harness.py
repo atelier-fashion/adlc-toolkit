@@ -24,7 +24,8 @@ Its profile is chosen by the name it is installed under, which the wrapper passe
   ADR-13, ``--output-format json --no-ask-user --trust-folder --no-auto-update`` with
   ``--disable-builtin-mcps``, ``--no-custom-instructions``, ``--model <m>``, ``--resume <id>``,
   and ``--allow-tool`` and ``--deny-tool``, each repeated or followed by several rules, as the
-  engine writes them. No prompt argument: a ``-p`` (or ``--prompt``) fails loudly as a
+  engine writes them; ``--trust-folder`` beside ``--resume`` exits 1 with Copilot's own usage
+  error, as 1.0.119 does. No prompt argument: a ``-p`` (or ``--prompt``) fails loudly as a
   forbidden flag does (BR-12), since Copilot's templates hold none. Under ``--output-format
   json`` it prints Copilot CLI 1.0.119's records in the shape of
   ``tests/fixtures/copilot-1.0.119-events.jsonl``: ``session.start``, ``user.message``, per call
@@ -54,9 +55,12 @@ sandbox would. ``trust_itself`` (a JSON user config, ``//`` comment lines allowe
 ``$HOME`` or absolute) adds the working directory to its ``trustedFolders``, keeping its
 comments and other keys: a harness writing the trust the engine watches for. ``stream``,
 ``no_session`` and ``no_last_message`` (an empty reply) shape the stream as they shape the
-jsonl profile's; ``refuse_turn`` writes the harness's message on stderr and prints no stream,
-which no capture has measured yet. Each id in the stream is fresh, and ``result.exitCode`` is
-0: the engine reads the process's code.
+jsonl profile's; ``refuse_turn`` writes ``Error: <message>`` on stderr and, under
+``--output-format json``, one ``result`` record on stdout (``exitCode`` 1, the session id, no
+premium request) with no ``session.start`` and no message, and exits 1, as the two refused
+launches of the recorded run did (copilot-exec-manual.md, rows auth-home and auth-gh-token).
+Each id in the stream is fresh, and a run's ``result.exitCode`` is 0: the engine reads the
+process's code.
 
 Scenario keys per REQ, besides REQ-659's: ``stderr`` (text written to stderr at exit),
 ``commands`` (shell commands run in the working copy mid-run; the jsonl profile reports each
@@ -134,7 +138,8 @@ records it printed as ``$HOME/.copilot/session-state/<id>/events.jsonl``, replac
 one, the first line its ``session.start`` naming the id (``data.sessionId``) and the version
 (``data.copilotVersion``: the last word of the ``--version`` answer, its trailing ``.`` dropped).
 ``rollout`` shapes the file's first line the same way (``skip``, ``version``, ``type``, ``id``),
-and a resume appends its records to it unless ``closeout`` sets ``rollout_append`` false.
+and a resume appends its records to it, its ``session.resume`` first, unless ``closeout`` sets
+``rollout_append`` false: the file keeps one ``session.start``, as the recorded run's did.
 """
 
 import json
@@ -374,10 +379,20 @@ def copilot_result(text, spec, sid):
     """``copilot --output-format json``'s output: one record per line on stdout
     (:func:`copilot_events`), filed as the session's ``events.jsonl`` too; under any other
     format, the reply alone. A turn the harness refuses (``refuse_turn``) writes its message
-    on stderr and prints no stream: no capture has shown what Copilot prints there."""
+    on stderr and, under the JSON format, a lone ``result`` record with ``exitCode`` 1, as the
+    recorded run's refused launches printed: no ``session.start``, so the session is filed
+    nowhere the engine reads."""
     opts = RUN["opts"]
     if spec.get("is_error"):
         sys.stderr.write("Error: %s\n" % text)
+        if opts.get("output_format") == "json":
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            print(json.dumps({"type": "result", "timestamp": stamp, "sessionId": sid,
+                              "exitCode": 1, "usage": {
+                                  "premiumRequests": 0, "totalApiDurationMs": 0,
+                                  "sessionDurationMs": 90, "codeChanges": {
+                                      "linesAdded": 0, "linesRemoved": 0,
+                                      "filesModified": []}}}))
         return
     if opts.get("output_format") != "json":
         print(text)
@@ -410,7 +425,8 @@ def copilot_version(top):
 
 def copilot_events(text, spec, sid):
     """This launch's records, each with the keys ``copilot-1.0.119-events.jsonl`` gives its
-    type: ``session.start`` (unless ``no_session``), ``user.message`` echoing the prompt, then per
+    type: ``session.start`` (``session.resume``, naming no session, under ``--resume``; neither
+    with ``no_session``), ``user.message`` echoing the prompt, then per
     record of :data:`RUN` an ``assistant.message`` whose ``toolRequests`` ask for the call, its
     ``tool.execution_start`` with the command at ``data.arguments.command``, and its
     ``tool.execution_complete`` under the same ``data.toolCallId``: ``success: true`` with the
@@ -453,7 +469,18 @@ def copilot_events(text, spec, sid):
             data["serverTools"] = {"provider": "openai-responses"}
         add("assistant.message", data)
 
-    if not spec.get("no_session"):
+    if RUN["opts"].get("resume") and not spec.get("no_session"):
+        # A resume opens with session.resume, which names no session: only ``result`` does
+        # (TASK-346's recorded run, the keys of its record).
+        cwd = os.path.realpath(os.getcwd())
+        add("session.resume", {
+            "resumeTime": stamp(), "contextTier": None, "sessionLimits": None,
+            "context": {"cwd": cwd, "gitRoot": cwd}, "remoteSteerable": False,
+            "eventsFileSizeBytes": 0, "eventCount": 0, "selectedModel": "auto",
+            "alreadyInUse": False, "sessionWasActive": False, "responsesReasoningKept": False,
+            "providerRouting": {"capiEnabled": True, "defaultProvider": None,
+                                "registeredModel": None, "withdrawnModelIds": []}})
+    elif not spec.get("no_session"):
         start = {"sessionId": sid, "version": 1, "producer": "copilot-agent"}
         if version is not None:
             start["copilotVersion"] = version
@@ -900,8 +927,8 @@ def close_out(top, spec, argv, prompt):
                            if k in close})
     if RUN["profile"] in ("jsonl", "copilot"):
         # A resume's stream names the session it resumed (``thread.started``, or Copilot's
-        # ``session.start``, which no resume capture has confirmed yet), unless the scenario's
-        # close-out says another.
+        # ``result.sessionId``: its resume opens with ``session.resume``, which names none, as
+        # the recorded run's resumes did), unless the scenario's close-out says another.
         shaped["sid"] = close.get("sid", RUN["opts"]["session"])
     result("Terminal state: closed-out\nChore commit: %s" % commit, shaped)
     raise SystemExit(0)
@@ -1031,6 +1058,12 @@ def parse_copilot(argv, top):
         usage("option '--output-format <format>' argument '%s' is invalid. Allowed choices are "
               "%s." % (opts["output_format"], ", ".join(COPILOT_FORMATS)))
     opts["resume"] = "session" in opts
+    if opts["resume"] and opts["trust"]:
+        # Copilot CLI 1.0.119 takes --trust-folder for a new session only, and refuses it
+        # beside --resume with exit 1 and nothing on stdout (TASK-346's recorded run).
+        sys.stderr.write("error: the argument '--trust-folder' cannot be used with '--resume "
+                         "[<value>]'\n")
+        raise SystemExit(1)
     return opts
 
 

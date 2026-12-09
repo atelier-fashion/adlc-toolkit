@@ -1,7 +1,7 @@
 ---
 id: TASK-346
 title: "The recorded real Copilot run, its rerunnable script, and the parser fixtures it captures"
-status: draft
+status: complete
 parent: REQ-662
 repo: adlc-toolkit
 created: 2026-12-08

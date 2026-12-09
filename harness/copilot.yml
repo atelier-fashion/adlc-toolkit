@@ -172,15 +172,17 @@ exec:
   # sandbox_can_reach_common_gitdir record, which is true (BR-9). No sandbox, so no
   # sandbox_write and no exits: the commit runs under its allow as every allowed command does.
   working_copy: {strategy: worktree}
-  # ADR-15: `--trust-folder` is in launch and resume, and the closed-world check holds it there,
-  # so the grant writes nothing and the revoke removes nothing. The help: it trusts "the
+  # ADR-15: `--trust-folder` is in the launch template, and the closed-world check holds it
+  # there, so the grant writes nothing and the revoke removes nothing. The help: it trusts "the
   # resolved working directory's configuration for one new prompt-mode session only (no saved
-  # trust or tool, path, or URL approvals)". The engine snapshots `trustedFolders` in the file
-  # below before the grant and compares it once the harness is gone, logging
+  # trust or tool, path, or URL approvals)". It is not in the resume template: 1.0.119 refuses
+  # it beside --resume ("the argument '--trust-folder' cannot be used with '--resume
+  # [<value>]'", exit 1, nothing on stdout), and the recorded run's resume-trust row reads the
+  # resume without it (copilot-exec-manual.md). The engine snapshots `trustedFolders` in the
+  # file below before the grant and compares it once the harness is gone, logging
   # trust_file_changed with the entry named; it refuses nothing. `json-comments`: the file opens
   # with `//` lines and says Copilot manages it, so its bytes change for other reasons and only
-  # the trust list is compared. Whether --trust-folder holds at a resume ("new" session only)
-  # is the recorded run's resume-trust row.
+  # the trust list is compared.
   trust_grant: flag
   trust_watch: {path: $HOME/.copilot/config.json, format: json-comments, key: trustedFolders}
   # ADR-12: set in the child after the passthrough copy and before the engine's own variables.
@@ -213,10 +215,11 @@ exec:
   # ADR-13, the measured argv: the process directory is the working copy, so no -C, and no -s
   # (no probe launched either). --output-format json prints the event stream; --no-ask-user
   # drops the question form, so a run never waits on one; --trust-folder is the grant;
-  # --no-auto-update is the pin. The resume adds --resume <id>, and COPILOT_DISABLE_RESUME_AUTO_CD
-  # keeps it in the directory it is run from.
+  # --no-auto-update is the pin. The resume drops --trust-folder, which Copilot refuses beside
+  # --resume (ADR-15 above), and adds --resume <id>; COPILOT_DISABLE_RESUME_AUTO_CD keeps it in
+  # the directory it is run from.
   launch: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update]
-  resume: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update, --resume, "{session_id}"]
+  resume: [--output-format, json, --no-ask-user, --no-auto-update, --resume, "{session_id}"]
   # --model relaxes no permission. No other flag of the help is offered.
   operator_flags: [--model]
   # ETHOS reaches the model in the prompt the engine builds (REQ-659 BR-6). session-start-context
@@ -330,9 +333,14 @@ exec:
   # code does.
   exit_codes: {"0": ok, "1": error}
   # ADR-16: one JSON event per line on stdout, in the shape of the committed capture
-  # (tools/adlc/tests/fixtures/copilot-1.0.119-events.jsonl). session.start carries the session
-  # id, the last assistant.message the final message, and `result` ends every complete stream,
-  # so a stream without one was cut short. A refusal is a tool.execution_complete whose
+  # (tools/adlc/tests/fixtures/copilot-1.0.119-events.jsonl). The last assistant.message carries
+  # the final message, and `result` ends every complete stream, so a stream without one was cut
+  # short. The session id is read from `result.sessionId`, not session.start: the recorded
+  # run's resumes (copilot-exec-manual.md) open with session.resume, which names no session,
+  # and print no session.start, so `result` is the one record that names the session in both
+  # a launch and a resume. A stream cut short names none, and a turn Copilot refused before
+  # the session ran prints only a `result` whose id was never filed (rows auth-home and
+  # auth-gh-token), exit 1. A refusal is a tool.execution_complete whose
   # data.error.message holds one of harness_probe.COPILOT_REFUSALS' texts (copied here, since
   # the engine does not import the probe), read from every such record and joined by
   # data.toolCallId to the tool.execution_start that names the command. Never from model text
@@ -340,7 +348,7 @@ exec:
   output:
     format: jsonl-stream
     source: stdout
-    session_id: {event: session.start, key: data.sessionId}
+    session_id: {event: result, key: sessionId}
     terminal_event: result
     final_message: {event: assistant.message, key: data.content}
     denials:
@@ -388,6 +396,11 @@ exec:
   #   how a stdin launch reads it.
   # The last three are not in ADR-18's list; they are added from the help, and the recorded
   # run's surfaces-absent row confirms each and adds any directory Copilot still loads.
+  # - .github/lsp.json: project language servers, which `help lsp` says are "read in each
+  #   folder from the repository root down to the working directory". Added by the recorded run
+  #   (copilot-exec-manual.md, lsp-surface): `copilot lsp list` names the working copy's
+  #   server with the folder untrusted, and the launch's lsp tool started it, so a model that
+  #   writes this file chooses a command a later session runs.
   # Instruction files (AGENTS.md, CLAUDE.md, .github/copilot-instructions.md,
   # .github/instructions/, .claude/rules/) are not surfaces: --no-custom-instructions keeps them
   # out of the session, and the project keeps its own.
@@ -406,6 +419,7 @@ exec:
     - .claude/settings.json
     - .claude/settings.local.json
     - .github/extensions/
+    - .github/lsp.json
   # ADR-18: where a permission is widened outside the argv, read with the json-comments reader
   # (whole-line `//` comments dropped, then strict JSON). Never config.json, which holds none.
   # - settings, the user's and the repository's: `hooks` (an operator hook runs inside every
@@ -414,15 +428,17 @@ exec:
   #   to anything is a hit, `false` included: no render of this toolkit writes these files.
   # - permissions-config.json: approvals saved with "Yes, and don't ask again", kept per
   #   location (`help permissions`). A non-empty tool_approvals at a location that is the
-  #   working copy, the main repository root or the close-out working copy, or a directory
-  #   above one (`covers: ancestor`), refuses the run naming the location. Whether a saved
-  #   approval applies below its directory, and to a headless run at all, is not measured, so
-  #   the scan takes the wider reading; the recorded run's saved-approvals row may narrow it.
+  #   working copy, the main repository root or the close-out working copy (`covers: exact`)
+  #   refuses the run naming the location. The recorded run's saved-approvals row narrowed it
+  #   from `ancestor`: `copilot` saved for `~` was refused headless in a working copy below
+  #   it, while a command saved nowhere that Copilot reads as read-only ran
+  #   (copilot-exec-manual.md). Whether an approval applies headless at its own location was
+  #   not measured (that would write the operator's file), so the entry stays.
   bypass_config_keys:
     "$HOME/.copilot/settings.json": [hooks, allowedUrls, sandbox.enabled]
     ".github/copilot/settings.json": [hooks, allowedUrls, sandbox.enabled]
     ".github/copilot/settings.local.json": [hooks, allowedUrls, sandbox.enabled]
-    "$HOME/.copilot/permissions-config.json": [{map: locations, entry: tool_approvals, covers: ancestor}]
+    "$HOME/.copilot/permissions-config.json": [{map: locations, entry: tool_approvals, covers: exact}]
   # The rules are on the command line, fixed for the process. No probe variant measures a
   # config file edited mid-run: unknown, read as live (BR-15).
   rules_reload: unknown
