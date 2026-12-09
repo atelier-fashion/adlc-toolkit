@@ -821,6 +821,119 @@ def test_copilot_section_declares_residuals_a_to_f():
     assert not _GATE_CLAIM.search(section), _GATE_CLAIM.search(section).group(0)
 
 
+def _state_runner_fences():
+    """``(with, of)``: how many of the Copilot census's runner fences take a `state` argument,
+    and how many runner fences there are."""
+    import fence_census as fc
+    adapter = ea.load("copilot", toolkit=TOOLKIT)
+    runner = [r for r in fc.census(TOOLKIT, adapter) if r["route"] == "runner"]
+    views, with_state = {}, 0
+    for rec in runner:
+        rel = rec["id"].split("#", 1)[0]
+        if rel not in views:
+            views[rel] = {f.id: f for f in fc.fences(fc.view(TOOLKIT, rel), rel)}
+        if any(ph.arg == "state" for ph in fr._placeholders_for(views[rel][rec["id"]])):
+            with_state += 1
+    return with_state, len(runner)
+
+
+def _manual_row(name):
+    """The result column of row ``name`` in copilot-exec-manual.md's table."""
+    text = read(".adlc", "research", "harness-probes", "copilot-exec-manual.md")
+    match = re.search(r"^\| `%s` \| ([a-z]+) \|" % re.escape(name), text, re.M)
+    assert match, name
+    return match.group(1)
+
+
+def test_copilot_section_states_the_verify_pass():
+    """REQ-662 ADR-21, the verify pass: the Copilot section states the user hook and extension
+    folders the scan refuses on, as the yml declares them; the plugin-hooks and refusal-wording
+    residuals; the pre-flight's `ghp_` refusal; a denial that still blocks a stream cut short;
+    the launcher's `TMPDIR` and the private temp directory; and the runner's `state` argument
+    as the recorded run read it. A statement whose key has not landed is held as prose."""
+    section = _copilot_section()
+    flat = _flat(section)
+    adapter, block, result = _copilot()
+    lo = section.index(COPILOT_RESIDUALS_OPEN)
+    residuals = _flat(section[lo:section.index(COPILOT_RESIDUALS_CLOSE, lo)])
+
+    # The user folders Copilot loads in every repository, and the plugins it does not scan.
+    assert "**Your own hook and extension folders are scanned too.**" in flat
+    dirs = block.get("bypass_config_dirs")
+    if dirs is not None:
+        assert "$HOME/.copilot/hooks" in dirs
+        for path, patterns in dirs.items():
+            assert _listed(section, "In `%s/`:" % _user(path)) == patterns, path
+    else:
+        assert "In `~/.copilot/hooks/`:" in flat
+    assert "**Hooks and extensions an installed plugin brings are not scanned.**" in residuals
+    assert "`~/.copilot/installed-plugins/`" in residuals
+
+    # The denial collector's reach, and a denial in a stream cut short.
+    denials = block["output"]["denials"]
+    assert "**A refusal worded otherwise reads as no denial.**" in residuals
+    assert "Copilot's three refusal texts" in residuals and len(denials["match"]) == 3
+    assert "`shell_error_category`" in residuals
+    assert "A stream cut short, or with an empty final message, reads `error`, and a denial " \
+           "in it still blocks the run" in flat
+
+    # The classic token the child token would be, refused before any launch.
+    spec = block.get("child_token_login")
+    if isinstance(spec, dict):
+        assert spec["refused_prefixes"] == ["ghp_"]
+        assert "Copilot Requests" in spec["accepted"] and "Copilot Requests" in flat
+    assert "the pre-flight refuses a child token that starts `ghp_`, naming the variable " \
+           "and never the token" in flat
+
+    # The launcher's path is the run's, under the temp directory it was launched with.
+    assert block["fence_runner_launcher"] == "temp"
+    for word in ("with the same `TMPDIR` the run was launched with",
+                 "The temp directory must be private", "sticky if others can write to it"):
+        assert word in flat, word
+
+    # The runner's state argument: the census's count, the prompt's note, the recorded row.
+    with_state, of = _state_runner_fences()
+    assert "%d of the %d runner fences take `--arg state=`" % (with_state, of) in flat
+    assert "pipeline-state.json" in ep._STATE_NOTE
+    assert "**A runner line naming the primary repository's state file is admitted.**" in flat
+    assert _manual_row("runner-state-arg") == "pass"
+    assert "**The state argument passes Copilot's path check by how it parses.**" in residuals
+    assert "`ADLC_LIVE_ONLY=state`" in residuals
+
+    # The login-shell setting, as the recorded run read it.
+    assert block["env_set"]["COPILOT_DISABLE_LOGIN_SHELL_ENV"] == "1"
+    assert _manual_row("login-shell-env") == "measured"
+    assert "the commands' `PATH` was the child's" in flat
+
+    # The same decisions in the spec's ADR-21, the adapter contract, and the other documents.
+    arch = _flat(read(".adlc", "specs", "REQ-662-exec-adapters-copilot-codex-gemini-cursor",
+                      "architecture.md"))
+    adr = arch[arch.index("### ADR-21"):]
+    for word in ("**`COPILOT_DISABLE_LOGIN_SHELL_ENV=1` is the third `env_set` entry",
+                 "**Three of Claude's engine denies are left out",
+                 "**The operator's hook and extension folders refuse the run",
+                 "**A classic `ghp_` child token is refused at the pre-flight",
+                 "**A denial outranks a parse failure on a `denial_continues` block",
+                 "**The runner's `state` argument is admitted",
+                 "%d of the %d runner fences take `--arg state=`" % (with_state, of)):
+        assert word in adr, word
+    left_out = {("git", "push", "origin", "+*"), ("git", "-C", "*", "push", "--force"),
+                ("git", "-C", "*", "push", "-f")}
+    assert not left_out & {tuple(e) for e in block["engine_deny"]}
+    assert "`fence_runner_launcher` (ADR-21)" in arch and "`output.denials.command`" in arch
+    assert "required under `trust_grant: flag` and refused under any other grant" in arch
+    contract = read("tools", "adlc", "README.md")
+    assert "`codex` and `copilot` declare it" in contract
+    assert "Only `codex` declares it" not in contract
+    # The skill reference names no harness home path (the `no-harness-path` lint).
+    for doc, hooks in ((("harness", "copilot", "README.md"), "`~/.copilot/hooks/`"),
+                       (("CHANGELOG.md",), "`~/.copilot/hooks/`"),
+                       (("sprint", "references", "exec-engine.md"), "user hook folder")):
+        text = _flat(read(*doc))
+        for word in (hooks, "`ghp_`", "`TMPDIR`"):
+            assert word in text, (doc, word)
+
+
 def test_copilot_stage_docs_carry_the_new_surface():
     """REQ-662 BR-14, AC-13: the exec engine section ships `copilot`, and the engine reference,
     the adapter's own README, the context architecture and the CHANGELOG carry stage 2."""

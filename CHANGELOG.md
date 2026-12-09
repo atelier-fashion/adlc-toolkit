@@ -299,13 +299,26 @@ is cut per `RELEASING.md`.
   other is refused and blocks the run; the pipeline's forge writes go through the fence
   runner. The render is kept and the loss declared. Without `--shared-credentials` the scoped
   child token is also Copilot's login, so it must be a fine-grained token with the Copilot
-  Requests permission or an OAuth token: with a classic `ghp_` token every launch fails at
-  authentication. The recorded sessions ran 1.0.119 while a bare `copilot --version` on the
-  same machine reported a downloaded 1.0.120, which the pin keeps out. **Declared residuals:**
-  with no sandbox the allows and denies are defense in depth; an env-prefixed runner call
-  skips the push's REQ-id binding and REQ-726's launch-record hold; a session can rewrite the
-  runner's launcher; and the operator's own user-level MCP servers, skills and agents load in
-  every run. Antigravity CLI is a later stage of REQ-662 and is still refused by name.
+  Requests permission or an OAuth token: a classic `ghp_` token would fail every launch at
+  authentication, so the pre-flight refuses one, naming the variable. The recorded sessions ran
+  1.0.119 while a bare `copilot --version` on the same machine reported a downloaded 1.0.120,
+  which the pin keeps out. **The verify pass:** the bypass scan also refuses a run while
+  `~/.copilot/hooks/` holds a hook file or `~/.copilot/extensions/` an extension
+  (`bypass_config_dirs`), since Copilot loads both in every repository; a denial blocks the run
+  even when its stream is cut short or ends with no final message; the launcher's path is kept
+  for the run, so a resume or close-out under another `TMPDIR` refuses, and the temp directory
+  must be private (yours or root's, sticky if shared, not `HOME`, the toolkit or a working
+  copy); `COPILOT_DISABLE_LOGIN_SHELL_ENV=1` keeps the login shell's exports out of the
+  model's commands, recorded: their PATH was the child's; a runner line whose `--arg state=`
+  names the primary repository's `pipeline-state.json`, outside the working copy and temp, was
+  recorded admitted, because Copilot reads `state=<path>` as one relative token; and more
+  flags and variables are forbidden, while `XDG_CONFIG_HOME` is no longer passed.
+  **Declared residuals:** with no sandbox the allows and denies are defense in depth; an
+  env-prefixed runner call skips the push's REQ-id binding and REQ-726's launch-record hold; a
+  session can rewrite the runner's launcher; the operator's own user-level MCP servers, skills
+  and agents load in every run, and the hooks and extensions an installed plugin brings are not
+  scanned; a refusal worded other than Copilot's three refusal texts reads as no denial; and
+  the state argument's admission rests on how the pinned version parses it. Antigravity CLI is a later stage of REQ-662 and is still refused by name.
 - **`install.sh --migrate-home` and `--back` (REQ-663).** P7b of the multi-harness plan: the
   opt-in move of the toolkit's machine state out of `~/.claude`, and its exact reverse. A
   plain install never migrates. Stage then flip, inside both homes' allocation locks, with
