@@ -256,11 +256,24 @@ exec:
   # pre-flight refuses a binary whose --help does not list both.
   config_isolation: [--disable-builtin-mcps, --no-custom-instructions]
   config_isolation_help: [--disable-builtin-mcps, --no-custom-instructions]
-  # The fence runner (REQ-682), admitted as `shell(<ToolkitRoot>/tools/adlc/fence-run:*)`.
+  # The fence runner (REQ-682), admitted as `shell(<launcher>:*)`, the launcher below.
   # fence-vs-allowlist on 1.0.119: runner-positive pass (admitted by a prefix rule naming its
-  # path), and every refusal control pass (sibling, $(), backtick, redirect, `;`, `&&`, `||`,
-  # `|`, `&`, newline) but runner-env-prefix, which Copilot admitted.
+  # path; the probe's runner sat under the temp directory), and every refusal control pass
+  # (sibling, $(), backtick, redirect, `;`, `&&`, `||`, `|`, `&`, newline) but
+  # runner-env-prefix, which Copilot admitted.
   fence_runner: tools/adlc/fence-run
+  # A session reaches that runner through a launcher under the system temp directory, never at
+  # its own path. Headless, 1.0.119 refuses a command naming a path outside the working
+  # directory and the temp directory, and the toolkit is neither: the runner line was refused
+  # under its own allow rule (copilot-exec-manual.md fact 3, row push-through-runner). With
+  # `temp`, the engine picks one path per run, `<temp>/adlc-fence-<32 hex>/fence-run`, <temp>
+  # being the real path of the child's TMPDIR (else /tmp), and writes the file there, mode 0700
+  # in a 0700 folder, before each launch and resume and removes it as each ends. It execs the
+  # vetted runner by its absolute path with its arguments unchanged, and the allow, the
+  # prompt's runner lines and `fence-run show` name it. A residual: the unscoped `write` below
+  # can rewrite the launcher mid-session, as `awk` in the routine tier can run any command
+  # (ADR-14); each launch and resume writes it whole again.
+  fence_runner_launcher: temp
   # ADR-14: an env-prefixed runner call is admitted on Copilot, and the verdict holds this
   # declaration to that exact pattern. With no sandbox the runner is not an exit: every allowed
   # command already runs with the operator's privileges, and `awk` in the routine tier runs any

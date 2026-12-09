@@ -10,9 +10,14 @@ data"). Standard library only.
 import json
 import os
 import re
+import secrets
+import shutil
+import stat
+import tempfile
 from collections import namedtuple
 
 import exec_matcher as em
+import exec_prompt as ep
 import harness_adapter as ha
 import harness_render as hr
 
@@ -31,6 +36,16 @@ _RUNNER_PATH_RE = hr.RUNNER_PATH_RE
 #: A file root becomes a gitignore-style pattern, so it may hold no glob, quote, space or
 #: empty, `.` or `..` segment: any of those would widen the rule (BUG-265).
 _ROOT_RE = re.compile(r"^(/[A-Za-z0-9_.-]+)+$")
+#: The fence runner's launcher (``exec.fence_runner_launcher: temp``, copilot-exec-manual.md
+#: fact 3): a file named as the runner is, so every reader of a runner call
+#: (``sprint_exec.RUNNER_CALL``, the census's runner lines) reads one made through it alike, in
+#: a private directory of :data:`LAUNCHER_DIR_RE`'s shape directly under the temp directory.
+LAUNCHER_NAME = "fence-run"
+LAUNCHER_DIR_PREFIX = "adlc-fence-"
+LAUNCHER_DIR_RE = re.compile(r"^adlc-fence-[0-9a-f]{32}\Z")
+#: The temp directory of a harness whose child has no ``TMPDIR``: Node's ``os.tmpdir()``
+#: default, which Copilot CLI runs on.
+DEFAULT_TEMP = "/tmp"
 #: The placeholders a ``launch``, ``resume`` or ``config_isolation`` template may hold. Each is
 #: substituted as one whole token, never inside a longer one and never by a shell (REQ-662 BR-2).
 PLACEHOLDERS = ("worktree", "last_message", "session_id", "settings", "branch")
@@ -60,6 +75,128 @@ LOCAL_DESTRUCTIVE = (("reset", "--hard"), ("clean", "-f"), ("branch", "-D"), ("r
 #: One deny-tier or ``engine_deny`` command the run has no deny for (REQ-662 BR-4): its entry
 #: id, its command text, why, and whether it is a local destructive move.
 DenyUnsupported = namedtuple("DenyUnsupported", "entry command reason destructive")
+
+
+def temp_dir(child_env):
+    """The system temp directory a harness started with ``child_env`` reads, by its real path:
+    ``TMPDIR`` where it is an absolute path naming a directory, as Node's ``os.tmpdir()`` reads
+    it, else :data:`DEFAULT_TEMP`. Copilot CLI 1.0.119 let a headless command touch that
+    directory under its given and its real spelling, and ``/tmp`` beside it, and refused a path
+    outside it and the working directory (copilot-exec-manual.md fact 3). A directory whose
+    real path a prefix rule cannot match unquoted refuses: no allow could name a launcher
+    there."""
+    tmp = child_env.get("TMPDIR") or ""
+    base = tmp if tmp.startswith("/") and "\x00" not in tmp and os.path.isdir(tmp) \
+        else DEFAULT_TEMP
+    real = os.path.realpath(base)
+    if real == "/" or not _RUNNER_PATH_RE.match(real) or "/../" in real + "/" or \
+            "/./" in real + "/" or "//" in real:
+        raise ExecRefused("the temp directory %r is not a plain absolute path a prefix rule can "
+                          "match, so no allow can name a fence-runner launcher under it: nothing "
+                          "is launched" % real)
+    return real
+
+
+def check_launcher(path):
+    """``path`` when it is a launcher path :func:`new_launcher` makes: absolute and plain
+    (``harness_render.RUNNER_PATH_RE``, no empty, ``.`` or ``..`` segment), named
+    :data:`LAUNCHER_NAME`, in a directory of :data:`LAUNCHER_DIR_RE`'s shape. Anything else is
+    :class:`ExecRefused`: the allow and every runner line name this path."""
+    path = str(path or "")
+    if (not _RUNNER_PATH_RE.match(path) or "/../" in path + "/" or "/./" in path + "/"
+            or "//" in path or os.path.basename(path) != LAUNCHER_NAME
+            or not LAUNCHER_DIR_RE.match(os.path.basename(os.path.dirname(path)))):
+        raise ExecRefused("fence-runner launcher %r is not <temp>/%s<32 hex>/%s at a path a "
+                          "prefix rule can match: nothing is launched"
+                          % (path, LAUNCHER_DIR_PREFIX, LAUNCHER_NAME))
+    return path
+
+
+def new_launcher(child_env):
+    """A fresh launcher path for one run: :data:`LAUNCHER_NAME` in a directory with a random
+    128-bit name directly under :func:`temp_dir`. Nothing is made: :func:`write_launcher`
+    makes it before each launch and resume, and :func:`remove_launcher` takes it away after."""
+    return check_launcher(os.path.join(temp_dir(child_env),
+                                       LAUNCHER_DIR_PREFIX + secrets.token_hex(16), LAUNCHER_NAME))
+
+
+def launcher_text(launcher, runner):
+    """The launcher's ``/bin/sh`` text: it sets :data:`exec_prompt.RUNNER_ENV` to its own path,
+    for ``fence-run show``'s words, and execs ``runner`` by its absolute path with its
+    arguments unchanged. Both are plain paths (:func:`check_launcher`,
+    :meth:`ExecAdapter.fence_runner`), so single quotes hold each exactly."""
+    for path in (launcher, runner):
+        if not _RUNNER_PATH_RE.match(path or ""):
+            raise ExecRefused("%r is not a plain absolute path: no launcher is written" % path)
+    return ("#!/bin/sh\n"
+            "# adlc sprint-exec's fence-runner launcher for one exec run\n"
+            "# (exec.fence_runner_launcher: temp): written before each launch and resume,\n"
+            "# removed when each ends. It runs the toolkit's fence runner with its arguments\n"
+            "# unchanged.\n"
+            "%s='%s'\nexport %s\nexec '%s' \"$@\"\n"
+            % (ep.RUNNER_ENV, launcher, ep.RUNNER_ENV, runner))
+
+
+def _private_dir(path):
+    """Whether ``path`` is a directory, not a link, owned by this user, with mode 0700."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+            and stat.S_IMODE(st.st_mode) == 0o700)
+
+
+def write_launcher(launcher, runner, child_env):
+    """Before a launch or resume: ``launcher`` (:func:`check_launcher`) written to exec
+    ``runner``, the path :meth:`ExecAdapter.fence_runner` vetted, as :func:`launcher_text`
+    spells it. Its directory must sit directly under :func:`temp_dir` of ``child_env``, the
+    harness's own: anywhere else the harness refuses every runner call. The directory is made,
+    mode 0700, when absent; one that is there must be a directory, not a link, owned by this
+    user with mode 0700. The file is a fresh temp file in it, mode 0700, renamed over the
+    launcher, so a link or a file a session left there is replaced and never followed or
+    written through. Any failure is :class:`ExecRefused` or ``OSError``."""
+    check_launcher(launcher)
+    folder = os.path.dirname(launcher)
+    home = temp_dir(child_env)
+    if os.path.dirname(folder) != home:
+        raise ExecRefused("fence-runner launcher %s is not directly under the harness's temp "
+                          "directory %s, where it would refuse every runner call: run with the "
+                          "TMPDIR this run was started with" % (launcher, home))
+    text = launcher_text(launcher, runner)
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    if not _private_dir(folder):
+        raise ExecRefused("fence-runner launcher folder %s is not a directory of this user's "
+                          "with mode 0700 (a link, another owner or a wider mode): nothing is "
+                          "launched" % folder)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".launcher-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            os.fchmod(fh.fileno(), 0o700)
+        os.replace(tmp, launcher)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        raise
+    return launcher
+
+
+def remove_launcher(launcher):
+    """``launcher``'s directory gone, best effort: True when it was removed. Only a path of
+    :func:`check_launcher`'s shape whose directory is this user's, private and not a link is
+    touched. Never raises."""
+    try:
+        folder = os.path.dirname(check_launcher(launcher))
+    except ExecRefused:
+        return False
+    if not _private_dir(folder):
+        return False
+    shutil.rmtree(folder, ignore_errors=True)
+    return not os.path.lexists(folder)
 
 
 def _token_is(token, want):
@@ -243,6 +380,13 @@ class ExecAdapter(object):
     def fence_runner_env(self):
         """``admitted`` or ``refused`` (REQ-662 ADR-14)."""
         return ha.fence_runner_env(self.adapter)
+
+    @property
+    def fence_runner_launcher(self):
+        """``none`` or ``temp`` (copilot-exec-manual.md fact 3): on ``temp`` a session calls the
+        fence runner through the run's launcher under the temp directory (:func:`write_launcher`),
+        which the allow and every runner line name."""
+        return ha.fence_runner_launcher(self.adapter)
 
     @property
     def session_record(self):
@@ -477,20 +621,31 @@ class ExecAdapter(object):
             out.append((list(argv), False))
         return out
 
-    def _runner(self, entries):
+    def _runner(self, entries, launcher=None):
+        """The path the fence-runner allow names: :meth:`fence_runner`, vetted on every call,
+        or ``launcher``, the run's launcher, on a block declaring ``fence_runner_launcher:
+        temp``. Without a launcher such a block names the runner itself: the pre-flight's
+        render and the census, which ``fence-run`` recomputes knowing no launcher, read that."""
         runner = self.fence_runner()
+        if runner and launcher is not None:
+            if self.fence_runner_launcher != "temp":
+                raise ExecRefused("harness %s declares no fence_runner_launcher: temp, so no "
+                                  "launcher stands for its fence runner" % self.name)
+            runner = check_launcher(launcher)
         if runner and self.has_matcher:
             # On matcher: none nothing can vet the runner allow further: it is admitted by the
             # path fence_runner() vetted, and the reach audit bounds what it runs (REQ-682).
             self.vet_extra([runner], entries)
         return runner
 
-    def tiers(self, branch, config_extra=(), write_roots=(), read_roots=(), result=None):
+    def tiers(self, branch, config_extra=(), write_roots=(), read_roots=(), result=None,
+              launcher=None):
         """``(allow, deny)``: the argv elements of the tiers that travel as flags (BR-8, ADR-6).
 
         The file tools reach only ``write_roots`` (read and write) and ``read_roots`` (read):
         every repo's working copy and ToolkitRoot at a launch (BUG-265). A fence runs through
-        the fence runner, admitted by its one absolute path (REQ-682 ADR-1). ``result`` is the
+        the fence runner, admitted by its one absolute path (REQ-682 ADR-1), or by the run's
+        ``launcher`` on ``fence_runner_launcher: temp`` (:meth:`_runner`). ``result`` is the
         REQ-664 result file, read from ToolkitRoot: only a valid ``deny_under_allow`` pass in
         it restores a wrapper allow (REQ-662 ADR-3).
 
@@ -500,7 +655,7 @@ class ExecAdapter(object):
         """
         entries, _findings = self._render(result)
         extras = self._extras(branch, config_extra, entries)
-        runner = self._runner(entries)
+        runner = self._runner(entries, launcher)
         allow, deny = [], []
         if self.block.get("allow_render") == "flags":
             allow = list(self.block.get("allow_tools", []))
@@ -515,12 +670,13 @@ class ExecAdapter(object):
                     for entry in entries if entry["kind"] == "deny"]
         return list(dict.fromkeys(allow)), list(dict.fromkeys(deny))
 
-    def rule_files(self, branch, config_extra=(), result=None, exits=()):
+    def rule_files(self, branch, config_extra=(), result=None, exits=(), launcher=None):
         """The text of the files this adapter's rules travel in, a
         ``harness_render.ExecFiles`` (REQ-662 ADR-3), or None when both tiers are flags.
         Rendered, never written: the engine writes and checksums them for the run.
 
-        The fence-runner allow is the path :meth:`fence_runner` vets, and an extra allow is
+        The fence-runner allow is the path :meth:`fence_runner` vets, or the run's ``launcher``
+        (:meth:`_runner`), and an extra allow is
         vetted as :meth:`tiers` vets it, so the two forms refuse the same launches. ``exits``
         are the run's own exits beside ``exec.exits``, ``{command, reason}`` entries: on a
         sandboxing harness a run that cannot commit inside the sandbox passes ``git add`` and
@@ -529,7 +685,7 @@ class ExecAdapter(object):
             return None
         entries, _findings = self._render(result, exits)
         extras = self._extras(branch, config_extra, entries)
-        values = {"fence_runner": self._runner(entries), "allow_extra": extras,
+        values = {"fence_runner": self._runner(entries, launcher), "allow_extra": extras,
                   "exits": list(exits or ())}
         try:
             return hr.render_exec_files(self.adapter, self.toolkit, result, values)

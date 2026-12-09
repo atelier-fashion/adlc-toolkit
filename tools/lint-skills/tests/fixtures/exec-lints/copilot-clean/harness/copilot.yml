@@ -4,7 +4,7 @@ name: copilot
 exec:
   exec_schema_version: 2
   launch: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update]
-  resume: [--output-format, json, --no-ask-user, --trust-folder, --no-auto-update, --resume, "{session_id}"]
+  resume: [--output-format, json, --no-ask-user, --no-auto-update, --resume, "{session_id}"]
   operator_flags: [--model]
   config_isolation: [--disable-builtin-mcps, --no-custom-instructions]
   forbidden_flags:

@@ -986,9 +986,12 @@ def test_a_session_calls_the_runner_against_the_engines_record(tmp_path, harness
     """The whole path, on every adapter: a session the engine launched calls the runner from
     its working copy. With its home writable (the fake has no sandbox, as Claude has none) the
     call runs against the record the engine wrote; after the session writes a remote key into
-    the repository's config, the next call is refused naming it."""
+    the repository's config, the next call is refused naming it. On Copilot the session calls
+    the runner as its prompt names it, through the run's launcher under the temp directory
+    (copilot-exec-manual.md fact 3): the runner under the toolkit is outside what it may run."""
     box = eh.adapter_sandbox(tmp_path, harness)
-    shim = os.path.join(box.toolkit, "tools", "adlc", "fence-run")
+    shim = "{runner}" if harness == "copilot" else os.path.join(box.toolkit, "tools", "adlc",
+                                                                 "fence-run")
     status = next(r["id"] for r in fc.census(box.toolkit, ea.load("codex", box.toolkit))
                   if r["route"] == "runner" and r["id"].startswith("review/SKILL.md#")
                   and not r["placeholders"])

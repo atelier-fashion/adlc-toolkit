@@ -4,6 +4,8 @@ import ast
 import importlib.util
 import json
 import os
+import stat
+import subprocess
 import sys
 import sysconfig
 
@@ -1772,6 +1774,7 @@ def test_shipped_adapters_read_the_stage2_defaults(harness):
     assert ha.version_lookup(loaded) == {"argv": ["--version"], "env": {}}
     assert ha.fence_runner_env(loaded) == "refused"
     assert ha.denial_continues(loaded) is False
+    assert ha.fence_runner_launcher(loaded) == "none"
 
 
 #: ``(id, base, steps, field, reason)``: each stage-2 refusal of the task list but the env
@@ -1960,6 +1963,260 @@ def test_fence_runner_env_admitted_is_refused_on_a_sandboxing_adapter(tmp_path):
     assert "unmatched_default is sandbox" in str(error) and "exit from the sandbox" in str(error)
     assert ha.fence_runner_env(_loads(tmp_path, "codex", add="fence_runner_env: refused")) == \
         "refused"
+
+
+# ----------------------- copilot-exec-manual.md fact 3: the fence runner's launcher under temp
+def test_fence_runner_launcher_key_loads_reads_and_refuses(tmp_path):
+    """Fact 3: `exec.fence_runner_launcher` is `none` or `temp`, optional, `none` where absent.
+    The shipped Copilot block declares `temp`, and no other shipped block declares it. A value
+    outside the two and `temp` where `unmatched_default` is `sandbox` (Codex: its sandbox
+    writes the temp directory, and the runner's allow is the exit from it) each refuse the
+    whole adapter, naming the key."""
+    assert "fence_runner_launcher" in ha._EXEC_KEYS
+    assert "fence_runner_launcher" not in ha._EXEC_REQUIRED
+    assert ha.FENCE_RUNNER_LAUNCHERS == ("none", "temp")
+    shipped = ha.resolve_adapter("copilot", None, TOOLKIT)
+    assert ha.fence_runner_launcher(shipped) == "temp"
+    assert ea.load("copilot", TOOLKIT).fence_runner_launcher == "temp"
+    for harness in ("claude", "codex", "antigravity"):
+        loaded = ha.resolve_adapter(harness, None, TOOLKIT)
+        assert "fence_runner_launcher" not in (loaded.get("exec") or {})
+        assert ha.fence_runner_launcher(loaded) == "none"
+    assert ea.load("claude", TOOLKIT).fence_runner_launcher == "none"
+    for base in ("fake-exec-flags", "claude"):
+        for value in ("none", "temp"):
+            loaded = _loads(tmp_path, base, add="fence_runner_launcher: " + value)
+            assert ha.fence_runner_launcher(loaded) == value
+    assert ha.fence_runner_launcher(_loads(tmp_path, "codex",
+                                           add="fence_runner_launcher: none")) == "none"
+    cases = [
+        ("fake-exec-flags", [("add", "fence_runner_launcher: tmp")],
+         "is not one of none, temp"),
+        ("fake-exec-flags", [("add", "fence_runner_launcher: true")],
+         "is not one of none, temp"),
+        ("fake-exec-flags", [("add", "fence_runner_launcher: [temp]")],
+         "is not one of none, temp"),
+        ("codex", [("add", "fence_runner_launcher: temp")],
+         "unmatched_default is sandbox"),
+    ]
+    for base, steps, reason in cases:
+        error = _refusal(tmp_path, base, steps)
+        assert error.field == "exec.fence_runner_launcher", (steps, str(error))
+        assert reason in str(error), (steps, str(error))
+
+
+def _systemp(tmp_path):
+    """A child environment whose ``TMPDIR`` is a fresh directory, and that directory's real
+    path."""
+    folder = tmp_path / "systemp"
+    folder.mkdir()
+    return {"TMPDIR": str(folder)}, os.path.realpath(str(folder))
+
+
+def _stub_runner(tmp_path):
+    """A stand-in fence runner outside the temp directory, as ToolkitRoot is: it prints its
+    ``$0``, each argument bracketed on its own line and ``ADLC_FENCE_RUNNER``, and exits 7."""
+    folder = tmp_path / "toolkit" / "tools" / "adlc"
+    folder.mkdir(parents=True)
+    stub = folder / "fence-run"
+    stub.write_text('#!/bin/sh\nprintf \'0=%s\\n\' "$0"\n'
+                    'for a in "$@"; do printf \'arg=[%s]\\n\' "$a"; done\n'
+                    'printf \'env=%s\\n\' "$ADLC_FENCE_RUNNER"\nexit 7\n')
+    stub.chmod(0o755)
+    return os.path.realpath(str(stub))
+
+
+def test_temp_dir_is_the_real_path_of_tmpdir_else_tmp(tmp_path):
+    """Fact 3: the temp directory a launcher goes under is the one the harness's own
+    environment names, by its real path (Copilot admitted `$TMPDIR` and its `/private`
+    spelling, and `/tmp` and `/private/tmp`): `TMPDIR` when it is an absolute directory, a
+    link resolved, else `/tmp` resolved. One no prefix rule can name unquoted refuses."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert ea.temp_dir({"TMPDIR": str(link) + "/"}) == os.path.realpath(str(real))
+    assert ea.temp_dir({"TMPDIR": str(real)}) == os.path.realpath(str(real))
+    (tmp_path / "file").write_text("x")
+    tmp = os.path.realpath("/tmp")
+    if sys.platform == "darwin":
+        assert tmp == "/private/tmp"
+    for env in ({}, {"TMPDIR": ""}, {"TMPDIR": "relative/dir"},
+                {"TMPDIR": str(tmp_path / "missing")}, {"TMPDIR": str(tmp_path / "file")}):
+        assert ea.temp_dir(env) == tmp, env
+    spaced = tmp_path / "a b"
+    spaced.mkdir()
+    with pytest.raises(ea.ExecRefused, match="prefix rule"):
+        ea.temp_dir({"TMPDIR": str(spaced)})
+
+
+def test_new_launcher_is_a_fresh_path_under_temp_and_makes_nothing(tmp_path):
+    """Fact 3: each run's launcher is `fence-run`, named as the runner so every reader of a
+    runner call reads one made through it alike, in a folder with a random 128-bit name
+    directly under the temp directory. Nothing is made until the launch. A path of any other
+    shape is refused wherever a launcher is named."""
+    env, real = _systemp(tmp_path)
+    one, two = ea.new_launcher(env), ea.new_launcher(env)
+    assert one != two
+    for path in (one, two):
+        folder = os.path.dirname(path)
+        assert os.path.dirname(folder) == real and os.path.basename(path) == "fence-run"
+        assert ea.LAUNCHER_DIR_RE.match(os.path.basename(folder))
+        assert hr.RUNNER_PATH_RE.match(path) and ea.check_launcher(path) == path
+        assert not os.path.lexists(folder)
+    hexed = "adlc-fence-" + "0" * 32
+    for bad in ("", None, "relative/%s/fence-run" % hexed, real + "/fence-run",
+                real + "/adlc-fence-x/fence-run", real + "/%s/fence-run-x" % hexed,
+                real + "/adlc-fence-" + "A" * 32 + "/fence-run", real + "/./%s/fence-run" % hexed,
+                real + "//%s/fence-run" % hexed, real + "/a b/%s/fence-run" % hexed,
+                real + "/%s/fence-run/" % hexed):
+        with pytest.raises(ea.ExecRefused, match="launcher"):
+            ea.check_launcher(bad)
+
+
+def test_write_launcher_execs_the_runner_with_its_arguments_intact(tmp_path):
+    """Fact 3: the launcher is written mode 0700, a regular file, in a folder of mode 0700 of
+    this user's; its text is `launcher_text`'s, and run, it execs the runner by its absolute
+    path with every argument unchanged (quotes, spaces, `$`, backticks, an empty one), its exit
+    status passed through, and `ADLC_FENCE_RUNNER` naming the launcher."""
+    env, _real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.new_launcher(env)
+    assert ea.write_launcher(launcher, runner, env) == launcher
+    folder = os.path.dirname(launcher)
+    for path, kind in ((folder, stat.S_ISDIR), (launcher, stat.S_ISREG)):
+        st = os.lstat(path)
+        assert kind(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700 and \
+            st.st_uid == os.getuid(), path
+    assert os.listdir(folder) == ["fence-run"]
+    with open(launcher, encoding="utf-8") as fh:
+        text = fh.read()
+    assert text == ea.launcher_text(launcher, runner)
+    assert text.startswith("#!/bin/sh\n") and text.endswith("exec '%s' \"$@\"\n" % runner)
+    args = ["run", "skills/proceed/phase-0-setup.md#3:abcd1234", "--arg", "BRANCH=feat/x y",
+            "--arg", "Q=it's \"q\" $HOME `id` ;", ""]
+    out = subprocess.run([launcher] + args, stdout=subprocess.PIPE, universal_newlines=True,
+                         env={"PATH": "/usr/bin:/bin"})
+    assert out.returncode == 7
+    lines = out.stdout.splitlines()
+    assert lines == ["0=" + runner] + ["arg=[%s]" % a for a in args] + ["env=" + launcher]
+    with pytest.raises(ea.ExecRefused, match="plain absolute path"):
+        ea.launcher_text(launcher, "relative/fence-run")
+
+
+def test_write_launcher_replaces_what_a_session_left_and_follows_no_link(tmp_path):
+    """Fact 3's residual: a session can rewrite the launcher. Each launch and resume writes it
+    whole again through a rename, so a rewritten file is the engine's again, and a link left
+    at its path is replaced, never followed or written through."""
+    env, _real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.write_launcher(ea.new_launcher(env), runner, env)
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho rewritten\n")
+    os.chmod(launcher, 0o777)
+    ea.write_launcher(launcher, runner, env)
+    with open(launcher, encoding="utf-8") as fh:
+        assert fh.read() == ea.launcher_text(launcher, runner)
+    assert stat.S_IMODE(os.lstat(launcher).st_mode) == 0o700
+    target = tmp_path / "target.txt"
+    target.write_text("kept\n")
+    os.unlink(launcher)
+    os.symlink(str(target), launcher)
+    ea.write_launcher(launcher, runner, env)
+    assert not os.path.islink(launcher) and target.read_text() == "kept\n"
+    assert stat.S_IMODE(os.lstat(launcher).st_mode) == 0o700
+    assert os.listdir(os.path.dirname(launcher)) == ["fence-run"]
+
+
+def test_write_launcher_refuses_a_folder_not_its_own_or_another_temp(tmp_path):
+    """Fact 3: a launcher folder that is there must be a directory of this user's with mode
+    0700, not a link; one under another temp directory than the harness's own would refuse
+    every runner call; a runner path that is not plain cannot be quoted. Each refuses before
+    anything is written."""
+    env, real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.new_launcher(env)
+    os.mkdir(os.path.dirname(launcher))
+    os.chmod(os.path.dirname(launcher), 0o755)
+    with pytest.raises(ea.ExecRefused, match="mode 0700"):
+        ea.write_launcher(launcher, runner, env)
+    assert not os.path.lexists(launcher)
+    launcher = ea.new_launcher(env)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.chmod(str(elsewhere), 0o700)
+    os.symlink(str(elsewhere), os.path.dirname(launcher))
+    with pytest.raises(ea.ExecRefused, match="a link"):
+        ea.write_launcher(launcher, runner, env)
+    assert os.listdir(str(elsewhere)) == []
+    other = tmp_path / "other"
+    other.mkdir()
+    launcher = ea.new_launcher(env)
+    with pytest.raises(ea.ExecRefused, match="not directly under"):
+        ea.write_launcher(launcher, runner, {"TMPDIR": str(other)})
+    assert not os.path.lexists(os.path.dirname(launcher))
+    with pytest.raises(ea.ExecRefused, match="launcher"):
+        ea.write_launcher(real + "/fence-run", runner, env)
+    launcher = ea.new_launcher(env)
+    with pytest.raises(ea.ExecRefused, match="plain absolute path"):
+        ea.write_launcher(launcher, "relative/fence-run", env)
+    assert not os.path.lexists(os.path.dirname(launcher))
+
+
+def test_remove_launcher_takes_only_a_private_launcher_folder(tmp_path):
+    """Fact 3: at a launch's end the launcher's folder goes, best effort, never raising. A path
+    of another shape, a folder that is a link, or one already gone is left as it is."""
+    env, _real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.write_launcher(ea.new_launcher(env), runner, env)
+    assert ea.remove_launcher(launcher) is True
+    assert not os.path.lexists(os.path.dirname(launcher))
+    assert ea.remove_launcher(launcher) is False
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    os.chmod(str(keep), 0o700)
+    (keep / "fence-run").write_text("x")
+    assert ea.remove_launcher(str(keep / "fence-run")) is False
+    launcher = ea.new_launcher(env)
+    os.symlink(str(keep), os.path.dirname(launcher))
+    assert ea.remove_launcher(launcher) is False and (keep / "fence-run").exists()
+    assert ea.remove_launcher("") is False and ea.remove_launcher(None) is False
+
+
+def test_tiers_name_the_launcher_only_where_the_block_declares_temp(tmp_path):
+    """Fact 3: with a launcher, Copilot's runner allow names it and no allow names the runner;
+    without one, as the pre-flight and the census render, the runner itself. The runner is
+    vetted either way. Claude and Codex, declaring no launcher, refuse one in `tiers` and
+    `rule_files` and name the runner as before; a path of another shape is refused."""
+    env, real = _systemp(tmp_path)
+    launcher = ea.new_launcher(env)
+    copilot = ea.load("copilot", TOOLKIT)
+    runner = copilot.fence_runner()
+    allow, _deny = copilot.tiers(BRANCH, launcher=launcher)
+    assert allow[1] == "shell(%s:*)" % launcher
+    assert not [rule for rule in allow if runner in rule]
+    assert copilot.tiers(BRANCH)[0][1] == "shell(%s:*)" % runner
+    assert copilot.rule_files(BRANCH, launcher=launcher) is None
+    with pytest.raises(ea.ExecRefused, match="launcher"):
+        copilot.tiers(BRANCH, launcher=real + "/fence-run")
+    for name in ("claude", "codex"):
+        adapter = ea.load(name, TOOLKIT)
+        with pytest.raises(ea.ExecRefused, match="declares no fence_runner_launcher"):
+            adapter.tiers(BRANCH, launcher=launcher)
+        allow, _deny = adapter.tiers(BRANCH)
+        files = adapter.rule_files(BRANCH)
+        rendered = json.dumps(allow) + ("%s %s" % (files.rule_file, files.user_policy_file)
+                                         if files else "")
+        assert adapter.fence_runner() in rendered and launcher not in rendered, name
+    # Codex's rules travel in a file, rendered with the same runner check.
+    with pytest.raises(ea.ExecRefused, match="declares no fence_runner_launcher"):
+        ea.load("codex", TOOLKIT).rule_files(BRANCH, launcher=launcher)
+    # The runner is vetted before any launcher stands for it: a toolkit whose runner is gone
+    # refuses the render with a launcher as without one.
+    gone = ea.ExecAdapter(ha.resolve_adapter("copilot", None, TOOLKIT), TOOLKIT)
+    gone.block = dict(gone.block, fence_runner="tools/adlc/fence-run-missing")
+    with pytest.raises(ea.ExecRefused):
+        gone.tiers(BRANCH, launcher=launcher)
 
 
 PERMISSIONS_CONFIG = "$HOME/.copilot/permissions-config.json"

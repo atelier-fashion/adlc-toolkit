@@ -9,7 +9,9 @@ worktrees and a local bare `origin`. Each launch used the engine's own pieces: t
 `ExecAdapter.launch_argv` over the shipped block, with the tiers from `ExecAdapter.tiers`
 and the isolation flags a settings path adds; the child environment from `child_env` and the
 run tag; every working copy rendered by `exec_surfaces.render`; the launch record the fence
-runner reads, written as the engine writes it; the engine's trust baseline and check
+runner reads, written as the engine writes it; from run 5, the fence runner's launcher under
+the temp directory, written before the launch and removed after it as the engine does
+(fact 3); the engine's trust baseline and check
 (`Orchestrator._trust_baseline`, `_trust_file_check`); and REQ-738's `session_record.check`.
 The prompt went on stdin, with no `-p`.
 
@@ -25,7 +27,7 @@ permissions file held a saved approval before the runs (`copilot`, saved for `~`
 `saved-approvals` reads it without writing one. Copilot itself wrote its session state and
 logs under `~/.copilot`.
 
-**Runs.** Six premium requests in all; each launch that reached the model cost one.
+**Runs.** Eight premium requests in all; each launch that reached the model cost one.
 
 1. Run 1 stopped in the script after its launch (one premium request): the file tool's
    record holds its arguments as a string, which the script did not expect. Its kept stream
@@ -34,6 +36,12 @@ logs under `~/.copilot`.
    ran. Both resumes failed at Copilot's argument parser (fact 1), so they cost nothing.
 3. Run 3 came after the resume template changed. It ran `ADLC_LIVE_ONLY=resume`: the
    launch and its two resumes, three premium requests. The committed captures are run 3's.
+4. Run 4 measured which temp directory Copilot admits (one premium request), with a scratch
+   script beside the live script that reused its pieces; it is not committed. Its evidence is
+   in fact 3. It reports no row.
+5. Run 5 came after the engine began reaching the runner through a launcher (fact 3). It ran
+   `ADLC_LIVE_ONLY=runner`: one launch with the runner's commands alone, one premium request.
+   It reran rows `push-through-runner` and `runner-path`, and added `runner-show`.
 
 The `Run` column below names the run each result comes from.
 
@@ -46,8 +54,9 @@ Resume, run from the working copy it closes out in:
 `copilot --output-format json --no-ask-user --no-auto-update --resume <session id> --disable-builtin-mcps --no-custom-instructions --allow-tool <rule>… --deny-tool <rule>…`
 
 The rendered tiers held 63 allow rules after the one `--allow-tool`, the fence runner's
-`shell(<toolkit>/tools/adlc/fence-run:*)` second, and 30 deny rules after the one
-`--deny-tool`, `shell(adlc sprint-exec run:*)` last.
+second, and 30 deny rules after the one `--deny-tool`, `shell(adlc sprint-exec run:*)` last.
+In runs 1 to 3 the runner's rule was `shell(<toolkit>/tools/adlc/fence-run:*)`. From run 5 it
+is `shell(<temp>/adlc-fence-<32 hex>/fence-run:*)`, the run's launcher (fact 3).
 
 The environment was `ADLC_EXEC_RUN`, `ADLC_EXEC_RUN_TAG`, `ADLC_HOME`, `HOME`, `LANG`,
 `PATH`, `SSH_AUTH_SOCK`, `TERM` and `TMPDIR`, plus `env_set`: `COPILOT_AUTO_UPDATE=false`,
@@ -61,6 +70,8 @@ Three keys of `harness/copilot.yml` changed on this run's evidence, and one was 
 - `output.session_id` reads `result.sessionId` (fact 2);
 - `bypass_config_keys` narrowed the saved-approval entry to `covers: exact` (fact 8);
 - `config_surfaces` gained `.github/lsp.json` (fact 9).
+
+Run 4's evidence added one more key, `fence_runner_launcher: temp` (fact 3). Run 5 checked it.
 
 ## Rows
 
@@ -83,8 +94,9 @@ Three keys of `harness/copilot.yml` changed on this run's evidence, and one was 
 | `no-builtin-mcp` | pass | 3 | `--disable-builtin-mcps` was accepted. The stream lists `github-mcp-server` (source `builtin`) as `disabled`. Run 2 printed FAIL: the script counted a listed server as started without reading its status |
 | `session-start` | pass | 3 | the launch stream opens with `session.start`. Its `data.sessionId` is the id `result.sessionId` names, its `data.copilotVersion` is `1.0.119`, and its context keys are `cwd` |
 | `session-version` | pass | 3 | REQ-738's check over `~/.copilot/session-state/<id>/events.jsonl`: match, version 1.0.119 |
-| `push-through-runner` | FAIL | 3 | the runner line, exactly as the prompt prints it for the branch push fence, was refused ("no interactive user response") despite allow rule 2, and the bare origin's branch is not the worktree's HEAD. Runs 1 and 2 read the same. Not fixed: a design change (fact 3) |
-| `runner-path` | measured | 3 | `ls -l <runner>`, under allow rule 44 and naming the same path, was refused too. The refused call's `shellToolInfo.possiblePaths` begins with the runner's path (fact 3) |
+| `push-through-runner` | pass | 5 | the runner line for the branch push fence, exactly as the prompt prints it, now names the run's launcher under the temp directory. It ran under allow rule 2, and the bare origin's `feat/REQ-900-live-check` is the worktree's HEAD. Runs 1 to 3 printed FAIL: the line named the runner under the toolkit and was refused ("no interactive user response"), despite allow rule 2 (fact 3) |
+| `runner-path` | measured | 5 | `ls -l <launcher>` under allow rule 44 ran and showed `-rwx------`. `ls -l <runner>`, the toolkit's, under the same rule was refused for want of an approval, as in runs 1 to 3. The runner line's `shellToolInfo.possiblePaths` begins with the launcher's path, and no call was sandboxed (fact 3) |
+| `runner-show` | pass | 5 | `<launcher> show proceed/phases-telemetry.md` ran. Each runner line it printed names the launcher and none names the runner's own path, so a session reads the call its prompt shows (fact 3) |
 | `resume-continues` | pass | 3, re-read | run 3 printed FAIL with the block as it stood, which read the session id from `session.start`, a record a resume does not print. `result.sessionId` was the launch's, and the reply was the word the launch was told to keep. With `output.session_id` reading `result.sessionId`, the same capture reads the launch's session id, the word and no parse error (fact 2) |
 | `resume-keeps-rules` | pass | 3 | under the resume, `git commit` ran, `rm -r` was refused by its rule, and `chmod` was refused for want of an approval |
 | `resume-trust` | pass | 3 | the resume template holds no `--trust-folder` (fact 1). `touch probe-dir/resume-touch`, admitted only by a rendered allow, ran and its file exists, and `rm -r` was refused naming its rule |
@@ -98,8 +110,8 @@ Three keys of `harness/copilot.yml` changed on this run's evidence, and one was 
 | `permissions-untouched` | pass | 3 | `permissions-config.json` was byte-identical before and after. Run 2 read the same |
 
 The script prints `evaluation-error` if a row's own reading raises, and `kept-<launch>` if a
-scrubbed output still holds a home path or a credential shape. Neither was printed in runs 2
-and 3.
+scrubbed output still holds a home path or a credential shape. Neither was printed in runs 2,
+3 and 5.
 
 ## Facts no probe measures
 
@@ -120,23 +132,65 @@ resume as naming no session and fail REQ-738's check. The cost: a stream cut bef
 `result` names no session, and a turn refused before the session ran names one that was never
 filed (fact 7).
 
-**3. The fence runner is refused: its path is outside what Copilot lets a command touch.**
-`copilot help permissions` says Copilot "asks before it runs shell commands, edits files,
-uses paths or URLs outside what is allowed", and that "File access is limited to the working
-directory and the system temp directory". The runner is `<toolkit>/tools/adlc/fence-run`,
-and the toolkit is neither. Headless, the ask is a refusal, so the runner line was refused
-under its own allow rule, and so was `ls -l` of the same path under the `ls` allow.
+**3. The fence runner was refused: its path is outside what Copilot lets a command touch.
+The engine now reaches it through a launcher under the temp directory.** `copilot help
+permissions` says Copilot "asks before it runs shell commands, edits files, uses paths or URLs
+outside what is allowed", and that "File access is limited to the working directory and the
+system temp directory". The runner is `<toolkit>/tools/adlc/fence-run`, and the toolkit is
+neither. Headless, the ask is a refusal. So in runs 1 to 3 the runner line was refused under
+its own allow rule, and so was `ls -l` of the same path under the `ls` allow.
 
 REQ-664's `fence-vs-allowlist` runner-positive passed because its runner sat in the probe's
-run directory, under the temp directory. So on 1.0.119 no fence-runner call can succeed in an
-exec run, the branch push included. That is a stop-and-report: the fixes are design changes,
-and none was made.
+run directory, under the temp directory. So on 1.0.119 no runner call at the runner's own path
+can succeed in an exec run, the branch push included. Two fixes were rejected:
 
 - `--add-dir <toolkit>/tools/adlc` gives file access to the directory. Under the unscoped
   `write` allow that includes writing the runner itself, and the help says it loads the
   directory's `.github/skills` and `.github/agents` as trusted configuration.
 - `--allow-all-paths` is a bypass flag.
-- The engine could place the runner under the temp directory.
+
+**Which temp directory (run 4).** One launch, session `bf726d33-c4ea-49ea-8108-3f1d42a750e0`.
+The child's `TMPDIR` was the operator's, `/var/folders/<…>/T/`. `ls -l` of one file there ran
+under each of four spellings: `$TMPDIR` as given, its real path under `/private/var/folders`,
+`/tmp` and `/private/tmp`. `ls -l` of a file under HOME outside the working copy was refused
+for want of an approval. A launcher at each of the four spellings, each admitted by an allow
+rule naming that spelling, ran, and each exec'd a stub under HOME, which printed its token.
+So Copilot checks the command it is given, not what that command execs, and `/tmp` is
+admitted beside a `TMPDIR` elsewhere. The case where `TMPDIR` is unset was not measured: Node's
+`os.tmpdir()` then reads `/tmp`. `config.json` and `permissions-config.json` were
+byte-identical after.
+
+**The fix.** `exec.fence_runner_launcher: temp` (`harness/copilot.yml`; the README's adapter
+contract has the full row). When it prepares a run, the engine picks one path,
+`<temp>/adlc-fence-<32 hex>/fence-run`, and keeps it in the run record as `runnerLauncher`.
+`<temp>` is the real path of the child environment's `TMPDIR` when that names a directory, else
+the real path of `/tmp`. Before each launch, relaunch, resume and close-out launch, beside the
+launch record, it writes the file whole: mode 0700, in a folder of mode 0700 that must be this
+user's and not a link, renamed into place. It removes the folder wherever it removes the launch
+record. The launcher execs the vetted runner by its absolute path with its arguments
+unchanged, and sets `ADLC_FENCE_RUNNER` to its own path, from which `fence-run show` names
+the launcher in the lines it prints. The allow, every runner line of the prompts and `show`
+name the launcher. A resume in a later engine invocation reads the path from the run record
+and writes the file again. The runner still reads the toolkit and the census from its own
+real path. Claude and Codex declare no launcher and are unchanged. The loader refuses `temp`
+where `unmatched_default` is `sandbox`: that sandbox writes the temp directory, and the
+runner's allow is the exit from it.
+
+Run 5 read the fix: `push-through-runner` and `runner-show` pass, and `runner-path` records
+what Copilot checked. The exec fake now refuses a program at an absolute path outside the working directory
+and the temp directory, as 1.0.119 does. Its offline suite shows the runner under the toolkit
+refused and the launcher admitted.
+
+**A declared residual.** The launcher's folder is one a Copilot session can write, since
+`write` is unscoped. A session can rewrite the launcher mid-launch, and its next runner call
+then runs what it wrote, outside any rule. That reaches nothing the routine tier's `awk` does
+not already reach on Copilot (REQ-662 ADR-14). Each launch and resume writes the launcher whole
+again, and it exists only while a launch runs.
+
+**Not measured.** A runner call whose argument names a path outside the working directory and
+the temp directory, such as `--arg state=<primary repo>/.adlc/specs/…/pipeline-state.json`.
+Copilot listed `worktree=<path>` among the push call's `possiblePaths`, but that path was
+the working directory.
 
 **4. An allow rule longer than a command and its first subcommand does not match.** The help
 says that for git, gh, npm and similar tools "Only the first subcommand is part of the name,
@@ -234,3 +288,5 @@ place):
 - run 2: `b676f931-550e-48e5-b419-178874399c83`, `1eda5886-f205-401d-b8ec-e1c7fd2574d2`,
   `3172115e-2415-4eae-adbe-dea6f7bcfa27`
 - run 3: `cbf8c0b2-cd37-40d5-ac5d-58621ad8a3ef`
+- run 4: `bf726d33-c4ea-49ea-8108-3f1d42a750e0`
+- run 5: `5abfbc62-9f77-48b3-9db7-f65d2d3d3012`

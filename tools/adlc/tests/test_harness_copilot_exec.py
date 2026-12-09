@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.join(HERE, ".."))
 
 import exec_adapter as ea  # noqa: E402
 import exec_helpers as eh  # noqa: E402
+import exec_prompt as ep  # noqa: E402
 import exec_surfaces as esf  # noqa: E402
 import exec_verify as ev  # noqa: E402
 import fence_census as fc  # noqa: E402
@@ -450,7 +451,12 @@ def test_copilot_writes_no_user_level_file(tmp_path):
     flag, stop = launch.index("--allow-tool"), launch.index("--deny-tool")
     rules = launch[flag + 1:stop]
     assert rules[0] == "write" and "shell(git status:*)" in rules
-    assert "shell(%s:*)" % adapter.fence_runner().replace(TOOLKIT, box.toolkit) in rules
+    # The runner's allow names the run's launcher under temp, never the runner (fact 3), and
+    # the launcher's folder is gone once the launch ended.
+    launcher = run.doc["runnerLauncher"]
+    assert rules[1] == "shell(%s:*)" % launcher
+    assert not [r for r in rules if adapter.fence_runner().replace(TOOLKIT, box.toolkit) in r]
+    assert not os.path.lexists(os.path.dirname(launcher))
     # No allow rule is in a file at user level or in the working copy: only in the argv.
     shell_rules = [rule for rule in rules if rule.startswith("shell(")]
     for top in (str(copilot_home), run.wc):
@@ -587,6 +593,150 @@ def test_copilot_forbidden_flags_cover_the_installed_bypasses():
         assert ea.forbidden_in(argv, adapter.forbidden) is not None, flag
 
 
+# ---- the fence runner's launcher under temp (copilot-exec-manual.md fact 3) ------------------
+#: A small file of the exec set whose runner lines `fence-run show` prints.
+SHOW_FILE = "proceed/phases-telemetry.md"
+
+
+def _launcher_box(tmp_path, harness="copilot", declared=True):
+    """An adapter sandbox whose environment names a temp directory of its own, ``systemp``,
+    outside the toolkit copy and the repository, as the operator's TMPDIR is; with
+    ``declared`` False, the copy's copilot.yml without its ``fence_runner_launcher: temp``, the
+    block as it stood before fact 3's change. Returns the box and the temp directory's real
+    path."""
+    box = eh.adapter_sandbox(tmp_path, harness)
+    systemp = tmp_path / "systemp"
+    systemp.mkdir()
+    box.environ["TMPDIR"] = str(systemp)
+    if not declared:
+        path = os.path.join(box.toolkit, "harness", "copilot.yml")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        assert text.count("\n  fence_runner_launcher: temp\n") == 1
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text.replace("\n  fence_runner_launcher: temp\n", "\n"))
+    return box, os.path.realpath(str(systemp))
+
+
+def _calls(path):
+    """``[(command, success, content)]`` of each tool call in a Copilot stream."""
+    events = _records(open(path, encoding="utf-8").read())
+    started = {e["data"]["toolCallId"]: e["data"]["arguments"]["command"] for e in events
+               if e["type"] == "tool.execution_start"}
+    return [(started[e["data"]["toolCallId"]], e["data"]["success"],
+             e["data"]["result"]["content"]) for e in events
+            if e["type"] == "tool.execution_complete"]
+
+
+def test_copilot_reaches_the_runner_through_the_launcher_the_engine_writes(tmp_path):
+    """Fact 3, row push-through-runner offline: a Copilot run's record names one launcher,
+    chosen when the run is prepared, in a fresh folder directly under the temp directory the
+    child's TMPDIR names. The allow and every runner line of the prompt name it and never the
+    runner. It is written before the harness starts, so the session's `ls -l` finds a file of
+    mode 0700 and `<launcher> show` runs the runner, whose runner lines then name the launcher
+    too; it is gone when the launch ends, with the launch record, each logged. A resume from a
+    later engine invocation, the close-out, finds it written again at the same path."""
+    box, systemp = _launcher_box(tmp_path)
+    commands = ["ls -l {runner}", "{runner} show " + SHOW_FILE]
+    box.req(commands=commands, closeout={"commands": commands})
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    launcher = run.doc["runnerLauncher"]
+    real = box.adapter().fence_runner()
+    assert ea.check_launcher(launcher) == launcher
+    assert os.path.dirname(os.path.dirname(launcher)) == systemp
+    prompt = open(run.file("prompt.txt"), encoding="utf-8").read()
+    assert launcher + " run '" in prompt and real not in prompt
+    [launch] = box.argvs()
+    rules = launch[launch.index("--allow-tool") + 1:launch.index("--deny-tool")]
+    assert rules[1] == "shell(%s:*)" % launcher and not [r for r in rules if real in r]
+    calls = _calls(run.file("stdout.json"))
+    assert [(c, ok) for c, ok, _out in calls] == [
+        ("ls -l " + launcher, True), (launcher + " show " + SHOW_FILE, True)]
+    assert calls[0][2].startswith("-rwx------")
+    assert launcher + " run 'proceed/phases-telemetry.md#" in calls[1][2]
+    assert real not in calls[1][2]
+    assert not os.path.lexists(os.path.dirname(launcher))
+    kinds = [r["kind"] for r in box.log(run)]
+    written, removed = kinds.index("runner_launcher_written"), kinds.index(
+        "runner_launcher_removed")
+    assert kinds.index("launch_record_written") < written < removed
+    # The close-out, resumed by a later invocation, calls the runner by the same launcher.
+    later = box.orch()
+    later.resume()
+    assert box.approve(later) == "approved"
+    run = later.runs["REQ-901"]
+    assert run.doc["runnerLauncher"] == launcher
+    close = open(run.file("close-out-prompt.txt"), encoding="utf-8").read()
+    assert "`%s run <id>`" % launcher in close and real not in close
+    resumed = box.argvs()[-1]
+    assert "--resume" in resumed
+    rules = resumed[resumed.index("--allow-tool") + 1:resumed.index("--deny-tool")]
+    assert rules[1] == "shell(%s:*)" % launcher
+    calls = _calls(run.file("close-out.json"))
+    assert [(c, ok) for c, ok, _out in calls] == [
+        ("ls -l " + launcher, True), (launcher + " show " + SHOW_FILE, True)]
+    assert not os.path.lexists(os.path.dirname(launcher))
+    assert [r["kind"] for r in box.log(run)].count("runner_launcher_written") == 2
+
+
+def test_the_runner_under_the_toolkit_is_refused_where_the_launcher_runs(tmp_path):
+    """Fact 3, old against new on the exec fake: with copilot.yml as it stood, no launcher,
+    the prompt names the runner under the toolkit, outside the working directory and the temp
+    directory, and the fake, as 1.0.119 did, refuses the call for want of an approval: the
+    run reads `denied`, never `awaiting_approval`. The shipped block runs the same command
+    through its launcher (the test above)."""
+    box, _systemp = _launcher_box(tmp_path, declared=False)
+    box.req(commands=["{runner} show " + SHOW_FILE])
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    real = box.adapter().fence_runner()
+    assert box.adapter().fence_runner_launcher == "none" and "runnerLauncher" not in run.doc
+    assert real + " run '" in open(run.file("prompt.txt"), encoding="utf-8").read()
+    [(command, ok, said)] = _calls(run.file("stdout.json"))
+    assert command == real + " show " + SHOW_FILE and not ok
+    assert dict(hp.COPILOT_REFUSALS)["denied-no-approval"] in said
+    assert run.status != "awaiting_approval"
+    assert run.exec["exitClass"] == "denied", run.exec
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_claude_and_codex_name_the_runner_itself(tmp_path, harness):
+    """Fact 3 changes nothing for an adapter declaring no launcher: its run's record names
+    none, and its prompt's runner lines and its allow name the runner under the toolkit."""
+    box = eh.adapter_sandbox(tmp_path, harness)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert "runnerLauncher" not in run.doc
+    real = box.adapter().fence_runner()
+    assert real + " run '" in open(run.file("prompt.txt"), encoding="utf-8").read()
+    assert "adlc-fence-" not in open(run.file("prompt.txt"), encoding="utf-8").read()
+    kinds = [r["kind"] for r in box.log(run)]
+    assert "runner_launcher_written" not in kinds
+
+
+def test_prompt_runner_lines_name_the_runner_they_are_given():
+    """Fact 3: the pipeline and close-out prompts name `runner`, the run's launcher, in every
+    runner line and note, and the runner under the toolkit without one, for each adapter."""
+    launcher = "/private/tmp/adlc-fence-%s/fence-run" % ("a" * 32)
+    real = os.path.join(os.path.realpath(TOOLKIT), "tools", "adlc", "fence-run")
+    for adapter in (copilot(), ea.load("claude", TOOLKIT), ea.load("codex", TOOLKIT)):
+        for runner, named in ((launcher, launcher), (None, real)):
+            prompt = ep.pipeline_prompt(TOOLKIT, TOOLKIT, "REQ-901", BRANCH, "/abs/repo", WT,
+                                        adapter=adapter, runner=runner).decode("utf-8")
+            close = ep.closeout_prompt(TOOLKIT, "REQ-901", "chore/REQ-901-close-out",
+                                       "/abs/repo/co", "EVIDENCE", "", adapter=adapter,
+                                       runner=runner).decode("utf-8")
+            calls = se.RUNNER_CALL.findall(prompt)
+            assert calls, adapter.name
+            other = real if named == launcher else launcher
+            for text in (prompt, close):
+                assert named + " run " in text and other not in text, (adapter.name, runner)
+            assert "`%s run <id>`" % named in close
+            assert prompt.count(named + " run '") == len(calls), (adapter.name, runner)
+
+
 # ---- the recorded real run (TASK-346, ADR-19) ------------------------------------------------
 #: The live script, and the record of its runs.
 LIVE_SCRIPT = os.path.join(TOOLKIT, "tools", "adlc", "tests", "e2e", "copilot-exec-live.py")
@@ -603,7 +753,8 @@ WORD = "PLUM-7421"
 #: What the live script calls by these names; a rename that leaves it stale fails here.
 LIVE_CALLS = {
     "adapter": ("tiers", "launch_argv", "settings_document", "child_env", "rule_files",
-                "parse_result", "exit_class", "session_record", "template"),
+                "parse_result", "exit_class", "session_record", "template", "fence_runner"),
+    "ea": ("new_launcher", "write_launcher", "remove_launcher"),
     "esf": ("render", "working_copy_render", "verify", "bypass_scan"),
     "et": ("user_config_path", "trust_watch"),
     "ev": ("installed_version", "read_result"),
@@ -614,14 +765,14 @@ LIVE_CALLS = {
     "se": ("Orchestrator", "run_tag", "RUN_TAG_ENV", "trust_snapshot"),
     "orch": ("_trust_baseline", "_trust_file_check"),
 }
-#: The rows TASK-346 requires. Each reads pass but the one the run could not pass without a
-#: design change: the fence runner sits outside the two directories Copilot lets a command
-#: touch (the manual's fact 3), so it reads FAIL until that change is made and recorded.
+#: The rows TASK-346 requires, and `runner-show`, which run 5 added. Each reads pass:
+#: `push-through-runner` read FAIL until the engine reached the runner through a launcher under
+#: the temp directory (the manual's fact 3), and run 5 recorded its pass.
 REQUIRED_ROWS = ("launch-no-p", "edit-lands", "resume-continues", "resume-keeps-rules",
                  "resume-trust", "resume-other-copy", "trust-writes-nothing", "session-version",
                  "saved-approvals", "denial-continues", "surfaces-absent", "push-through-runner",
-                 "no-builtin-mcp")
-OPEN_ROWS = {"push-through-runner": "FAIL"}
+                 "no-builtin-mcp", "runner-show")
+OPEN_ROWS = {}
 
 
 def _capture(name):

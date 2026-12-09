@@ -318,6 +318,76 @@ def test_copilot_profile_denies_a_command_and_carries_on(tmp_path):
     assert plain.copilot.sandbox_violation(read) is None
 
 
+def _witness_tool(folder):
+    """An executable ``tool`` in ``folder`` that leaves ``tool.ran`` beside itself."""
+    tool = folder / "tool"
+    tool.write_text('#!/bin/sh\ntouch "$0.ran"\necho ran\n')
+    tool.chmod(0o755)
+    return str(tool)
+
+
+def test_copilot_profile_refuses_a_program_outside_the_working_and_temp_directories(tmp_path):
+    """copilot-exec-manual.md fact 3: as 1.0.119 refused the fence runner under the toolkit
+    headless, its allow rule notwithstanding, the profile refuses a command whose program is
+    an absolute path outside the working directory and the temp directory (`TMPDIR`, else
+    `/tmp`) for want of an approval, and never runs it. One under either runs, as does a
+    program found on PATH; without TMPDIR the same temp-directory program is refused."""
+    box = copilot_box(tmp_path)
+    systemp, outside = tmp_path / "systemp", tmp_path / "outside"
+    systemp.mkdir()
+    outside.mkdir()
+    in_temp, in_outside = _witness_tool(systemp), _witness_tool(outside)
+    in_copy = _witness_tool(box.repo)
+    box.req(commands=[in_temp, in_outside, in_copy + " --flag", "printf plain"], exit_early=0)
+    res = fake(box, *engine_argv(box), prompt="go\n", env={"TMPDIR": str(systemp)})
+    assert res.returncode == 0, res.stderr
+    box.check_fake()
+    assert hp.copilot_outcomes(res.stdout) == [
+        (in_temp, "ran"), (in_outside, "denied-no-approval"), (in_copy + " --flag", "ran"),
+        ("printf plain", "ran")]
+    assert (systemp / "tool.ran").exists() and (box.repo / "tool.ran").exists()
+    assert not (outside / "tool.ran").exists()
+    read = box.copilot.parse_result(res.stdout)
+    assert [d["command"] for d in read["denials"]] == [in_outside]
+    (systemp / "tool.ran").unlink()
+    res = fake(box, *engine_argv(box), prompt="go\n")
+    assert hp.copilot_outcomes(res.stdout)[0] == (in_temp, "denied-no-approval")
+    assert not (systemp / "tool.ran").exists()
+
+
+def test_copilot_profile_calls_the_runner_its_prompt_names(tmp_path):
+    """Fact 3, old against new on the fake alone: `{runner}` in a command is the runner the
+    prompt's runner line names. The runner under the toolkit, as the prompt named it before
+    the launcher, is refused; a launcher the engine writes under the temp directory runs this
+    toolkit's runner, whose `show` names the launcher. A prompt naming no runner is the
+    scenario's mistake, exit 70."""
+    box = copilot_box(tmp_path)
+    systemp = tmp_path / "systemp"
+    systemp.mkdir()
+    env = {"TMPDIR": str(systemp)}
+    runner = os.path.join(eh.TOOLKIT, "tools", "adlc", "fence-run")
+    box.req(commands=["{runner} show proceed/phases-telemetry.md"], exit_early=0)
+    old = "Run `%s run 'proceed/phases-telemetry.md#1:00000000'`.\n" % runner
+    res = fake(box, *engine_argv(box), prompt=old, env=env)
+    assert res.returncode == 0, res.stderr
+    assert hp.copilot_outcomes(res.stdout) == [
+        (runner + " show proceed/phases-telemetry.md", "denied-no-approval")]
+    launcher = ea.write_launcher(ea.new_launcher(env), runner, env)
+    try:
+        new = "Run `%s run 'proceed/phases-telemetry.md#1:00000000'`.\n" % launcher
+        res = fake(box, *engine_argv(box), prompt=new, env=env)
+    finally:
+        assert ea.remove_launcher(launcher)
+    assert res.returncode == 0, res.stderr
+    assert hp.copilot_outcomes(res.stdout) == [
+        (launcher + " show proceed/phases-telemetry.md", "ran")]
+    shown = [e["data"]["result"]["content"] for e in records(res.stdout)
+             if e["type"] == "tool.execution_complete"]
+    assert launcher + " run 'proceed/phases-telemetry.md#" in shown[0]
+    res = fake(box, *engine_argv(box), prompt="go\n", env=env)
+    assert res.returncode == 70 and "names no fence runner" in res.stderr
+
+
 def test_copilot_profile_answers_the_pinned_version_lookup(tmp_path):
     """REQ-662 ADR-12: `copilot --no-auto-update --version`, the lookup every reader runs,
     prints the declared version, from the wrapper without starting python and from the

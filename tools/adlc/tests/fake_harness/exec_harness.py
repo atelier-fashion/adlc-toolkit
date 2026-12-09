@@ -60,7 +60,10 @@ jsonl profile's; ``refuse_turn`` writes ``Error: <message>`` on stderr and, unde
 premium request) with no ``session.start`` and no message, and exits 1, as the two refused
 launches of the recorded run did (copilot-exec-manual.md, rows auth-home and auth-gh-token).
 Each id in the stream is fresh, and a run's ``result.exitCode`` is 0: the engine reads the
-process's code.
+process's code. A scripted command that runs a program by an absolute path outside the working
+directory and the temp directory (``TMPDIR``, else ``/tmp``) is refused for want of an approval
+and never run, as 1.0.119 refused the fence runner under the toolkit (copilot-exec-manual.md
+fact 3), and ``{runner}`` in a command is the fence runner its prompt names.
 
 Scenario keys per REQ, besides REQ-659's: ``stderr`` (text written to stderr at exit),
 ``commands`` (shell commands run in the working copy mid-run; the jsonl profile reports each
@@ -145,6 +148,7 @@ and a resume appends its records to it, its ``session.resume`` first, unless ``c
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -203,6 +207,11 @@ COPILOT_HELP = ("Usage: copilot [options]\n  --allow-tool [tools...]\n  --deny-t
                 "  --output-format <format>\n  --no-ask-user\n  --trust-folder\n"
                 "  --no-auto-update\n  --disable-builtin-mcps\n  --no-custom-instructions\n"
                 "  --model <model>\n  --resume [sessionId]\n")
+#: The fence runner a prompt names, as a model reads a runner line (``<path>/fence-run run …`` or
+#: ``… show …``): the copilot profile's ``{runner}`` in a scripted command.
+RUNNER_LINE_RE = re.compile(r"(/[A-Za-z0-9_./-]+/fence-run) (?:run|show) ")
+#: Copilot's temp directory where its child has no ``TMPDIR``: Node's ``os.tmpdir()`` default.
+COPILOT_DEFAULT_TEMP = "/tmp"
 #: The close-out prompt's line naming the state file it writes in place of the primary's
 #: (``exec_prompt.STATE_FILE_NOTE``), read as a model reads it.
 STATE_FILE_RE = re.compile(r"^STATE FILE \(mandatory\): (.+)$", re.M)
@@ -600,6 +609,46 @@ def copilot_refusal(entry):
     return {"command": command, "refused": kind, "rule": rule}
 
 
+def copilot_temp():
+    """The temp directory Copilot reads from its environment, by its real path: ``TMPDIR`` when
+    it is an absolute directory, else ``/tmp``."""
+    tmp = os.environ.get("TMPDIR") or ""
+    return os.path.realpath(tmp if tmp.startswith("/") and os.path.isdir(tmp)
+                            else COPILOT_DEFAULT_TEMP)
+
+
+def copilot_reach(command, wt):
+    """The copilot profile's refusal of ``command`` for the path it runs, or None: a program
+    named by an absolute path outside the working directory and the temp directory is refused
+    for want of an approval, as Copilot CLI 1.0.119 refused the fence runner under the toolkit
+    headless, its own allow rule notwithstanding (copilot-exec-manual.md fact 3). Only the
+    command word is read; every other word runs as it did. The real CLI also let a command
+    touch ``/tmp`` beside a ``TMPDIR`` elsewhere: the fake does not, so it is the stricter."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    program = words[0] if words else ""
+    if not program.startswith("/"):
+        return None
+    real = os.path.realpath(program)
+    for top in (os.path.realpath(wt), copilot_temp()):
+        if real == top or real.startswith(top.rstrip("/") + "/"):
+            return None
+    return copilot_refusal([command, "denied-no-approval"])
+
+
+def prompt_runner():
+    """The fence runner the prompt names, as a model reads it from a runner line (``{runner}``
+    in a copilot command); exit 70 when the prompt names none."""
+    found = RUNNER_LINE_RE.search(RUN.get("prompt") or "")
+    if not found:
+        sys.stderr.write("exec fake: a command holds {runner}, and the prompt names no fence "
+                         "runner\n")
+        raise SystemExit(70)
+    return found.group(1)
+
+
 def run_commands(spec, wt, key="commands"):
     """Each scripted command, run in the working copy as the model would. Under
     ``sandboxed_git`` (the jsonl profile only), a command that holds `git add` or `git commit`
@@ -607,8 +656,19 @@ def run_commands(spec, wt, key="commands"):
     REQ-726 ADR-2): each git write needs every path it writes opened by the working copy's
     `.codex/config.toml` `writable_roots`, which the engine renders, and one that is not fails
     as Git does there and, as codex-cli 0.166.0 did, leaves no item (REQ-726 Phase 5). Without
-    the key such a line runs uncontained: the fake invents no sandbox it was not asked for."""
+    the key such a line runs uncontained: the fake invents no sandbox it was not asked for.
+
+    On the copilot profile ``{runner}`` in a command is the fence runner its prompt names
+    (:func:`prompt_runner`), and a program run by an absolute path outside the working
+    directory and the temp directory is refused and never run (:func:`copilot_reach`)."""
     for command in spec.get(key, []):
+        if RUN["profile"] == "copilot":
+            if "{runner}" in command:
+                command = command.replace("{runner}", prompt_runner())
+            refused = copilot_reach(command, wt)
+            if refused:
+                RUN["records"].append(refused)
+                continue
         if spec.get("sandboxed_git") and RUN["profile"] == "jsonl" and \
                 fhi.git_write_line([p.strip() for p in command.split("&&")]):
             output, blocked = fhi.sandboxed_git_line(command, wt, fhi.load("codex", {}, wt, True))

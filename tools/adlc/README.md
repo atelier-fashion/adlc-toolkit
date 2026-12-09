@@ -1050,13 +1050,15 @@ never reads: `allow_flag`, `shell_rule` and `settings_keys` (and optionally
 | `shell_timeout_s` | `{value, verified, delegate}`. `delegate: supported` needs a verified value of at least 120 s; otherwise the engine sets `ADLC_DISABLE_DELEGATE=1` in the child |
 | `matcher` | `claude`, whose statement matching `exec_matcher` models, or `none`, on which no fence routes `direct` |
 | `config_isolation`, `config_isolation_help`, `sandbox_refuse`, `residuals`, `trust_notice` | how a `flags` harness's resumed close-out ignores working-copy config and the flag names looked for in `<binary> --help`; a setting that refuses at pre-flight; and what the two tiers do not stop, stated |
-| `fence_runner` | the toolkit-relative path of the fence runner (REQ-682), `tools/adlc/fence-run`. `tiers()` resolves it once under ToolkitRoot and spells it in the adapter's allow form (a `Bash(<root>/<fence_runner>:*)` flag under `allow_render: flags`, a prefix rule in the rule file under `file`), refusing the launch unless the path is absolute, plain (`^/[A-Za-z0-9_./-]+$`, because a quoted path does not match a prefix rule), a regular file and still under the root after `realpath`. With it set, the exec render carries no fence rule and reports `fence.partial-source` as `inexpressible` (runner), and `capabilities.fence_broad_spelling` is not required |
+| `fence_runner` | the toolkit-relative path of the fence runner (REQ-682), `tools/adlc/fence-run`. `tiers()` resolves it once under ToolkitRoot and spells it in the adapter's allow form (a `Bash(<root>/<fence_runner>:*)` flag under `allow_render: flags`, a prefix rule in the rule file under `file`), refusing the launch unless the path is absolute, plain (`^/[A-Za-z0-9_./-]+$`, because a quoted path does not match a prefix rule), a regular file and still under the root after `realpath`. With it set, the exec render carries no fence rule and reports `fence.partial-source` as `inexpressible` (runner), and `capabilities.fence_broad_spelling` is not required. Under `fence_runner_launcher: temp` the allow names the run's launcher in its place (next row) |
+| `fence_runner_launcher` | `none` (the default) or `temp` (copilot-exec-manual.md fact 3): what a session calls the fence runner by. Under `none`, the runner's own path under ToolkitRoot. Under `temp`, for a harness that lets a command touch only its working directory and the system temp directory (Copilot CLI 1.0.119, which refused the runner under its own allow), a launcher: the engine picks one path per run when it prepares it, `<temp>/adlc-fence-<32 hex>/fence-run`, `<temp>` being the real path of the child environment's `TMPDIR` when that names a directory, else `/tmp`, and the run record keeps it as `runnerLauncher`. Before each launch, relaunch, resume and close-out launch, beside the launch record, it writes the file whole, mode 0700 in a folder of mode 0700 that must be this user's and not a link, renamed into place so nothing there is followed, and refuses the launch if the folder is not directly under the child's temp directory then; it removes the folder wherever it removes the launch record. The launcher sets `ADLC_FENCE_RUNNER` to its own path and execs the runner `fence_runner` resolves, vetted again at each write, by its absolute path, its arguments unchanged. `tiers()` and `rule_files()` take the launcher as the runner's allow, every runner line of the prompts names it, and `fence-run show` names it too when called through it (it reads `ADLC_FENCE_RUNNER`, which chooses words only). Without a launcher `tiers()` names the runner itself: the pre-flight's render and the census, which `fence-run` recomputes, read that. The loader refuses `temp` where `capabilities.unmatched_default` is `sandbox`, whose sandbox writes the temp directory. A declared residual: the launcher sits in a directory the session can write (`write` is unscoped on Copilot), so a session can rewrite it mid-launch, as it can already run any command through the routine `awk` (REQ-662 ADR-14); each launch and resume writes it whole again |
 
 **`version_lookup` (top level, REQ-662 ADR-12).** `{argv, env}`: the tokens after the binary
 that print its version, and the variables set for that one call (`env_set`'s name rules),
 default `{argv: [--version], env: {}}`. It sits beside `binary`, not under `exec`, because the
 detect and doctor rows read the version too. `harness_adapter.version_lookup`,
-`fence_runner_env` and `denial_continues` give each key's value with its default.
+`fence_runner_env`, `fence_runner_launcher` and `denial_continues` give each key's value with its
+default.
 `harness._version` runs the lookup for every reader: `adlc harness detect` (the shipped adapter
 of the name), the doctor rows, `exec_verify.installed_version` and the exec gate.
 
@@ -1125,7 +1127,20 @@ executable:
   runner call, the fence unchanged (`direct`), or one line naming why it does not run. A
   runner call single-quotes its id: Codex matches no prefix rule against a command holding a
   bare `#`, so a bare id ran the runner inside the sandbox (measured on codex-cli 0.166.0,
-  2026-11-18).
+  2026-11-18). Called through a run's launcher (below), each runner call names the launcher,
+  from the `ADLC_FENCE_RUNNER` it sets; that variable chooses words and nothing that runs.
+- **Its launcher (copilot-exec-manual.md fact 3).** On an adapter declaring
+  `fence_runner_launcher: temp` (Copilot) a session never names the runner's own path: headless,
+  Copilot CLI 1.0.119 refuses a command naming a path outside the working directory and the
+  system temp directory, its allow rule notwithstanding. The engine writes
+  `<temp>/adlc-fence-<32 hex>/fence-run` before each launch and resume, a `/bin/sh` file that
+  execs this runner by its absolute path with its arguments unchanged, and removes it as each
+  launch ends; the allow, the prompts and `show` name it (the adapter contract's
+  `fence_runner_launcher` row). The runner then reads the toolkit and the census from its own
+  real path, as before. A declared residual: the launcher's folder is one a Copilot session can
+  write, so a session can rewrite the launcher mid-launch, and its next runner call then runs
+  what the session wrote. That reaches nothing the routine tier's `awk` does not already reach
+  on Copilot (REQ-662 ADR-14), and each launch and resume writes the launcher whole again.
 - Exit codes: a fence's own status is passed through; **3** is the runner's refusal, always one
   stderr line `opaque_entry_refused: <id>: <reason>`, with nothing run. Three more statuses
   mean nothing ran and the caller can put it right (BUG-287, REQ-719). **65**, with one

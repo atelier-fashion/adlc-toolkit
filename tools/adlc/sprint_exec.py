@@ -1176,6 +1176,17 @@ class Orchestrator(object):
                                                          FALLBACK_EXITS).report
                 except ea.ExecRefused as exc:
                     raise Refused(str(exc))
+        if batch.adapter.fence_runner_launcher == "temp":
+            # copilot-exec-manual.md fact 3: a session on this harness may touch only its
+            # working directory and the temp directory, so it calls the fence runner through a
+            # launcher there. Its path is chosen now, under the temp directory the harness's
+            # own environment names, and kept for every launch and resume of the run: each
+            # prompt names it, and `_spawn` writes the file before each (`_write_launcher`).
+            try:
+                doc["runnerLauncher"] = ea.new_launcher(batch.adapter.child_env(
+                    self.environ, req, None, run_dir, True))
+            except ea.ExecRefused as exc:
+                raise Refused(str(exc))
         run = Run(run_dir, doc)
         data = self._pipeline_prompt(run, batch.adapter)
         el.atomic_write(run.file("prompt.txt"), data)
@@ -1201,7 +1212,8 @@ class Orchestrator(object):
                                       forge_repo=_forge_repo(run.doc.get("origin")),
                                       state=run.primary_state_path(),
                                       commit_mode=_commit_mode(run), fetched=self._fetched(run),
-                                      integration_branches=run.doc.get("integrationBranches"))
+                                      integration_branches=run.doc.get("integrationBranches"),
+                                      runner=run.doc.get("runnerLauncher"))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             raise Refused(str(exc))
@@ -1369,8 +1381,10 @@ class Orchestrator(object):
         ``exec.trustRevokedAt``, set whatever revoke found once no grant is held (REQ-662
         BR-5). Safe to call again. `none` writes nothing and records the moment. Then the user
         config is compared with what it was before the grant (:meth:`_trust_file_check`). The
-        run's launch record goes with it, the close-out's included (REQ-726 ADR-6)."""
+        run's launch record goes with it, the close-out's included (REQ-726 ADR-6), and the
+        runner's launcher with that (:meth:`_remove_launcher`)."""
         self._remove_launch_record(run)
+        self._remove_launcher(run)
         mechanism = run.exec["trustMechanism"]
         held = self._revoke_grants(run, wc)
         self._trust_file_checks(run, wc)
@@ -1839,7 +1853,8 @@ class Orchestrator(object):
         allow, deny = adapter.tiers(branch, run.doc["config"]["allow_extra"],
                                     write_roots=write_roots,
                                     read_roots=[os.path.realpath(self.toolkit)],
-                                    result=ev.read_result(adapter, self.toolkit))
+                                    result=ev.read_result(adapter, self.toolkit),
+                                    launcher=self._launcher(run, adapter))
         # Isolated like the close-out (BR-25): the tiers are the whole policy (BUG-260).
         settings = run.file("settings.json")
         el.atomic_json(settings, adapter.settings_document(allow, deny))
@@ -1850,6 +1865,56 @@ class Orchestrator(object):
         return adapter.launch_argv(run.doc["binary"], allow, deny, resume=resume,
                                    extra=run.doc["flags"] if operator is None else operator,
                                    add_dir=add_dir, settings=settings, values=values)
+
+    @staticmethod
+    def _launcher(run, adapter):
+        """The run's fence-runner launcher (``runnerLauncher``, chosen at its preparation) on an
+        adapter declaring ``fence_runner_launcher: temp``, else None. Such an adapter's run
+        whose record names none is :class:`exec_adapter.ExecRefused`: its allow would name a
+        runner the harness refuses to touch (copilot-exec-manual.md fact 3)."""
+        if adapter.fence_runner_launcher != "temp":
+            return None
+        path = run.doc.get("runnerLauncher")
+        if not path:
+            raise ea.ExecRefused("harness %s reaches the fence runner through a launcher under "
+                                 "the temp directory, and this run's record names none: nothing "
+                                 "is launched" % adapter.name)
+        return path
+
+    def _write_launcher(self, run, child_env):
+        """Before every launch, relaunch, resume and close-out launch, beside the launch record:
+        on an adapter declaring ``fence_runner_launcher: temp``, the run's launcher written at
+        the path its record and every prompt of the run name, to exec the runner
+        :meth:`ExecAdapter.fence_runner` vets now (``exec_adapter.write_launcher``). Written
+        whole each time, so a resume a later engine invocation makes finds it, and one a session
+        rewrote in an earlier launch is the engine's again. A failure is :class:`Refused`, and
+        nothing is launched. Any other adapter writes nothing."""
+        adapter = self.adapter(run)
+        try:
+            launcher = self._launcher(run, adapter)
+            if launcher is None:
+                return
+            ea.write_launcher(launcher, adapter.fence_runner(), child_env)
+        except (ea.ExecRefused, OSError) as exc:
+            raise Refused("the fence runner's launcher could not be written: %s" % exc)
+        self.box(run).log("runner_launcher_written", [launcher], None, 0)
+
+    def _remove_launcher(self, run):
+        """The run's launcher gone, with its launch record, at every end of a launch (the
+        callers of :meth:`_remove_launch_record`): present only while a harness of the run
+        runs. Never raises: one that cannot be removed is a note, and the next launch writes
+        it whole."""
+        path = run.doc.get("runnerLauncher")
+        if not path or not os.path.lexists(os.path.dirname(path)):
+            return
+        if not ea.remove_launcher(path):
+            run.doc.setdefault("notes", []).append("the fence runner's launcher could not be "
+                                                   "removed: %s" % path)
+            return
+        try:
+            self.box(run).log("runner_launcher_removed", [path], None, 0)
+        except (OSError, ValueError, KeyError):
+            pass
 
     def _child_env(self, run):
         adapter = self.adapter(run)
@@ -2314,8 +2379,10 @@ class Orchestrator(object):
         the run's tree."""
         env = self._child_env(run)
         # The record first, under the same child environment: no harness exists without one
-        # (REQ-726 ADR-6).
+        # (REQ-726 ADR-6). The runner's launcher with it, where the adapter calls the runner
+        # through one: the path the argv's allow names exists before the harness does.
         self._write_launch_record(run, cwd, env)
+        self._write_launcher(run, env)
         box = self.box(run)
         if ha.sandboxes_unmatched(self.adapter(run).adapter):
             # What the object store holds as the harness starts, for the check at its exit:
@@ -2598,8 +2665,10 @@ class Orchestrator(object):
         left = self.reap(run, run.exec["pid"])
         # The launch is over: its record goes at every end, whatever the trust mechanism, so a
         # run at the gate or blocked holds none (REQ-726 ADR-6, Phase 5). The revoke below
-        # removes it too, and the next launch writes a fresh one.
+        # removes it too, and the next launch writes a fresh one. So with the runner's
+        # launcher.
         self._remove_launch_record(run)
+        self._remove_launcher(run)
         if run.doc.get("trustGrants"):
             # The harness is gone: its grant in the user config goes now, at every exit, the
             # halt's included, so no trust entry outlives the launch it was made for. A
@@ -4154,7 +4223,8 @@ class Orchestrator(object):
             data = ep.closeout_prompt(self.toolkit, run.req, branch, path,
                                       self._evidence(run, plan), deploy,
                                       adapter=self.adapter(run), state_file=carried,
-                                      commit_mode=_commit_mode(run))
+                                      commit_mode=_commit_mode(run),
+                                      runner=run.doc.get("runnerLauncher"))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             self._close_out_failed(run, "failed", str(exc))
@@ -4346,8 +4416,9 @@ class Orchestrator(object):
         between a grant and its revoke, is revoked first (REQ-662 BR-5). What the engine
         rendered and hid in each is restored next, and a removal that takes a working copy's
         own config with it is the engine's own gitdir change (REQ-662 BR-17). The launch record
-        goes first (REQ-726 ADR-6)."""
+        goes first (REQ-726 ADR-6), and the runner's launcher with it."""
         self._remove_launch_record(run)
+        self._remove_launcher(run)
         self._revoke_grants(run)
         box = self.box(run)
         self.restore_surfaces(run)

@@ -356,14 +356,15 @@ def test_push_note_anchor_must_match_once(install, monkeypatch):
     adapter = matcher_none(install)
     real = fr.rewrite_text
 
-    def no_closing_line(text, rel, records, root):
-        return real(text, rel, records, root).replace("'<branch-name>'\n   ```\n",
-                                                      "'<branch-name>'\n   ```  \n")
+    def no_closing_line(text, rel, records, root, runner=None):
+        return real(text, rel, records, root, runner).replace("'<branch-name>'\n   ```\n",
+                                                              "'<branch-name>'\n   ```  \n")
     monkeypatch.setattr(fr, "rewrite_text", no_closing_line)
     with pytest.raises(ep.PromptBuildError, match="anchor matched 0 times"):
         pipeline(str(install), adapter=adapter)
     monkeypatch.setattr(fr, "rewrite_text", real)
-    monkeypatch.setattr(fr, "runner_call", lambda rec, root, phs: "one line for every fence")
+    monkeypatch.setattr(fr, "runner_call",
+                        lambda rec, root, phs, runner=None: "one line for every fence")
     with pytest.raises(ep.PromptBuildError, match="anchor matched [2-9] times"):
         pipeline(str(install), adapter=adapter)
 

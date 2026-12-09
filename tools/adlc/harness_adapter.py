@@ -185,6 +185,14 @@ OUTPUT_SOURCES = ("stdout", "file")
 #: a declaration the verdict checks, and the loader refuses it on a sandboxing adapter.
 FENCE_RUNNER_ENVS = ("admitted", "refused")
 FENCE_RUNNER_ENV_DEFAULT = "refused"
+#: ``exec.fence_runner_launcher`` (REQ-662 stage 2, copilot-exec-manual.md fact 3): what a
+#: session calls the fence runner by. ``none``, the default, is the runner itself under
+#: ToolkitRoot. ``temp`` is a launcher the engine writes under the system temp directory before
+#: each launch and resume, which execs the vetted runner with its arguments unchanged, for a
+#: harness that lets a command touch only the working directory and the temp directory. The
+#: loader refuses ``temp`` on a sandboxing adapter.
+FENCE_RUNNER_LAUNCHERS = ("none", "temp")
+FENCE_RUNNER_LAUNCHER_DEFAULT = "none"
 #: ``exec.trust_watch.format`` (REQ-662 ADR-15): how the watched user config is read.
 #: ``json-comments`` is strict JSON after whole-line ``//`` comments.
 TRUST_WATCH_FORMATS = ("json-comments",)
@@ -245,7 +253,9 @@ _EXEC_KEYS = set(_EXEC_REQUIRED) | {
     "config_isolation_help", "sandbox_refuse", "residuals", "file_rules", "probes",
     "operator_flags", "denied_stderr", "sandbox_write", "exits", "session_record",
     # REQ-662 stage 2 (ADR-12, ADR-14, ADR-15, ADR-16).
-    "env_set", "forbidden_env", "fence_runner_env", "trust_watch", "denial_continues"} | {
+    "env_set", "forbidden_env", "fence_runner_env", "trust_watch", "denial_continues",
+    # copilot-exec-manual.md fact 3: the runner reached through a launcher under temp.
+    "fence_runner_launcher"} | {
     key for _form, required, optional in _EXEC_FORM_KEYS for key in required + optional}
 _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: Where the parsed output holds each field. ``denials`` is the list a run's refusals land in.
@@ -729,6 +739,12 @@ def fence_runner_env(data):
     return _exec_of(data).get("fence_runner_env", FENCE_RUNNER_ENV_DEFAULT)
 
 
+def fence_runner_launcher(data):
+    """``exec.fence_runner_launcher`` of the loaded adapter ``data``:
+    :data:`FENCE_RUNNER_LAUNCHER_DEFAULT` where the block does not declare it."""
+    return _exec_of(data).get("fence_runner_launcher", FENCE_RUNNER_LAUNCHER_DEFAULT)
+
+
 def denial_continues(data):
     """Whether the harness carries on after a denial (``exec.denial_continues``, REQ-662
     ADR-16): False where the block does not declare it."""
@@ -1051,6 +1067,23 @@ def _exec_fence_runner_env(src, block, data):
                            "(REQ-662 ADR-14)")
 
 
+def _exec_fence_runner_launcher(src, block, data):
+    """``fence_runner_launcher: none | temp``, ``none`` when absent (copilot-exec-manual.md
+    fact 3). ``temp`` launches the ``fence_runner`` the block must name. It is refused where
+    ``capabilities.unmatched_default`` is ``sandbox``: such a sandbox writes the temp directory,
+    so a sandboxed command could rewrite the launcher, and the runner's allow, the exit from
+    the sandbox, would then run what it wrote outside it (LESSON-887)."""
+    if "fence_runner_launcher" not in block:
+        return
+    field = "exec.fence_runner_launcher"
+    value = _enum(src, field, block["fence_runner_launcher"], FENCE_RUNNER_LAUNCHERS)
+    if value == "temp" and sandboxes_unmatched(data):
+        raise AdapterError(src, field, "temp is refused where capabilities.unmatched_default "
+                           "is sandbox: the sandbox writes the temp directory, so a sandboxed "
+                           "command could rewrite the launcher that the runner's allow, the exit "
+                           "from the sandbox, then runs outside it")
+
+
 def _exec_trust_watch(src, block):
     """``trust_watch: {path, format, key}`` (REQ-662 ADR-15): the user config a harness trusted
     by a flag could write its own trust entry to, which the engine snapshots before a run and
@@ -1335,6 +1368,7 @@ def _exec_block(src, block, data, toolkit=None):
     _exec_trust_grant(src, block, data)
     _exec_trust_watch(src, block)
     _exec_fence_runner_env(src, block, data)
+    _exec_fence_runner_launcher(src, block, data)
     if "denial_continues" in block:
         _enum(src, "exec.denial_continues", block["denial_continues"], BOOLEANS)
     _need_str(src, "exec.harness_version", block["harness_version"])

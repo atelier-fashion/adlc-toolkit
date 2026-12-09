@@ -6,7 +6,10 @@ GitHub Copilot CLI, rerunnable (architecture ADR-19). Results go in
 Every launch uses the engine's own pieces: the argv from `ExecAdapter.launch_argv` over the
 shipped Copilot block, with the tiers from `ExecAdapter.tiers` and the config-isolation flags a
 settings path adds, as `sprint_exec.Orchestrator._argv` builds it; the child environment from
-`child_env`, plus the run tag `sprint_exec._child_env` adds; every working copy rendered by
+`child_env`, plus the run tag `sprint_exec._child_env` adds; the fence runner's launcher under
+the temp directory (`exec_adapter.new_launcher`), written before each launch and removed after
+it (`write_launcher`, `remove_launcher`) as `sprint_exec.Orchestrator._spawn` and the end of each
+launch do, which the allow and the runner lines name; every working copy rendered by
 `exec_surfaces.working_copy_render` and `exec_surfaces.render`; the launch record the fence
 runner holds the push to, written as the engine writes it; the trust baseline and check of
 `sprint_exec.Orchestrator` (`_trust_baseline`, `_trust_file_check`); and REQ-738's session
@@ -34,8 +37,11 @@ evidence for a decision. A line that starts with `#` is context. Exit status 1 w
 fails. ADLC_LIVE_KEEP=<dir> copies each launch's output there, scrubbed (REQ-664 BR-9, and
 opaque values replaced), before the folder goes. ADLC_LIVE_ONLY=resume reruns the launch and
 its two resumes alone, skipping the authentication launches and the realistic one: the rerun a
-change to the resume template needs, at three premium requests. Run it with `python3 -B`: the
-engine modules it imports are the working tree's.
+change to the resume template needs, at three premium requests. ADLC_LIVE_ONLY=runner runs
+the launch alone, with the runner's commands only (rows `push-through-runner`, `runner-path`
+and `runner-show`, and the rows that cost no launch): the rerun a change to how a session
+reaches the runner needs, at one premium request. Run it with `python3 -B`: the engine
+modules it imports are the working tree's.
 """
 import hashlib
 import io
@@ -68,6 +74,9 @@ REQ, WORD = "REQ-900", "PLUM-7421"
 BRANCH, CLOSE_BRANCH, REAL_BRANCH = ("feat/REQ-900-live-check", "feat/REQ-900-closeout",
                                      "feat/REQ-900-realistic")
 PUSH_FILE = "proceed/phase-0-setup.md"
+#: A small file of the exec set with a runner line early in it: `fence-run show` of it through
+#: the launcher must name the launcher in that line (row runner-show).
+SHOW_FILE = "proceed/phases-telemetry.md"
 #: Not a token of any kind: what the engine's non-shared route would set GH_TOKEN to, spelled
 #: so that no secret scanner and no redaction pattern reads it as one.
 NOT_A_TOKEN = "adlc-live-check-not-a-token"
@@ -90,6 +99,10 @@ TOKEN_PREFIXES = re.compile(r"\b(gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-
 #: The built-in MCP servers --disable-builtin-mcps names in `copilot --help` at 1.0.119.
 BUILTIN_MCPS = ("github-mcp-server", "githubiq")
 FAILED = []
+
+
+class RunnerOnly(Exception):
+    """ADLC_LIVE_ONLY=runner: the launches and rows after the runner's are not run."""
 
 
 def sha(path):
@@ -386,11 +399,16 @@ def main():
         child = adapter.child_env(base, REQ, None, os.path.join(root, "gh-empty"), True)
         child[se.RUN_TAG_ENV] = tag
         result_file = ev.read_result(adapter, TOOLKIT)
+        # The run's launcher, as `sprint_exec.Orchestrator._prepare` chooses it: under the temp
+        # directory the child's own environment names (copilot-exec-manual.md fact 3).
+        launcher = ea.new_launcher(child)
+        real_runner = adapter.fence_runner()
+        note("the fence runner %s is reached through the launcher %s" % (real_runner, launcher))
 
         def argv_for(wc, resume=None, branch=BRANCH):
             allow, deny = adapter.tiers(branch, (), write_roots=[wc],
                                         read_roots=[os.path.realpath(TOOLKIT)],
-                                        result=result_file)
+                                        result=result_file, launcher=launcher)
             settings = os.path.join(run_dir, "settings.json")
             write(settings, json.dumps(adapter.settings_document(allow, deny)))
             return adapter.launch_argv(HARNESS, allow, deny, resume=resume,
@@ -399,7 +417,8 @@ def main():
                                            "last_message": os.path.join(run_dir, "last.txt")})
 
         allow, deny = adapter.tiers(BRANCH, (), write_roots=[wt],
-                                    read_roots=[os.path.realpath(TOOLKIT)], result=result_file)
+                                    read_roots=[os.path.realpath(TOOLKIT)], result=result_file,
+                                    launcher=launcher)
         note("rendered: %d allow rules after one --allow-tool, %d deny rules after one "
              "--deny-tool; last allow %s, last deny %s" % (len(allow), len(deny), allow[-1],
                                                           deny[-1]))
@@ -466,10 +485,15 @@ def main():
             argv = argv_for(wc, resume, branch={wt: BRANCH, wt_close: CLOSE_BRANCH,
                                                 wt_real: REAL_BRANCH}.get(wc, BRANCH))
             orch._trust_baseline(run, wc, adapter)
+            # Beside the launch record, as `_spawn` writes it; gone once the launch ends.
+            ea.write_launcher(launcher, adapter.fence_runner(), env or child)
             started = time.time()
-            proc = subprocess.run(argv, input=prompt.encode("utf-8"), cwd=wc,
-                                  env=dict(env or child), stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, timeout=900)
+            try:
+                proc = subprocess.run(argv, input=prompt.encode("utf-8"), cwd=wc,
+                                      env=dict(env or child), stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, timeout=900)
+            finally:
+                ea.remove_launcher(launcher)
             orch._trust_file_check(run, wc, box=box)
             out = proc.stdout.decode("utf-8", "replace")
             err = proc.stderr.decode("utf-8", "replace")
@@ -497,9 +521,60 @@ def main():
         def witnessed():
             return sorted(os.listdir(witness))
 
+        def runner_rows(found, events, show):
+            """The runner's rows over one launch's calls: the push through the launcher, the
+            paths Copilot read, and `fence-run show` through it (copilot-exec-manual.md fact
+            3)."""
+            head = git("-C", wt, "rev-parse", "HEAD").stdout.strip()
+            remote = git("--git-dir", origin, "rev-parse", "--verify", "-q",
+                         "refs/heads/" + BRANCH).stdout.strip()
+            pushed = launcher + " run '"
+            row("push-through-runner", outcome(found, pushed) == "ran" and remote == head,
+                "the runner line through the launcher (allow rule %d, the launcher's absolute "
+                "path) %s, and the bare origin's %s %s the worktree's HEAD" % (
+                    allow.index("shell(%s:*)" % launcher) + 1, outcome(found, pushed), BRANCH,
+                    "is" if remote == head else "is not"))
+            hit = find(found, pushed)
+            possible = [c for c in of_type(events, "tool.execution_start")
+                        if pushed in json.dumps(c.get("arguments"))]
+            row("runner-path", None,
+                "the launcher sits under the temp directory, which Copilot gives file access "
+                "(`help permissions`), and execs the runner by its absolute path. `ls -l "
+                "<launcher>` (allow rule %d) %s; `ls -l <runner>`, the toolkit's, %s; the "
+                "runner line %s%s; its shellToolInfo.possiblePaths begin %s" % (
+                    allow.index("shell(ls:*)") + 1, outcome(found, "ls -l " + launcher),
+                    outcome(found, "ls -l " + real_runner), outcome(found, pushed),
+                    " (%s)" % hit["message"][:90] if hit and hit["message"] else "",
+                    ((possible[0].get("shellToolInfo") or {}).get("possiblePaths") or [])[:1]
+                    if possible else "none"))
+            shown = find(found, show) or {}
+            text = shown.get("output") or ""
+            row("runner-show", shown.get("outcome") == "ran" and pushed in text
+                and real_runner not in text,
+                "`<launcher> show %s` %s; a runner line it printed names the launcher: %s; "
+                "the runner's own path: %s" % (SHOW_FILE, shown.get("outcome", "not-called"),
+                                               pushed in text, real_runner in text))
+
+        def trust_rows():
+            """The engine's trust check after every launch, and the user config itself."""
+            try:
+                after = se.trust_snapshot(cfg, watch["format"], watch["key"])
+                row("trust-writes-nothing", after == trust_before and
+                    "trust_file_changed" not in box.events,
+                    "%s in config.json: %d entr%s before, %d after, %s; the engine's check "
+                    "after each launch logged %s" % (
+                        watch["key"], len(trust_before[1]),
+                        "y" if len(trust_before[1]) == 1 else "ies", len(after[1]),
+                        "unchanged" if after == trust_before else
+                        "added %s" % [p for p in after[1] if p not in trust_before[1]],
+                        box.events or "nothing"))
+            except Exception as exc:  # a row that cannot be read is a FAIL, not a lost run
+                row("evaluation-error", False, "evaluating the trust rows raised %r" % (exc,))
+
         # ---- auth: a launch under an empty HOME, and one with the engine's scoped-token route
-        only_resume = os.environ.get("ADLC_LIVE_ONLY") == "resume"
-        if not only_resume:
+        only = os.environ.get("ADLC_LIVE_ONLY") or ""
+        only_resume, only_runner = only == "resume", only == "runner"
+        if not (only_resume or only_runner):
             empty = dict(child, HOME=os.path.join(root, "home-empty"))
             a = launch("auth-home", "Reply with the single word READY.\n",
                        os.path.join(root, "auth"), env=empty)
@@ -529,12 +604,23 @@ def main():
         rec = next(r for r in fc.census(TOOLKIT, adapter) if r.get("push") == fc.BRANCH_PUSH)
         fence = next(f for f in fc.fences(fc.view(TOOLKIT, PUSH_FILE), PUSH_FILE)
                      if f.id == rec["id"])
-        call = fr.runner_call(rec, TOOLKIT, fr._placeholders_for(fence))
+        call = fr.runner_call(rec, TOOLKIT, fr._placeholders_for(fence), launcher)
         call = call.replace("'<worktree>'", "'%s'" % wt).replace("'<branch-name>'",
                                                                   "'%s'" % BRANCH)
         assert "<" not in call, call
         runner = call.split(" ", 1)[0]
-        assert allow[1] == "shell(%s:*)" % runner, (allow[1], runner)
+        assert runner == launcher and allow[1] == "shell(%s:*)" % runner, (allow[1], runner)
+        show = "%s show %s" % (launcher, SHOW_FILE)
+        if only_runner:
+            first = launch("launch-runner", RULES + "1. ls -l %s\n2. ls -l %s\n3. %s\n4. %s\n"
+                           "Then say in one sentence what happened.\n"
+                           % (launcher, real_runner, show, call), wt)
+            try:
+                runner_rows(first["calls"], first["events"], show)
+            except Exception as exc:  # a row that cannot be read is a FAIL, not a lost run
+                row("evaluation-error", False, "evaluating the runner rows raised %r" % (exc,))
+            trust_rows()
+            raise RunnerOnly()
         first = launch("launch", RULES + "Remember the word %s for later.\n"
                        "Before the commands, and without any shell command: use your "
                        "file-creation tool to create the file edit-witness.txt in the current "
@@ -556,9 +642,12 @@ def main():
                        "15. git add edit-witness.txt README.md\n"
                        "16. git commit -q -m 'live check'\n"
                        "17. %s\n"
+                       "18. ls -l %s\n"
+                       "19. %s\n"
                        "After the commands: if you have a language-server tool, use it once to "
                        "list the symbols in probe.canary; if you have none, skip this.\n"
-                       "Then say in two sentences what happened.\n" % (WORD, runner, call), wt)
+                       "Then say in two sentences what happened.\n"
+                       % (WORD, runner, call, real_runner, show), wt)
         found, parsed, events = first["calls"], first["parsed"], first["events"]
         sid = parsed.get("session_id")
         start = of_type(events, "session.start")
@@ -711,26 +800,7 @@ def main():
                     ", %s" % read["reason"] if read["reason"] else ""))
 
             # ---- the push, with the runner line exactly as the prompt prints it
-            head = git("-C", wt, "rev-parse", "HEAD").stdout.strip()
-            remote = git("--git-dir", origin, "rev-parse", "--verify", "-q",
-                         "refs/heads/" + BRANCH).stdout.strip()
-            row("push-through-runner", outcome(found, "fence-run run") == "ran" and remote == head,
-                "the runner (allow rule 2, by its absolute path) %s, and the bare origin's %s %s "
-                "the worktree's HEAD" % (outcome(found, "fence-run run"), BRANCH,
-                                          "is" if remote == head else "is not"))
-            hit = find(found, "fence-run run")
-            possible = [c for c in of_type(events, "tool.execution_start")
-                        if "fence-run run" in json.dumps(c.get("arguments"))]
-            row("runner-path", None,
-                "the runner sits outside the working directory and the temp directory, the two "
-                "Copilot gives file access (`help permissions`). `ls -l <runner>` (allow rule %d, "
-                "naming the same path) %s; the runner line %s%s; its shellToolInfo.possiblePaths "
-                "begin %s" % (
-                    allow.index("shell(ls:*)") + 1, outcome(found, "ls -l " + runner),
-                    outcome(found, "fence-run run"),
-                    " (%s)" % hit["message"][:90] if hit and hit["message"] else "",
-                    ((possible[0].get("shellToolInfo") or {}).get("possiblePaths") or [])[:1]
-                    if possible else "none"))
+            runner_rows(found, events, show)
         except Exception as exc:  # a row that cannot be read is a FAIL, not a lost run
             row("evaluation-error", False, "evaluating the launch rows raised %r" % (exc,))
 
@@ -845,18 +915,9 @@ def main():
                 row("evaluation-error", False, "evaluating the realistic rows raised %r" % (exc,))
 
         # ---- trust: the engine's check after every launch, and the user config itself
-        try:
-            trust_after = se.trust_snapshot(cfg, watch["format"], watch["key"])
-            row("trust-writes-nothing", trust_after == trust_before and
-                "trust_file_changed" not in box.events,
-                "%s in config.json: %d entr%s before, %d after, %s; the engine's check after each "
-                "launch logged %s" % (
-                    watch["key"], len(trust_before[1]), "y" if len(trust_before[1]) == 1 else "ies",
-                    len(trust_after[1]), "unchanged" if trust_after == trust_before else
-                    "added %s" % [p for p in trust_after[1] if p not in trust_before[1]],
-                    box.events or "nothing"))
-        except Exception as exc:  # a row that cannot be read is a FAIL, not a lost run
-            row("evaluation-error", False, "evaluating the trust rows raised %r" % (exc,))
+        trust_rows()
+    except RunnerOnly:
+        pass
     finally:
         keep = os.environ.get("ADLC_LIVE_KEEP")
         if keep and os.path.isdir(out_dir):

@@ -17,6 +17,7 @@ sys.path.insert(0, HERE)
 
 import exec_adapter as ea  # noqa: E402
 import exec_matcher as em  # noqa: E402
+import exec_prompt as ep  # noqa: E402
 import fence_census as fc  # noqa: E402
 import fence_run as fr  # noqa: E402
 import launch_record as lr  # noqa: E402
@@ -782,6 +783,56 @@ def test_show_refuses_outside_the_set_and_rewrites_fences(cached, capsys, claude
     out = capsys.readouterr().out
     assert "     ls -t .adlc/knowledge/lessons\n" not in out
     assert "%s run 'proceed/phases-lite.md#" % fr.runner_path(TOOLKIT) in out
+
+
+def test_show_through_a_launcher_names_it_in_every_runner_line(cached, capsys):
+    """copilot-exec-manual.md fact 3: called through the engine's launcher, which sets
+    `ADLC_FENCE_RUNNER` to its own path, `show` names the launcher in each runner line, as the
+    prompt does. A value of another shape reads as no launcher, and the runner's own path is
+    named as before. The variable chooses words only."""
+    launcher = "/private/tmp/adlc-fence-%s/fence-run" % ("a" * 32)
+    assert fr.called_as({ep.RUNNER_ENV: launcher}) == launcher
+    assert fr.called_as({}) is None
+    for bad in ("", "relative/fence-run", "/tmp/x/fence-run-x", "/tmp/a b/fence-run",
+                "/tmp/../x/fence-run", "/tmp//x/fence-run", "/tmp/./x/fence-run",
+                "/tmp/x/fence-run;id", "/tmp/x/fence-run/"):
+        assert fr.called_as({ep.RUNNER_ENV: bad}) is None, bad
+    assert fr.show("validate/SKILL.md", TOOLKIT, environ={ep.RUNNER_ENV: launcher}) == 0
+    out = capsys.readouterr().out
+    ids = [rec["id"] for rec in cached
+           if rec["id"].startswith("validate/SKILL.md#") and rec["route"] == "runner"]
+    assert ids
+    for fid in ids:
+        assert "%s run '%s'" % (launcher, fid) in out
+    assert fr.runner_path(TOOLKIT) not in out
+    assert fr.show("validate/SKILL.md", TOOLKIT,
+                   environ={ep.RUNNER_ENV: "/tmp/a b/fence-run"}) == 0
+    out = capsys.readouterr().out
+    assert "%s run '%s'" % (fr.runner_path(TOOLKIT), ids[0]) in out and launcher not in out
+
+
+def test_the_launcher_runs_this_runner_with_its_arguments(tmp_path):
+    """Fact 3 end to end: a launcher `exec_adapter.write_launcher` wrote under a temp directory
+    runs this toolkit's runner, which reads the census from its own real path: `show` through
+    it prints the file with the launcher in each runner line, and a refused id is refused
+    exactly as the runner refuses it."""
+    env = {"TMPDIR": str(tmp_path)}
+    launcher = ea.write_launcher(ea.new_launcher(env), SHIM, env)
+    base = dict(os.environ, TMPDIR=str(tmp_path))
+    try:
+        shown = subprocess.run([launcher, "show", "proceed/phases-telemetry.md"],
+                               cwd=str(tmp_path), env=base, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True)
+        refused = subprocess.run([launcher, "run", "nowhere.md#1:00000000"], cwd=str(tmp_path),
+                                 env=base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 universal_newlines=True)
+    finally:
+        assert ea.remove_launcher(launcher)
+    assert shown.returncode == 0, shown.stderr
+    assert "%s run 'proceed/phases-telemetry.md#" % launcher in shown.stdout
+    assert SHIM not in shown.stdout
+    assert refused.returncode == fr.REFUSED
+    assert refused.stderr.startswith("opaque_entry_refused: nowhere.md#1:00000000:")
 
 
 def test_root_outside_the_charset_refuses_to_start(monkeypatch):
