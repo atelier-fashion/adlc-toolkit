@@ -11,7 +11,9 @@ The `copilot-exec-*.1.0.119.*` files are **real** too: GitHub Copilot CLI 1.0.11
 the exec engine's own argv on 2026-12-08, recorded in
 `.adlc/research/harness-probes/copilot-exec-manual.md` (`tools/adlc/tests/e2e/copilot-exec-live.py`
 reruns it). Each was scrubbed the same way. In addition, opaque values read `<opaque>`, the
-operator's own skill and agent listings are emptied, and every `*_delta` record's text reads
+operator's own skill and agent listings are emptied, the operator's own MCP servers in
+`session.mcp_servers_loaded` read `user-mcp-1` to `user-mcp-3` (each record keeps its shape,
+and the built-in `github-mcp-server` keeps its name), and every `*_delta` record's text reads
 `<delta>`: it holds a few characters of a value that the full record after it carries whole.
 
 | File | What the parser must say |

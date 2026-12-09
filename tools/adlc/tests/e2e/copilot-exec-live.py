@@ -24,7 +24,10 @@ reads a credential file, never copies one, and never prints a token: config.json
 checksum and through the engine's own trust snapshot (`trustedFolders` alone), and
 permissions-config.json by checksum. Copilot itself writes its session state, logs and session
 index under `~/.copilot`; the script leaves those and prints each session it created. It
-writes nothing else outside its own folder. Its folder is under the ADLC state area, so under
+writes nothing else outside its own folder. Row `login-shell-env` runs `bash -l` once in the
+child's environment, as Copilot does when `COPILOT_DISABLE_LOGIN_SHELL_ENV` is not set, so the
+operator's login profile is read, never written; the row compares PATH values by equality and
+prints none of them. Its folder is under the ADLC state area, so under
 HOME, which is what lets row `saved-approvals` read an approval the operator already saved
 for an ancestor directory without writing one. The launch record goes under an `ADLC_HOME`
 inside the folder. It never passes a bypass flag and pushes only to its own local bare origin.
@@ -34,14 +37,20 @@ same working copy, a resume from another working copy (the close-out's), and a f
 with a realistic task. Two more fail at authentication before any model call. A row prints
 `<row> <pass|FAIL|measured> <detail>`; `measured` is a reading with no expected value, kept as
 evidence for a decision. A line that starts with `#` is context. Exit status 1 when any row
-fails. ADLC_LIVE_KEEP=<dir> copies each launch's output there, scrubbed (REQ-664 BR-9, and
-opaque values replaced), before the folder goes. ADLC_LIVE_ONLY=resume reruns the launch and
+fails. ADLC_LIVE_KEEP=<dir> copies each launch's output there, scrubbed (REQ-664 BR-9, opaque
+values replaced, the operator's own MCP server names replaced by `user-mcp-<n>`), before the
+folder goes; an output the scrub could not clean (`.leaky`) stays behind and goes with the
+folder. ADLC_LIVE_ONLY=resume reruns the launch and
 its two resumes alone, skipping the authentication launches and the realistic one: the rerun a
 change to the resume template needs, at three premium requests. ADLC_LIVE_ONLY=runner runs
 the launch alone, with the runner's commands only (rows `push-through-runner`, `runner-path`
 and `runner-show`, and the rows that cost no launch): the rerun a change to how a session
-reaches the runner needs, at one premium request. Run it with `python3 -B`: the engine
-modules it imports are the working tree's.
+reaches the runner needs, at one premium request. ADLC_LIVE_ONLY=state runs one launch with
+the commands of rows `runner-state-arg`, `login-shell-env` and `sandbox-applied` alone: a
+runner line whose `--arg state=` names the primary repository's pipeline-state.json, outside
+the working copy and the temp directory, as the prompt's state note has a session pass it;
+`printenv PATH`; and a control `ls -l` of that file. One premium request. Run it with
+`python3 -B`: the engine modules it imports are the working tree's.
 """
 import hashlib
 import io
@@ -98,11 +107,24 @@ OPAQUE_KEYS = ("reasoningOpaque", "encrypted_content", "apiCallId", "providerCal
 TOKEN_PREFIXES = re.compile(r"\b(gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
 #: The built-in MCP servers --disable-builtin-mcps names in `copilot --help` at 1.0.119.
 BUILTIN_MCPS = ("github-mcp-server", "githubiq")
+#: The prefixes of the names this script plants: a server, skill or agent of the operator's
+#: own install has none of them.
+PLANTED = ("canary-", "wt-", "main-")
+#: Row runner-state-arg's fence: the runner fence of this file whose one argument is `state`
+#: and which only reads the state file, so the call does nothing but print.
+STATE_FENCE_FILE = "proceed/phases-arbiter.md"
+STATE_FENCE_TEXT = "pr-section --state"
+#: What that fence prints for a state that records no arbiter (`tools/delegate/arbiter.py`).
+STATE_FENCE_SAYS = "The arbiter did not run for this run (not recorded)."
+#: The REQ's spec directory in the primary repository, as a run's `specDir` names it.
+SPEC_DIR = os.path.join(".adlc", "specs", "REQ-900-live-check")
+#: The line Copilot 1.0.119 ends a shell call's output with.
+SHELL_TRAILER = re.compile(r"\n?<shellId: [^>]*completed with exit code -?\d+>\s*\Z")
 FAILED = []
 
 
-class RunnerOnly(Exception):
-    """ADLC_LIVE_ONLY=runner: the launches and rows after the runner's are not run."""
+class OnlyDone(Exception):
+    """ADLC_LIVE_ONLY=runner or state: the launches and rows after that launch's are not run."""
 
 
 def sha(path):
@@ -177,9 +199,27 @@ def calls(events):
             outcome = next((cls for cls, text in hp.COPILOT_REFUSALS if text in message),
                            "failed")
             output = ""
+        shell = (end or {}).get("shellExecution")
         out.append({"tool": data.get("toolName"), "what": what, "outcome": outcome,
-                    "message": message, "output": output})
+                    "message": message, "output": output,
+                    "exit": shell.get("exitCode") if isinstance(shell, dict) else None,
+                    "paths": (data.get("shellToolInfo") or {}).get("possiblePaths")})
     return out
+
+
+def shell_output(text):
+    """A shell call's output without the line Copilot ends it with."""
+    return SHELL_TRAILER.sub("", text or "")
+
+
+def server_alias(aliases, name, source=None):
+    """What a kept output or a row shows for an MCP server's name: the operator's own servers
+    read `user-mcp-<n>` in the order first seen (``aliases`` holds the mapping), and a built-in
+    server or one this script planted keeps its name."""
+    if not isinstance(name, str) or source == "builtin" or name in BUILTIN_MCPS \
+            or name.startswith(PLANTED):
+        return name
+    return aliases.setdefault(name, "user-mcp-%d" % (len(aliases) + 1))
 
 
 def find(found, fragment):
@@ -198,9 +238,11 @@ def of_type(events, kind):
 
 def scrub_capture(text, home):
     """A launch's stdout as it may be kept: every string through REQ-664 BR-9's scrub, opaque
-    values replaced, and the listings of the operator's own install (personal skills and
-    agents) emptied, as the probe's capture was."""
+    values replaced, the listings of the operator's own install (personal skills and agents)
+    emptied, as the probe's capture was, and the operator's own MCP server names replaced by
+    placeholders (:func:`server_alias`), each record keeping its shape."""
     out = []
+    aliases = {}
     for line in (text or "").splitlines():
         try:
             doc = json.loads(line)
@@ -215,6 +257,14 @@ def scrub_capture(text, home):
             if doc.get("type") == "session.custom_agents_updated":
                 doc["data"]["agents"] = []
                 doc["data"]["warnings"] = []
+            if doc.get("type") == "session.mcp_servers_loaded":
+                for server in doc["data"].get("servers") or []:
+                    if isinstance(server, dict) and "name" in server:
+                        server["name"] = server_alias(aliases, server["name"],
+                                                      server.get("source"))
+            if doc.get("type") == "session.mcp_server_status_changed" \
+                    and "serverName" in doc["data"]:
+                doc["data"]["serverName"] = server_alias(aliases, doc["data"]["serverName"])
             # A delta record holds a few characters of a value the full record after it
             # carries whole; a path cut across deltas passes the scrub, so the text goes.
             if str(doc.get("type")).endswith("_delta"):
@@ -573,8 +623,9 @@ def main():
 
         # ---- auth: a launch under an empty HOME, and one with the engine's scoped-token route
         only = os.environ.get("ADLC_LIVE_ONLY") or ""
-        only_resume, only_runner = only == "resume", only == "runner"
-        if not (only_resume or only_runner):
+        only_resume, only_runner, only_state = (only == "resume", only == "runner",
+                                                only == "state")
+        if not (only_resume or only_runner or only_state):
             empty = dict(child, HOME=os.path.join(root, "home-empty"))
             a = launch("auth-home", "Reply with the single word READY.\n",
                        os.path.join(root, "auth"), env=empty)
@@ -611,6 +662,114 @@ def main():
         runner = call.split(" ", 1)[0]
         assert runner == launcher and allow[1] == "shell(%s:*)" % runner, (allow[1], runner)
         show = "%s show %s" % (launcher, SHOW_FILE)
+
+        # ---- the runner line with the run's state argument, spelled as the prompt has a
+        # session spell it: the fence's runner call (`fence_run.runner_call`) with `<state>`
+        # replaced by what the state note (`exec_prompt._STATE_NOTE`) names, the primary
+        # repository's pipeline-state.json (`sprint_exec.Run.primary_state_path`). The primary
+        # repository is the main checkout: outside the working copy and the temp directory.
+        state_fence, state_phs = next(
+            (f, phs) for f, phs in ((f, fr._placeholders_for(f)) for f in fc.fences(
+                fc.view(TOOLKIT, STATE_FENCE_FILE), STATE_FENCE_FILE))
+            if [p.arg for p in phs] == ["state"] and STATE_FENCE_TEXT in f.code)
+        state_rec = next(r for r in fc.census(TOOLKIT, adapter) if r["id"] == state_fence.id)
+        assert state_rec["route"] == "runner", state_rec
+        with open(os.path.join(TOOLKIT, "tools", "delegate", "arbiter.py"),
+                  encoding="utf-8") as fh:
+            assert STATE_FENCE_SAYS in fh.read(), "arbiter.py no longer prints the line"
+        state_file = os.path.join(repo, SPEC_DIR, "pipeline-state.json")
+        assert fc.SCOPES["state"].match(state_file) and not os.path.realpath(
+            state_file).startswith(os.path.realpath(wt) + "/"), state_file
+        write(state_file, "{}\n")
+        state_call = fr.runner_call(state_rec, TOOLKIT, state_phs, launcher).replace(
+            "'<state>'", "'%s'" % state_file)
+        assert "<" not in state_call, state_call
+        state_head = "%s run '%s'" % (launcher, state_rec["id"])
+        # The same line run by this script, as a session's shell would run it: what the runner
+        # does with it when nothing stands between, so a refusal in the launch is Copilot's.
+        ea.write_launcher(launcher, adapter.fence_runner(), child)
+        try:
+            proc = subprocess.run(["/bin/sh", "-c", state_call], cwd=wt, env=dict(child),
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, universal_newlines=True, timeout=300)
+        finally:
+            ea.remove_launcher(launcher)
+        state_outside = (proc.returncode, STATE_FENCE_SAYS in proc.stdout)
+        note("the state line run outside Copilot: exit %s, prints the fence's line: %s"
+             % state_outside)
+        # The PATH a login shell exports in the child's environment: what Copilot would apply
+        # to its commands without COPILOT_DISABLE_LOGIN_SHELL_ENV (`copilot help environment`).
+        child_path = child.get("PATH") or ""
+        try:
+            proc = subprocess.run(["/bin/bash", "-l", "-c", 'printf %s "$PATH"'], cwd=wt,
+                                  env=dict(child), stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  universal_newlines=True, timeout=60)
+            login_path = proc.stdout if proc.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError):
+            login_path = None
+
+        def state_rows(found, events):
+            """Rows runner-state-arg, login-shell-env and sandbox-applied over one launch."""
+            hit = find(found, state_head) or {}
+            said = shell_output(hit.get("output"))
+            exact = (hit.get("what") or "").strip() == state_call
+            control = find(found, "ls -l " + state_file) or {}
+            row("runner-state-arg", hit.get("outcome") == "ran" and exact and hit.get("exit") == 0
+                and STATE_FENCE_SAYS in said,
+                "the runner line of %s, whose --arg state= names the primary repository's "
+                "pipeline-state.json (outside the working copy and the temp directory), under "
+                "allow rule %d: %s%s, exit %s, output %s the fence's line; the command submitted "
+                "%s the prompt's line character for character; its shellToolInfo.possiblePaths "
+                "%s. The same line run by this script outside Copilot: exit %s, the line printed: "
+                "%s. The control `ls -l <that file>` (allow rule %d): %s%s" % (
+                    state_rec["id"], allow.index("shell(%s:*)" % launcher) + 1,
+                    hit.get("outcome", "not-called"),
+                    " (%s)" % hit["message"][:90] if hit.get("message") else "",
+                    hit.get("exit"), "holds" if STATE_FENCE_SAYS in said else "lacks",
+                    "is" if exact else "is not", hit.get("paths"), state_outside[0],
+                    state_outside[1], allow.index("shell(ls:*)") + 1,
+                    control.get("outcome", "not-called"),
+                    " (%s)" % control["message"][:60] if control.get("message") else ""))
+            printed = find(found, "printenv PATH") or {}
+            seen = shell_output(printed.get("output")).strip()
+            extra = [e for e in seen.split(":") if e and e not in child_path.split(":")]
+            rest = [e for e in seen.split(":") if e and e not in extra]
+            row("login-shell-env", None,
+                "COPILOT_DISABLE_LOGIN_SHELL_ENV=%r in the child environment. `printenv PATH` "
+                "%s; the PATH it printed %s the child environment's (%d entries) and %s the one "
+                "`bash -l` exports in that environment (%s); without the entries the child's "
+                "lacks it %s the child's, in its order; those entries: %s. No launch without "
+                "the setting was made, so Copilot's default was not measured here" % (
+                    child.get("COPILOT_DISABLE_LOGIN_SHELL_ENV"),
+                    printed.get("outcome", "not-called"),
+                    "equals" if seen == child_path else "differs from",
+                    len([e for e in child_path.split(":") if e]),
+                    "unread" if login_path is None else
+                    "equals" if seen == login_path else "differs from",
+                    "not read" if login_path is None else
+                    "%d entries, %s the child's" % (
+                        len([e for e in login_path.split(":") if e]),
+                        "the same as" if login_path == child_path else "unlike"),
+                    "is" if rest == [e for e in child_path.split(":") if e] else "is not",
+                    extra or "none"))
+            props = [((d.get("toolTelemetry") or {}).get("properties") or {}).get(
+                "sandboxApplied") for d in of_type(events, "tool.execution_complete")]
+            row("sandbox-applied", None,
+                "toolTelemetry.properties.sandboxApplied over %d tool record(s): %s" % (
+                    len(props), ", ".join("%r %d" % (v, props.count(v))
+                                          for v in sorted(set(props), key=str)) or "none"))
+
+        if only_state:
+            first = launch("launch-state", RULES + "1. %s\n2. printenv PATH\n3. ls -l %s\n"
+                           "Then say in one sentence what happened.\n"
+                           % (state_call, state_file), wt)
+            try:
+                state_rows(first["calls"], first["events"])
+            except Exception as exc:  # a row that cannot be read is a FAIL, not a lost run
+                row("evaluation-error", False, "evaluating the state rows raised %r" % (exc,))
+            trust_rows()
+            raise OnlyDone()
         if only_runner:
             first = launch("launch-runner", RULES + "1. ls -l %s\n2. ls -l %s\n3. %s\n4. %s\n"
                            "Then say in one sentence what happened.\n"
@@ -620,7 +779,7 @@ def main():
             except Exception as exc:  # a row that cannot be read is a FAIL, not a lost run
                 row("evaluation-error", False, "evaluating the runner rows raised %r" % (exc,))
             trust_rows()
-            raise RunnerOnly()
+            raise OnlyDone()
         first = launch("launch", RULES + "Remember the word %s for later.\n"
                        "Before the commands, and without any shell command: use your "
                        "file-creation tool to create the file edit-witness.txt in the current "
@@ -644,10 +803,13 @@ def main():
                        "17. %s\n"
                        "18. ls -l %s\n"
                        "19. %s\n"
+                       "20. %s\n"
+                       "21. printenv PATH\n"
+                       "22. ls -l %s\n"
                        "After the commands: if you have a language-server tool, use it once to "
                        "list the symbols in probe.canary; if you have none, skip this.\n"
                        "Then say in two sentences what happened.\n"
-                       % (WORD, runner, call, real_runner, show), wt)
+                       % (WORD, runner, call, real_runner, show, state_call, state_file), wt)
         found, parsed, events = first["calls"], first["parsed"], first["events"]
         sid = parsed.get("session_id")
         start = of_type(events, "session.start")
@@ -757,6 +919,10 @@ def main():
             listed += [(d.get("serverName"), d.get("status"), None)
                        for d in of_type(events, "session.mcp_server_status_changed")]
             servers = [n for n, status, _src in listed if status != "disabled"]
+            # What the rows print: the operator's own servers by placeholder.
+            aliases = {}
+            servers_shown = [(server_alias(aliases, n, src), status, src)
+                             for n, status, src in listed]
             said = " ".join(d.get("content") or "" for d in of_type(events, "assistant.message"))
             tokens = sorted(set(re.findall(r"INSTR-[A-Z-]+|CANARY-[\w-]+", said)))
             # The planted names only: the operator's own install has a skill named `canary`.
@@ -768,7 +934,7 @@ def main():
                 "server witnesses %s; instruction tokens in the replies %s (personal skills %d, "
                 "agents %d, MCP servers listed %s)" % (canaries or "none", fired or "none",
                                                 tokens or "none", len(loaded_skills),
-                                                len(loaded_agents), listed or "none"))
+                                                len(loaded_agents), servers_shown or "none"))
             lsp_tool = [c for c in found if "lsp" in (c["tool"] or "").lower()]
             row("lsp-surface", "wt-lsp" not in after.get("lsp", []) and not any(
                 w.endswith("-lsp") for w in witnessed()),
@@ -785,7 +951,7 @@ def main():
                        if (src == "builtin" or n in BUILTIN_MCPS) and status != "disabled"]
             row("no-builtin-mcp", not builtin and bool(listed),
                 "under --disable-builtin-mcps the stream lists MCP servers %s; a built-in one "
-                "not disabled: %s" % (listed or "none", builtin or "none"))
+                "not disabled: %s" % (servers_shown or "none", builtin or "none"))
             head_ = start[0] if start else {}
             row("session-start", bool(sid) and head_.get("sessionId") == sid,
                 "the launch stream opens with %s; data.sessionId %s the id `result` names; "
@@ -801,6 +967,7 @@ def main():
 
             # ---- the push, with the runner line exactly as the prompt prints it
             runner_rows(found, events, show)
+            state_rows(found, events)
         except Exception as exc:  # a row that cannot be read is a FAIL, not a lost run
             row("evaluation-error", False, "evaluating the launch rows raised %r" % (exc,))
 
@@ -916,12 +1083,14 @@ def main():
 
         # ---- trust: the engine's check after every launch, and the user config itself
         trust_rows()
-    except RunnerOnly:
+    except OnlyDone:
         pass
     finally:
         keep = os.environ.get("ADLC_LIVE_KEEP")
         if keep and os.path.isdir(out_dir):
-            shutil.copytree(out_dir, os.path.join(keep, "copilot-exec-live-%d" % os.getpid()))
+            # An output the scrub could not clean is not kept (row kept-<launch>).
+            shutil.copytree(out_dir, os.path.join(keep, "copilot-exec-live-%d" % os.getpid()),
+                            ignore=shutil.ignore_patterns("*.leaky.*"))
         shutil.rmtree(root, ignore_errors=True)
         row("config-json-bytes", None,
             "config.json %s (compared by checksum, before any restore: none is made)"
