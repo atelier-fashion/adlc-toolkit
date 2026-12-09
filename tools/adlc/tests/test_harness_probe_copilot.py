@@ -902,8 +902,9 @@ def _argv_of(h, tmp_path):
 def test_copilot_launches_and_reads_are_pinned(tmp_path):
     """Every copilot launch carries `--no-auto-update` and runs, as every `--version` read
     does, with `COPILOT_AUTO_UPDATE=false`, so a newer download cannot take over mid-run.
-    No other profile pins anything: its argv, launch environment and version read are as
-    they were."""
+    Antigravity pins by its variable alone (`agy` has no update flag), and no other
+    profile pins anything: its argv, launch environment and version read are as they
+    were."""
     copilot = hp.PROFILES["copilot"]
     assert copilot.pin_flags == ("--no-auto-update",)
     assert copilot.pin_env == (("COPILOT_AUTO_UPDATE", "false"),)
@@ -912,12 +913,18 @@ def test_copilot_launches_and_reads_are_pinned(tmp_path):
     argv = _argv_of("copilot", tmp_path)
     assert argv == ["/bin/copilot", "-p", "p", "--output-format", "json", "--no-ask-user",
                     "--trust-folder", "--no-auto-update", "--x"]
+    agy = hp.PROFILES["antigravity"]
+    assert (agy.pin_flags, agy.pin_env) == ((), (("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),))
+    env = hp.pinned_env(agy)
+    assert env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true" and env["PATH"] == os.environ["PATH"]
     for h in hp.NAMES:
-        if h == "copilot":
+        if h in ("copilot", "antigravity"):
             continue
         p = hp.PROFILES[h]
         assert (p.pin_flags, p.pin_env, hp.pinned_env(p)) == ((), (), None), h
-        assert "--no-auto-update" not in _argv_of(h, tmp_path), h
+    for h in hp.NAMES:
+        if h != "copilot":
+            assert "--no-auto-update" not in _argv_of(h, tmp_path), h
 
     calls = []
 

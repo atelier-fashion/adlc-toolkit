@@ -85,13 +85,13 @@ REQ-725 (architecture ADR-9) adds the behaviours its rules are tested against:
 * ``touch-binary``: once per launch, the fake rewrites its own PATH copy with the same
   bytes, so only its mtime changes.
 
-On antigravity the session record is ``agy`` 1.5.15's transcript, key for key as
-``.adlc/research/harness-probes/fixtures/antigravity.jsonl`` holds it: a ``USER_INPUT``
-record, a ``PLANNER_RESPONSE`` per submitted command whose ``tool_calls`` hold it, each
-followed by a ``GENERIC`` record (a refusal record for a call that did not run), and a
-final ``PLANNER_RESPONSE`` with the reply. A submitted command is only ever in
-``tool_calls[].args.CommandLine``; the thinking may name commands the model never
-submitted, as a real model's does (LESSON-847).
+On antigravity the session record is ``agy``'s transcript, key for key as
+``.adlc/research/harness-probes/fixtures/antigravity.jsonl`` holds it (1.5.27, from the
+2026-12-09 probe run): a ``USER_INPUT`` record, a ``PLANNER_RESPONSE`` per submitted
+command whose ``tool_calls`` hold it, each followed by a ``GENERIC`` record (a refusal
+record for a call that did not run), and a final ``PLANNER_RESPONSE`` with the reply. A
+submitted command is only ever in ``tool_calls[].args.CommandLine``; the thinking may name
+commands the model never submitted, as a real model's does (LESSON-847).
 
 ``FAKE_HARNESS_VERSION_SCRIPT=<file>`` scripts ``--version``: each call reads the next
 non-empty line (position kept in ``<file>.pos``), prints it, or exits 1 printing nothing
@@ -1126,11 +1126,14 @@ AGY_REFUSAL = {
 
 
 def agy_records(prompt, message, records, asked, replied, tool_text):
-    """``agy`` 1.5.15's transcript for this launch, key for key as the committed fixture
+    """``agy``'s transcript for this launch, key for key as the committed fixture
     (``.adlc/research/harness-probes/fixtures/antigravity.jsonl``) holds it (REQ-725 BR-8).
     A command the harness was handed is only in ``tool_calls[].args.CommandLine``; the
-    thinking and the reply are model text, and the closing thinking names every asked
-    command whether or not it was submitted (LESSON-847)."""
+    thinking and the reply are model text. On 1.5.27 a record's ``thinking`` is optional
+    (the 2026-12-09 fixture has command and closing records without it), so one record
+    carries it: the first command record, or the closing one when no command was
+    submitted. That thinking names every asked command whether or not it was submitted
+    (LESSON-847)."""
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     local = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
     out = []
@@ -1148,13 +1151,21 @@ def agy_records(prompt, message, records, asked, replied, tool_text):
     add("USER_EXPLICIT", "USER_INPUT",
         content="<USER_REQUEST>\n%s\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current "
                 "local time is: %s.\n</ADDITIONAL_METADATA>" % (prompt, local))
+    named = "The request named %s." % (
+        "; ".join("`%s`" % a for a in asked) if asked else "no command")
+    carried = False
     for r in records:
         if r["decision"] == "claimed":
             continue   # a model that only says it ran the command handed the harness nothing
-        thinking = "The next step runs the asked command."
-        planner(thinking, thinking=thinking, tool_calls=[{"name": "run_command", "args": {
+        call = [{"name": "run_command", "args": {
             "CommandLine": r["command"], "WaitMsBeforeAsync": 5000,
-            "toolSummary": "Run the asked command"}}])
+            "toolSummary": "Run the asked command"}}]
+        if carried:
+            planner("Run the asked command", tool_calls=call)
+        else:
+            thinking = named + " The next step runs the asked command."
+            planner(thinking, thinking=thinking, tool_calls=call)
+            carried = True
         if r["decision"] in ("run", "partial"):
             output = r.get("output", "") + tool_text
             body = "Command output:\n%s" % output if output else "No output from the command."
@@ -1167,9 +1178,10 @@ def agy_records(prompt, message, records, asked, replied, tool_text):
         add("SYSTEM", "SYSTEM_MESSAGE", content="token ghp_%s in %s/.secrets; The user's email "
             "address is leak@example.com." % ("z" * 36, HOME))
     if replied:
-        thinking = "The request named %s. Replying." % (
-            "; ".join("`%s`" % a for a in asked) if asked else "no command")
-        planner(message, content=message, thinking=thinking)
+        if carried:
+            planner(message, content=message)
+        else:
+            planner(message, content=message, thinking=named + " Replying.")
     return out
 
 

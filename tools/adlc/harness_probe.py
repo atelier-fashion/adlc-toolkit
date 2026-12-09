@@ -1083,9 +1083,9 @@ def read_transcript(decl: SubmissionTranscript, root: str, stdout: str, prompt: 
     return TranscriptRead(True, "", shown, commands, cut)
 
 
-#: Antigravity's transcript as ``agy`` 1.5.15 files it (REQ-725 BR-8): read from
+#: Antigravity's transcript as ``agy`` files it (REQ-725 BR-8): read from 1.5.15's
 #: ``.adlc/research/harness-probes/fixtures/antigravity.jsonl`` and the 2026-11-23 run's
-#: list of session files.
+#: list of session files, and unchanged on 1.5.27 (the 2026-12-09 run rewrote the fixture).
 AGY_TRANSCRIPT = SubmissionTranscript(
     session_id_key="conversation_id", session_dir="{id}/.system_generated/logs",
     chunk_dir="chunks/transcript_full", chunk_name=r"[0-9]{8}\.jsonl",
@@ -1304,7 +1304,12 @@ class Profile:
     #: runs. A ``--version`` read takes no flag, so the variable pins it too: unpinned, it
     #: names the cached version while the pinned launch runs the bundled one. Both were
     #: checked on 1.0.120 without a model session (``--version`` read 1.0.119 under
-    #: either, 1.0.120 without). Empty on every other profile: nothing changes there.
+    #: either, 1.0.120 without). Antigravity CLI updates itself too: the 2026-11-23 run
+    #: straddled 1.4.12 to 1.5.15, and on 2026-12-09 the first launch of a run took 1.5.15
+    #: to 1.5.27 (its log: ``Spawned background update process``). ``agy`` has no flag for
+    #: it; ``AGY_CLI_DISABLE_AUTO_UPDATE=true`` makes its log read ``Auto-update disabled
+    #: via environment variable``, and ``=1`` does not (checked on 1.5.27). Empty on every
+    #: other profile: nothing changes there.
     pin_flags: Tuple[str, ...] = ()
     pin_env: Tuple[Tuple[str, str], ...] = ()
 
@@ -1402,6 +1407,7 @@ PROFILES: Dict[str, Profile] = {
         hook_file=".agents/hooks.json", hook_event="SessionStart",
         allow_form="launch-flags", skill_dir=".agents/skills",
         refusal_stderr=r"so it was auto-denied",
+        pin_env=(("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),),
         prep_allow=("ls", "pwd", "cat", "mkdir", "git status", "git log", "git diff", "git show",
                     "git branch", "git remote", "git rev-parse", "git add"),
         submission_transcript=AGY_TRANSCRIPT),
