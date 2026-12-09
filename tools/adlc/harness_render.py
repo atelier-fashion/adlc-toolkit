@@ -59,6 +59,16 @@ _PREFIX_RULE_RE = re.compile(r'^prefix_rule\(pattern=(\[.*\]), decision="([a-z]+
 #: The fence runner's resolved path, as an exec allow spells it: absolute, and nothing a prefix
 #: rule would have to quote. A space is refused, never quoted (REQ-662 BR-3, REQ-682 ADR-8).
 RUNNER_PATH_RE = re.compile(r"^/[A-Za-z0-9_./-]+$")
+
+
+def is_plain_path(path):
+    """Whether ``path`` is an absolute path a prefix rule matches unquoted and as written:
+    :data:`RUNNER_PATH_RE`, with no empty, ``.`` or ``..`` segment and no trailing ``/``. The
+    one check the fence runner, its launcher, the temp directory a launcher goes under and the
+    runner's own reading of the launcher it was called through share."""
+    return (isinstance(path, str) and bool(RUNNER_PATH_RE.match(path))
+            and "//" not in path and not path.endswith("/")
+            and "/./" not in path + "/" and "/../" not in path + "/")
 #: The entry id the fence-runner allow and an engine-vetted extra allow carry at exec scope:
 #: neither is a templates/permissions.yml entry (REQ-662 BR-3).
 RUNNER_ENTRY = "exec.fence_runner"
@@ -1736,8 +1746,7 @@ def render_exec_files(adapter, toolkit, result, values):
         allows.append(rule)
     runner = (values or {}).get("fence_runner")
     if runner:
-        if not RUNNER_PATH_RE.match(runner) or "/../" in runner + "/" or \
-                "/./" in runner + "/":
+        if not is_plain_path(runner):
             raise RenderError("fence runner %r is not an absolute path a prefix rule matches "
                               "unquoted, so no allow is spelled for it: a space is refused, "
                               "never quoted (REQ-662 BR-3)" % runner)

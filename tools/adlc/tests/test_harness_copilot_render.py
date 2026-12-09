@@ -291,8 +291,8 @@ def test_no_pass_restores_git_push_branch_or_git_c(tmp_path):
     assert set(NEVER_RESTORED) <= reported
     # They are reported, not hidden: with their declarations gone, the check fails on each.
     bare = with_records(tmp_path, passing, drop=(
-        '  "git.read:git branch": {user: inexpressible}\n',
-        '  "git.write:git push": {user: inexpressible}\n'))
+        '  "git.read:git branch": {user: inexpressible, exec: inexpressible}\n',
+        '  "git.write:git push": {user: inexpressible, exec: inexpressible}\n'))
     _findings, failures = hr.fidelity(bare, perms(), result)
     for entry, command in (("git.read", "git branch"), ("git.write", "git push")):
         assert any("%s [%s] is inexpressible" % (entry, command) in m for m in failures), \

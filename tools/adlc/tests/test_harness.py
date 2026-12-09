@@ -126,6 +126,54 @@ def test_a_second_executable_name_counts(tmp_path, monkeypatch):
     assert (p.binary, p.state, p.version) == ("alias-one", "absent", "n/a")
 
 
+def test_the_version_lookup_reads_the_adapter_of_the_toolkit_probed(tmp_path, monkeypatch):
+    """REQ-662 ADR-12, Phase 5: `probe(name, root)` looks the version up through the adapter the
+    toolkit at `root` ships, not this module's own: `_shipped_adapter` asks the loader for
+    `root`'s. A toolkit that ships none for the name reads `--version`, as before."""
+    import harness_adapter as ha
+    bindir = tmp_path / "bin"
+    _fake(str(bindir), "copilot", 'echo "copilot $*"')
+    monkeypatch.setenv("PATH", str(bindir) + ":" + SYSTEM_PATH)
+    asked = []
+    real = ha.resolve_adapter
+
+    def resolve(name, adapter_path=None, toolkit=None):
+        asked.append((name, adapter_path, toolkit))
+        loaded = real(name, adapter_path, TOOLKIT)
+        return dict(loaded, version_lookup={"argv": ["--from-root"], "env": {}})
+
+    monkeypatch.setattr(ha, "resolve_adapter", resolve)
+    found = harness.probe("copilot", "/some/toolkit")
+    assert asked == [("copilot", None, "/some/toolkit")]
+    assert found.version == "copilot --from-root"
+    monkeypatch.setattr(ha, "resolve_adapter", real)
+    empty = tmp_path / "empty-toolkit"
+    empty.mkdir()
+    assert harness._shipped_adapter("copilot", str(empty)) is None
+    assert harness.probe("copilot", str(empty)).version == "copilot --version"
+
+
+def test_the_version_lookup_swallows_only_the_loaders_refusals(monkeypatch):
+    """Phase 5: an adapter that does not load (the loader's `AdapterError`, its subclasses among
+    them) or cannot be read (`OSError`) gives no adapter, so the probe reads `--version` and
+    the report goes on; any other exception is a bug and is raised, never read as no
+    adapter."""
+    import harness_adapter as ha
+    for exc in (ha.AdapterError("harness/copilot.yml", "exec", "refused"),
+                ha.AdapterNotShipped("harness/copilot.yml", "name", "none"),
+                OSError(5, "Input/output error")):
+        def resolve(name, adapter_path=None, toolkit=None, exc=exc):
+            raise exc
+        monkeypatch.setattr(ha, "resolve_adapter", resolve)
+        assert harness._shipped_adapter("copilot", TOOLKIT) is None, exc
+
+    def broken(name, adapter_path=None, toolkit=None):
+        raise RuntimeError("a bug in the loader")
+    monkeypatch.setattr(ha, "resolve_adapter", broken)
+    with pytest.raises(RuntimeError):
+        harness._shipped_adapter("copilot", TOOLKIT)
+
+
 def test_detect_lists_the_shipped_harnesses_only(tmp_path):
     """REQ-739 BR-4, AC-5: five rows, and a retired harness's binaries are never run."""
     bindir = str(tmp_path / "bin")

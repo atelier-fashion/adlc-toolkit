@@ -148,8 +148,10 @@ def test_forbidden_flag_on_the_cli(shipped):
 
 
 def test_engine_selection(box, monkeypatch):
+    # An adapter whose stage has not run is refused naming REQ-662 (copilot is staged since
+    # stage 2).
     with pytest.raises(se.Refused, match="REQ-662"):
-        box.start(harness="copilot", shared=True)
+        box.start(harness="antigravity", shared=True)
     orch = box.orch(PATH="/usr/bin:/bin")
     with pytest.raises(se.Refused, match="not on PATH"):
         box.start(orch=orch, shared=True)
@@ -1713,16 +1715,34 @@ def test_the_sandbox_path_reaches_no_real_harness(tmp_path, monkeypatch):
 UPGRADED = "0.0.0 (an upgraded binary)"
 
 
-def test_allow_unverified_is_cli_only(tmp_path, monkeypatch):
+#: Per adapter the test runs on: the fence-vs-allowlist reading that turns its result file
+#: unverified. The fixture requires runner-prefix to pass; Copilot's block declares
+#: `fence_runner_env: admitted`, which a runner-env-prefix that passes contradicts (ADR-14).
+UNVERIFYING_READING = {
+    "fake-exec-file": ("fence-vs-allowlist/runner-prefix", "fail"),
+    "copilot": ("fence-vs-allowlist/runner-env-prefix", "pass"),
+}
+
+
+@pytest.mark.parametrize("harness", sorted(UNVERIFYING_READING))
+def test_allow_unverified_is_cli_only(tmp_path, monkeypatch, harness):
     """REQ-662 AC-15: the flag reaches the engine from the command line alone (`run`'s, or an
     `answer`'s for its relaunch). Config, state and the environment do nothing; on the command
     line it lets every launch on with a loud line, and a forbidden flag, a failed pre-flight and
     the approval gate still stand.
-    The adapter is a `verification: probes` block whose result file, under the sandbox
-    ToolkitRoot, reads `fail` for fence-vs-allowlist's runner-prefix variant."""
-    box = eh.probes_sandbox(tmp_path, monkeypatch, reqs=("REQ-901", "REQ-902"))
+    The adapter is a `verification: probes` block, the fixture's or Copilot's as shipped, whose
+    result file under the sandbox ToolkitRoot reads fence-vs-allowlist so the verdict fails
+    on that probe alone."""
+    reqs = ("REQ-901", "REQ-902")
+    if harness == "fake-exec-file":
+        box = eh.probes_sandbox(tmp_path, monkeypatch, reqs=reqs)
+        isolation = eh.ISOLATION_HELP
+    else:
+        box = eh.adapter_sandbox(tmp_path, harness, reqs=reqs)
+        isolation = "".join("%s\n" % flag
+                            for flag in box.adapter().block["config_isolation_help"])
     assert box.orch().preflight(box.reqs, harness=box.harness, shared=True).verdict.verified
-    box.write_result(eh.with_reading(box.result, "fence-vs-allowlist/runner-prefix", "fail"))
+    box.write_result(eh.with_reading(box.result, *UNVERIFYING_READING[harness]))
     orch = box.orch(ADLC_ALLOW_UNVERIFIED="1", ALLOW_UNVERIFIED="1",
                     ADLC_SPRINT_EXEC_ALLOW_UNVERIFIED="1")
     with pytest.raises(se.Refused, match="launch is refused.*fence-vs-allowlist"):
@@ -1740,7 +1760,7 @@ def test_allow_unverified_is_cli_only(tmp_path, monkeypatch):
         box.start(shared=True)
     for path in states:
         path.unlink()
-    assert not box.launches()
+    assert not box.launches() and not box.argvs()
     parser = se._parser()
     assert parser.parse_args(["run", "REQ-901", "--allow-unverified"]).allow_unverified is True
     assert parser.parse_args(["run", "REQ-901"]).allow_unverified is False
@@ -1753,16 +1773,17 @@ def test_allow_unverified_is_cli_only(tmp_path, monkeypatch):
     # Passed on the command line, it bypasses nothing else.
     with pytest.raises(se.Refused, match="--yolo"):
         box.start(shared=True, flags=["--yolo"], allow_unverified=True)
-    box.write_scenario(help="--setting-sources <s>\n--settings <f>\n")
+    # A help that lists every isolation flag but the last.
+    box.write_scenario(help="".join(isolation.splitlines(True)[:-1]))
     with pytest.raises(se.Refused, match="config-isolation flags"):
         box.start(shared=True, allow_unverified=True)
-    box.write_scenario(help=eh.ISOLATION_HELP)
-    assert not box.launches()
+    box.write_scenario(help=isolation)
+    assert not box.launches() and not box.argvs()
     orch = box.go(shared=True, allow_unverified=True)
     text = box.out.getvalue()
     for req in box.reqs:
-        assert ("WARNING: --allow-unverified: %s launch on harness fake-exec-file, which is "
-                "UNVERIFIED: fence-vs-allowlist\n" % req) in text
+        assert ("WARNING: --allow-unverified: %s launch on harness %s, which is "
+                "UNVERIFIED: fence-vs-allowlist\n" % (req, harness)) in text
         run = orch.runs[req]
         # The approval gate stands: the run halts there and nothing merges.
         assert run.status == "awaiting_approval"
@@ -2958,3 +2979,290 @@ def test_req719_the_drop_names_the_repositories_already_merged(tmp_path):
     assert line == ("REQ-901 aborted by operator; working copy left at %s, branch %s, PR %s; "
                     "already merged: side" % (run.wc, run.doc["branch"], url))
     assert run.status == "failed" and run.exec["abortedFrom"] == "blocked"
+
+
+# ---- REQ-662 stage 2: the engine arms of the Copilot keys (TASK-342) --------------------------
+CLAUDE_AUTH_ENV = "  auth_env: [ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, USER]\n"
+#: What /bin/sh sets in the fake's environment itself; the engine passes none of them.
+SHELL_SET = {"PWD", "OLDPWD", "SHLVL", "_"}
+
+
+def test_env_set_reaches_the_child_and_nothing_else_does(tmp_path, monkeypatch):
+    """REQ-662 ADR-12, BR-13, AC-10: a block's `env_set` values reach the launched fake, over
+    an operator's value of the same name, and the child holds nothing else beyond the
+    block's `env_passthrough` and `auth_env` and the variables the engine sets itself
+    (`harness_adapter.ENGINE_ENV`, the list the loader refuses an `env_set` name from): in a
+    launch on the operator's forge credentials, in one on the child's own, and with the
+    sandbox pins the engine adds where the harness sandboxes what no rule matches. A block
+    without `env_set` launches with exactly the names it did, though the operator's shell holds
+    the same variable (the must-not-set case)."""
+    env_set = '  env_set: {FOO_PIN: "false", BAR_PIN: "1"}\n'
+    children = {}
+    for name, shared, swaps in (("set", True, [(CLAUDE_AUTH_ENV, CLAUDE_AUTH_ENV + env_set)]),
+                                ("own", False, [(CLAUDE_AUTH_ENV, CLAUDE_AUTH_ENV + env_set)]),
+                                ("plain", True, [])):
+        root = tmp_path / name
+        root.mkdir()
+        box = eh.Sandbox(root)
+        adapter = _adapter_with(monkeypatch, root, *swaps)
+        environ = dict(box.environ, FOO_PIN="operator", OPERATOR_ONLY="x")
+        orch = box.go(orch=se.Orchestrator(str(box.repo), environ, box.out, eh.TOOLKIT),
+                      shared=shared)
+        run = orch.runs["REQ-901"]
+        assert run.status == "awaiting_approval", name
+        env = children[name] = _child_env(box)
+        listed = (set(adapter.block["env_passthrough"]) | set(adapter.block["auth_env"])
+                  | set(adapter.block.get("env_set") or {}))
+        engine = set(env) - listed - SHELL_SET
+        assert engine and all(ha.engine_env(n) for n in engine), (name, sorted(engine))
+        assert "OPERATOR_ONLY" not in env
+        if name == "plain":
+            assert "FOO_PIN" not in env and "BAR_PIN" not in env
+            continue
+        assert (env["FOO_PIN"], env["BAR_PIN"]) == ("false", "1")
+        assert ("GH_CONFIG_DIR" in env) is (not shared) and ("GH_TOKEN" in env) is (not shared)
+        # The sandbox pins: what the engine adds on a harness that sandboxes unmatched
+        # commands, every one of them a name `env_set` may not hold.
+        with monkeypatch.context() as patched:
+            patched.setattr(ha, "sandboxes_unmatched", lambda data: True)
+            pinned = orch._child_env(run)
+        added = set(pinned) - set(env)
+        assert {"GIT_CONFIG_COUNT", ep.SANDBOX_ENV} <= added, sorted(added)
+        assert all(ha.engine_env(n) for n in added), sorted(added)
+        assert pinned["FOO_PIN"] == "false"
+    assert set(children["set"]) - {"FOO_PIN", "BAR_PIN"} == set(children["plain"])
+
+
+FIXTURE_DENIAL = "denied by the fixture rule"
+CODEX_SHAPED_TERMINAL = "    terminal_event: turn.completed\n"
+CODEX_SHAPED_CODES = '  exit_codes: {"0": ok, "1": error}\n'
+
+
+def _carrying_on(tmp_path, monkeypatch, continues=True, runner_env=None, **kw):
+    """The Codex-shaped jsonl sandbox (``exec_helpers.jsonl_sandbox``) whose block reads a
+    denial from every `item.completed` record whose output holds :data:`FIXTURE_DENIAL`, with
+    the command beside it, and declares `denial_continues: true` (``continues``) and
+    ``runner_env`` as `fence_runner_env` when given. No refusal line on stderr: the denial is
+    read from the stream alone (REQ-662 ADR-16)."""
+    path = eh.codex_shaped_adapter(tmp_path / "adapter", denied_stderr=None)
+    text = open(path, encoding="utf-8").read()
+    assert text.count(CODEX_SHAPED_TERMINAL) == 1 and text.count(CODEX_SHAPED_CODES) == 1
+    text = text.replace(CODEX_SHAPED_TERMINAL, CODEX_SHAPED_TERMINAL + (
+        '    denials: {event: item.completed, key: item.aggregated_output, match: ["%s"], '
+        "command: {event: item.completed, key: item.command}}\n" % FIXTURE_DENIAL))
+    extra = "  denial_continues: true\n" if continues else ""
+    if runner_env:
+        extra += "  fence_runner_env: %s\n" % runner_env
+    text = text.replace(CODEX_SHAPED_CODES, CODEX_SHAPED_CODES + extra)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    eh.use_adapter(monkeypatch, path)
+    box = eh.Sandbox(tmp_path, harness="fake-exec-file", adapter_path=path, **kw)
+    box.write_scenario(help=eh.ISOLATION_HELP, unknown_flags="record")
+    return box
+
+
+def test_a_denial_outranks_the_claim_when_the_harness_carries_on(tmp_path, monkeypatch):
+    """REQ-662 ADR-16, BR-8, AC-7: on a block whose harness carries on after a denial, a
+    stream holding one denial record and a `Terminal state: completed` claim reads `denied`,
+    and the REQ is blocked with the harness's last message and the denied command in its
+    blockers, never completed, halted at the gate or merged. A failed command whose output
+    matches no `match` entry is no denial (the must-not-fire case), and a stream cut short
+    holding a denial reads `error` and is blocked all the same, on the denial, though its
+    session wrote `awaiting_approval`: never halted at the gate. On the same block without
+    `denial_continues` the claim still outranks the denial, as Claude and Codex read today
+    (`test_a_recovered_denial_halts_and_a_denied_code_blocks`)."""
+    denied = "echo '%s: shell(rm)'" % FIXTURE_DENIAL
+    a = tmp_path / "a"
+    a.mkdir()
+    box = _carrying_on(a, monkeypatch, reqs=REQS[:3])
+    box.req("REQ-901", commands=[denied], claim="completed")
+    box.req("REQ-902", commands=["echo 'refused by something else'; false"])
+    box.req("REQ-903", commands=[denied], stream="cut")
+    orch = box.go(shared=True)
+    first = orch.runs["REQ-901"]
+    assert first.exec["exitClass"] == "denied" and first.status == "blocked"
+    assert not first.ledger().exists() and not box.calls("pr_merge")
+    state = first.read_primary_state()
+    assert state["status"] == "blocked"
+    blockers = json.dumps(state["blockers"])
+    assert "Terminal state: completed" in blockers, blockers
+    assert "denied commands: %s" % json.dumps(denied)[1:-1] in blockers, blockers
+    second = orch.runs["REQ-902"]
+    assert second.exec["exitClass"] == "ok" and second.status == "awaiting_approval"
+    third = orch.runs["REQ-903"]
+    assert third.exec["exitClass"] == "error", third.exec
+    assert any("did not parse" in note for note in third.doc["notes"]), third.doc["notes"]
+    assert third.status == "blocked", third.status
+    assert box.tokens("REQ-903") == (None, None) and "REQ-903" not in orch.tokens
+    assert not third.ledger().exists()
+    blockers = json.dumps(third.read_primary_state()["blockers"])
+    assert "denied commands: %s" % json.dumps(denied)[1:-1] in blockers, blockers
+
+    b = tmp_path / "b"
+    b.mkdir()
+    box = _carrying_on(b, monkeypatch, continues=False)
+    box.req("REQ-901", commands=[denied], claim="completed")
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.exec["exitClass"] == "ok" and run.status == "awaiting_approval"
+
+
+def _tool_record(applied):
+    """One tool record as Copilot's stream carries it, with ``sandboxApplied`` set to
+    ``applied`` under ``toolTelemetry``: a line a jsonl-stream parser reads among the
+    others."""
+    return json.dumps({"type": "tool.execution_complete", "data": {
+        "toolCallId": "call-1", "success": True, "toolTelemetry": {
+            "properties": {"sandboxApplied": applied}}}}) + "\n"
+
+
+def test_a_sandboxed_tool_record_blocks_an_admitted_runner_env_run(tmp_path, monkeypatch):
+    """REQ-662 ADR-14, BR-19: a tool record with `toolTelemetry.sandboxApplied: "true"` on a
+    block declaring `fence_runner_env: admitted` blocks the run as a Rule B protocol
+    violation, recorded and named in its blockers: that declaration holds only while the
+    harness runs unsandboxed. The same record under `refused`, and `"false"` under
+    `admitted`, record no violation (the must-not-fire cases)."""
+    a = tmp_path / "a"
+    a.mkdir()
+    box = _carrying_on(a, monkeypatch, continues=False, runner_env="admitted", reqs=REQS[:2])
+    box.req("REQ-901", exit_early=0, stdout=_tool_record("true"), text="Terminal state: done")
+    box.req("REQ-902", exit_early=0, stdout=_tool_record("false"), text="Terminal state: done")
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "blocked"
+    blockers = json.dumps(run.read_primary_state()["blockers"])
+    assert se.PROTOCOL in blockers and "sandboxApplied" in blockers, blockers
+    assert "fence_runner_env: admitted" in blockers
+    [violation] = se.violations_of(run)
+    assert "ran 1 tool call in its sandbox" in violation
+    assert not se.violations_of(orch.runs["REQ-902"])
+    b = tmp_path / "b"
+    b.mkdir()
+    box = _carrying_on(b, monkeypatch, continues=False, runner_env="refused")
+    box.req("REQ-901", exit_early=0, stdout=_tool_record("true"), text="Terminal state: done")
+    orch = box.go(shared=True)
+    assert not se.violations_of(orch.runs["REQ-901"])
+    assert se.PROTOCOL not in json.dumps(orch.runs["REQ-901"].read_primary_state())
+
+
+def _version_stub(folder, name):
+    """``folder/name``: a binary that prints ``<name> <its arguments>`` as its version and
+    logs each call's arguments and ``FOO_PIN`` (``unset`` when absent) to ``folder/<name>.log``."""
+    log = folder / ("%s.log" % name)
+    stub = folder / name
+    stub.write_text("#!/bin/sh\nprintf '%%s|%%s\\n' \"$*\" \"${FOO_PIN-unset}\" >> \"%s\"\n"
+                    "echo \"%s $*\"\n" % (log, name))
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    return str(stub), log
+
+
+def _calls(log):
+    lines = log.read_text().splitlines() if log.exists() else []
+    log.write_text("")
+    return lines
+
+
+def test_every_version_read_takes_the_declared_lookup(tmp_path, monkeypatch):
+    """REQ-662 ADR-12, BR-11: every version read runs `<binary> <version_lookup.argv>` with
+    `version_lookup.env` set for that call alone: `harness._version`, `adlc harness detect`
+    (`harness.probe`, reading the shipped adapter of the name), the doctor's row for a
+    fixture adapter, `exec_verify.installed_version` and the exec gate. An adapter without
+    `version_lookup`, and a read given no adapter, run `<binary> --version` as before, with no
+    variable added (the must-not-change case)."""
+    import harness
+    import harness_doctor as hd
+    import exec_verify as ev
+    monkeypatch.delenv("FOO_PIN", raising=False)
+    lookup = 'version_lookup: {argv: [--no-auto-update, --version], env: {FOO_PIN: "false"}}'
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    pinned_line, plain_line = "--no-auto-update --version|false", "--version|unset"
+
+    flags = open(os.path.join(eh.HERE, "fixtures", "harness", "fake-exec-flags.yml"),
+                 encoding="utf-8").read()
+    assert flags.count("\nbinary: fake-exec-flags\n") == 1
+    adapters = tmp_path / "adapters"
+    adapters.mkdir()
+    (adapters / "fake-exec-flags.yml").write_text(flags.replace(
+        "\nbinary: fake-exec-flags\n", "\nbinary: fake-exec-flags\n%s\n" % lookup))
+    pinned = ha.load_adapter(str(adapters / "fake-exec-flags.yml"), toolkit=eh.TOOLKIT)
+    plain = ha.load_adapter(os.path.join(eh.HERE, "fixtures", "harness", "fake-exec-flags.yml"),
+                            toolkit=eh.TOOLKIT)
+    stub, log = _version_stub(folder, "fake-exec-flags")
+    assert harness._version(stub, adapter=pinned) == "fake-exec-flags --no-auto-update --version"
+    assert _calls(log) == [pinned_line]
+    for adapter in (plain, None):
+        assert harness._version(stub, adapter=adapter) == "fake-exec-flags --version"
+        assert _calls(log) == [plain_line]
+    # The variable is set for the lookup alone: the caller's environment is left as it was.
+    assert "FOO_PIN" not in os.environ
+
+    # The doctor's row for a fixture adapter: the binary found on PATH, read its own way.
+    monkeypatch.setenv("PATH", str(folder) + os.pathsep + os.environ["PATH"])
+    assert shutil.which("fake-exec-flags") == stub                    # LESSON-787
+    assert hd.installed_version(pinned) == "fake-exec-flags --no-auto-update --version"
+    assert hd.installed_version(plain) == "fake-exec-flags --version"
+    assert _calls(log) == [pinned_line, plain_line]
+
+    # detect: the shipped adapter of the name it probes. Copilot's own pin shipped in
+    # TASK-345; the fixture's stands in for it so the stub records the same call.
+    copilot, copilot_log = _version_stub(folder, "copilot")
+    assert shutil.which("copilot") == copilot
+    real = ha.resolve_adapter
+    shipped = dict(real("copilot"), version_lookup=pinned["version_lookup"])
+    # detect reads the shipped adapter of the toolkit it probes from (`toolkit`, None for this
+    # module's own), never one given by path.
+    monkeypatch.setattr(ha, "resolve_adapter", lambda name, adapter_path=None, toolkit=None:
+                        shipped if name == "copilot" and adapter_path is None
+                        else real(name, adapter_path, toolkit))
+    found = harness.probe("copilot")
+    assert (found.state, found.version) == ("present", "copilot --no-auto-update --version")
+    assert hd.installed_version(dict(shipped, name="copilot")) == found.version
+    assert _calls(copilot_log) == [pinned_line, pinned_line]
+    monkeypatch.setattr(ha, "resolve_adapter", real)
+
+    # The exec gate and the verdict's own read, on the engine's environment.
+    root = tmp_path / "engine"
+    root.mkdir()
+    box = eh.Sandbox(root)
+    adapter = _adapter_with(monkeypatch, root, ("binary: claude\n",
+                                                 "binary: claude\n%s\n" % lookup))
+    stub, log = _version_stub(folder, "claude")
+    assert ev.installed_version(stub, box.environ, adapter) == "claude --no-auto-update --version"
+    assert ev.installed_version(stub, box.environ) == "claude --version"
+    assert _calls(log) == [pinned_line, plain_line]
+    orch = box.orch()
+    orch._gate(adapter, stub, "launch", allow_unverified=True)
+    assert _calls(log) == [pinned_line]
+    ev.recompute(adapter, eh.TOOLKIT, stub, box.environ)
+    assert _calls(log) == [pinned_line]
+
+
+def test_the_gate_reads_the_version_in_the_childs_environment(tmp_path, monkeypatch):
+    """REQ-662 ADR-12 (Phase 5): the exec gate's version lookup runs in what a launch's child
+    takes of the operator's environment, the block's `env_passthrough` and `auth_env`, with its
+    `env_set` and then `version_lookup.env` over them, and nothing else. A variable only the
+    operator's shell holds (as a `COPILOT_HOME` would, pointing at another install) never
+    reaches it, so the gate reads the version the launch runs; a passthrough and an auth
+    variable do (the must-not-drop cases)."""
+    lookup = 'version_lookup: {argv: [--no-auto-update, --version], env: {FOO_PIN: "false"}}'
+    root = tmp_path / "engine"
+    root.mkdir()
+    box = eh.Sandbox(root)
+    adapter = _adapter_with(monkeypatch, root,
+                            ("binary: claude\n", "binary: claude\n%s\n" % lookup),
+                            (CLAUDE_AUTH_ENV, CLAUDE_AUTH_ENV + '  env_set: {BAR_PIN: "1"}\n'))
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    names = ("FOO_PIN", "BAR_PIN", "HOME", "ANTHROPIC_API_KEY", "OPERATOR_HOME")
+    log = folder / "claude.log"
+    stub = folder / "claude"
+    stub.write_text("#!/bin/sh\nprintf '%%s|%%s\\n' \"$*\" \"%s\" >> \"%s\"\necho \"claude $*\"\n"
+                    % ("|".join("${%s-unset}" % n for n in names), log))
+    stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
+    environ = dict(box.environ, FOO_PIN="operator", BAR_PIN="operator", ANTHROPIC_API_KEY="k",
+                   OPERATOR_HOME="/another/install")
+    orch = se.Orchestrator(str(box.repo), environ, box.out, eh.TOOLKIT)
+    orch._gate(adapter, str(stub), "launch", allow_unverified=True)
+    assert _calls(log) == ["--no-auto-update --version|false|1|%s|k|unset" % box.environ["HOME"]]

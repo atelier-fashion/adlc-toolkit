@@ -62,6 +62,9 @@ exec:
       status: unknown
   working_copy: {strategy: worktree}
   trust_grant: flag
+  # Required with `trust_grant: flag` (REQ-662 ADR-15): the file the harness could record trust
+  # in, which the engine compares before and after a run.
+  trust_watch: {path: $HOME/.fake-exec-flags/config.json, format: json-comments, key: trustedFolders}
   prompt_delivery: stdin
   # `-p` (spelled `-p ""` by some harnesses) would make the prompt an argument; this
   # launch leaves it out, so stdin is the whole task.

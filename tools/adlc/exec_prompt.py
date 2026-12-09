@@ -532,7 +532,7 @@ _STATE_NOTE = ("Wherever a fence takes `<state>`, pass `{state}`: the parent rep
 
 
 def unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo=None, state=None,
-                     commit_mode=None):
+                     commit_mode=None, runner=None):
     rel = "sprint/SKILL.md"
     text = _read(toolkit, rel)
     match = re.search(r"^```\nWORKTREE PATH \(mandatory\): <absolute-path>\n\n(.*?)^```$", text,
@@ -548,7 +548,7 @@ def unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo=None,
                                   % (req, repo_path)),))
     head = "WORKTREE PATH (mandatory): %s\n\n" % worktree
     notes = exec_notes(commit_mode).replace("{req}", req).replace("{branch}", branch).replace(
-        "{runner}", _runner(toolkit))
+        "{runner}", _runner(toolkit, runner))
     notes += _CLOCK_NOTE
     # A value the runtime scan would refuse (a repository named `wrapup-bot` holds `/wrapup`)
     # is left out like a slug of the wrong shape: the note is a help, and a launch it refuses
@@ -562,9 +562,19 @@ def unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo=None,
     return head + block + notes
 
 
-def _runner(toolkit):
-    """The fence runner's absolute path, as the exec tiers admit it (REQ-682 ADR-8)."""
-    return os.path.join(os.path.realpath(toolkit), "tools", "adlc", "fence-run")
+def _runner(toolkit, runner=None):
+    """What a session calls the fence runner by, as the exec tiers admit it (REQ-682 ADR-8):
+    ``runner``, the run's launcher under the system temp directory on an adapter declaring
+    ``fence_runner_launcher: temp`` (copilot-exec-manual.md fact 3), else the runner's own
+    absolute path."""
+    return runner or os.path.join(os.path.realpath(toolkit), "tools", "adlc", "fence-run")
+
+
+#: What a launcher the engine wrote (``exec_adapter.launcher_text``) sets, to its own path,
+#: before it execs the runner: ``fence-run show`` names the runner by it in the lines it prints,
+#: so a session reads the same call its prompt shows. Like :data:`SANDBOX_ENV`, it chooses which
+#: words are printed and nothing that runs.
+RUNNER_ENV = "ADLC_FENCE_RUNNER"
 
 
 #: REQ-662 ADR-9: where the Step 0 branch push takes the runner route (a harness whose rules
@@ -575,7 +585,7 @@ RUNNER_PUSH_NOTE = ("A plain `git push` is refused on this harness, so the fence
                     "to push this branch.")
 
 
-def _push_note(text, rel, view, rec, root):
+def _push_note(text, rel, view, rec, root, runner=None):
     """``text`` with :data:`RUNNER_PUSH_NOTE` under the runner line of the branch-push fence
     ``rec``, anchored on that line and its closing fence, matched exactly once."""
     import fence_census as fc
@@ -584,12 +594,12 @@ def _push_note(text, rel, view, rec, root):
     if fence is None:
         raise PromptBuildError("%s: the branch push fence %s is not in the view"
                                % (rel, rec["id"]))
-    call = fr.runner_call(rec, root, fr._placeholders_for(fence))
+    call = fr.runner_call(rec, root, fr._placeholders_for(fence), runner)
     old = "%s%s\n%s```\n" % (fence.indent, call, fence.indent)
     return rewrite(text, rel, ((old, old + fence.indent + RUNNER_PUSH_NOTE + "\n"),))
 
 
-def route_fences(toolkit, parts, adapter=None):
+def route_fences(toolkit, parts, adapter=None, runner=None):
     """``parts`` (``(rel, view)`` pairs) with every fence in its route's form (REQ-682).
 
     The census is ``adapter``'s, computed once, from the toolkit, over the same views
@@ -597,7 +607,8 @@ def route_fences(toolkit, parts, adapter=None):
     routes a fence ``runner`` wherever any adapter does. A fence with no route raises
     :class:`ExecPromptRefused`, naming it and the first statement no allow admits, before any
     byte reaches a model (BR-8). With an adapter, a branch-push fence routed ``runner`` gains
-    :data:`RUNNER_PUSH_NOTE` (REQ-662 ADR-9).
+    :data:`RUNNER_PUSH_NOTE` (REQ-662 ADR-9). ``runner`` is what each runner line calls
+    (:func:`_runner`): the run's launcher, or by default the runner itself.
     """
     import fence_census as fc
     import fence_run as fr
@@ -609,7 +620,7 @@ def route_fences(toolkit, parts, adapter=None):
     out = []
     for rel, text in parts:
         try:
-            routed = fr.rewrite_text(text, rel, records, root)
+            routed = fr.rewrite_text(text, rel, records, root, runner)
         except fc.CensusError as exc:
             bad = [r for r in records if r["route"] == "unrouted" and
                    r["id"].startswith(rel + "#")]
@@ -622,7 +633,7 @@ def route_fences(toolkit, parts, adapter=None):
             for rec in records:
                 if rec["route"] == "runner" and rec.get("push") == fc.BRANCH_PUSH and \
                         rec["id"].startswith(rel + "#"):
-                    routed = _push_note(routed, rel, text, rec, root)
+                    routed = _push_note(routed, rel, text, rec, root, runner)
         out.append(routed)
     return out
 
@@ -728,14 +739,15 @@ def sandbox_rewrite(text, rel, fetched=True):
     return rewrite(text, rel, pairs)
 
 
-def pipeline_parts(toolkit, adapter=None, fetched=True):
+def pipeline_parts(toolkit, adapter=None, fetched=True, runner=None):
     """``[(rel, text)]``: ``proceed/SKILL.md`` and each companion as the pipeline prompt
     delivers it for ``adapter``, fences routed by its census and, on a sandboxing harness,
     :data:`SANDBOX_PAIRS` applied, for a launch whose fetch by the engine succeeded or not
-    (``fetched``). On any other harness the texts are what they were."""
+    (``fetched``). On any other harness the texts are what they were. ``runner`` is what the
+    runner lines call (:func:`_runner`)."""
     views = [("proceed/SKILL.md", _proceed_body(toolkit))]
     views += [(rel, _companion(toolkit, rel)) for rel in PIPELINE_SOURCES]
-    routed = route_fences(toolkit, views, adapter)
+    routed = route_fences(toolkit, views, adapter, runner)
     if sandboxes(adapter):
         routed = [sandbox_rewrite(text, rel, fetched)
                   for (rel, _view), text in zip(views, routed)]
@@ -795,7 +807,7 @@ def integration_branches_note(branches):
 
 def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=None,
                     adapter=None, forge_repo=None, state=None, commit_mode=None, fetched=True,
-                    integration_branches=None):
+                    integration_branches=None, runner=None):
     """The exact bytes of a first launch, or of an ``answer`` relaunch (BR-6, BR-14).
 
     ``adapter`` is the run's ``ExecAdapter``: its census routes the fences (REQ-662 ADR-8).
@@ -806,13 +818,15 @@ def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=N
     sandboxes what no rule matches, the texts take :data:`SANDBOX_PAIRS` in either mode
     (:func:`pipeline_parts`), saying the engine's fetch failed where ``fetched`` is False.
     ``integration_branches`` (repo id -> branch), the engine's resolution, is stated after the
-    unattended block (:data:`INTEGRATION_BRANCHES_NOTE`, BUG-312)."""
-    routed = pipeline_parts(toolkit, adapter, fetched)
+    unattended block (:data:`INTEGRATION_BRANCHES_NOTE`, BUG-312). ``runner`` is the run's
+    launcher on an adapter declaring ``fence_runner_launcher: temp``: every runner line and the
+    notes name it in place of the runner (:func:`_runner`)."""
+    routed = pipeline_parts(toolkit, adapter, fetched, runner)
     parts = [ethos_text(toolkit, primary), routed[0][1]]
     for rel, text in routed[1:]:
         parts.append("<!-- %s -->\n%s" % (rel, text))
     parts.append(unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo, state,
-                                  commit_mode))
+                                  commit_mode, runner))
     note = integration_branches_note(integration_branches)
     if note:
         parts.append(note)
@@ -951,20 +965,22 @@ STATE_FILE_NOTE = (
 
 
 def closeout_prompt(toolkit, req, branch, worktree, evidence, deploy_command="", adapter=None,
-                    state_file=None, commit_mode=None):
+                    state_file=None, commit_mode=None, runner=None):
     """The resumed close-out's bytes, built by section (BR-14). ``adapter`` and
     ``commit_mode`` as for :func:`pipeline_prompt`, the mode being the close-out launch's own.
     ``state_file`` is the close-out working copy's copy of the primary repo path's
     ``pipeline-state.json``, on a harness with no second writable directory: the prompt then
-    opens with :data:`STATE_FILE_NOTE`. Without it the bytes are as before."""
+    opens with :data:`STATE_FILE_NOTE`. Without it the bytes are as before. ``runner`` as for
+    :func:`pipeline_prompt`."""
     note = git_note(commit_mode)
-    body = route_fences(toolkit, [("wrapup/SKILL.md", closeout_view(toolkit))], adapter)[0]
+    body = route_fences(toolkit, [("wrapup/SKILL.md", closeout_view(toolkit))], adapter,
+                        runner)[0]
     head = ("WORKTREE PATH (mandatory): %s\n\nYou are resuming this REQ's own session. Run "
             "the close-out mode below for %s (the argument carries `--close-out`), in that "
             "worktree, on branch `%s`, which the orchestrator created from the integration "
             "branch. It is unattended: no operator is present. You never merge. A fence shown "
             "as a `%s run <id>` call runs only that way, as earlier in this session.\n\n"
-            % (worktree, req, branch, _runner(toolkit))) + REFUSED_LINE_NOTE + note + "\n"
+            % (worktree, req, branch, _runner(toolkit, runner))) + REFUSED_LINE_NOTE + note + "\n"
     if state_file:
         head = STATE_FILE_NOTE % state_file + head
     tail = "\n--- RUN EVIDENCE ---\n%s\n--- END RUN EVIDENCE ---\n" % evidence

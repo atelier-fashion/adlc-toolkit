@@ -34,6 +34,10 @@ the run ends, on success, on failure and on the crash path::
 * **The probe.** While REQ-664's recovery marker exists for the harness, a probe run is
   editing, or died editing, the same file and restores it whole: the grant refuses,
   naming the marker.
+* **A flag** (REQ-662 ADR-15). ``trust_grant: flag`` writes nothing (:data:`NO_FILE`); the
+  engine watches the file the harness could record trust in, ``exec.trust_watch``
+  (:func:`trust_watch`, :func:`user_config_path`), whose ``json-comments`` format
+  :func:`read_json_comments` reads. The bypass scan reads its JSON files with it too.
 
 The table is spelled as the probe's own trust edit spells it (``harness_probe``), and a
 test holds the two equal. This module does not import the probe: that module is pinned
@@ -44,6 +48,7 @@ path, the mechanism); no harness is named here.
 Standard library only.
 """
 
+import json
 import os
 import stat
 
@@ -74,6 +79,53 @@ EDITED = "edited"             # the block was edited since the grant; left as it
 NO_FILE_STATUS = "no-file"    # the mechanism writes no file
 
 
+#: The ``trust_watch.format`` :func:`read_json_comments` reads (REQ-662 ADR-15).
+JSON_COMMENTS = "json-comments"
+#: What a ``json-comments`` file is read as, and what an operator does about one the reader
+#: refuses: the bypass scan's refusal ends with it (REQ-662 ADR-18).
+JSON_COMMENTS_ADVICE = ("the engine reads this file as strict JSON, each key once, after "
+                        "dropping each line whose first non-blank characters are `//`: remove "
+                        "any trailing comma, any `/* */` block comment and any comment after a "
+                        "value")
+
+
+#: :class:`JsonCommentsError`'s message for a text whose top level is not an object.
+NOT_AN_OBJECT = "the top level is not a JSON object"
+
+
+class JsonCommentsError(ValueError):
+    """A ``json-comments`` text that does not read; the message says why."""
+
+
+def _unique_pairs(pairs):
+    """``json.loads``' object hook: the pairs as a dict, a key seen twice refused."""
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise JsonCommentsError("duplicate key %r" % (key,))
+        seen[key] = value
+    return seen
+
+
+def read_json_comments(text):
+    """The one JSON object ``text`` holds once each line whose first non-blank characters are
+    ``//`` is dropped (REQ-662 ADR-15). Nothing else is a comment: a ``//`` after a value, a
+    ``/* */`` block and a trailing comma are not JSON, so each refuses. A dropped line is left
+    empty, so the parser's line numbers are the file's. A repeated key refuses, and so does any
+    top level but an object: :class:`JsonCommentsError`, whose message says why. One reader for
+    the trust watch here and the bypass scan (``exec_surfaces``)."""
+    kept = ["" if line.lstrip().startswith("//") else line for line in text.split("\n")]
+    try:
+        doc = json.loads("\n".join(kept), object_pairs_hook=_unique_pairs)
+    except JsonCommentsError:
+        raise
+    except ValueError as exc:
+        raise JsonCommentsError(str(exc))
+    if not isinstance(doc, dict):
+        raise JsonCommentsError(NOT_AN_OBJECT)
+    return doc
+
+
 class TrustRefused(ValueError):
     """A grant, revoke or pre-flight that must not go on; the message says why."""
 
@@ -83,13 +135,30 @@ class TrustRefused(ValueError):
 # ---------------------------------------------------------------------------
 
 
+def trust_watch(adapter):
+    """``exec.trust_watch`` (REQ-662 ADR-15) when the adapter's user config is the file it
+    names, ``{path, format, key}``, else None: an adapter with ``paths.config.user`` is
+    watched there, the way stage 1 watches it."""
+    spec = ((adapter.get("paths") or {}).get("config") or {})
+    if isinstance(spec.get("user"), str) and spec["user"]:
+        return None
+    watch = (adapter.get("exec") or {}).get("trust_watch")
+    return watch if isinstance(watch, dict) else None
+
+
 def user_config_path(adapter, environ=None):
-    """The adapter's user config file (``paths.config.user``), ``$HOME`` expanded: from
-    ``environ`` when given (the run's environment, the one the harness is handed, so the file
-    written is the file the harness reads; LESSON-777), else from this process's."""
+    """The adapter's user config file (``paths.config.user``, else ``exec.trust_watch.path``,
+    REQ-662 ADR-15), ``$HOME`` expanded: from ``environ`` when given (the run's environment,
+    the one the harness is handed, so the file written is the file the harness reads;
+    LESSON-777), else from this process's."""
     import harness_adapter as ha
     spec = ((adapter.get("paths") or {}).get("config") or {})
     user = spec.get("user")
+    if not isinstance(user, str) or not user:
+        watch = trust_watch(adapter)
+        user = watch.get("path") if watch else None
+        if isinstance(user, str) and user.startswith("/"):
+            return user     # the loader allows a watched file at an absolute path
     if not isinstance(user, str) or not user:
         raise TrustRefused("harness/%s.yml declares no paths.config.user, so trust_grant %s "
                            "has no file to write" % (adapter.get("name"), USER_CONFIG_ENTRY))

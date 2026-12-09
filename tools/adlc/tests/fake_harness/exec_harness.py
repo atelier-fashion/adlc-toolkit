@@ -20,13 +20,50 @@ Its profile is chosen by the name it is installed under, which the wrapper passe
   option it does not know is a usage error, exit 2, unless the scenario's ``unknown_flags`` is
   ``record``: then it and everything after it are recorded and ignored.
 
+* ``copilot`` (installed as ``copilot``, REQ-662 ADR-20): the launch and resume templates of
+  ADR-13, ``--output-format json --no-ask-user --trust-folder --no-auto-update`` with
+  ``--disable-builtin-mcps``, ``--no-custom-instructions``, ``--model <m>``, ``--resume <id>``,
+  and ``--allow-tool`` and ``--deny-tool``, each repeated or followed by several rules, as the
+  engine writes them; ``--trust-folder`` beside ``--resume`` exits 1 with Copilot's own usage
+  error, as 1.0.119 does. No prompt argument: a ``-p`` (or ``--prompt``) fails loudly as a
+  forbidden flag does (BR-12), since Copilot's templates hold none. Under ``--output-format
+  json`` it prints Copilot CLI 1.0.119's records in the shape of
+  ``tests/fixtures/copilot-1.0.119-events.jsonl``: ``session.start``, ``user.message``, per call
+  an ``assistant.message`` asking for it, its ``tool.execution_start`` and its
+  ``tool.execution_complete`` joined by ``data.toolCallId``, then the reply's
+  ``assistant.message`` and ``result``; any other format prints the reply alone. An option it
+  does not know is a usage error, exit 2, unless ``unknown_flags`` is ``record``.
+
 ``--version`` prints the scenario's ``version``, or, without one, the ``exec.harness_version``
 of ``harness/<installed name>.yml`` under the scenario's toolkit: the adapter's declared version,
-so the engine's version check (REQ-662 BR-11) passes unless a test sets another.
+so the engine's version check (REQ-662 BR-11) passes unless a test sets another. The copilot
+profile answers the pinned lookup, ``--no-auto-update --version`` (ADR-12), the same way.
 
-Both profiles read the whole prompt from stdin, and fail loudly (exit 86 and
+Every profile reads the whole prompt from stdin, and fails loudly (exit 86 and
 ``$HOME/exec-fake-forbidden-<REQ>.txt``) when the argv holds any spelling in the scenario's
 ``forbidden`` list, matched token by token as a CLI parses it.
+
+The copilot profile's keys (REQ-662 ADR-16, ADR-14, ADR-15): ``refused`` (commands the harness
+denies, recorded after the run's ``commands``, each a ``tool.execution_complete`` with
+``success: false`` and Copilot's message for its class; a string is denied by the rule
+``shell(<first word>:*)``, a ``[command, class]`` or ``[command, class, rule]`` list names the
+class: ``denied-by-rule``, ``denied-no-approval`` or ``blocked-by-harness``). The run carries
+on after each, as Copilot does: ``late_commands`` follow, then the reply and ``result``, and
+the exit is the scenario's, 0 by default. ``sandbox_applied`` (true, or a list of commands)
+marks those calls' ``toolTelemetry.properties.sandboxApplied`` ``"true"``, as a managed
+sandbox would. ``trust_itself`` (a JSON user config, ``//`` comment lines allowed, relative to
+``$HOME`` or absolute) adds the working directory to its ``trustedFolders``, keeping its
+comments and other keys: a harness writing the trust the engine watches for. ``stream``,
+``no_session`` and ``no_last_message`` (an empty reply) shape the stream as they shape the
+jsonl profile's; ``refuse_turn`` writes ``Error: <message>`` on stderr and, under
+``--output-format json``, one ``result`` record on stdout (``exitCode`` 1, the session id, no
+premium request) with no ``session.start`` and no message, and exits 1, as the two refused
+launches of the recorded run did (copilot-exec-manual.md, rows auth-home and auth-gh-token).
+Each id in the stream is fresh, and a run's ``result.exitCode`` is 0: the engine reads the
+process's code. A scripted command that runs a program by an absolute path outside the working
+directory and the temp directory (``TMPDIR``, else ``/tmp``) is refused for want of an approval
+and never run, as 1.0.119 refused the fence runner under the toolkit (copilot-exec-manual.md
+fact 3), and ``{runner}`` in a command is the fence runner its prompt names.
 
 Scenario keys per REQ, besides REQ-659's: ``stderr`` (text written to stderr at exit),
 ``commands`` (shell commands run in the working copy mid-run; the jsonl profile reports each
@@ -98,21 +135,32 @@ it alone. ``rollout`` shapes it: ``skip`` (no file), ``version`` (the version it
 for none), ``type`` and ``id`` (the first line's type and id). A resume files no new record and
 appends one line to the session's rollout, as codex-cli 0.166.0 does, unless the scenario's
 ``closeout`` sets ``rollout_append`` false.
+
+Installed as ``copilot`` (REQ-662 ADR-12), each JSON launch that prints a session id files the
+records it printed as ``$HOME/.copilot/session-state/<id>/events.jsonl``, replacing an older
+one, the first line its ``session.start`` naming the id (``data.sessionId``) and the version
+(``data.copilotVersion``: the last word of the ``--version`` answer, its trailing ``.`` dropped).
+``rollout`` shapes the file's first line the same way (``skip``, ``version``, ``type``, ``id``),
+and a resume appends its records to it, its ``session.resume`` first, unless ``closeout`` sets
+``rollout_append`` false: the file keeps one ``session.start``, as the recorded run's did.
 """
 
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
+import uuid
 
 import fake_harness_impl as fhi
 
 HOME = os.environ["HOME"]
 REQ = os.environ.get("ADLC_EXEC_RUN", "")
 #: The profile each installed name speaks.
-PROFILES = {"claude": "claude", "codex": "jsonl", "fake-exec-file": "jsonl"}
+PROFILES = {"claude": "claude", "codex": "jsonl", "fake-exec-file": "jsonl",
+            "copilot": "copilot"}
 #: What this launch is: the profile, its parsed options, the commands it ran.
 RUN = {"profile": "claude", "opts": {}, "records": [], "installed": "claude"}
 #: codex-cli 0.166.0's line for a command a `forbidden` rule rejects (BUG-282), as the probe
@@ -126,6 +174,44 @@ REJECTED = ("ERROR codex_core::tools::router: error=exec_command failed: CreateP
 JSONL_VALUE = {"--sandbox": "sandbox", "-C": "cd", "-o": "last", "--model": "model",
                "-m": "model"}
 JSONL_RESUME_REFUSES = ("--sandbox", "-C")
+#: The copilot profile's options (REQ-662 ADR-13), by the key its parse records each under:
+#: the booleans, the options that take one value, and the two rule options, each followed by
+#: one or more rules up to the next option.
+COPILOT_BOOLEAN = {"--no-ask-user": "no_ask_user", "--trust-folder": "trust",
+                   "--no-auto-update": "no_auto_update",
+                   "--disable-builtin-mcps": "no_builtin_mcps",
+                   "--no-custom-instructions": "no_custom_instructions"}
+COPILOT_VALUE = {"--output-format": "output_format", "--resume": "session", "--model": "model"}
+COPILOT_RULES = {"--allow-tool": "allow", "--deny-tool": "deny"}
+COPILOT_FORMATS = ("text", "json")
+#: The pinned version lookup Copilot's adapter declares (ADR-12).
+COPILOT_VERSION = ["--no-auto-update", "--version"]
+#: Copilot CLI 1.0.119's refusal of a call, by class, as ``copilot-1.0.119-events.jsonl``
+#: records each: ``error.code``, ``toolTelemetry.properties.shell_error_category`` and
+#: ``error.message`` (a rule's message names the rule at ``%s``).
+COPILOT_DENIALS = {
+    "denied-by-rule": ("denied", "permission_denied",
+                       "Permission to run this tool was denied due to the following rules: "
+                       "`%s`"),
+    "denied-no-approval": ("denied", "permission_denied",
+                           "Permission denied because no interactive user response was "
+                           "available. Retry in an interactive session so the user can approve "
+                           "it, or try an alternative that does not require this permission."),
+    "blocked-by-harness": ("failure", "dangerous_expansion_blocked",
+                           "Command blocked: contains dangerous shell expansion patterns (e.g., "
+                           "parameter transformation, indirect expansion, or nested command "
+                           "substitution) that could enable arbitrary code execution. Please "
+                           "rewrite the command without these expansion patterns."),
+}
+COPILOT_HELP = ("Usage: copilot [options]\n  --allow-tool [tools...]\n  --deny-tool [tools...]\n"
+                "  --output-format <format>\n  --no-ask-user\n  --trust-folder\n"
+                "  --no-auto-update\n  --disable-builtin-mcps\n  --no-custom-instructions\n"
+                "  --model <model>\n  --resume [sessionId]\n")
+#: The fence runner a prompt names, as a model reads a runner line (``<path>/fence-run run …`` or
+#: ``… show …``): the copilot profile's ``{runner}`` in a scripted command.
+RUNNER_LINE_RE = re.compile(r"(/[A-Za-z0-9_./-]+/fence-run) (?:run|show) ")
+#: Copilot's temp directory where its child has no ``TMPDIR``: Node's ``os.tmpdir()`` default.
+COPILOT_DEFAULT_TEMP = "/tmp"
 #: The close-out prompt's line naming the state file it writes in place of the primary's
 #: (``exec_prompt.STATE_FILE_NOTE``), read as a model reads it.
 STATE_FILE_RE = re.compile(r"^STATE FILE \(mandatory\): (.+)$", re.M)
@@ -229,6 +315,8 @@ def result(text, spec, sid="session-%s" % REQ):
     stderr."""
     if RUN["profile"] == "jsonl":
         jsonl_result(text, spec, spec.get("sid", sid))
+    elif RUN["profile"] == "copilot":
+        copilot_result(text, spec, spec.get("sid", sid))
     else:
         doc = {"type": "result", "session_id": spec.get("sid", sid), "is_error": False,
                "num_turns": 7, "result": text, "total_cost_usd": 0,
@@ -296,6 +384,271 @@ def jsonl_result(text, spec, sid):
             fh.write(body + "\n" if body else "")
 
 
+def copilot_result(text, spec, sid):
+    """``copilot --output-format json``'s output: one record per line on stdout
+    (:func:`copilot_events`), filed as the session's ``events.jsonl`` too; under any other
+    format, the reply alone. A turn the harness refuses (``refuse_turn``) writes its message
+    on stderr and, under the JSON format, a lone ``result`` record with ``exitCode`` 1, as the
+    recorded run's refused launches printed: no ``session.start``, so the session is filed
+    nowhere the engine reads."""
+    opts = RUN["opts"]
+    if spec.get("is_error"):
+        sys.stderr.write("Error: %s\n" % text)
+        if opts.get("output_format") == "json":
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+            print(json.dumps({"type": "result", "timestamp": stamp, "sessionId": sid,
+                              "exitCode": 1, "usage": {
+                                  "premiumRequests": 0, "totalApiDurationMs": 0,
+                                  "sessionDurationMs": 90, "codeChanges": {
+                                      "linesAdded": 0, "linesRemoved": 0,
+                                      "filesModified": []}}}))
+        return
+    if opts.get("output_format") != "json":
+        print(text)
+        return
+    if spec.get("stream") == "not-json":
+        sys.stdout.write("%s\n" % text)
+        return
+    events = copilot_events(text, spec, sid)
+    if not spec.get("no_session"):
+        issued(sid)
+        if RUN["installed"] == "copilot":
+            if opts.get("resume"):
+                if RUN.get("close", {}).get("rollout_append", True):
+                    append_session_state(sid, events)
+            else:
+                file_session_state(sid, events, spec)
+    lines = [json.dumps(event) for event in events]
+    if spec.get("stream") == "cut" and lines:
+        sys.stdout.write("".join(line + "\n" for line in lines[:-1]))
+        sys.stdout.write(lines[-1][:len(lines[-1]) // 2])
+    else:
+        sys.stdout.write("".join(line + "\n" for line in lines))
+
+
+def copilot_version(top):
+    """The dotted version a Copilot session records: the last word of the ``--version``
+    answer with its trailing ``.`` dropped (``GitHub Copilot CLI 1.0.119.`` -> ``1.0.119``)."""
+    return rollout_version(top).rstrip(".")
+
+
+def copilot_events(text, spec, sid):
+    """This launch's records, each with the keys ``copilot-1.0.119-events.jsonl`` gives its
+    type: ``session.start`` (``session.resume``, naming no session, under ``--resume``; neither
+    with ``no_session``), ``user.message`` echoing the prompt, then per
+    record of :data:`RUN` an ``assistant.message`` whose ``toolRequests`` ask for the call, its
+    ``tool.execution_start`` with the command at ``data.arguments.command``, and its
+    ``tool.execution_complete`` under the same ``data.toolCallId``: ``success: true`` with the
+    output for a call that ran, ``success: false`` with Copilot's message at
+    ``data.error.message`` for one :func:`copilot_refusal` scripted. Then the reply as the last
+    ``assistant.message`` (``data.content``) and ``result`` (unless ``stream`` is
+    ``no-terminal``). The first ``assistant.message`` carries reasoning blocks and the later
+    ones server tools, as the capture's do. The fake's own reading of the capture: it imports
+    neither the probe double's emitter nor the engine's parser (REQ-662 ADR-10)."""
+    out = []
+    interaction, origin = str(uuid.uuid4()), str(uuid.uuid4())
+    model = "fake-model"
+    shape = spec.get("rollout") or {}
+    version = shape.get("version", copilot_version(scenario()))
+
+    def stamp():
+        now = time.time()
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % (
+            int(now * 1000) % 1000)
+
+    def add(kind, data):
+        out.append({"type": kind, "data": data, "id": str(uuid.uuid4()), "timestamp": stamp(),
+                    "parentId": out[-1]["id"] if out else None})
+
+    def assistant(turn, content, requests, final=False):
+        data = {"messageId": str(uuid.uuid4()), "originatingMessageId": origin, "model": model,
+                "providerId": "copilot", "content": content, "toolRequests": requests,
+                "interactionId": interaction, "turnId": str(turn)}
+        if final:
+            data["phase"] = "final_answer"
+        if turn == 0:
+            data["reasoningOpaque"] = "<opaque>"
+        data.update({"outputTokens": len(content) // 4 + 1, "rte": True,
+                     "apiCallId": "<opaque>"})
+        if turn == 0:
+            data["reasoningBlocks"] = {"provider": "openai-responses", "blocks": [{
+                "content": [], "encrypted_content": "<opaque>", "id": "<opaque>",
+                "summary": [], "type": "reasoning"}]}
+        else:
+            data["serverTools"] = {"provider": "openai-responses"}
+        add("assistant.message", data)
+
+    if RUN["opts"].get("resume") and not spec.get("no_session"):
+        # A resume opens with session.resume, which names no session: only ``result`` does
+        # (TASK-346's recorded run, the keys of its record).
+        cwd = os.path.realpath(os.getcwd())
+        add("session.resume", {
+            "resumeTime": stamp(), "contextTier": None, "sessionLimits": None,
+            "context": {"cwd": cwd, "gitRoot": cwd}, "remoteSteerable": False,
+            "eventsFileSizeBytes": 0, "eventCount": 0, "selectedModel": "auto",
+            "alreadyInUse": False, "sessionWasActive": False, "responsesReasoningKept": False,
+            "providerRouting": {"capiEnabled": True, "defaultProvider": None,
+                                "registeredModel": None, "withdrawnModelIds": []}})
+    elif not spec.get("no_session"):
+        start = {"sessionId": sid, "version": 1, "producer": "copilot-agent"}
+        if version is not None:
+            start["copilotVersion"] = version
+        start.update({"startTime": stamp(), "contextTier": None,
+                      "context": {"cwd": os.path.realpath(os.getcwd())},
+                      "remoteSteerable": False, "alreadyInUse": False,
+                      "providerRouting": {"capiEnabled": True, "defaultProvider": None,
+                                          "registeredModel": None, "withdrawnModelIds": []}})
+        add("session.start", start)
+    prompt = RUN.get("prompt", "")
+    add("user.message", {
+        "content": prompt, "hasSubmittedTask": True,
+        "transformedContent": "<current_datetime>%s</current_datetime>\n\n%s" % (stamp(), prompt),
+        "messageId": origin, "supportedNativeDocumentMimeTypes": [], "delivery": "idle",
+        "interactionId": interaction, "turnId": "0", "parentAgentTaskId": str(uuid.uuid4())})
+    # A close-out marks its own calls: the launch's scenario does not reach the resume.
+    marked = RUN.get("close", spec).get("sandbox_applied")
+    for turn, rec in enumerate(RUN["records"]):
+        call = "call_" + uuid.uuid4().hex[:24]
+        what = "Run the requested shell command"
+        arguments = {"command": rec["command"], "description": what}
+        assistant(turn, "", [{"toolCallId": call, "name": "bash", "arguments": dict(arguments),
+                              "type": "function", "intentionSummary": what,
+                              "toolTitle": "Running command"}])
+        add("tool.execution_start", {
+            "toolCallId": call, "toolName": "bash", "arguments": dict(arguments),
+            "turnId": str(turn), "model": model, "toolTitle": "Running command",
+            "shellToolInfo": {"possiblePaths": [],
+                              "hasWriteFileRedirection": ">" in rec["command"]}})
+        common = {"toolCallId": call, "model": model, "interactionId": interaction,
+                  "turnId": str(turn), "rte": True}
+        metrics = {"context_token_limit": 922000, "context_current_tokens": 20000,
+                   "large_output_threshold_bytes": 20480}
+        if "refused" in rec:
+            code, category, message = COPILOT_DENIALS[rec["refused"]]
+            if "%s" in message:
+                message %= rec["rule"]
+            add("tool.execution_complete", dict(common, **{
+                "success": False, "error": {"message": message, "code": code},
+                "result": {"content": message, "detailedContent": message,
+                           "structuredContent": {"shellId": str(turn)}},
+                "toolTelemetry": {"properties": {"shell_error_category": category},
+                                  "metrics": metrics}}))
+            continue
+        shown = "%s<shellId: %d completed with exit code %d>" % (rec["output"], turn,
+                                                                rec["exit_code"])
+        applied = marked is True or (isinstance(marked, list) and rec["command"] in marked)
+        add("tool.execution_complete", dict(common, **{
+            "shellExecution": {"exitCode": rec["exit_code"]}, "success": True,
+            "result": {"content": shown, "detailedContent": shown,
+                       "structuredContent": {"shellId": str(turn)}},
+            "toolTelemetry": {
+                "properties": {"customTimeout": "false", "executionMode": "sync",
+                               "detached": "false",
+                               "sandboxApplied": "true" if applied else "false",
+                               "sandboxOptOutRequested": "false"},
+                "metrics": dict(metrics, commandTimeout=30000,
+                                result_token_count=len(shown) // 4 + 1)}}))
+    reply = "" if spec.get("no_last_message") else text
+    assistant(len(RUN["records"]), reply, [], final=True)
+    if spec.get("stream") != "no-terminal":
+        done = {"type": "result", "timestamp": stamp(), "sessionId": sid, "exitCode": 0,
+                "usage": {"premiumRequests": 1, "totalApiDurationMs": 1000,
+                          "sessionDurationMs": 2000,
+                          "codeChanges": {"linesAdded": 0, "linesRemoved": 0,
+                                          "filesModified": []}}}
+        if spec.get("no_session"):
+            done.pop("sessionId")
+        out.append(done)
+    return out
+
+
+def session_state(sid):
+    """Where Copilot files session ``sid``'s records (REQ-662 ADR-12)."""
+    return os.path.join(HOME, ".copilot", "session-state", sid, "events.jsonl")
+
+
+def file_session_state(sid, events, spec):
+    """File a new session's records as Copilot does: ``events``, with the first line shaped by
+    the scenario's ``rollout`` (``skip``, ``type``, ``id``; its ``version`` is already in the
+    ``session.start`` :func:`copilot_events` built). Replaces an older file of the same id."""
+    shape = spec.get("rollout") or {}
+    if shape.get("skip"):
+        return
+    lines = [json.loads(json.dumps(event)) for event in events]
+    if lines and lines[0].get("type") == "session.start":
+        lines[0]["type"] = shape.get("type", "session.start")
+        lines[0]["data"]["sessionId"] = shape.get("id", sid)
+    path = session_state(sid)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(line) + "\n" for line in lines))
+
+
+def append_session_state(sid, events):
+    """A resume's records, appended to the session's ``events.jsonl``; it files no new one."""
+    path = session_state(sid)
+    if os.path.exists(path):
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(event) + "\n" for event in events))
+
+
+def copilot_refusal(entry):
+    """The record of one ``refused`` entry on the copilot profile: a string is denied by the rule
+    ``shell(<first word>:*)``; a list is ``[command, class]`` or ``[command, class, rule]``."""
+    if isinstance(entry, str):
+        command, kind, rule = entry, "denied-by-rule", None
+    else:
+        command, kind = entry[0], entry[1]
+        rule = entry[2] if len(entry) > 2 else None
+    if kind not in COPILOT_DENIALS:
+        sys.stderr.write("exec fake: refusal class %r is none of %s\n"
+                         % (kind, ", ".join(sorted(COPILOT_DENIALS))))
+        raise SystemExit(70)
+    if rule is None:
+        rule = "shell(%s:*)" % (command.split() or [command])[0]
+    return {"command": command, "refused": kind, "rule": rule}
+
+
+def copilot_temp():
+    """The temp directory Copilot reads from its environment, by its real path: ``TMPDIR`` when
+    it is an absolute directory, else ``/tmp``."""
+    tmp = os.environ.get("TMPDIR") or ""
+    return os.path.realpath(tmp if tmp.startswith("/") and os.path.isdir(tmp)
+                            else COPILOT_DEFAULT_TEMP)
+
+
+def copilot_reach(command, wt):
+    """The copilot profile's refusal of ``command`` for the path it runs, or None: a program
+    named by an absolute path outside the working directory and the temp directory is refused
+    for want of an approval, as Copilot CLI 1.0.119 refused the fence runner under the toolkit
+    headless, its own allow rule notwithstanding (copilot-exec-manual.md fact 3). Only the
+    command word is read; every other word runs as it did. The real CLI also let a command
+    touch ``/tmp`` beside a ``TMPDIR`` elsewhere: the fake does not, so it is the stricter."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return None
+    program = words[0] if words else ""
+    if not program.startswith("/"):
+        return None
+    real = os.path.realpath(program)
+    for top in (os.path.realpath(wt), copilot_temp()):
+        if real == top or real.startswith(top.rstrip("/") + "/"):
+            return None
+    return copilot_refusal([command, "denied-no-approval"])
+
+
+def prompt_runner():
+    """The fence runner the prompt names, as a model reads it from a runner line (``{runner}``
+    in a copilot command); exit 70 when the prompt names none."""
+    found = RUNNER_LINE_RE.search(RUN.get("prompt") or "")
+    if not found:
+        sys.stderr.write("exec fake: a command holds {runner}, and the prompt names no fence "
+                         "runner\n")
+        raise SystemExit(70)
+    return found.group(1)
+
+
 def run_commands(spec, wt, key="commands"):
     """Each scripted command, run in the working copy as the model would. Under
     ``sandboxed_git`` (the jsonl profile only), a command that holds `git add` or `git commit`
@@ -303,8 +656,19 @@ def run_commands(spec, wt, key="commands"):
     REQ-726 ADR-2): each git write needs every path it writes opened by the working copy's
     `.codex/config.toml` `writable_roots`, which the engine renders, and one that is not fails
     as Git does there and, as codex-cli 0.166.0 did, leaves no item (REQ-726 Phase 5). Without
-    the key such a line runs uncontained: the fake invents no sandbox it was not asked for."""
+    the key such a line runs uncontained: the fake invents no sandbox it was not asked for.
+
+    On the copilot profile ``{runner}`` in a command is the fence runner its prompt names
+    (:func:`prompt_runner`), and a program run by an absolute path outside the working
+    directory and the temp directory is refused and never run (:func:`copilot_reach`)."""
     for command in spec.get(key, []):
+        if RUN["profile"] == "copilot":
+            if "{runner}" in command:
+                command = command.replace("{runner}", prompt_runner())
+            refused = copilot_reach(command, wt)
+            if refused:
+                RUN["records"].append(refused)
+                continue
         if spec.get("sandboxed_git") and RUN["profile"] == "jsonl" and \
                 fhi.git_write_line([p.strip() for p in command.split("&&")]):
             output, blocked = fhi.sandboxed_git_line(command, wt, fhi.load("codex", {}, wt, True))
@@ -315,6 +679,9 @@ def run_commands(spec, wt, key="commands"):
                              stderr=subprocess.STDOUT, universal_newlines=True)
         RUN["records"].append({"command": command, "output": res.stdout,
                                "exit_code": res.returncode})
+    if RUN["profile"] == "copilot" and key == "commands":
+        # Copilot records a denied call in its stream and carries on (REQ-662 ADR-16).
+        RUN["records"].extend(copilot_refusal(entry) for entry in spec.get("refused", []))
 
 
 #: A ``[projects."<path>"]`` table that trusts its path, as the trust entry is spelled.
@@ -327,9 +694,12 @@ def trust_itself(spec, wt):
     the working directory, a directory above it or the main repository's root, append one for
     the main repository's root to the user config ``trust_itself`` names, and leave it."""
     path = spec.get("trust_itself")
-    if not path or RUN["profile"] != "jsonl":
+    if not path or RUN["profile"] == "claude":
         return
     path = path if os.path.isabs(path) else os.path.join(HOME, path)
+    if RUN["profile"] == "copilot":
+        trust_folder(path, wt)
+        return
     common = sh("git", "rev-parse", "--path-format=absolute", "--git-common-dir", cwd=wt)
     root = os.path.realpath(os.path.dirname(common))
     here = os.path.realpath(wt)
@@ -345,6 +715,29 @@ def trust_itself(spec, wt):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a", encoding="utf-8") as fh:
         fh.write('%s[projects."%s"]\ntrust_level = "trusted"\n' % (sep, root))
+
+
+def trust_folder(path, wt):
+    """Copilot recording trust itself (REQ-662 ADR-15): the working directory added to the
+    ``trustedFolders`` list of the JSON user config at ``path``, its whole-line ``//`` comments
+    and every other key kept. ``--trust-folder`` is meant to write nothing; this is the write the
+    engine's ``trust_watch`` comparison exists to catch."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        text = ""
+    lines = text.splitlines(True)
+    comments = "".join(ln for ln in lines if ln.lstrip().startswith("//"))
+    body = "".join(ln for ln in lines if not ln.lstrip().startswith("//"))
+    doc = json.loads(body) if body.strip() else {}
+    folders = doc.setdefault("trustedFolders", [])
+    here = os.path.realpath(wt)
+    if here not in folders:
+        folders.append(here)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(comments + json.dumps(doc, indent=2) + "\n")
 
 
 def wait_for(spec):
@@ -525,6 +918,7 @@ def first_launch(top, spec, prompt):
 
 def close_out(top, spec, argv, prompt):
     close = spec.get("closeout", {})
+    RUN["close"] = close
     with open(os.path.join(HOME, "closeout-argv-%s.json" % REQ), "w", encoding="utf-8") as fh:
         json.dump(argv, fh)
     with open(os.path.join(HOME, "closeout-prompt-%s.txt" % REQ), "w", encoding="utf-8") as fh:
@@ -546,7 +940,7 @@ def close_out(top, spec, argv, prompt):
         if RUN["installed"] == "codex" and close.get("rollout_append", True):
             append_rollout(RUN["opts"]["session"])
         refused = dict(spec, is_error=True)
-        if RUN["profile"] == "jsonl":
+        if RUN["profile"] in ("jsonl", "copilot"):
             refused["sid"] = close.get("sid", RUN["opts"]["session"])
         result(close["refuse_turn"], refused)
         raise SystemExit(1)
@@ -591,9 +985,10 @@ def close_out(top, spec, argv, prompt):
         append_rollout(RUN["opts"]["session"])
     shaped = dict(spec, **{k: close[k] for k in ("stream", "no_last_message", "no_session")
                            if k in close})
-    if RUN["profile"] == "jsonl":
-        # A resume's stream names the session it resumed (``thread.started``), unless the
-        # scenario's close-out says another.
+    if RUN["profile"] in ("jsonl", "copilot"):
+        # A resume's stream names the session it resumed (``thread.started``, or Copilot's
+        # ``result.sessionId``: its resume opens with ``session.resume``, which names none, as
+        # the recorded run's resumes did), unless the scenario's close-out says another.
         shaped["sid"] = close.get("sid", RUN["opts"]["session"])
     result("Terminal state: closed-out\nChore commit: %s" % commit, shaped)
     raise SystemExit(0)
@@ -614,6 +1009,28 @@ def forbidden_in(argv, forbidden):
         for i in range(len(tokens) - len(parts) + 1):
             if tokens[i:i + len(parts)] == parts:
                 return bad
+    return None
+
+
+def refuse_flag(flag, argv, what):
+    """Fail the launch loudly (REQ-662 BR-12): ``flag`` is kept in
+    ``$HOME/exec-fake-forbidden-<REQ>.txt``, which ``exec_helpers.Sandbox.check_fake`` fails a
+    test on, and named on stderr; exit 86."""
+    with open(os.path.join(HOME, "exec-fake-forbidden-%s.txt" % REQ), "a",
+              encoding="utf-8") as fh:
+        fh.write(json.dumps({"flag": flag, "argv": argv}) + "\n")
+    sys.stderr.write("EXEC FAKE: launched with %s: %s\n" % (what, json.dumps(argv)))
+    return 86
+
+
+def prompt_flag(argv):
+    """The first token of ``argv`` that gives Copilot its prompt as an argument (``-p``,
+    ``-p<text>``, ``--prompt``, ``--prompt=<text>``), spelled ``-p`` or ``--prompt``; or None."""
+    for tok in argv:
+        if tok == "--prompt" or tok.startswith("--prompt="):
+            return "--prompt"
+        if tok == "-p" or (tok.startswith("-p") and not tok.startswith("--")):
+            return "-p"
     return None
 
 
@@ -663,12 +1080,60 @@ def parse_jsonl(argv, top):
     return opts
 
 
+def parse_copilot(argv, top):
+    """Copilot's grammar as its exec templates use it (REQ-662 ADR-13): the booleans of
+    :data:`COPILOT_BOOLEAN`, ``--output-format text|json``, ``--model <m>``, ``--resume <id>``,
+    and ``--allow-tool``/``--deny-tool``, each taking every rule up to the next option, so the
+    engine's one flag before all its rules and a flag repeated per rule read alike. Nothing
+    positional: the prompt is on stdin."""
+    opts = {"resume": False, "allow": [], "deny": [], "unknown": []}
+    opts.update((key, False) for key in COPILOT_BOOLEAN.values())
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in COPILOT_BOOLEAN:
+            opts[COPILOT_BOOLEAN[a]] = True
+            i += 1
+        elif a in COPILOT_VALUE:
+            if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                usage("option '%s' argument missing" % a)
+            opts[COPILOT_VALUE[a]] = argv[i + 1]
+            i += 2
+        elif a in COPILOT_RULES:
+            j = i + 1
+            while j < len(argv) and not argv[j].startswith("-"):
+                opts[COPILOT_RULES[a]].append(argv[j])
+                j += 1
+            if j == i + 1:
+                usage("option '%s' argument missing" % a)
+            i = j
+        elif a.startswith("-"):
+            if top.get("unknown_flags") != "record":
+                usage("unknown option '%s'" % a)
+            opts["unknown"] = argv[i:]
+            break
+        else:
+            usage("too many arguments: %r; this fake reads its prompt from stdin" % a)
+    if opts.get("output_format", "text") not in COPILOT_FORMATS:
+        usage("option '--output-format <format>' argument '%s' is invalid. Allowed choices are "
+              "%s." % (opts["output_format"], ", ".join(COPILOT_FORMATS)))
+    opts["resume"] = "session" in opts
+    if opts["resume"] and opts["trust"]:
+        # Copilot CLI 1.0.119 takes --trust-folder for a new session only, and refuses it
+        # beside --resume with exit 1 and nothing on stdout (TASK-346's recorded run).
+        sys.stderr.write("error: the argument '--trust-folder' cannot be used with '--resume "
+                         "[<value>]'\n")
+        raise SystemExit(1)
+    return opts
+
+
 def declared_version(top, installed):
-    """``exec.harness_version`` of the adapter this fake is installed as, from the toolkit."""
+    """``exec.harness_version`` of the adapter this fake is installed as, from the toolkit;
+    ``unknown`` while that adapter has no exec block (Copilot's until REQ-662 TASK-345)."""
     sys.path.insert(0, os.path.join(top["toolkit"], "tools", "adlc"))
     import harness_yaml
     doc = harness_yaml.load_file(os.path.join(top["toolkit"], "harness", installed + ".yml"))
-    return doc["exec"]["harness_version"]
+    return (doc.get("exec") or {}).get("harness_version", "unknown")
 
 
 def main():
@@ -680,40 +1145,44 @@ def main():
     RUN["profile"] = PROFILES[installed]
     argv = sys.argv[1:]
     top = scenario()
-    if argv == ["--version"]:
+    if argv == ["--version"] or (RUN["profile"] == "copilot" and argv == COPILOT_VERSION):
         print(top.get("version") or declared_version(top, installed))
         return 0
     if "--help" in argv:
         default = ("--setting-sources <s>\n--settings <f>\n--strict-mcp-config\n"
-                   if RUN["profile"] == "claude" else
+                   if RUN["profile"] == "claude" else COPILOT_HELP
+                   if RUN["profile"] == "copilot" else
                    "Usage: codex exec [OPTIONS] [PROMPT]\n  --json\n  --sandbox <MODE>\n"
                    "  -C, --cd <DIR>\n  -o, --output-last-message <FILE>\n")
         print(top.get("help", default))
         return 0
     bad = forbidden_in(argv, top.get("forbidden", []))
     if bad:
-        with open(os.path.join(HOME, "exec-fake-forbidden-%s.txt" % REQ), "a",
-                  encoding="utf-8") as fh:
-            fh.write(json.dumps({"flag": bad, "argv": argv}) + "\n")
-        sys.stderr.write("EXEC FAKE: launched with the forbidden flag %s: %s\n"
-                         % (bad, json.dumps(argv)))
-        return 86
+        return refuse_flag(bad, argv, "the forbidden flag %s" % bad)
+    if RUN["profile"] == "copilot":
+        bad = prompt_flag(argv)
+        if bad:
+            return refuse_flag(bad, argv, "%s, a prompt flag Copilot's exec templates never hold "
+                               "(REQ-662 BR-12): the prompt goes on stdin" % bad)
     if RUN["profile"] == "jsonl":
         RUN["opts"] = parse_jsonl(argv, top)
         if RUN["opts"].get("cd"):
             os.chdir(RUN["opts"]["cd"])
-    prompt = sys.stdin.read()
+    elif RUN["profile"] == "copilot":
+        RUN["opts"] = parse_copilot(argv, top)
+    prompt = RUN["prompt"] = sys.stdin.read()
     spec = top["reqs"].get(REQ, {})
     with open(os.path.join(HOME, "argv-%s.json" % REQ), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(argv) + "\n")
-    if RUN["profile"] == "jsonl":
+    if RUN["profile"] in ("jsonl", "copilot"):
         with open(os.path.join(HOME, "launch-%s.json" % REQ), "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"installed_as": installed, "argv": argv, "opts": RUN["opts"],
                                  "cwd": os.getcwd(), "prompt_lines": len(prompt.splitlines()),
                                  "env": dict(os.environ)}) + "\n")
-    resume = RUN["opts"]["resume"] if RUN["profile"] == "jsonl" else "--resume" in argv
+    parsed = RUN["profile"] in ("jsonl", "copilot")
+    resume = RUN["opts"]["resume"] if parsed else "--resume" in argv
     if resume:
-        check_session(RUN["opts"]["session"] if RUN["profile"] == "jsonl" else
+        check_session(RUN["opts"]["session"] if parsed else
                       argv[argv.index("--resume") + 1])
         close_out(top, spec, argv, prompt)
     if "OPERATOR ANSWER" in prompt and spec.get("after_answer"):

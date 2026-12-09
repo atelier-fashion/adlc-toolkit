@@ -17,6 +17,7 @@ sys.path.insert(0, HERE)
 
 import exec_adapter as ea  # noqa: E402
 import exec_matcher as em  # noqa: E402
+import exec_prompt as ep  # noqa: E402
 import fence_census as fc  # noqa: E402
 import fence_run as fr  # noqa: E402
 import launch_record as lr  # noqa: E402
@@ -86,13 +87,14 @@ def two(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def claude_only(tmp_path_factory):
-    """A toolkit copy whose one exec-capable adapter is ``claude``. In the real tree codex is
-    exec-capable too (REQ-662 stage 1), routes every fence claude runs `direct` through the
-    runner, and the runner accepts the union (ADR-8), so no real-tree fence reads `direct`
-    to fence-run. Here one does."""
+    """A toolkit copy whose one exec-capable adapter is ``claude``. In the real tree codex and
+    copilot are exec-capable too (REQ-662 stages 1 and 2), route every fence claude runs
+    `direct` through the runner, and the runner accepts the union (ADR-8), so no real-tree
+    fence reads `direct` to fence-run. Here one does."""
     root = rs.toolkit_copy(str(tmp_path_factory.mktemp("claude-only") / "tk"))
-    os.remove(os.path.join(root, "harness", "codex.yml"))
-    os.remove(os.path.join(root, fc.golden_path("codex")))
+    for other in ("codex", "copilot"):
+        os.remove(os.path.join(root, "harness", other + ".yml"))
+        os.remove(os.path.join(root, fc.golden_path(other)))
     assert [a.name for a in fc.exec_adapters(root)] == ["claude"]
     return root
 
@@ -319,7 +321,7 @@ def test_split_routes_are_named_when_none_is_runner(monkeypatch, tmp_path):
     monkeypatch.setattr(fc, "census", no_runner)
     push = next(rec["id"] for rec in real(root, None) if rec["id"].startswith(PUSH_KEY + ":"))
     with pytest.raises(fr.Refusal, match="direct on claude, unrouted on codex, unrouted on "
-                                         "fake-exec-file"):
+                                         "copilot, unrouted on fake-exec-file"):
         fr.find(push, root)
 
 
@@ -781,6 +783,65 @@ def test_show_refuses_outside_the_set_and_rewrites_fences(cached, capsys, claude
     out = capsys.readouterr().out
     assert "     ls -t .adlc/knowledge/lessons\n" not in out
     assert "%s run 'proceed/phases-lite.md#" % fr.runner_path(TOOLKIT) in out
+
+
+def test_show_through_a_launcher_names_it_in_every_runner_line(cached, capsys):
+    """copilot-exec-manual.md fact 3: called through the engine's launcher, which sets
+    `ADLC_FENCE_RUNNER` to its own path, `show` names the launcher in each runner line, as the
+    prompt does. A value of another shape reads as no launcher, and the runner's own path is
+    named as before. The variable chooses words only."""
+    launcher = "/private/tmp/adlc-fence-%s/fence-run" % ("a" * 32)
+    assert fr.called_as({ep.RUNNER_ENV: launcher}) == launcher
+    assert fr.called_as({}) is None
+    # The verify findings: only the launcher's own shape (`exec_adapter.is_launcher`), or the
+    # runner's own path under the root it is given; any other plain path named fence-run is no
+    # launcher.
+    hexed = "adlc-fence-" + "a" * 32
+    for bad in ("", "relative/fence-run", "/tmp/x/fence-run-x", "/tmp/a b/fence-run",
+                "/tmp/../x/fence-run", "/tmp//x/fence-run", "/tmp/./x/fence-run",
+                "/tmp/x/fence-run;id", "/tmp/x/fence-run/", "/tmp/x/fence-run",
+                "/tmp/adlc-fence-%s/fence-run" % ("A" * 32), "/tmp/%s/fence-run/" % hexed,
+                "/tmp//%s/fence-run" % hexed, fr.runner_path(TOOLKIT)):
+        assert fr.called_as({ep.RUNNER_ENV: bad}) is None, bad
+    assert fr.called_as({ep.RUNNER_ENV: fr.runner_path(TOOLKIT)}, TOOLKIT) == \
+        fr.runner_path(TOOLKIT)
+    assert fr.called_as({ep.RUNNER_ENV: "/tmp/x/fence-run"}, TOOLKIT) is None
+    assert fr.show("validate/SKILL.md", TOOLKIT, environ={ep.RUNNER_ENV: launcher}) == 0
+    out = capsys.readouterr().out
+    ids = [rec["id"] for rec in cached
+           if rec["id"].startswith("validate/SKILL.md#") and rec["route"] == "runner"]
+    assert ids
+    for fid in ids:
+        assert "%s run '%s'" % (launcher, fid) in out
+    assert fr.runner_path(TOOLKIT) not in out
+    assert fr.show("validate/SKILL.md", TOOLKIT,
+                   environ={ep.RUNNER_ENV: "/tmp/a b/fence-run"}) == 0
+    out = capsys.readouterr().out
+    assert "%s run '%s'" % (fr.runner_path(TOOLKIT), ids[0]) in out and launcher not in out
+
+
+def test_the_launcher_runs_this_runner_with_its_arguments(tmp_path):
+    """Fact 3 end to end: a launcher `exec_adapter.write_launcher` wrote under a temp directory
+    runs this toolkit's runner, which reads the census from its own real path: `show` through
+    it prints the file with the launcher in each runner line, and a refused id is refused
+    exactly as the runner refuses it."""
+    env = {"TMPDIR": str(tmp_path)}
+    launcher = ea.write_launcher(ea.new_launcher(env), SHIM, env)
+    base = dict(os.environ, TMPDIR=str(tmp_path))
+    try:
+        shown = subprocess.run([launcher, "show", "proceed/phases-telemetry.md"],
+                               cwd=str(tmp_path), env=base, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True)
+        refused = subprocess.run([launcher, "run", "nowhere.md#1:00000000"], cwd=str(tmp_path),
+                                 env=base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 universal_newlines=True)
+    finally:
+        assert ea.remove_launcher(launcher)
+    assert shown.returncode == 0, shown.stderr
+    assert "%s run 'proceed/phases-telemetry.md#" % launcher in shown.stdout
+    assert SHIM not in shown.stdout
+    assert refused.returncode == fr.REFUSED
+    assert refused.stderr.startswith("opaque_entry_refused: nowhere.md#1:00000000:")
 
 
 def test_root_outside_the_charset_refuses_to_start(monkeypatch):

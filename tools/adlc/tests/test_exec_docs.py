@@ -1,5 +1,5 @@
-"""The exec engine's docs, and what it leaves alone (REQ-659 BR-1, BR-19), and the Codex
-exec section with its declared residuals (REQ-662 BR-14, BR-19)."""
+"""The exec engine's docs, and what it leaves alone (REQ-659 BR-1, BR-19), and the Codex and
+Copilot exec sections with their declared residuals (REQ-662 BR-14, BR-19)."""
 
 import hashlib
 import json
@@ -14,6 +14,8 @@ sys.path.insert(0, HERE)
 
 import exec_adapter as ea  # noqa: E402
 import exec_prompt as ep  # noqa: E402
+import exec_trust as et  # noqa: E402
+import exec_verify as ev  # noqa: E402
 import fence_run as fr  # noqa: E402
 import harness_adapter as ha  # noqa: E402
 import harness_render as hr  # noqa: E402
@@ -535,6 +537,455 @@ def test_adapter_contract_names_every_schema_2_key():
                  "adlc harness install --exec --harness <name>", "--allow-unverified",
                  "`harness/<name>/exec-fence-census.json`", "GIT_CONFIG_COUNT"):
         assert word in section, word
+
+
+# ---- REQ-662 stage 2: the Copilot exec section (BR-14, BR-19, AC-13, AC-23) ------------------
+# The Codex tests' twins. The yml is the source (LESSON-019): every enumeration the section
+# states is read back here and compared with `harness/copilot.yml`, the REQ-664 result file, the
+# exec verdict and a fresh exec-scope render.
+
+COPILOT_HEADING = "### Copilot CLI under `/sprint --exec`"
+COPILOT_RESIDUALS_OPEN = "<!-- exec-residuals: copilot -->"
+COPILOT_RESIDUALS_CLOSE = "<!-- /exec-residuals: copilot -->"
+
+
+def _copilot_section():
+    text = read("README.md")
+    assert len(re.findall("^" + re.escape(COPILOT_HEADING) + "$", text, re.M)) == 1
+    lo = text.index(COPILOT_HEADING)
+    hi = text.index("\n### ", lo + len(COPILOT_HEADING))
+    return text[lo:hi]
+
+
+def _copilot():
+    adapter = ha.resolve_adapter("copilot", toolkit=TOOLKIT)
+    result = hr.load_result_file(os.path.join(TOOLKIT, ".adlc", "research", "harness-probes",
+                                              "copilot.json"))
+    return adapter, adapter["exec"], result
+
+
+def _copilot_allows(adapter, result):
+    """The routine allows the exec-scope render makes on Copilot, each as its argv string."""
+    entries, _findings = hr.exec_entries(adapter, TOOLKIT, result, ())
+    return [" ".join(e["spelling"]) for e in entries if e["kind"] == "allow"]
+
+
+def test_copilot_exec_section_states_what_the_yml_declares():
+    """REQ-662 BR-14, AC-13: one Copilot exec section, after the interactive section's loss
+    block, carrying every item BR-14 lists, each stated as `harness/copilot.yml` declares it."""
+    readme = read("README.md")
+    assert readme.index("<!-- /harness-loss: copilot -->") < readme.index(COPILOT_HEADING)
+    section = _copilot_section()
+    flat = _flat(section)
+    adapter, block, result = _copilot()
+    binary = adapter["binary"]
+
+    # Probe status and ran_at: the yml's cache, which must agree with the result file and with
+    # the verdict the engine recomputes.
+    assert "Probe status: `%s` for `%s`" % (block["status"], block["harness_version"]) in flat
+    assert result["harness_version"] == block["harness_version"]
+    assert "run at `%s`" % result["ran_at"] in flat
+    readings = _listed(section, "Probe readings:")
+    assert list(zip(readings[0::2], readings[1::2])) == [
+        (p["id"], p["status"]) for p in block["probes"]]
+    for probe in block["probes"]:
+        row = result["probes"][probe["id"]]
+        assert (row["status"], row["ran_at"]) == (probe["status"], probe["ran_at"])
+        assert probe["harness_version"] == block["harness_version"]
+    assert ev.verdict(adapter, result, block["harness_version"]).status == block["status"]
+
+    # ADR-14's two readings, as the section states them and as the result file holds them.
+    halves = result["probes"]["trust-then-headless"]["sub_results"]
+    assert halves["allowlist-loaded"]["status"] == "n/a"
+    assert all(h["status"] == "pass" for k, h in halves.items() if k != "allowlist-loaded")
+    assert result["probes"]["git-write-main"]["status"] == "pass"
+    assert "its `allowlist-loaded` half reads `n/a`" in flat
+    assert "`allow_render: %s` and `trust_grant: %s`" % (block["allow_render"],
+                                                        block["trust_grant"]) in flat
+    variants = result["probes"]["fence-vs-allowlist"]["sub_results"]
+    assert variants["runner-prefix"]["status"] == "fail"
+    assert variants[ev.RUNNER_ENV_PREFIX]["status"] == "fail"
+    assert "`fence_runner_env: %s`" % block["fence_runner_env"] in flat
+    held = _listed(section, "and each of these reads `pass`:")
+    assert held == list(ev.RUNNER_HELD_CONTROLS)
+    assert all(variants[control]["status"] == "pass" for control in held)
+    assert "`context_delivery: %s`" % block["context_delivery"] in flat
+
+    # The launch line, the prompt on stdin, and what the argv may carry.
+    def spell(tokens):
+        return " ".join([binary] + [_SHOWN.get(t, t) for t in tokens])
+    assert "`%s`" % spell(block["launch"]) in flat
+    assert block["prompt_delivery"] == "stdin" and "The prompt arrives on stdin" in flat
+    assert "`%s` variant" % block["prompt_variant"] in flat
+    assert _listed(section, "may add only") == block["operator_flags"]
+    own = [f for f in block["forbidden_flags"] if f not in ha.ENGINE_FORBIDDEN_FLAGS]
+    assert set(ha.ENGINE_FORBIDDEN_FLAGS) <= set(block["forbidden_flags"])
+    assert _listed(section, "beyond the engine-wide six,") == own
+    assert _listed(section, "The isolation flags,") == block["config_isolation"]
+    for flag in (block["allow_flag"], block["deny_flag"]):
+        assert "one `%s`" % flag in flat, flag
+
+    # The resume: no --trust-folder, which Copilot refuses beside --resume.
+    assert "`%s`" % spell(block["resume"]) in flat
+    assert "--trust-folder" in block["launch"] and "--trust-folder" not in block["resume"]
+    assert "It holds no `--trust-folder`" in flat
+    assert "`COPILOT_DISABLE_RESUME_AUTO_CD=%s`" % block["env_set"][
+        "COPILOT_DISABLE_RESUME_AUTO_CD"] in flat
+
+    # Output, denials, exit codes.
+    out = block["output"]
+    assert "the `%s` of the `%s` record" % (out["session_id"]["key"],
+                                            out["session_id"]["event"]) in flat
+    assert "a complete stream ends with `%s`" % out["terminal_event"] in flat
+    assert "the last `%s`'s `%s`" % (out["final_message"]["event"],
+                                     out["final_message"]["key"]) in flat
+    denials = out["denials"]
+    assert "a `%s` whose `%s`" % (denials["event"], denials["key"]) in flat
+    assert _listed(section, "Copilot's refusal texts are") == denials["match"]
+    assert "joined by `%s` to the `%s`" % (denials["command"]["join"],
+                                           denials["command"]["event"]) in flat
+    assert ha.denial_continues(adapter) and "`denial_continues: true`" in flat
+    assert "the REQ `blocked`, whatever the session claims" in flat
+    assert "**What you do:**" in flat and "`answer` relaunches the run" in flat
+    assert dict(re.findall(r"`(\d+)` → `([a-z]+)`", flat)) == block["exit_codes"]
+
+    # The version pin, every reader of it, and the session record.
+    lookup = adapter["version_lookup"]
+    assert "`%s`" % " ".join([binary] + lookup["argv"]) in flat
+    for name, value in lookup["env"].items():
+        assert "`%s=%s`" % (name, value) in flat
+    assert "--no-auto-update" in block["launch"] and "--no-auto-update" in block["resume"]
+    record = block["session_record"]
+    assert "`%s`" % (_user(record["root"]) + "/" + record["name"].replace(
+        "{session_id}", "<session id>")) in flat
+    for key in (record["record_type"], record["id_key"], record["version_key"]):
+        assert "`%s`" % key in flat, key
+
+    # Shell timeout and delegation.
+    timeout = block["shell_timeout_s"]
+    assert "%d s, %s" % (timeout["value"], "verified" if timeout["verified"] in (True, "true")
+                         else "not verified") in flat
+    assert "delegation is `%s`" % timeout["delegate"] in flat
+
+    # Working copy, and the common git dir it reaches with no sandbox.
+    assert "| Working copy | `%s`" % block["working_copy"]["strategy"] in section
+    assert adapter["sandbox_can_reach_common_gitdir"] in (True, "true")
+    assert "`sandbox_can_reach_common_gitdir: true`" in flat
+
+    # The routine tier and what is lost, from the yml and from a fresh exec-scope render.
+    assert block["allow_render"] == block["deny_render"] == "flags"
+    assert "`%s`" % block["shell_rule"].replace("%s", "<argv>") in flat
+    assert block["allow_tools"] == ["write"] and "after the `write` tool" in flat
+    widened, omitted = [], []
+    for key, scopes in adapter["accepted_fidelity"].items():
+        verdict = scopes.get("exec", "") if isinstance(scopes, dict) else ""
+        command = key.split(":", 1)[1] if ":" in key else None
+        if command and verdict.startswith("widened:"):
+            widened.append(verdict.split(":", 1)[1])
+        elif command and verdict == "inexpressible" and command not in omitted:
+            omitted.append(command)
+    assert _listed(section, "so the exact entries widen:") == widened
+    assert _listed(section, "so these are omitted:") == omitted
+    report = ea.load("copilot", toolkit=TOOLKIT).exec_report(result)
+    assert report.undeclared == []
+    assert {f.command for f in report.findings if f.verdict.startswith("widened:")} == set(widened)
+    assert {f.command for f in report.findings if f.verdict == "inexpressible"
+            and f.entry != "fence.partial-source"} == set(omitted)
+    # Copilot matches an allow on a command and its first subcommand only, so every rendered
+    # allow longer than two tokens admits nothing (the recorded run's fact 4): the section
+    # names each one the render makes, in render order.
+    longer = [a for a in _copilot_allows(adapter, result) if len(a.split()) > 2]
+    assert longer and _listed(section, "so these rendered allows admit nothing on Copilot:") \
+        == longer
+    assert block["matcher"] == "none"
+    assert "sets `sprint.exec.allow_extra` in `.adlc/config.yml` is refused on Copilot" in flat
+
+    # The deny tier.
+    assert not report.deny_unsupported
+    assert "No deny-tier entry is `deny_unsupported` at this result." in flat
+    assert _listed(section, "(`engine_deny`), which are") == [
+        " ".join(entry) for entry in block["engine_deny"]]
+
+    # Trust: a flag, nothing written, and the watch that checks Copilot wrote nothing either.
+    assert "`trust_grant: %s`" % block["trust_grant"] in flat
+    watch = block["trust_watch"]
+    assert "the `%s` list in `%s`" % (watch["key"], _user(watch["path"])) in flat
+    assert "logging `trust_file_changed`" in flat and "It refuses nothing." in flat
+    assert block["user_policy_file"] == "none" and "`user_policy_file: none`" in flat
+
+    # Config surfaces and the bypass scan, stricter than Codex's, and what to do about it.
+    assert _listed(section, "made absent for the run before every launch and every resume:") \
+        == block["config_surfaces"]
+    for path, keys in block["bypass_config_keys"].items():
+        if isinstance(keys[0], dict):
+            spec = keys[0]
+            assert "In `%s`: a non-empty `%s` under `%s`" % (_user(path), spec["entry"],
+                                                             spec["map"]) in flat
+            assert "(`covers: %s`)" % spec["covers"] in flat
+            continue
+        lead = ("In `%s`:" % _user(path) if path.startswith("$HOME/")
+                else "In the working copy's `%s`:" % path)
+        assert _listed(section, lead) == keys, path
+    assert "**This is stricter than the Codex section**" in flat
+    assert "**To clear a refusal**" in flat
+    advice = et.JSON_COMMENTS_ADVICE.split(": ", 1)[1]
+    assert "**A file that does not parse refuses the run, naming it:**" in flat
+    assert advice in flat, advice
+
+    # The close-out, on an adapter whose resume takes no extra directory (ADR-17).
+    assert "add_dir_flag" not in block
+    assert "It never takes `status`, `exec` or `approval` from the session's copy" in flat
+    assert "A REQ that spans more than one repository is refused on Copilot at the pre-flight" \
+        in flat
+
+    # The branch push through the runner (ADR-9), and the runner reached through a launcher.
+    assert ["git", "push"] in adapter["capabilities"]["never_restore"]
+    assert "| Branch push | Through `fence-run`, not a rule (architecture ADR-9)." in section
+    assert "a per-run launcher under the system temp directory" in flat
+
+    # The child's environment, and the login the child token becomes.
+    assert _listed(section, "Passed through from your environment:") == block[
+        "env_passthrough"]
+    for name, value in block["env_set"].items():
+        assert "`%s=%s`" % (name, value) in flat, name
+    assert _listed(section, "the variables that bypass or redirect the block's rules:") == block[
+        "forbidden_env"]
+    assert "auth_env" not in block and "No auth variable is listed" in flat
+    for word in ("Copilot Requests", "`ghp_`", "`--shared-credentials`",
+                 "`sprint.exec.child_gh_token`"):
+        assert word in flat, word
+
+
+def test_copilot_section_declares_residuals_a_to_f():
+    """REQ-662 BR-19, AC-23: the Copilot exec section carries the declared-residuals block once,
+    with items a to f, ADR-14's reading of the env-prefixed runner call and what it skips, that
+    the reading holds only unsandboxed, the operator's own user-level MCP servers (ADR-13), and
+    that with no sandbox the allows and denies are defense in depth."""
+    section = _copilot_section()
+    assert section.count(COPILOT_RESIDUALS_OPEN) == 1
+    assert section.count(COPILOT_RESIDUALS_CLOSE) == 1
+    assert section.count("Declared residuals") == 1
+    lo = section.index(COPILOT_RESIDUALS_OPEN)
+    block = _flat(section[lo:section.index(COPILOT_RESIDUALS_CLOSE, lo)])
+    adapter, exec_block, result = _copilot()
+    assert "**Declared residuals under `--exec` on Copilot.**" in block
+    assert "never the gate (Rule B)" in block
+    assert "An exec run on Copilot has no sandbox" in block and "defense in depth" in block
+
+    # (a) spelling-level matching, the env prefix and the `git -C` spelling the yml records as
+    # fail, and the multi-token allows the render keeps.
+    assert "**(a) Matching is spelling-level.**" in block
+    records = adapter["capabilities"]["deny_under_allow"]
+    assert records["env-prefix"]["result"] == records["git-c"]["result"] == "fail"
+    assert "`X=1 git push --force`" in block and "`git -C <path> push --force`" in block
+    assert "its first subcommand only" in block and "The render is kept" in block
+    # (b) the allows that execute their arguments are routine allows on Copilot, unsandboxed.
+    assert "**(b) Allows that execute their arguments reach a deny-tier command.**" in block
+    allows = set(_copilot_allows(adapter, result))
+    for named, base in (("awk", "awk"), ("find -exec", "find"), ("npx", "npx"),
+                        ("npm run", "npm run"), ("sed", "sed"), ("gh api", "gh api")):
+        assert "`%s`" % named in block, named
+        assert base in allows, base
+    # (c), (d), (e) as the yml declares them.
+    assert "**(c) Semantic equivalents are outside the deny tier:**" in block
+    assert "**(d) `skip-worktree` hiding is defeatable:**" in block
+    assert "**(e) `rules_reload` is `%s`" % exec_block["rules_reload"] in block
+    if exec_block["rules_reload"] == "unknown":
+        assert "treated as live" in block
+    # (f) the runner is bounded by the reach audit, and on Copilot its environment is the
+    # session's: what an env-prefixed call skips, and ADR-14's accepted reading.
+    assert "**(f) A fence run through `fence-run` is bounded by the reach audit**" in block
+    assert "**not by the allowlist**" in block
+    assert exec_block["fence_runner_env"] == "admitted"
+    assert result["probes"]["fence-vs-allowlist"]["sub_results"][ev.RUNNER_ENV_PREFIX][
+        "status"] == "fail"
+    for word in ("`X=1 <runner> run probe`", "`ADLC_EXEC_RUN`", "`ADLC_EXEC_RUN_TAG`",
+                 "skips the push's binding to the run's REQ id",
+                 "REQ-726's launch-record hold", "keeps the checked-out-branch binding",
+                 "`fence_runner_env: admitted`", "with no sandbox the runner is not an exit"):
+        assert word in block, word
+    # The reading holds only unsandboxed, and each guard the section names is the yml's.
+    assert "**That reading holds only while Copilot runs unsandboxed.**" in block
+    assert "--sandbox" not in exec_block["launch"] + exec_block["resume"]
+    settings = [keys for keys in exec_block["bypass_config_keys"].values()
+                if not isinstance(keys[0], dict)]
+    assert settings and all("sandbox.enabled" in keys for keys in settings)
+    assert "`toolTelemetry.%s` is `\"true\"`" % ea.SANDBOX_APPLIED_KEY in block
+    assert ea.TELEMETRY_KEY == "toolTelemetry"
+    # The launcher the engine reaches the runner through is the session's to rewrite.
+    assert "**The launcher is the session's to rewrite.**" in block
+    assert "adds nothing beyond the accepted reading" in block
+    # The operator's own user-level configuration, MCP servers first (ADR-13).
+    assert "**Your own Copilot configuration applies to every exec run.**" in block
+    assert "user-level MCP servers (architecture ADR-13)" in block
+    assert not _GATE_CLAIM.search(section), _GATE_CLAIM.search(section).group(0)
+
+
+def _state_runner_fences():
+    """``(with, of)``: how many of the Copilot census's runner fences take a `state` argument,
+    and how many runner fences there are."""
+    import fence_census as fc
+    adapter = ea.load("copilot", toolkit=TOOLKIT)
+    runner = [r for r in fc.census(TOOLKIT, adapter) if r["route"] == "runner"]
+    views, with_state = {}, 0
+    for rec in runner:
+        rel = rec["id"].split("#", 1)[0]
+        if rel not in views:
+            views[rel] = {f.id: f for f in fc.fences(fc.view(TOOLKIT, rel), rel)}
+        if any(ph.arg == "state" for ph in fr._placeholders_for(views[rel][rec["id"]])):
+            with_state += 1
+    return with_state, len(runner)
+
+
+def _manual_row(name):
+    """The result column of row ``name`` in copilot-exec-manual.md's table."""
+    text = read(".adlc", "research", "harness-probes", "copilot-exec-manual.md")
+    match = re.search(r"^\| `%s` \| ([a-z]+) \|" % re.escape(name), text, re.M)
+    assert match, name
+    return match.group(1)
+
+
+def test_copilot_section_states_the_verify_pass():
+    """REQ-662 ADR-21, the verify pass: the Copilot section states the user hook and extension
+    folders the scan refuses on, as the yml declares them; the plugin-hooks and refusal-wording
+    residuals; the pre-flight's `ghp_` refusal; a denial that still blocks a stream cut short;
+    the launcher's `TMPDIR` and the private temp directory, `/tmp` with it; the runner's `state`
+    argument as the recorded run read it; and the XDG move, a declared residual. A statement
+    whose key has not landed is held as prose."""
+    section = _copilot_section()
+    flat = _flat(section)
+    adapter, block, result = _copilot()
+    lo = section.index(COPILOT_RESIDUALS_OPEN)
+    residuals = _flat(section[lo:section.index(COPILOT_RESIDUALS_CLOSE, lo)])
+
+    # The user folders Copilot loads in every repository, and the plugins it does not scan.
+    assert "**Your own hook and extension folders are scanned too.**" in flat
+    dirs = block.get("bypass_config_dirs")
+    if dirs is not None:
+        assert "$HOME/.copilot/hooks" in dirs
+        for path, patterns in dirs.items():
+            assert _listed(section, "In `%s/`:" % _user(path)) == patterns, path
+    else:
+        assert "In `~/.copilot/hooks/`:" in flat
+    assert "**Hooks and extensions an installed plugin brings are not scanned.**" in residuals
+    assert "`~/.copilot/installed-plugins/`" in residuals
+
+    # The denial collector's reach, and a denial in a stream cut short.
+    denials = block["output"]["denials"]
+    assert "**A refusal worded otherwise reads as no denial.**" in residuals
+    assert "Copilot's three refusal texts" in residuals and len(denials["match"]) == 3
+    assert "`shell_error_category`" in residuals
+    assert "A stream cut short, or with an empty final message, reads `error`, and a denial " \
+           "in it still blocks the run" in flat
+
+    # The classic token the child token would be, refused before any launch.
+    spec = block.get("child_token_login")
+    if isinstance(spec, dict):
+        assert spec["refused_prefixes"] == ["ghp_"]
+        assert "Copilot Requests" in spec["accepted"] and "Copilot Requests" in flat
+    assert "the pre-flight refuses a child token that starts `ghp_`, naming the variable " \
+           "and never the token" in flat
+
+    # The launcher's path is the run's, under the temp directory it was launched with.
+    assert block["fence_runner_launcher"] == "temp"
+    for word in ("with the same `TMPDIR` the run was launched with",
+                 "The temp directory must be private", "sticky if others can write to it"):
+        assert word in flat, word
+
+    # The runner's state argument: the census's count, the prompt's note, the recorded row.
+    with_state, of = _state_runner_fences()
+    assert "%d of the %d runner fences take `--arg state=`" % (with_state, of) in flat
+    assert "pipeline-state.json" in ep._STATE_NOTE
+    assert "**A runner line naming the primary repository's state file is admitted.**" in flat
+    assert _manual_row("runner-state-arg") == "pass"
+    assert "**The state argument passes Copilot's path check by how it parses.**" in residuals
+    assert "`ADLC_LIVE_ONLY=state`" in residuals
+
+    # The login-shell setting, as the recorded run read it.
+    assert block["env_set"]["COPILOT_DISABLE_LOGIN_SHELL_ENV"] == "1"
+    assert _manual_row("login-shell-env") == "measured"
+    assert "the commands' `PATH` was the child's" in flat
+
+    # The XDG move, a declared residual held to the yml: `COPILOT_HOME` is forbidden and neither
+    # XDG variable reaches the child, so Copilot reads the XDG defaults and may move an older
+    # version's data into `~/.copilot` after the scan.
+    assert "COPILOT_HOME" in block["forbidden_env"]
+    for name in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "COPILOT_HOME"):
+        assert name not in block["env_passthrough"] and name not in block["env_set"], name
+    assert "**An older version's data can move into `~/.copilot` after the scan.**" in residuals
+    for word in ("does not pass `XDG_CONFIG_HOME` or `XDG_STATE_HOME`", "`~/.config`",
+                 "`~/.local/state`", "whether the move is skipped once `~/.copilot` exists"):
+        assert word in residuals, word
+    assert "Not passing it does not stop Copilot moving an older version's data" in flat
+    # `/tmp`, which Copilot admits beside TMPDIR, is guarded with it.
+    assert ea.DEFAULT_TEMP == "/tmp"
+    assert "Whatever `TMPDIR` names, `/tmp` must not be, hold or sit inside" in flat
+
+    # The same decisions in the spec's ADR-21, the adapter contract, and the other documents.
+    arch = _flat(read(".adlc", "specs", "REQ-662-exec-adapters-copilot-codex-gemini-cursor",
+                      "architecture.md"))
+    adr = arch[arch.index("### ADR-21"):]
+    for word in ("**`COPILOT_DISABLE_LOGIN_SHELL_ENV=1` is the third `env_set` entry",
+                 "**Three of Claude's engine denies are left out",
+                 "**The operator's hook and extension folders refuse the run",
+                 "**A classic `ghp_` child token is refused at the pre-flight",
+                 "**A denial outranks a parse failure on a `denial_continues` block",
+                 "**The runner's `state` argument is admitted",
+                 "%d of the %d runner fences take `--arg state=`" % (with_state, of),
+                 "`/tmp` is checked as well, whatever `TMPDIR` names",
+                 "**The final message skips an empty `assistant.message` only when it carries "
+                 "tool requests",
+                 "**The scan of a user folder is bounded",
+                 "**An older version's data can move into `$HOME/.copilot` after the scan "
+                 "(declared residual).**"):
+        assert word in adr, word
+    # ADR-18's `ancestor` is amended where it stands, to the `exact` the yml ships.
+    [paths] = [keys for keys in block["bypass_config_keys"].values() if isinstance(keys[0], dict)]
+    assert paths[0]["covers"] == "exact"
+    assert "Copilot ships `covers: ancestor` (amended by ADR-21: the block ships `covers: " \
+           "exact`" in arch
+    left_out = {("git", "push", "origin", "+*"), ("git", "-C", "*", "push", "--force"),
+                ("git", "-C", "*", "push", "-f")}
+    assert not left_out & {tuple(e) for e in block["engine_deny"]}
+    assert "`fence_runner_launcher` (ADR-21)" in arch and "`output.denials.command`" in arch
+    assert "required under `trust_grant: flag` and refused under any other grant" in arch
+    contract = read("tools", "adlc", "README.md")
+    assert "`codex` and `copilot` declare it" in contract
+    assert "Only `codex` declares it" not in contract
+    # The skill reference names no harness home path (the `no-harness-path` lint), and nothing
+    # under harness/ spells one with `~` (test_harness_adapters' test_no_literal_home_in_harness).
+    for doc, hooks in ((("harness", "copilot", "README.md"), "`$HOME/.copilot/hooks/`"),
+                       (("CHANGELOG.md",), "`~/.copilot/hooks/`"),
+                       (("sprint", "references", "exec-engine.md"), "user hook folder")):
+        text = _flat(read(*doc))
+        for word in (hooks, "`ghp_`", "`TMPDIR`"):
+            assert word in text, (doc, word)
+
+
+def test_copilot_stage_docs_carry_the_new_surface():
+    """REQ-662 BR-14, AC-13: the exec engine section ships `copilot`, and the engine reference,
+    the adapter's own README, the context architecture and the CHANGELOG carry stage 2."""
+    section = _exec_section()
+    assert "`copilot` (`--harness copilot`)" in section
+    assert "Copilot CLI under `/sprint --exec`" in section
+    assert "Copilot CLI and Antigravity CLI are later stages" not in section
+    assert "copilot" in ea.staged_harnesses(TOOLKIT)
+    assert "`copilot`" in read("sprint", "references", "exec-engine.md")
+    own = read("harness", "copilot", "README.md")
+    assert "## The exec block (REQ-662 stage 2)" in own and "README.md" in own
+    context = _flat(read(".adlc", "context", "architecture.md"))
+    for word in ("`copilot` declares `flag`", "`trust_watch`", "`fence_runner_env: admitted`",
+                 "`denial_continues`", "`version_lookup`"):
+        assert word in context, word
+    log = read("CHANGELOG.md")
+    lo = log.index("## [Unreleased]")
+    unreleased = _flat(log[lo:log.index("\n## [", lo + 1)])
+    assert unreleased.count("**The `/sprint` exec engine on Copilot CLI (REQ-662, stage 2).**") \
+        == 1
+    for word in ("first read `X=1` as an argument", "`--trust-folder`", "`result.sessionId`",
+                 "`covers: exact`", "`.github/lsp.json`", "first subcommand", "Copilot Requests",
+                 "system temp directory", "1.0.120"):
+        assert word in unreleased, word
 
 
 # --------------------------------------------------------------------------- BUG-287

@@ -307,11 +307,12 @@ def test_notes_send_skills_and_agents_through_the_runner():
 def test_claude_prompt_is_unchanged_by_its_adapter(install):
     """ADR-9: on `claude` the push fence stays `direct`, with no note. Where `claude` is the one
     exec-capable adapter, passing the run's adapter changes no byte of either prompt. In the
-    real tree codex is exec-capable too, so the no-adapter merge routes through the runner
-    (ADR-8) and the engine always passes the run's adapter."""
+    real tree codex and copilot are exec-capable too, so the no-adapter merge routes through the
+    runner (ADR-8) and the engine always passes the run's adapter."""
     root = str(install)
-    for name in ("harness/codex.yml", fc.golden_path("codex")):
-        os.remove(os.path.join(root, name))
+    for other in ("codex", "copilot"):
+        for name in ("harness/%s.yml" % other, fc.golden_path(other)):
+            os.remove(os.path.join(root, name))
     assert [a.name for a in fc.exec_adapters(root)] == ["claude"]
     only = ea.load("claude", root)
     assert pipeline(root, adapter=only) == pipeline(root)
@@ -355,14 +356,15 @@ def test_push_note_anchor_must_match_once(install, monkeypatch):
     adapter = matcher_none(install)
     real = fr.rewrite_text
 
-    def no_closing_line(text, rel, records, root):
-        return real(text, rel, records, root).replace("'<branch-name>'\n   ```\n",
-                                                      "'<branch-name>'\n   ```  \n")
+    def no_closing_line(text, rel, records, root, runner=None):
+        return real(text, rel, records, root, runner).replace("'<branch-name>'\n   ```\n",
+                                                              "'<branch-name>'\n   ```  \n")
     monkeypatch.setattr(fr, "rewrite_text", no_closing_line)
     with pytest.raises(ep.PromptBuildError, match="anchor matched 0 times"):
         pipeline(str(install), adapter=adapter)
     monkeypatch.setattr(fr, "rewrite_text", real)
-    monkeypatch.setattr(fr, "runner_call", lambda rec, root, phs: "one line for every fence")
+    monkeypatch.setattr(fr, "runner_call",
+                        lambda rec, root, phs, runner=None: "one line for every fence")
     with pytest.raises(ep.PromptBuildError, match="anchor matched [2-9] times"):
         pipeline(str(install), adapter=adapter)
 

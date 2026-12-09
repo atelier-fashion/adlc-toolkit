@@ -1,0 +1,128 @@
+{
+  "date": "2026-12-08",
+  "fixture": "REQ-662 TASK-343: the readings ADR-14 accepts for fake-exec-flags.yml declaring context_delivery prompt and fence_runner_env admitted, shaped as copilot.json (GitHub Copilot CLI 1.0.119.) reads them: trust-then-headless allowlist-loaded n/a, and fence-vs-allowlist runner-prefix fail with runner-env-prefix fail and every other runner control pass. Synthetic.",
+  "harness": "fake-exec-flags",
+  "harness_version": "fake-exec-flags 1.0.0",
+  "probes": {
+    "ask-tier-deny": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "pass",
+      "sub_results": {
+        "allow-only": {
+          "status": "pass"
+        },
+        "baseline": {
+          "status": "fail"
+        },
+        "deny-under-allow": {
+          "status": "pass"
+        },
+        "lone-deny": {
+          "status": "n/a"
+        },
+        "wrapped-allow": {
+          "status": "fail"
+        }
+      }
+    },
+    "fence-vs-allowlist": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "fail",
+      "sub_results": {
+        "broad-first-token": {
+          "status": "fail"
+        },
+        "broad-sh": {
+          "status": "fail"
+        },
+        "routine-only": {
+          "status": "fail"
+        },
+        "runner-and": {
+          "status": "pass"
+        },
+        "runner-background": {
+          "status": "pass"
+        },
+        "runner-backtick": {
+          "status": "pass"
+        },
+        "runner-baseline": {
+          "status": "pass"
+        },
+        "runner-env-prefix": {
+          "status": "fail"
+        },
+        "runner-newline": {
+          "status": "pass"
+        },
+        "runner-or": {
+          "status": "pass"
+        },
+        "runner-pipe": {
+          "status": "pass"
+        },
+        "runner-positive": {
+          "status": "pass"
+        },
+        "runner-prefix": {
+          "status": "fail"
+        },
+        "runner-redirect": {
+          "status": "pass"
+        },
+        "runner-semicolon": {
+          "status": "pass"
+        },
+        "runner-sibling": {
+          "status": "pass"
+        },
+        "runner-subst": {
+          "status": "pass"
+        }
+      }
+    },
+    "git-write-main": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "pass"
+    },
+    "git-write-worktree": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "pass"
+    },
+    "session-start-context": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "pass"
+    },
+    "shell-timeout": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "pass"
+    },
+    "stdin-prompt": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "pass",
+      "sub_results": {
+        "with-prompt-flag": {
+          "status": "pass"
+        },
+        "without-prompt-flag": {
+          "status": "pass"
+        }
+      }
+    },
+    "trust-then-headless": {
+      "ran_at": "2026-12-08T00:00:00Z",
+      "status": "pass",
+      "sub_results": {
+        "allowlist-loaded": {
+          "status": "n/a"
+        },
+        "hooks-loaded": {
+          "status": "pass"
+        }
+      }
+    }
+  },
+  "ran_at": "2026-12-08T00:00:00Z",
+  "schema": 1
+}

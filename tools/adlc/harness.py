@@ -12,7 +12,9 @@ For each harness the toolkit knows it reports:
   ``present`` or ``absent``. A harness may list more than one name, and any of them
   counts.
 * **version** — the first line ``<binary> --version`` prints, under a short
-  timeout. A non-zero exit, a timeout, an OS error or empty output is
+  timeout, or what the harness's adapter declares in its place (``version_lookup``,
+  REQ-662 ADR-12: the tokens after the binary and the variables set for the call).
+  A non-zero exit, a timeout, an OS error or empty output is
   ``unknown``: never an error, and never a guess (LESSON-581).
 * **mount** — ``n/a`` when the binary is absent. Otherwise ``mounted`` when the
   harness's user-level skills directory reaches this toolkit, else
@@ -132,7 +134,7 @@ def _toolkit_root() -> Optional[str]:
         return None
 
 
-def _version(exe: str, env: Optional[dict] = None) -> str:
+def _version(exe: str, env: Optional[dict] = None, adapter: Optional[dict] = None) -> str:
     """The first output line of ``exe --version``, or ``unknown``.
 
     The child gets its own session, so a timeout kills everything it started
@@ -140,9 +142,22 @@ def _version(exe: str, env: Optional[dict] = None) -> str:
     that asks a question gets end-of-file instead of waiting for an answer.
     ``env`` is the child's environment, this process's when ``None``: the exec
     engine passes its own, as it does for ``--help`` (REQ-662 BR-11).
+
+    ``adapter`` is the loaded adapter of the harness ``exe`` is, when the caller has it: its
+    ``version_lookup`` (REQ-662 ADR-12) gives the tokens after ``exe`` and the variables set
+    over ``env`` for this one call, so every reader (detect, doctor, the exec gate) reads the
+    version the way the harness's launches run. Without one, or with none declared, it is
+    ``exe --version`` as before.
     """
+    argv, extra = ["--version"], {}
+    if adapter is not None:
+        import harness_adapter
+        lookup = harness_adapter.version_lookup(adapter)
+        argv, extra = lookup["argv"], lookup["env"]
+    if extra:
+        env = dict(os.environ if env is None else env, **extra)
     try:
-        proc = subprocess.Popen([exe, "--version"], stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen([exe] + argv, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 start_new_session=True, env=env)
     except OSError:
@@ -248,6 +263,22 @@ def _skills_config_mounted(name: str, root: Optional[str]) -> bool:
     return False
 
 
+def _shipped_adapter(name: str, root: Optional[str] = None) -> Optional[dict]:
+    """The adapter the toolkit at ``root`` ships for ``name`` (this module's toolkit when
+    ``root`` is None), for its ``version_lookup``, or ``None`` when none ships or it does not
+    load: a probe must never stop the report, and without one the version is ``--version``'s
+    (REQ-662 ADR-12). The loader turns every defect it finds into ``AdapterError``; anything
+    else is a bug and is raised."""
+    # Imported here, as `_version` and `_skills_config_mounted` do: harness_adapter imports this
+    # module inside its own functions (`detect_table`, `resolve_adapter`), so neither loads the
+    # other until it is called, and `import harness` loads no adapter code.
+    import harness_adapter
+    try:
+        return harness_adapter.resolve_adapter(name, toolkit=root)
+    except (harness_adapter.AdapterError, OSError):  # a probe must never stop the report
+        return None
+
+
 def probe(name: str, root: Optional[str] = None) -> HarnessProbe:
     """Probe one harness by name. Never raises for a harness in :data:`NAMES`."""
     for hname, binaries, mount_kind in HARNESSES:
@@ -262,7 +293,8 @@ def probe(name: str, root: Optional[str] = None) -> HarnessProbe:
                     mounted = _skills_config_mounted(hname, root)
                 else:
                     mounted = _agents_mounted(root)
-                return HarnessProbe(name, binary, "present", path, _version(path),
+                return HarnessProbe(name, binary, "present", path,
+                                    _version(path, adapter=_shipped_adapter(hname, root)),
                                     "mounted" if mounted else "not-mounted")
         return HarnessProbe(name, binaries[0], "absent", None, "n/a", "n/a")
     raise ValueError("unknown harness %r (known: %s)" % (name, ", ".join(NAMES)))

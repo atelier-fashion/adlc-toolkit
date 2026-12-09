@@ -1250,3 +1250,59 @@ def test_bug_313_every_merge_site_hands_a_refused_merge_to_the_operator():
     section = forge.split("### A refused merge (BUG-313)", 1)[1].split("\n## ", 1)[0]
     assert "do not retry it in another spelling" in section
     assert "adlc_forge_pr_view <prUrl> --json state,mergeCommit" in section
+
+
+# ---- REQ-662 ADR-21: exec.child_token_login ---------------------------------------------------
+CHILD_TOKEN_LOGIN = ('  child_token_login:\n    refused_prefixes: [ghp_]\n'
+                     '    refused: "a classic personal access token"\n'
+                     '    accepted: "a fine-grained personal access token with the Copilot '
+                     'Requests permission, or an OAuth token"\n')
+
+
+def _copilot_with(tmp_path, old, new):
+    text = open(COPILOT_YML, encoding="utf-8").read()
+    assert text.count(old) == 1, old
+    path = tmp_path / "copilot.yml"
+    path.write_text(text.replace(old, new), encoding="utf-8")
+    return str(path)
+
+
+def test_child_token_login_loads_and_each_malformed_spelling_refuses(tmp_path):
+    """REQ-662 ADR-21: `exec.child_token_login` is `{refused_prefixes, refused, accepted}`,
+    every key required, `refused_prefixes` a non-empty list of non-empty strings and the other
+    two non-empty strings; an unknown key refuses. The shipped Copilot block declares it, and a
+    block without it loads (no check)."""
+    shipped = ha.load_adapter(COPILOT_YML, toolkit=TOOLKIT)["exec"]["child_token_login"]
+    assert shipped == {"refused_prefixes": ["ghp_"], "refused": "a classic personal access token",
+                       "accepted": "a fine-grained personal access token with the Copilot "
+                                   "Requests permission, or an OAuth token"}
+    absent = ha.load_adapter(_copilot_with(tmp_path, CHILD_TOKEN_LOGIN, ""), toolkit=TOOLKIT)
+    assert "child_token_login" not in absent["exec"]
+    assert "child_token_login" not in ha.resolve_adapter("claude", None, TOOLKIT)["exec"]
+    field = "exec.child_token_login"
+    cases = [
+        ("  child_token_login: [ghp_]\n", field, "must be a mapping"),
+        ("  child_token_login: {refused_prefixes: [ghp_], refused: a, accepted: b, why: c}\n",
+         field + ".why", "unknown key"),
+        ("  child_token_login: {refused_prefixes: [ghp_], refused: a}\n", field + ".accepted",
+         "is required"),
+        ("  child_token_login: {refused: a, accepted: b}\n", field + ".refused_prefixes",
+         "is required"),
+        ("  child_token_login: {refused_prefixes: [], refused: a, accepted: b}\n",
+         field + ".refused_prefixes", "must not be empty"),
+        ("  child_token_login: {refused_prefixes: ghp_, refused: a, accepted: b}\n",
+         field + ".refused_prefixes", "must be a list"),
+        ('  child_token_login: {refused_prefixes: [ghp_, ""], refused: a, accepted: b}\n',
+         field + ".refused_prefixes[1]", "non-empty string"),
+        ('  child_token_login: {refused_prefixes: [ghp_], refused: "", accepted: b}\n',
+         field + ".refused", "non-empty string"),
+        ("  child_token_login: {refused_prefixes: [ghp_], refused: a, accepted: [b]}\n",
+         field + ".accepted", "non-empty string"),
+    ]
+    for i, (spelled, want, reason) in enumerate(cases):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        with pytest.raises(ha.AdapterError) as caught:
+            ha.load_adapter(_copilot_with(folder, CHILD_TOKEN_LOGIN, spelled), toolkit=TOOLKIT)
+        assert caught.value.field == want, (spelled, str(caught.value))
+        assert reason in str(caught.value), (spelled, str(caught.value))

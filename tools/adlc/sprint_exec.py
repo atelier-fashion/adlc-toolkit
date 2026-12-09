@@ -127,6 +127,10 @@ PROTOCOL = "Rule B protocol violation"
 #: refused it a command (BUG-290): the launch it happened in, then what the harness recorded.
 REFUSED_LINE = ("launch %d: the harness refused a command, and a refused line runs none of its "
                 "commands, so the session's account may follow from the refusal: %s")
+#: The most characters of the refused commands a denied run's blocker and note quote, joined
+#: (REQ-662 ADR-16): room for a few whole command lines, and the blocker stays one row's worth.
+#: A longer list is cut to it and ends with ``…``.
+REFUSED_COMMANDS_MAX = 600
 #: Git's own line when it cannot create its index lock (BUG-291), as launch 11's stream held it
 #: for a `git add` chained after a command with no allow. Matched in the launch's own log.
 SANDBOXED_GIT = re.compile(r"Unable to create '[^'\n]{1,400}index\.lock': Operation not permitted")
@@ -499,19 +503,124 @@ _ENGINE_BLOCK_RE = re.compile(r"\n" + re.escape(et.BLOCK_COMMENT)
                               + r'\[projects\."[^"\n]*"\]\ntrust_level = "trusted"\n\n')
 
 
-def trust_snapshot(path):
+#: A watched trust key's snapshot when its file does not read (REQ-662 ADR-15): logged, never
+#: read as empty.
+UNREADABLE = "unreadable"
+
+
+def _watched_entries(doc, key):
+    """The trust entries at the dotted ``key`` of a parsed ``json-comments`` config, sorted, each
+    as text: a list's items, an object's keys, any other value once; none when the key is
+    absent."""
+    node = doc
+    for part in key.split("."):
+        node = node.get(part) if isinstance(node, dict) else None
+    if node is None:
+        return []
+    items = list(node) if isinstance(node, (list, dict)) else [node]
+    return sorted(item if isinstance(item, str) else json.dumps(item, sort_keys=True)
+                  for item in items)
+
+
+def trust_snapshot(path, fmt=None, key=None):
     """``(sha256, project paths)`` of the user config at ``path`` with every engine grant's block
-    taken out, an absent file reading as empty; None when it cannot be read."""
+    taken out, an absent file reading as empty; None when it cannot be read.
+
+    Under ``fmt`` ``json-comments`` (``exec.trust_watch``, REQ-662 ADR-15) only the trust key
+    ``key`` is compared, never the file, which the harness rewrites for other reasons: the
+    snapshot is ``(sha256 of the entries, the entries)``, the sorted entries at ``key`` once
+    whole-line ``//`` comments are dropped, and ``(UNREADABLE, [])`` when what is left is not
+    one JSON object."""
     try:
         with open(path, "rb") as fh:
             text = fh.read().decode("utf-8", errors="replace")
     except FileNotFoundError:
-        text = ""
+        text = None if fmt == et.JSON_COMMENTS else ""
     except OSError:
         return None
+    if fmt == et.JSON_COMMENTS:
+        try:
+            entries = _watched_entries(et.read_json_comments(text), key) \
+                if text is not None else []
+        except et.JsonCommentsError:
+            return (UNREADABLE, [])
+        return (hashlib.sha256(json.dumps(entries).encode("utf-8")).hexdigest(), entries)
     text = _ENGINE_BLOCK_RE.sub("", text)
     return (hashlib.sha256(text.encode("utf-8")).hexdigest(),
             et.project_tables(text))
+
+
+def launcher_avoid(doc, toolkit):
+    """What the temp directory a run's fence-runner launcher goes under must neither be, hold
+    nor sit inside (``exec_adapter.temp_dir``'s ``avoid``), as ``(name, path)`` pairs: the
+    run's primary repository, each repository's path and working copy (one not made yet is
+    compared by its nearest existing ancestor), the close-out's working copy once the record
+    holds one, and the ToolkitRoot the engine runs from. A session may write anywhere under
+    that directory (copilot-exec-manual.md fact 3), so a write there would reach a repository
+    or the runner."""
+    pairs = [("the primary repository", doc.get("primary"))]
+    for rid, spec in sorted((doc.get("repos") or {}).items()):
+        spec = spec if isinstance(spec, dict) else {}
+        pairs.append(("repository %s" % rid, spec.get("path")))
+        pairs.append(("the working copy of %s" % rid, spec.get("workingCopy")))
+    pairs.append(("the close-out working copy", doc.get("closeOutWorkingCopy")))
+    pairs.append(("the toolkit root", toolkit))
+    return [(name, path) for name, path in pairs if path]
+
+
+def login_token_refusal(adapter, token, var):
+    """Why the scoped child token held in ``var`` cannot be the harness's own login, or None.
+
+    On an adapter declaring ``exec.child_token_login`` the child's ``GH_TOKEN`` is the harness's
+    login too (REQ-662 ADR-21: Copilot reads it ahead of its stored login), and a token that
+    starts with one of its ``refused_prefixes`` fails every launch at authentication. The
+    pre-flight refuses such a token, naming the variable, the kind of token (``refused``) and
+    what the harness takes instead (``accepted``). Never the token: only the declared prefix
+    is named."""
+    spec = adapter.block.get("child_token_login")
+    if not isinstance(spec, dict) or not isinstance(token, str):
+        return None
+    prefixes = [p for p in spec.get("refused_prefixes") or [] if isinstance(p, str) and p]
+    hit = next((p for p in prefixes if token.startswith(p)), None)
+    if hit is None:
+        return None
+    return ("harness %s takes the scoped child token as its own login, and %s holds %s (%s…), "
+            "which %s rejects at authentication: set %s to %s, or pass --shared-credentials "
+            "(REQ-662 ADR-21)"
+            % (adapter.name, var, spec.get("refused") or "a token of a kind it rejects", hit,
+               adapter.name, var, spec.get("accepted") or "a token it accepts"))
+
+
+#: Why a user config's reading is :data:`UNREADABLE`, as the trust check's note says it.
+UNPLACED_WHY = "this run's environment cannot place it"
+OPEN_FAILED_WHY = "it could not be opened"
+JSON_UNREAD_WHY = "it did not read as JSON once its `//` comment lines were dropped"
+
+
+def _declared_user_config(data):
+    """The user config the loaded adapter ``data`` names, as declared (``paths.config.user``,
+    else ``exec.trust_watch``'s ``path``), or None when it names none."""
+    user = ((data.get("paths") or {}).get("config") or {}).get("user")
+    if isinstance(user, str) and user:
+        return user
+    watch = et.trust_watch(data)
+    path = watch.get("path") if watch else None
+    return path if isinstance(path, str) and path else None
+
+
+def _trust_reading(path, fmt=None, key=None, unplaced=None):
+    """``(sha256, entries, None)``: :func:`trust_snapshot` of the user config at ``path``; or
+    ``(UNREADABLE, [], why)`` when it could not be read: no ``path`` (the run's environment
+    could not place it, ``unplaced`` saying why), a file that cannot be opened, or a watched
+    file that does not parse (REQ-662 BR-5, ADR-15)."""
+    if path is None:
+        return UNREADABLE, [], unplaced or UNPLACED_WHY
+    snap = trust_snapshot(path, fmt, key)
+    if snap is None:
+        return UNREADABLE, [], OPEN_FAILED_WHY
+    if snap[0] == UNREADABLE:
+        return UNREADABLE, [], JSON_UNREAD_WHY
+    return snap[0], snap[1], None
 
 
 def stragglers(req, tag=None):
@@ -810,7 +919,9 @@ class Orchestrator(object):
         if reach != "true":
             raise Refused("working_copy worktree needs sandbox_can_reach_common_gitdir: true, "
                           "and harness/%s.yml says %s" % (adapter.name, reach))
-        if adapter.trust_grant not in ("none", et.USER_CONFIG_ENTRY):
+        # `flag` writes nothing: its token is in the templates, and the engine watches the file
+        # the harness could record trust in (`exec.trust_watch`, REQ-662 ADR-15).
+        if adapter.trust_grant not in et.NO_FILE + (et.USER_CONFIG_ENTRY,):
             raise Refused("exec.trust_grant %s has no engine arm yet (%s)"
                           % (adapter.trust_grant, ea.EXEC_ADAPTERS_REQ))
         if adapter.block.get("context_delivery") == "hooks":
@@ -903,6 +1014,10 @@ class Orchestrator(object):
         if not shared and not batch.child_token:
             raise Refused("no scoped child token: set sprint.exec.child_gh_token to the name of "
                           "a variable holding one, or pass --shared-credentials")
+        if not shared:
+            why = login_token_refusal(adapter, batch.child_token, str(token_var))
+            if why:
+                raise Refused(why)
         scratch = el.create_run_dir(self.environ)
         try:
             box = es.Toolbox(scratch, self.toolkit, self.environ)
@@ -1142,6 +1257,17 @@ class Orchestrator(object):
                                                          FALLBACK_EXITS).report
                 except ea.ExecRefused as exc:
                     raise Refused(str(exc))
+        if batch.adapter.fence_runner_launcher == "temp":
+            # copilot-exec-manual.md fact 3: a session on this harness may touch only its
+            # working directory and the temp directory, so it calls the fence runner through a
+            # launcher there. Its path is chosen now, under the temp directory the harness's
+            # own environment names, and kept for every launch and resume of the run: each
+            # prompt names it, and `_spawn` writes the file before each (`_write_launcher`).
+            try:
+                doc["runnerLauncher"] = ea.new_launcher(batch.adapter.child_env(
+                    self.environ, req, None, run_dir, True), launcher_avoid(doc, self.toolkit))
+            except ea.ExecRefused as exc:
+                raise Refused(str(exc))
         run = Run(run_dir, doc)
         data = self._pipeline_prompt(run, batch.adapter)
         el.atomic_write(run.file("prompt.txt"), data)
@@ -1167,7 +1293,8 @@ class Orchestrator(object):
                                       forge_repo=_forge_repo(run.doc.get("origin")),
                                       state=run.primary_state_path(),
                                       commit_mode=_commit_mode(run), fetched=self._fetched(run),
-                                      integration_branches=run.doc.get("integrationBranches"))
+                                      integration_branches=run.doc.get("integrationBranches"),
+                                      runner=run.doc.get("runnerLauncher"))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             raise Refused(str(exc))
@@ -1335,8 +1462,10 @@ class Orchestrator(object):
         ``exec.trustRevokedAt``, set whatever revoke found once no grant is held (REQ-662
         BR-5). Safe to call again. `none` writes nothing and records the moment. Then the user
         config is compared with what it was before the grant (:meth:`_trust_file_check`). The
-        run's launch record goes with it, the close-out's included (REQ-726 ADR-6)."""
+        run's launch record goes with it, the close-out's included (REQ-726 ADR-6), and the
+        runner's launcher with that (:meth:`_remove_launcher`)."""
         self._remove_launch_record(run)
+        self._remove_launcher(run)
         mechanism = run.exec["trustMechanism"]
         held = self._revoke_grants(run, wc)
         self._trust_file_checks(run, wc)
@@ -1351,25 +1480,44 @@ class Orchestrator(object):
 
     # ---- REQ-662 BR-5: what the harness itself wrote into the user config ---------------------
     def _user_config(self, adapter):
-        """The user config the adapter names (``paths.config.user``), expanded with the run's
-        environment, or None when it names none."""
+        """``(path, why)``: the user config the adapter names (``paths.config.user``, else
+        ``exec.trust_watch``'s ``path``, REQ-662 ADR-15) expanded with the run's environment,
+        and None; ``(None, None)`` when it names none. One it names that this environment cannot
+        place (``user_path`` refuses it: no ``HOME``, say) is the path as declared and why, so
+        the trust check logs it unreadable rather than skipping it."""
         try:
-            return et.user_config_path(adapter.adapter, self.environ)
-        except et.TrustRefused:
-            return None
+            return et.user_config_path(adapter.adapter, self.environ), None
+        except et.TrustRefused as exc:
+            declared = _declared_user_config(adapter.adapter)
+            return (declared, str(exc)) if declared else (None, None)
 
     def _trust_baseline(self, run, wc, adapter):
         """Before ``wc``'s grant, what the adapter's user config holds, kept in the run record
         under ``trustBaseline`` for the check after its revoke: on every adapter that names a
         user config, whatever its mechanism, because the harness writes its own trust there
         (``codex-exec-manual.md``, fact 2). A baseline still held from an earlier grant stays:
-        it is the earlier state. Returns whether one was taken now."""
-        path = self._user_config(adapter)
-        snap = trust_snapshot(path) if path else None
-        baselines = run.doc.setdefault("trustBaseline", {}) if snap else {}
-        if snap is None or wc in baselines:
+        it is the earlier state. Returns whether one was taken now.
+
+        On an adapter trusted by a flag the file is ``exec.trust_watch``'s and the snapshot is
+        its trust key alone (REQ-662 ADR-15), recorded with the format and the key so the check
+        reads it the same way. A file that cannot be placed, opened or parsed is recorded
+        :data:`UNREADABLE`, with why, so the check logs it: never skipped, never read as empty."""
+        path, unplaced = self._user_config(adapter)
+        if path is None:
             return False
-        baselines[wc] = {"config": path, "sha256": snap[0], "projects": snap[1]}
+        baselines = run.doc.setdefault("trustBaseline", {})
+        if wc in baselines:
+            return False
+        watch = et.trust_watch(adapter.adapter) or {}
+        fmt, key = watch.get("format"), watch.get("key")
+        sha, projects, why = _trust_reading(None if unplaced else path, fmt, key, unplaced)
+        baselines[wc] = {"config": path, "sha256": sha, "projects": projects}
+        if unplaced:
+            baselines[wc]["placed"] = False
+        if why:
+            baselines[wc]["unread"] = why
+        if fmt:
+            baselines[wc].update({"format": fmt, "key": key})
         return True
 
     def _trust_file_check(self, run, wc, box=None):
@@ -1379,22 +1527,50 @@ class Orchestrator(object):
         each ``[projects."…"]`` table there now that was not before, which is what a harness
         that trusted a path itself leaves (REQ-662 BR-5). It warns and refuses nothing: the
         operator may have edited the file meanwhile. The baseline is dropped; the caller
-        saves."""
+        saves.
+
+        A watched trust key (``exec.trust_watch``, REQ-662 ADR-15) is compared alone, so a
+        change elsewhere in the file logs nothing; an entry added under it is named. A file
+        that did not read, before or now (it could not be placed, opened or parsed), is logged
+        with ``unreadable`` in its place, and the note says on which side and why, since
+        whether the harness trusted a path itself is then unknown."""
         base = (run.doc.get("trustBaseline") or {}).pop(wc, None)
         if not base:
             return
-        snap = trust_snapshot(base["config"])
-        if snap is None or snap[0] == base["sha256"]:
+        placed = base.get("placed", True)
+        sha, projects, why = _trust_reading(base["config"] if placed else None,
+                                            base.get("format"), base.get("key"),
+                                            None if placed else base.get("unread"))
+        unread = UNREADABLE in (base["sha256"], sha)
+        if sha == base["sha256"] and not unread:
             return
-        added = [p for p in snap[1] if p not in base["projects"]]
+        added = [p for p in projects if p not in base["projects"]]
         (box or self.box(run)).log(
             "trust_file_changed", [run.exec["trustMechanism"], base["config"]], wc, None,
             detail={"config": base["config"], "path": wc, "before": base["sha256"],
-                    "after": snap[0], "added": added})
-        note = ("the user config %s is not what it was before the trust grant for %s%s; this "
-                "refuses nothing, since you may have edited it meanwhile (REQ-662 BR-5)"
-                % (base["config"], wc, ", and it now holds %s, which it did not" % ", ".join(
-                    '[projects."%s"]' % p for p in added) if added else ""))
+                    "after": sha, "added": added})
+        if unread:
+            sides = [side for side, value in (("before", base["sha256"]), ("after", sha))
+                     if value == UNREADABLE]
+            # A baseline recorded before the reason was kept was a JSON parse failure.
+            whys = [base.get("unread") or JSON_UNREAD_WHY] if base["sha256"] == UNREADABLE \
+                else []
+            whys += [why] if why and why not in whys else []
+            note = ("the user config %s could not be read %s the trust grant for %s (%s), so "
+                    "whether the harness trusted a path itself is unknown; this refuses nothing "
+                    "(REQ-662 BR-5, ADR-15)"
+                    % (base["config"], " and ".join(sides), wc, "; ".join(whys)))
+        elif base.get("key"):
+            what = ("now holds %s under %s, which it did not" % (", ".join(added), base["key"])
+                    if added else "has lost entries under %s, which it held" % base["key"])
+            note = ("the user config %s %s before the trust grant for %s; this refuses "
+                    "nothing, since you may have edited it meanwhile (REQ-662 ADR-15)"
+                    % (base["config"], what, wc))
+        else:
+            note = ("the user config %s is not what it was before the trust grant for %s%s; "
+                    "this refuses nothing, since you may have edited it meanwhile (REQ-662 BR-5)"
+                    % (base["config"], wc, ", and it now holds %s, which it did not"
+                       % ", ".join('[projects."%s"]' % p for p in added) if added else ""))
         run.doc.setdefault("notes", []).append(note)
         self.say("WARNING: %s %s" % (run.req, note))
 
@@ -1478,9 +1654,12 @@ class Orchestrator(object):
         the resume, and so does a config that cannot be read with certainty. With a ``run``,
         its log names the refusal as ``adapter_refused``. ``commit_roots`` maps a working copy
         to the commit roots the engine last rendered into its config, the one value of the
-        writable-roots key the scan accepts there (REQ-726 BR-7)."""
+        writable-roots key the scan accepts there (REQ-726 BR-7). A path-keyed map (REQ-662
+        ADR-18) is checked against the working copies in ``roots`` and the main repository
+        roots (:meth:`_main_roots`)."""
+        checked = self._main_roots(run) if esf.path_maps(adapter) else []
         try:
-            hits = esf.bypass_scan(adapter, roots, self.environ, commit_roots)
+            hits = esf.bypass_scan(adapter, roots, self.environ, commit_roots, checked)
         except esf.SurfaceRefused as exc:
             reason, rows = str(exc), [{"path": exc.path, "key": None, "value": None}]
         else:
@@ -1493,6 +1672,27 @@ class Orchestrator(object):
                               None, detail={"harness": adapter.name, "reason": reason,
                                             "where": where, "hits": rows})
         raise Refused(reason)
+
+    def _main_roots(self, run=None):
+        """The repositories a path-keyed saved approval may be keyed at besides a working copy
+        (REQ-662 ADR-18): the primary, each repository of ``run``, and the main working tree
+        of each (the parent of its common git dir), which a harness may key a linked
+        worktree's settings at (LESSON-777). Resolved; a repository git cannot read adds
+        itself alone."""
+        repos = [self.primary] + ([spec["path"] for spec in run.doc["repos"].values()]
+                                  if run is not None else [])
+        out = []
+        for repo in repos:
+            found = [repo]
+            res = self._git_plain(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            common = res.stdout.strip() if res.returncode == 0 else ""
+            if common.startswith("/") and os.path.basename(common) == ".git":
+                found.append(os.path.dirname(common))
+            for path in found:
+                path = os.path.realpath(path)
+                if path not in out:
+                    out.append(path)
+        return out
 
     def _policy_record(self, run, adapter, record):
         """What ``run`` checks the user policy folder against now (REQ-662 BR-4): the engine's
@@ -1754,7 +1954,8 @@ class Orchestrator(object):
         allow, deny = adapter.tiers(branch, run.doc["config"]["allow_extra"],
                                     write_roots=write_roots,
                                     read_roots=[os.path.realpath(self.toolkit)],
-                                    result=ev.read_result(adapter, self.toolkit))
+                                    result=ev.read_result(adapter, self.toolkit),
+                                    launcher=self._launcher(run, adapter))
         # Isolated like the close-out (BR-25): the tiers are the whole policy (BUG-260).
         settings = run.file("settings.json")
         el.atomic_json(settings, adapter.settings_document(allow, deny))
@@ -1766,6 +1967,60 @@ class Orchestrator(object):
                                    extra=run.doc["flags"] if operator is None else operator,
                                    add_dir=add_dir, settings=settings, values=values)
 
+    @staticmethod
+    def _launcher(run, adapter):
+        """The run's fence-runner launcher (``runnerLauncher``, chosen at its preparation) on an
+        adapter declaring ``fence_runner_launcher: temp``, else None. Such an adapter's run
+        whose record names none is :class:`exec_adapter.ExecRefused`: its allow would name a
+        runner the harness refuses to touch (copilot-exec-manual.md fact 3)."""
+        if adapter.fence_runner_launcher != "temp":
+            return None
+        path = run.doc.get("runnerLauncher")
+        if not path:
+            raise ea.ExecRefused("harness %s reaches the fence runner through a launcher under "
+                                 "the temp directory, and this run's record names none: nothing "
+                                 "is launched" % adapter.name)
+        return path
+
+    def _write_launcher(self, run, child_env):
+        """Before every launch, relaunch, resume and close-out launch, beside the launch record:
+        on an adapter declaring ``fence_runner_launcher: temp``, the run's launcher written at
+        the path its record and every prompt of the run name, to exec the runner
+        :meth:`ExecAdapter.fence_runner` vets now (``exec_adapter.write_launcher``). Written
+        whole each time, so a resume a later engine invocation makes finds it, and one a session
+        rewrote in an earlier launch is the engine's again. A failure is :class:`Refused`, and
+        nothing is launched. Any other adapter writes nothing."""
+        adapter = self.adapter(run)
+        try:
+            launcher = self._launcher(run, adapter)
+            if launcher is None:
+                return
+            ea.write_launcher(launcher, adapter.fence_runner(), child_env,
+                              launcher_avoid(run.doc, self.toolkit))
+        except (ea.ExecRefused, OSError) as exc:
+            raise Refused("the fence runner's launcher could not be written: %s" % exc)
+        self.box(run).log("runner_launcher_written", [launcher], None, 0)
+
+    def _remove_launcher(self, run):
+        """The run's launcher gone, with its launch record, at every end of a launch (the
+        callers of :meth:`_remove_launch_record`): present only while a harness of the run
+        runs. Never raises: one that cannot be removed (a session made its folder another
+        mode, or a link) is a note, once however many ends of the launch meet it, and the next
+        launch's write refuses that folder (``exec_adapter.write_launcher``)."""
+        path = run.doc.get("runnerLauncher")
+        if not path or not os.path.lexists(os.path.dirname(path)):
+            return
+        if not ea.remove_launcher(path):
+            note = "the fence runner's launcher could not be removed: %s" % path
+            notes = run.doc.setdefault("notes", [])
+            if note not in notes:
+                notes.append(note)
+            return
+        try:
+            self.box(run).log("runner_launcher_removed", [path], None, 0)
+        except (OSError, ValueError, KeyError):
+            pass
+
     def _child_env(self, run):
         adapter = self.adapter(run)
         token = None
@@ -1775,6 +2030,12 @@ class Orchestrator(object):
             if not token:
                 raise Refused("%s is not set in this shell, and the child's token comes from it"
                               % var)
+            # The pre-flight's check again, for a relaunch, resume or close-out an invocation
+            # makes later: a classic token set since then gets the same named refusal before
+            # anything starts, not a failure at the harness's authentication (ADR-21).
+            why = login_token_refusal(adapter, token, var)
+            if why:
+                raise Refused(why)
         env = adapter.child_env(self.environ, run.req, token, run.file("gh-empty"),
                                 run.doc["sharedCredentials"])
         env[RUN_TAG_ENV] = run_tag(run.path)
@@ -2229,8 +2490,10 @@ class Orchestrator(object):
         the run's tree."""
         env = self._child_env(run)
         # The record first, under the same child environment: no harness exists without one
-        # (REQ-726 ADR-6).
+        # (REQ-726 ADR-6). The runner's launcher with it, where the adapter calls the runner
+        # through one: the path the argv's allow names exists before the harness does.
         self._write_launch_record(run, cwd, env)
+        self._write_launcher(run, env)
         box = self.box(run)
         if ha.sandboxes_unmatched(self.adapter(run).adapter):
             # What the object store holds as the harness starts, for the check at its exit:
@@ -2265,7 +2528,10 @@ class Orchestrator(object):
         close-out or a relaunch an `approve` drains (REQ-662 BR-18). A flag this supervisor's
         `run` received never reaches a launch another invocation asks for."""
         judged = self._judged(adapter, run)
-        installed = ev.installed_version(binary, self.environ)
+        # Looked up as the adapter declares (REQ-662 ADR-12), so the gate reads the version the
+        # launch runs, the one detect and doctor report, in the environment a launch's child
+        # gets (:meth:`_lookup_env`).
+        installed = ev.installed_version(binary, self._lookup_env(adapter), adapter)
         verdict = ev.verdict(judged, ev.read_result(judged, self.toolkit), installed)
         self.verdicts[adapter.name] = verdict
         if run is not None:
@@ -2293,6 +2559,20 @@ class Orchestrator(object):
                                           verdict.subjects))
             run.save()
         return verdict
+
+    def _lookup_env(self, adapter):
+        """The environment the gate's version lookup runs in: what a launch's child takes of
+        this one (the adapter's ``env_passthrough`` and ``auth_env``) and its ``env_set``, as
+        :meth:`ExecAdapter.child_env` builds the child's, and never the rest of the operator's
+        shell, where a variable the launch never gets (a ``COPILOT_HOME``, say) could point the
+        lookup at another install than the launch runs (REQ-662 ADR-12). The lookup sets
+        ``version_lookup.env`` over it itself."""
+        block = adapter.block
+        names = list(block.get("env_passthrough") or []) + list(block.get("auth_env") or [])
+        env = {name: self.environ[name] for name in names if name in self.environ}
+        env.update({name: value for name, value in (block.get("env_set") or {}).items()
+                    if not ha.engine_env(name)})
+        return env
 
     def _regate(self, run, mode, where, allow_unverified=False, invocation=None):
         """REQ-726 Phase 5: the verdict again (:meth:`_gate`), when :meth:`prepare_surfaces`
@@ -2511,8 +2791,10 @@ class Orchestrator(object):
         left = self.reap(run, run.exec["pid"])
         # The launch is over: its record goes at every end, whatever the trust mechanism, so a
         # run at the gate or blocked holds none (REQ-726 ADR-6, Phase 5). The revoke below
-        # removes it too, and the next launch writes a fresh one.
+        # removes it too, and the next launch writes a fresh one. So with the runner's
+        # launcher.
         self._remove_launch_record(run)
+        self._remove_launcher(run)
         if run.doc.get("trustGrants"):
             # The harness is gone: its grant in the user config goes now, at every exit, the
             # halt's included, so no trust entry outlives the launch it was made for. A
@@ -2573,6 +2855,12 @@ class Orchestrator(object):
                 run.doc["notes"].append(moved)
             self._terminal(run, "failed", "setup-error", state)
             return
+        # A tool record that ran in the harness's sandbox, on a block whose fence runner reading
+        # holds only while it runs unsandboxed: a Rule B violation (REQ-662 ADR-14). And a
+        # denial on a harness that carries on after one, whatever the exit class reads.
+        sandboxed, denied = self._stream_hits(adapter, result, stderr)
+        if sandboxed:
+            hits.append(sandboxed)
         for hit in hits:
             run.violation(hit)
         if claim in ("merged", "pr-ready"):
@@ -2595,6 +2883,12 @@ class Orchestrator(object):
             # Before the halt: the harness itself exited with a code its exit_codes map to
             # denied, so the run is blocked whatever the model wrote to state, never a completed
             # phase (REQ-662 BR-8).
+            self._block(run, state, self._denied_reason(result, adapter.refusal_line(stderr)))
+        elif denied:
+            # The harness carried on after a denial, so whatever the session went on to claim
+            # or write, the run is blocked on what was refused, never halted at the gate
+            # (REQ-662 ADR-16, BR-8). Read from the stream, not the exit class: a stream cut
+            # short or with no final message is `error` (BR-6), and its denial still blocks.
             self._block(run, state, self._denied_reason(result, adapter.refusal_line(stderr)))
         elif result["is_error"] is True and claim is None:
             # The harness ended the turn itself, an expired login or a usage limit among the
@@ -2694,10 +2988,33 @@ class Orchestrator(object):
                 "(REQ-738)" % (read["result"], launch, session_id or "none", read["reason"]))
 
     @staticmethod
+    def _stream_hits(adapter, result, stderr):
+        """What the stream of a launch, or of the close-out's resume, shows that ends it
+        whatever the session claims or wrote: ``(sandboxed, denied)``. ``sandboxed`` is the Rule
+        B violation of a tool record that ran in the harness's sandbox on a block whose fence
+        runner reading holds only while it runs unsandboxed, or None (REQ-662 ADR-14).
+        ``denied`` is whether a harness that carries on after a denial recorded one, in its
+        denial collector or its own refusal line on stderr (ADR-16). It is read from the
+        harness's records, not from the exit class, which is ``error`` for a stream cut short
+        or with no final message (BR-6): such a stream that holds a denial is still denied."""
+        denied = adapter.denial_continues and bool(result.get("denials")
+                                                    or adapter.refusal_line(stderr))
+        return adapter.sandbox_violation(result), denied
+
+    @staticmethod
     def _refusals(result, refusal):
-        """What the harness recorded of a refusal: its denial list, and its own line on
-        stderr. Data for a person to read, never an instruction."""
+        """What the harness recorded of a refusal: the commands it refused, where its collector
+        names them (REQ-662 ADR-16), its denial list, and its own line on stderr. Data for a
+        person to read, never an instruction."""
         parts = []
+        commands = [d["command"] for d in result["denials"] or []
+                    if isinstance(d, dict) and isinstance(d.get("command"), str)]
+        if commands:
+            joined = "; ".join(commands)
+            if len(joined) > REFUSED_COMMANDS_MAX:
+                # Cut, and marked as cut: the reader knows more was refused than is quoted.
+                joined = joined[:REFUSED_COMMANDS_MAX - 1] + "…"
+            parts.append("denied commands: %s" % joined)
         if result["denials"]:
             parts.append("denials %s" % json.dumps(result["denials"])[:300])
         if refusal:
@@ -4052,7 +4369,8 @@ class Orchestrator(object):
             data = ep.closeout_prompt(self.toolkit, run.req, branch, path,
                                       self._evidence(run, plan), deploy,
                                       adapter=self.adapter(run), state_file=carried,
-                                      commit_mode=_commit_mode(run))
+                                      commit_mode=_commit_mode(run),
+                                      runner=run.doc.get("runnerLauncher"))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             self._close_out_failed(run, "failed", str(exc))
@@ -4094,19 +4412,32 @@ class Orchestrator(object):
         rc = proc.wait()
         self.reap(run, proc.pid)
         result = self._read_result(run, "close-out.json")
+        stderr = self._read_text(run.file("close-out.stderr.log")) or ""
         # Recorded before any branch below decides how the close-out ends (REQ-726 ADR-7).
-        self._line_events(run, "close-out.json", result,
-                          self._read_text(run.file("close-out.stderr.log")) or "")
+        self._line_events(run, "close-out.json", result, stderr)
         run.exec["closeOutLive"] = False
         run.save()
         surface_hits = self.verify_surfaces(run, [path], "exit")
         surface_hits += self._object_store_hits(run, halt=False)
+        # The resumed session's stream is read as the launch's is (REQ-662 ADR-14, ADR-16).
+        sandboxed, denied = self._stream_hits(adapter, result, stderr)
+        if sandboxed:
+            # Recorded as the other close-out checks record theirs (:meth:`_object_store_hits`).
+            box.log("protocol_violation", [sandboxed], "", None)
+            run.violation(sandboxed)
+            surface_hits.append(sandboxed)
         self.revoke_trust(run, path)
         if surface_hits:
             # A surface or the policy folder changed while the close-out ran: a Rule B violation,
             # so nothing it wrote is carried back and its chore PR is not gated or merged. The
             # REQ's merge stands (REQ-662 BR-15).
             self._close_out_failed(run, "failed", "%s: %s" % (PROTOCOL, "; ".join(surface_hits)))
+            return
+        if denied:
+            # The harness carried on after a denial: whatever the resumed session claims, nothing
+            # it wrote is carried back or merged (REQ-662 ADR-16), its stream cut short or not.
+            self._close_out_failed(run, "failed",
+                                   self._denied_reason(result, adapter.refusal_line(stderr)))
             return
         # A resume records no version of its own, so the session's record holds it to the
         # version that created it, and the record must show this resume appended to it (REQ-738
@@ -4233,8 +4564,9 @@ class Orchestrator(object):
         between a grant and its revoke, is revoked first (REQ-662 BR-5). What the engine
         rendered and hid in each is restored next, and a removal that takes a working copy's
         own config with it is the engine's own gitdir change (REQ-662 BR-17). The launch record
-        goes first (REQ-726 ADR-6)."""
+        goes first (REQ-726 ADR-6), and the runner's launcher with it."""
         self._remove_launch_record(run)
+        self._remove_launcher(run)
         self._revoke_grants(run)
         box = self.box(run)
         self.restore_surfaces(run)

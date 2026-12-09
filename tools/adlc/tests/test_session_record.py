@@ -338,8 +338,9 @@ def test_the_loader_accepts_codex_and_a_block_is_optional(tmp_path):
     assert ea.load("claude", TOOLKIT).session_record is None
 
 
-def test_only_codex_declares_a_session_record():
-    """AC-6, BR-1: the declaration is Codex's alone, and the engine names no harness for it."""
+def test_only_codex_and_copilot_declare_a_session_record():
+    """AC-6, BR-1: the declaration is Codex's and, since REQ-662 stage 2, Copilot's in its own
+    layout (ADR-12); the engine names no harness for it."""
     harness = os.path.join(TOOLKIT, "harness")
     declaring = []
     for name in sorted(os.listdir(harness)):
@@ -347,7 +348,181 @@ def test_only_codex_declares_a_session_record():
             with open(os.path.join(harness, name), encoding="utf-8") as fh:
                 if re.search(r"^\s+session_record:", fh.read(), re.M):
                     declaring.append(name)
-    assert declaring == ["codex.yml"]
+    assert declaring == ["codex.yml", "copilot.yml"]
+    assert ea.load("copilot", TOOLKIT).session_record == COPILOT_LAYOUT
     with open(SPRINT_EXEC, encoding="utf-8") as fh:
         source = fh.read()
-    assert not re.search(r"""["']codex["']""", source)
+    assert not re.search(r"""["'](codex|copilot)["']""", source)
+
+
+# ------------------------------------- the per-session directory layout (REQ-662 ADR-12)
+#: Copilot's layout: each session in its own directory under the root, with no dated
+#: directory, `$HOME/.copilot/session-state/<session id>/events.jsonl`.
+COPILOT_SID = "5b6c1e2a-7f3d-4c8e-9a01-23456789abcd"
+COPILOT_CHECKED = "GitHub Copilot CLI 1.0.119."
+COPILOT_LAYOUT = {"root": "$HOME/.copilot/session-state", "dirs": "",
+                  "name": "{session_id}/events.jsonl", "record_type": "session.start",
+                  "id_key": "data.sessionId", "version_key": "data.copilotVersion",
+                  "reported_as": "GitHub Copilot CLI {version}."}
+CODEX_LAYOUT_LINES = {
+    "root": "    root: $HOME/.codex/sessions\n",
+    "dirs": "    dirs: \"%Y/%m/%d\"\n",
+    "name": "    name: \"rollout-*-{session_id}.jsonl\"\n",
+    "record_type": "    record_type: session_meta\n",
+    "id_key": "    id_key: payload.id\n",
+    "version_key": "    version_key: payload.cli_version\n",
+    "reported_as": "    reported_as: \"codex-cli {version}\"\n",
+}
+
+
+def _layout_text(**values):
+    """codex.yml with its ``session_record`` lines replaced by ``values`` (JSON-quoted)."""
+    with open(CODEX_YML, encoding="utf-8") as fh:
+        text = fh.read()
+    for key, value in values.items():
+        text = _with_block(text, CODEX_LAYOUT_LINES[key], "    %s: %s\n" % (key, json.dumps(value)
+                                                                         if isinstance(value, str)
+                                                                         else value))
+    return text
+
+
+def _load_layout(tmp_path, **values):
+    path = tmp_path / ("v%d" % len(list(tmp_path.glob("v*"))))
+    path.mkdir()
+    (path / "codex.yml").write_text(_layout_text(**values))
+    return ha.load_adapter(str(path / "codex.yml"), toolkit=TOOLKIT)
+
+
+def test_per_session_directory_layout_loads_and_its_bad_spellings_refuse(tmp_path):
+    """REQ-662 BR-11, ADR-12, TASK-341 AC-5: `name` may hold one `/` with `{session_id}` in the
+    directory part, and `dirs` may be empty, so Copilot's layout loads; a name with two `/`, a
+    `..`, `.` or empty segment, `{session_id}` absent or after the `/`, and a `dirs` that is not
+    a string are refused naming the key. Codex's flat, dated layout reads as before."""
+    loaded = _load_layout(tmp_path, **COPILOT_LAYOUT)
+    assert loaded["exec"]["session_record"] == COPILOT_LAYOUT
+    assert srec.layout(COPILOT_LAYOUT) == ("{session_id}", "events.jsonl")
+    # A per-session directory may also carry literal text and the one `*`, and an empty dirs
+    # may hold a flat name.
+    for name in ("session-{session_id}/events.jsonl", "*{session_id}/events.jsonl",
+                 "{session_id}/events-*.jsonl"):
+        assert _load_layout(tmp_path, dirs="", name=name)["exec"]["session_record"]["name"] \
+            == name
+    assert _load_layout(tmp_path, dirs="", name="rollout-*-{session_id}.jsonl")
+    # Codex's layout is unchanged: dated directories, a file name with no directory part.
+    codex = ea.load("codex", TOOLKIT).session_record
+    assert srec.layout(codex) == ("", "rollout-*-{session_id}.jsonl")
+    bad = [
+        ({"name": "{session_id}/x/events.jsonl"}, "name", "holds 2 `/`"),
+        ({"name": "{session_id}/../events.jsonl"}, "name", "holds 2 `/`"),
+        ({"name": "{session_id}/.."}, "name", "`..` segment"),
+        ({"name": "../{session_id}"}, "name", "`..` segment"),
+        ({"name": "{session_id}/."}, "name", "`..` segment"),
+        ({"name": "{session_id}/"}, "name", "empty"),
+        ({"name": "/{session_id}"}, "name", "empty"),
+        ({"name": "sessions/events.jsonl"}, "name", "must hold {session_id} once"),
+        ({"name": "x/{session_id}.jsonl"}, "name", "with {session_id} after it"),
+        ({"name": "{session_id}/{session_id}.jsonl"}, "name", "must hold {session_id} once"),
+        ({"name": "*{session_id}/*.jsonl"}, "name", "at most one `*`"),
+        ({"name": "{session_id}\\events.jsonl"}, "name", "must hold {session_id} once"),
+        ({"dirs": 2026}, "dirs", "must be a string"),
+        ({"dirs": "/"}, "dirs", "must be empty or a strftime pattern"),
+    ]
+    for values, key, reason in bad:
+        with pytest.raises(ha.AdapterError) as exc:
+            _load_layout(tmp_path, **dict(COPILOT_LAYOUT, **values))
+        assert exc.value.field == "exec.session_record." + key, (values, str(exc.value))
+        assert reason in str(exc.value), (values, str(exc.value))
+
+
+def copilot_write(home, body=None, sid=COPILOT_SID, version="1.0.119", directory=None):
+    """A Copilot ``events.jsonl`` for ``sid`` in its own session directory under the root."""
+    directory = directory or os.path.join(home, ".copilot", "session-state", sid)
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, "events.jsonl")
+    line = json.dumps({"type": "session.start", "data": {"sessionId": sid,
+                                                         "copilotVersion": version}})
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(line + '\n{"type":"assistant.message"}\n' if body is None else body)
+    return path
+
+
+def copilot_check(home, sid=COPILOT_SID, checked=COPILOT_CHECKED, **kw):
+    kw.setdefault("wait", 0)
+    return srec.check(COPILOT_LAYOUT, sid, time.time() - 5, checked, home, **kw)
+
+
+def test_a_per_session_directory_record_is_read_and_bound(home):
+    """REQ-662 ADR-12 at the reader: the record is the declared file in the session's own
+    directory, found with no dated directory, read like any other (a match, a moved version);
+    the read writes nothing."""
+    path = copilot_write(home)
+    before = snapshot(home)
+    read = copilot_check(home)
+    assert read["result"] == srec.MATCH and read["reason"] is None, read
+    assert read["version"] == "1.0.119"
+    assert read["record"] == "~/.copilot/session-state/%s/events.jsonl" % COPILOT_SID
+    assert read["record"] == "~" + path[len(home):]
+    assert snapshot(home) == before
+    # The drift the pin exists to catch: a session on the downloaded newer version.
+    copilot_write(home, version="1.0.120")
+    read = copilot_check(home)
+    assert read["result"] == srec.MOVED and "GitHub Copilot CLI 1.0.120." in read["reason"]
+    # A resume's earlier creating launch adds no directory to look in.
+    assert srec.dated_dirs(COPILOT_LAYOUT, "/r", [time.time(), time.time() - 86400 * 3]) == ["/r"]
+
+
+def _other_session(home):
+    copilot_write(home, sid="0f0f0f0f-1111-2222-3333-444444444444")
+
+
+def _flat_file(home):
+    """The file the name gives, but in the root, not in the session's directory."""
+    copilot_write(home, directory=os.path.join(home, ".copilot", "session-state"))
+
+
+def _linked_session_directory(home):
+    outside = os.path.join(os.path.dirname(home), "outside")
+    copilot_write(home, directory=outside)
+    root = os.path.join(home, ".copilot", "session-state")
+    os.makedirs(root, exist_ok=True)
+    os.symlink(outside, os.path.join(root, COPILOT_SID))
+
+
+def _linked_events(home):
+    target = copilot_write(home, sid="0f0f0f0f-1111-2222-3333-444444444444")
+    session = os.path.join(home, ".copilot", "session-state", COPILOT_SID)
+    os.makedirs(session)
+    os.symlink(target, os.path.join(session, "events.jsonl"))
+
+
+def _session_file_not_directory(home):
+    root = os.path.join(home, ".copilot", "session-state")
+    os.makedirs(root)
+    with open(os.path.join(root, COPILOT_SID), "w", encoding="utf-8") as fh:
+        fh.write("{}\n")
+
+
+PER_SESSION_UNCONFIRMED = [
+    ("another session's directory", _other_session, "no session record for session"),
+    ("the file in the root", _flat_file, "no session record for session"),
+    # A session directory linked out of the root is never listed, so its record is not found.
+    ("a linked session directory", _linked_session_directory, "no session record for session"),
+    ("a linked record", _linked_events, "is a symbolic link"),
+    ("a file named for the session", _session_file_not_directory,
+     "no session record for session"),
+]
+
+
+@pytest.mark.parametrize("make,reason", [row[1:] for row in PER_SESSION_UNCONFIRMED],
+                         ids=[row[0] for row in PER_SESSION_UNCONFIRMED])
+def test_a_per_session_record_it_cannot_bind_is_unconfirmed(home, make, reason):
+    """REQ-662 ADR-12, REQ-738 BR-3 under the per-session layout: a record in another session's
+    directory, outside a session directory, behind a linked session directory or a linked
+    file is `version-unconfirmed`, naming the condition, and the read writes nothing."""
+    make(home)
+    before = snapshot(os.path.dirname(home))
+    read = copilot_check(home)
+    assert read["result"] == srec.UNCONFIRMED, read
+    assert reason in read["reason"], read
+    assert home not in read["reason"], read["reason"]
+    assert snapshot(os.path.dirname(home)) == before

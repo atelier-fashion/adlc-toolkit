@@ -1197,8 +1197,35 @@ EXEC_PATH_PUT_BACK = {
     "REQ-908": ["rm -r .fake-exec-file/prompts"],
 }
 
+#: The same gate on Copilot's block as shipped (REQ-662 TASK-345). Its config surfaces render
+#: absent: a tracked one is hidden in the working copy, and a new one is a file the fake adds
+#: past the excludes file, commits, and then removes, as EXEC_PATH_PUT_BACK does above.
+COPILOT_SETTINGS = ".github/copilot/settings.json"
+COPILOT_PATH_CASES = {
+    "REQ-905": (["git mv README.md .mcp.json"], ["A", ".mcp.json"]),
+    "REQ-906": (["git update-index --no-skip-worktree %s" % COPILOT_SETTINGS,
+                 "git rm -q --cached %s" % COPILOT_SETTINGS], ["D", COPILOT_SETTINGS]),
+    "REQ-907": (["git update-index --add --cacheinfo 100644,$(printf 'x\\n' | git hash-object "
+                 "-w --stdin),.GitHub/Hooks/adlc.json"], ["A", ".GitHub/Hooks/adlc.json"]),
+    "REQ-908": (["mkdir -p .github/skills/new", "printf 'new\\n' > .github/skills/new/SKILL.md",
+                 "git add -f .github/skills/new/SKILL.md"],
+                ["A", ".github/skills/new/SKILL.md"]),
+}
+COPILOT_PATH_PUT_BACK = {
+    "REQ-905": ["rm .mcp.json"],
+    "REQ-908": ["rm -r .github/skills"],
+}
+#: Per harness: its cases, their put-backs, and what its main tracks under a config surface.
+EXEC_PATH_SETUPS = {
+    "fake-exec-file": (EXEC_PATH_CASES, EXEC_PATH_PUT_BACK,
+                       {eh.FILE_CONFIG: 'model = "operator"\n', eh.FILE_HOOKS: '{"hooks": {}}\n'}),
+    "copilot": (COPILOT_PATH_CASES, COPILOT_PATH_PUT_BACK,
+                {COPILOT_SETTINGS: '{"model": "operator"}\n'}),
+}
 
-def test_exec_path_touched_refuses_approve(tmp_path, monkeypatch):
+
+@pytest.mark.parametrize("harness", sorted(EXEC_PATH_SETUPS))
+def test_exec_path_touched_refuses_approve(tmp_path, monkeypatch, harness):
     """REQ-662 BR-17, AC-20: a PR that adds (past the excludes file), modifies (through
     `--no-skip-worktree` or `add --sparse`), deletes, renames into or out of an exec-rendered
     path or the config-surface directory, or adds a case variant of one, puts that path in the
@@ -1209,18 +1236,22 @@ def test_exec_path_touched_refuses_approve(tmp_path, monkeypatch):
     empty and merges (the must-not-refuse case); a plan without the gate result is refused and
     re-halted, and the restore runs before the merge. The fakes run as many at a time as the
     engine allows on the one repository, each run's own gitdir writes carried past the others'
-    checksums."""
+    checksums. It runs on the file-rendered fixture and on Copilot's block as shipped, whose
+    surfaces all render absent."""
     benign = "REQ-909"
-    box = eh.file_sandbox(tmp_path, monkeypatch, reqs=tuple(sorted(EXEC_PATH_CASES)) + (benign,))
-    eh.commit_on_main(box, {eh.FILE_CONFIG: 'model = "operator"\n',
-                            eh.FILE_HOOKS: '{"hooks": {}}\n'})
-    for req, (commands, _hit) in EXEC_PATH_CASES.items():
-        box.req(req, add=["src"], commands=commands,
-                late_commands=EXEC_PATH_PUT_BACK.get(req, []))
+    cases, put_back, tracked = EXEC_PATH_SETUPS[harness]
+    reqs = tuple(sorted(cases)) + (benign,)
+    if harness == "fake-exec-file":
+        box = eh.file_sandbox(tmp_path, monkeypatch, reqs=reqs)
+    else:
+        box = eh.adapter_sandbox(tmp_path, harness, reqs=reqs)
+    eh.commit_on_main(box, tracked)
+    for req, (commands, _hit) in cases.items():
+        box.req(req, add=["src"], commands=commands, late_commands=put_back.get(req, []))
     box.req(benign, closeout={"add": [".adlc"]})
     before = eh.git(box.repo, "status", "--porcelain", "-uall")
     orch = box.go(shared=True)
-    for req, (_commands, (status, path)) in sorted(EXEC_PATH_CASES.items()):
+    for req, (_commands, (status, path)) in sorted(cases.items()):
         run = orch.runs[req]
         assert run.status == "awaiting_approval", (req, se.violations_of(run))
         assert not eh.events(box, run, "config_surface_violation"), req

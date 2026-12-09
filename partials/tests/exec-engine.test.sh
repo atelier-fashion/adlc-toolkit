@@ -72,12 +72,12 @@ JSON
 adlc() { python3 "$ROOT/tools/adlc/adlc.py" "$@"; }
 
 cd "$REPO" || exit 1
-# copilot: an adapter with no exec block yet. Codex has one since REQ-662 stage 1, and with a
-# real `codex` on PATH this line would launch it. So the sandbox's own bin, ahead of PATH,
-# holds a stub named for the adapter's binary that fails loudly if anything runs it: when a
-# later stage gives copilot a block, this case refuses for that reason, not by launching
-# whatever `copilot` the machine has.
-UNSTAGED=copilot
+# antigravity: an adapter with no exec block yet. Codex has one since REQ-662 stage 1 and
+# Copilot since stage 2, and with a real binary on PATH this line would launch it. So the
+# sandbox's own bin, ahead of PATH, holds a stub named for the adapter's binary that fails
+# loudly if anything runs it: when a later stage gives antigravity a block, this case refuses
+# for that reason, not by launching whatever `agy` the machine has.
+UNSTAGED=antigravity
 UNSTAGED_BIN=$(sed -n 's/^binary: *//p' "$ROOT/harness/$UNSTAGED.yml")
 case "$UNSTAGED_BIN" in
   '' | */*) fail "harness/$UNSTAGED.yml names no plain binary ('$UNSTAGED_BIN')" ;;

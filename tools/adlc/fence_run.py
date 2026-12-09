@@ -150,6 +150,20 @@ def runner_path(root):
     return "%s/%s" % (root, RUNNER_REL)
 
 
+def called_as(environ, root=None):
+    """The launcher this call came through, from ``exec_prompt.RUNNER_ENV``, which only a
+    launcher the engine wrote sets (``exec_adapter.launcher_text``), or None. Only a path of
+    the launcher's own shape is taken (``exec_adapter.is_launcher``: plain, as
+    ``harness_render.is_plain_path`` reads it, ``<temp>/adlc-fence-<32 hex>/fence-run``), or
+    the runner's own path under ``root``: anything else reads as no launcher. It chooses the
+    words :func:`show` prints and nothing that runs."""
+    import exec_adapter as ea
+    value = environ.get(ep.RUNNER_ENV) or ""
+    if ea.is_launcher(value) or (root is not None and value == runner_path(root)):
+        return value
+    return None
+
+
 # --------------------------------------------------------------------------- show
 _STUB_NOTE = ("Replace each `'<…>'` with its value as one single-quoted literal, every `'` "
               "in it written `'\\''`, or pass a file inside your working copy with `--arg-file NAME=PATH` (for a value "
@@ -157,14 +171,16 @@ _STUB_NOTE = ("Replace each `'<…>'` with its value as one single-quoted litera
               "data.")
 
 
-def runner_call(rec, root, placeholders):
-    """The runner call that stands for a ``runner`` fence, with a stub per value.
+def runner_call(rec, root, placeholders, runner=None):
+    """The runner call that stands for a ``runner`` fence, with a stub per value. ``runner`` is
+    what the call names, the run's launcher (``exec_prompt._runner``), by default the runner
+    under ``root``.
 
     The id is single-quoted. It holds a ``#``, and Codex does not match a prefix rule against
     a command with a bare one: the runner then runs inside the sandbox, where its push cannot
     reach the remote (measured on codex-cli 0.166.0, 2026-11-18; the quoted id matches, with
     quoted or bare values after it). An id holds no quote, so the quoting is exact."""
-    parts = [runner_path(root), "run", "'%s'" % rec["id"]]
+    parts = [runner or runner_path(root), "run", "'%s'" % rec["id"]]
     for ph in placeholders:
         if ph.file:
             parts.append("--arg-file %s='<a file holding %s>'" % (ph.arg, ph.key))
@@ -182,8 +198,9 @@ def _placeholders_for(fence):
     return out
 
 
-def rewrite_text(text, rel, records, root):
-    """``text`` (the view of ``rel``) with every fence replaced by its route's form (ADR-5).
+def rewrite_text(text, rel, records, root, runner=None):
+    """``text`` (the view of ``rel``) with every fence replaced by its route's form (ADR-5),
+    each runner line calling ``runner`` (:func:`runner_call`).
 
     Raises :class:`fc.CensusError` naming the first unrouted fence."""
     by_id = {r["id"]: r for r in records}
@@ -203,7 +220,7 @@ def rewrite_text(text, rel, records, root):
             out += lines[fence.start:fence.end + 1]
         elif route == "runner":
             phs = _placeholders_for(fence)
-            out += [ind + "```sh", ind + runner_call(rec, root, phs), ind + "```"]
+            out += [ind + "```sh", ind + runner_call(rec, root, phs, runner), ind + "```"]
             if phs:
                 out.append(ind + _STUB_NOTE)
             multi = [ph.arg for ph in phs if ph.multi]
@@ -219,11 +236,13 @@ def rewrite_text(text, rel, records, root):
     return "\n".join(out)
 
 
-def show_text(rel, root, records, sandboxed=False):
+def show_text(rel, root, records, sandboxed=False, runner=None):
     """What ``show`` prints of ``rel``, from the census ``records``. ``sandboxed``: the
     caller's run is on a harness that sandboxes what no rule matches, so the text takes the
-    prompt's own sandbox rewrites (``exec_prompt.SANDBOX_PAIRS``, REQ-726 TASK-302)."""
-    text = rewrite_text(fc.view(root, rel), rel, records, root)
+    prompt's own sandbox rewrites (``exec_prompt.SANDBOX_PAIRS``, REQ-726 TASK-302).
+    ``runner``: the launcher the call came through (:func:`called_as`), which each runner line
+    then names, as the prompt does."""
+    text = rewrite_text(fc.view(root, rel), rel, records, root, runner)
     # The one `!` line a skill keeps is ETHOS, already at the top of the prompt.
     text = ep._render_bang_lines(text, rel)
     return ep.sandbox_rewrite(text, rel) if sandboxed else text
@@ -231,15 +250,17 @@ def show_text(rel, root, records, sandboxed=False):
 
 def show(rel, root, out=None, err=None, environ=None):
     """Print ``rel`` as an exec session reads it. ``exec_prompt.SANDBOX_ENV`` set to
-    ``sandbox``, which the engine sets only on such a harness, chooses the sandbox wording; it
-    changes which words are printed and nothing that runs."""
+    ``sandbox``, which the engine sets only on such a harness, chooses the sandbox wording, and
+    ``exec_prompt.RUNNER_ENV``, which the engine's launcher sets (:func:`called_as`), the path
+    each runner line names; each changes which words are printed and nothing that runs."""
     out = out or sys.stdout
     environ = os.environ if environ is None else environ
     if rel not in fc.EXEC_FILES:
         return refuse("show %s" % rel, "not in the exec file set (fence_census.EXEC_FILES)", err)
     try:
         records = fc.census(root)
-        text = show_text(rel, root, records, environ.get(ep.SANDBOX_ENV) == "sandbox")
+        text = show_text(rel, root, records, environ.get(ep.SANDBOX_ENV) == "sandbox",
+                         called_as(environ, root))
     except (fc.CensusError, ep.PromptBuildError) as exc:
         return refuse("show %s" % rel, str(exc), err)
     hits = ep.scan(text, "close-out" if rel == fc.CLOSEOUT_FILE else "pipeline")

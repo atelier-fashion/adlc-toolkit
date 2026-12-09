@@ -259,6 +259,71 @@ is cut per `RELEASING.md`.
   reach every exec run, that a process which detaches escapes the nested-run checks (REQ-720
   gives `answer` a token and declares what it leaves open), and how the close-out carries
   `pipeline-state.json` on Codex.
+- **The `/sprint` exec engine on Copilot CLI (REQ-662, stage 2).** `adlc sprint-exec run
+  --harness copilot` launches one headless `copilot --output-format json --no-ask-user
+  --trust-folder --no-auto-update` per REQ, from the working copy, with the prompt on stdin
+  and both tiers as `--allow-tool` and `--deny-tool` rules, under REQ-659's approval protocol.
+  The adapter is the `exec:` block of `harness/copilot.yml`, `verified` at GitHub Copilot CLI
+  1.0.119 on the probe result run at `2026-12-08T18:54:37Z`, with the real launches and
+  resumes of 2026-12-08 recorded in `.adlc/research/harness-probes/copilot-exec-manual.md`.
+  Copilot runs with no sandbox, updates itself, and carries on after it refuses a command, and
+  each difference is a key of the exec block, never a branch on the harness name:
+  `version_lookup` pins every version read (`adlc harness detect`, doctor and the exec gate)
+  to `copilot --no-auto-update --version`; `env_set` and `forbidden_env` set and forbid child
+  variables; `trust_watch` checks that Copilot wrote no trust entry, since `trust_grant: flag`
+  writes none; `denial_continues` and a denial collector over every tool record block a run
+  whose stream records any refused command, whatever the session claims; and `session_record`
+  reads a per-session directory. The bypass scan gains a path-keyed map, for Copilot's saved
+  approvals, and a reader for JSON with whole-line `//` comments. BR-11 reads two Copilot
+  probes as architecture ADR-14 states: `trust-then-headless`'s `allowlist-loaded: n/a`, and
+  `fence-vs-allowlist`'s `runner-prefix: fail`, which `fence_runner_env: admitted` declares.
+  **A corrected reading:** the stage's amendment first read `X=1` as an argument. The stub
+  runner prints `X=unset` when the variable is absent, so its `X=1` means the variable reached
+  the runner's environment, and a session can call the runner with any environment. The
+  accepted reading is that with no sandbox the runner is not an exit, since `awk` in the
+  routine tier already runs any command. It holds only unsandboxed, so a `--sandbox` outside
+  the template or `sandbox.enabled` in a settings file refuses the run, and a tool record that
+  ran sandboxed blocks it. **What the real run changed:** the resume drops `--trust-folder`,
+  which Copilot 1.0.119 refuses beside `--resume`, and trust holds at resume without it; a
+  resume names its session only in `result`, so the session id is read from
+  `result.sessionId`; the saved-approval scan reads `covers: exact`, because an approval saved
+  for the home directory did not apply headless below it; `.github/lsp.json` is a config
+  surface, because Copilot's `lsp` tool started a language server planted there; and Copilot
+  lets a headless command touch only the working copy and the system temp directory, so the
+  engine reaches the fence runner through a per-run launcher under the system temp directory.
+  Copilot matches an allow rule on a command and its first subcommand only, so the rendered
+  allows longer than that (`gh pr create`, `gh run watch`, `gh auth status`, the other `gh
+  <group> <command>` rules, `git config user.*`, `git config --get` and the two `gcloud`
+  rules) admit nothing. A command among them that Copilot recognizes as read-only runs anyway,
+  as `git branch --show-current` and `git worktree list` run with no rule at all, and any
+  other is refused and blocks the run; the pipeline's forge writes go through the fence
+  runner. The render is kept and the loss declared. Without `--shared-credentials` the scoped
+  child token is also Copilot's login, so it must be a fine-grained token with the Copilot
+  Requests permission or an OAuth token: a classic `ghp_` token would fail every launch at
+  authentication, so the pre-flight refuses one, naming the variable. The recorded sessions ran
+  1.0.119 while a bare `copilot --version` on the same machine reported a downloaded 1.0.120,
+  which the pin keeps out. **The verify pass:** the bypass scan also refuses a run while
+  `~/.copilot/hooks/` holds a hook file or `~/.copilot/extensions/` an extension
+  (`bypass_config_dirs`), since Copilot loads both in every repository, and refuses one it
+  cannot read whole within its bounds (4 folders deep, 5000 entries, no link followed below the
+  folder); a denial blocks the run even when its stream is cut short or ends with no final
+  message, and an empty `assistant.message` is passed over as the final message only when it
+  requests tools; the launcher's path is kept for the run, so a resume or close-out under
+  another `TMPDIR` refuses, and the temp directory must be private (yours or root's, sticky if
+  shared, and neither it nor `/tmp` may be, hold or sit inside `HOME`, the toolkit, a working
+  copy or the primary repository); `COPILOT_DISABLE_LOGIN_SHELL_ENV=1` keeps the login shell's exports out of the
+  model's commands, recorded: their PATH was the child's; a runner line whose `--arg state=`
+  names the primary repository's `pipeline-state.json`, outside the working copy and temp, was
+  recorded admitted, because Copilot reads `state=<path>` as one relative token; and more
+  flags and variables are forbidden, while `XDG_CONFIG_HOME` is no longer passed.
+  **Declared residuals:** with no sandbox the allows and denies are defense in depth; an
+  env-prefixed runner call skips the push's REQ-id binding and REQ-726's launch-record hold; a
+  session can rewrite the runner's launcher; the operator's own user-level MCP servers, skills
+  and agents load in every run, and the hooks and extensions an installed plugin brings are not
+  scanned; an older version's `.copilot` data, which Copilot moves from the XDG default folders
+  into `~/.copilot` at startup, arrives after the bypass scan; a refusal worded other than
+  Copilot's three refusal texts reads as no denial; and the state argument's admission rests on
+  how the pinned version parses it. Antigravity CLI is a later stage of REQ-662 and is still refused by name.
 - **`install.sh --migrate-home` and `--back` (REQ-663).** P7b of the multi-harness plan: the
   opt-in move of the toolkit's machine state out of `~/.claude`, and its exact reverse. A
   plain install never migrates. Stage then flip, inside both homes' allocation locks, with

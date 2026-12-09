@@ -4,6 +4,8 @@ import ast
 import importlib.util
 import json
 import os
+import stat
+import subprocess
 import sys
 import sysconfig
 
@@ -48,10 +50,11 @@ def test_exec_block_validates(adapter, tmp_path):
 
 def test_no_exec_block_names_the_sibling_req():
     """An adapter whose stage has not run (REQ-662 Amendments) is refused naming REQ-662; codex
-    has its block since stage 1."""
+    has its block since stage 1, and copilot since stage 2."""
     with pytest.raises(ea.ExecRefused, match="REQ-662"):
-        ea.load("copilot", TOOLKIT)
+        ea.load("antigravity", TOOLKIT)
     assert ea.load("codex", TOOLKIT).name == "codex"
+    assert ea.load("copilot", TOOLKIT).name == "copilot"
     with pytest.raises(ea.ExecRefused, match="no adapter ships"):
         ea.load("gemini", TOOLKIT)
 
@@ -319,10 +322,10 @@ def test_fence_runner_outside_the_root_refuses_the_launch(adapter, tmp_path):
 
 # ---------------------------------------------------------------- exec schema 2 (REQ-662)
 FIX = os.path.join(HERE, "fixtures", "harness")
-#: The schema-2 blocks: the two shipped ones (the migrated claude block and codex's, REQ-662
-#: stage 1) and one fixture of each render form. A check proven on one of them has only
-#: proven that one's branches (LESSON-756).
-SHIPPED_2 = ("claude", "codex")
+#: The schema-2 blocks: the three shipped ones (the migrated claude block, codex's from REQ-662
+#: stage 1 and copilot's from stage 2) and one fixture of each render form. A check proven on
+#: one of them has only proven that one's branches (LESSON-756).
+SHIPPED_2 = ("claude", "codex", "copilot")
 SCHEMA_2 = SHIPPED_2 + ("fake-exec-flags", "fake-exec-file")
 
 
@@ -791,20 +794,22 @@ def test_json_parser_is_unchanged_and_fails_closed(adapter):
 
 def test_output_fixtures_say_where_they_come_from():
     """REQ-662 BR-6: every parser fixture says in its name whether it is a real capture (the
-    harness version it was captured from), cut from one, or written by hand; and no fixture
-    holds an absolute home path."""
+    harness version it was captured from: codex-cli 0.166.0, or GitHub Copilot CLI 1.0.119 for
+    TASK-346's recorded run), cut from one, or written by hand; and no fixture holds an
+    absolute home path."""
     names = sorted(os.listdir(OUTPUT))
     assert "README.md" in names and "synthetic" in _fixture("README.md")
     kinds = set()
     for name in names:
         if name != "README.md":
-            kind = next((k for k in (".synthetic.", ".derived.", ".0.166.0.") if k in name), None)
+            kind = next((k for k in (".synthetic.", ".derived.", ".0.166.0.", ".1.0.119.")
+                         if k in name), None)
             assert kind, name
             kinds.add(kind)
         text = _fixture(name)
         for home in ("/Users/", "/home/", "/root/"):
             assert home not in text, (name, home)
-    assert kinds == {".synthetic.", ".derived.", ".0.166.0."}
+    assert kinds == {".synthetic.", ".derived.", ".0.166.0.", ".1.0.119."}
 
 
 def test_denied_stderr_reads_the_harness_stderr_only():
@@ -923,7 +928,7 @@ def test_resume_needs_a_declared_template(adapter):
         no_resume.launch_argv("/bin/fake", [], [], resume="abc-1")
 
 
-@pytest.mark.parametrize("name", ("copilot", "antigravity"))
+@pytest.mark.parametrize("name", ("antigravity",))
 def test_unstaged_adapters_load_and_are_refused_by_name(name):
     """REQ-662 Amendments 2026-11-17: an adapter whose stage has not run keeps its placeholder
     block, which the loader leaves opaque, and the engine refuses it by name."""
@@ -1001,6 +1006,23 @@ def test_launch_argv_snapshot():
     assert _launch(flags, extra=["--model=m"])[0] == (
         ["/bin/fake", "-s", "--output-format", "json", "--no-ask-user", "-C", WT, "--model=m",
          "--allow-tool"] + ALLOW + ["--deny-tool"] + DENY)
+    # Copilot's is the argv its probe measured (REQ-662 ADR-13): no -p, -s or -C, the working
+    # copy is the process directory, and the isolation flags follow the template.
+    copilot = _schema2("copilot")
+    pinned = ["/bin/fake", "--output-format", "json", "--no-ask-user", "--trust-folder",
+              "--no-auto-update"]
+    isolation = ["--disable-builtin-mcps", "--no-custom-instructions"]
+    tiers = ["--allow-tool"] + ALLOW + ["--deny-tool"] + DENY
+    fresh = _launch(copilot, extra=["--model", "m"])[0]
+    assert fresh == pinned + ["--model", "m"] + isolation + tiers
+    resumed = _launch(copilot, resume="S-1")[0]
+    # The resume holds no --trust-folder: Copilot 1.0.119 refuses it beside --resume
+    # (TASK-346's recorded run).
+    assert resumed == [t for t in pinned if t != "--trust-folder"] + ["--resume", "S-1"] \
+        + isolation + tiers
+    for argv in (fresh, resumed):
+        assert not {"-p", "-s", "-C"} & set(argv)
+        assert ea.forbidden_in(argv, copilot.forbidden) is None
 
 
 def test_placeholders_are_whole_tokens(tmp_path):
@@ -1597,16 +1619,16 @@ def test_no_exec_block_says_which_harnesses_are_staged():
     """REQ-662 Amendments 2026-11-17: the refusal is REQ-662's own, not a sibling's, and says
     what is true: one harness per stage, and which are staged, read from the adapters' data."""
     with pytest.raises(ea.ExecRefused) as exc:
-        ea.load("copilot", TOOLKIT)
+        ea.load("antigravity", TOOLKIT)
     message = str(exc.value)
     assert "sibling" not in message
-    assert message == ("harness copilot has no exec block yet (REQ-662 ships one harness per "
-                       "stage; codex is staged)")
+    assert message == ("harness antigravity has no exec block yet (REQ-662 ships one harness "
+                       "per stage; copilot, codex are staged)")
     assert ea.EXEC_ADAPTERS_REQ == "REQ-662"
 
 
 # --------------------------------------------------------------------------- BUG-287
-@pytest.mark.parametrize("harness", ["claude", "codex"])
+@pytest.mark.parametrize("harness", ["claude", "codex", "copilot"])
 def test_bug287_child_env_carries_the_outcomes_log_and_the_mock_store(harness):
     """The first real run: the session's telemetry fences wrote the operator's default log
     while the engine wrote the one it was given, and the session's forge calls answered from
@@ -1626,3 +1648,1333 @@ def test_bug287_child_env_carries_the_outcomes_log_and_the_mock_store(harness):
         assert env[name] == environ[name], name
     # The list stays closed: a name it does not hold is still dropped (REQ-659 BR-22).
     assert "ADLC_FORGE_MOCK_UNLISTED" not in env and "XDG_STATE_HOME" not in env
+
+
+# ------------------------------------------- REQ-662 stage 2: the Copilot keys (TASK-341)
+#: The exec keys stage 2 adds (architecture ADR-12 to ADR-16), each optional, and the one top
+#: level key. Nothing in the engine reads them yet: these tests hold the loader alone.
+STAGE2_EXEC_KEYS = ("env_set", "forbidden_env", "fence_runner_env", "trust_watch",
+                    "denial_continues")
+COPILOT_TRUST_WATCH = "{path: $HOME/.copilot/config.json, format: json-comments, key: trustedFolders}"
+COPILOT_VERSION_LOOKUP = ('version_lookup: {argv: [--no-auto-update, --version], '
+                          'env: {COPILOT_AUTO_UPDATE: "false"}}')
+COPILOT_FORBIDDEN_ENV = ("[COPILOT_ALLOW_ALL, COPILOT_ASSISTED_APPROVAL, COPILOT_HOME, "
+                         "COPILOT_SKILLS_DIRS, COPILOT_CUSTOM_INSTRUCTIONS_DIRS, "
+                         "COPILOT_PROVIDER_API_KEY_COMMAND]")
+COPILOT_ENV_SET = '{COPILOT_AUTO_UPDATE: "false", COPILOT_DISABLE_RESUME_AUTO_CD: "1"}'
+STREAM_DENIALS = ("    denials: {event: tool.execution_complete, key: data.error.message, "
+                  'match: ["denied due to the following rules", "no interactive user response '
+                  'was available"]}\n')
+
+
+def _top(text, line):
+    """``text`` with a top-level ``line`` after ``binary:``."""
+    lines = text.split("\n")
+    at = next(i for i, item in enumerate(lines) if item.startswith("binary:"))
+    lines.insert(at + 1, line)
+    return "\n".join(lines)
+
+
+def _apply(base, steps):
+    """``base``'s source with each step applied in turn: ``("add", line)``, ``("put", key,
+    value)``, ``("drop", key)`` (the :func:`_edit` edits of one exec key), ``("top", line)``
+    (:func:`_top`) or ``("sub", old, new)``, a replacement of text found exactly once."""
+    text = _source(base)
+    for step in steps:
+        if step[0] == "add":
+            text = _edit(text, add=step[1])
+        elif step[0] == "put":
+            text = _edit(text, put=(step[1], step[2]))
+        elif step[0] == "drop":
+            text = _edit(text, drop=[step[1]])
+        elif step[0] == "top":
+            text = _top(text, step[1])
+        else:
+            assert text.count(step[1]) == 1, step[1]
+            text = text.replace(step[1], step[2])
+    return text
+
+
+def _refusal(tmp_path, base, steps):
+    with pytest.raises(ha.AdapterError) as exc:
+        ha.load_adapter(_write(tmp_path, base, _apply(base, steps)), toolkit=TOOLKIT)
+    return exc.value
+
+
+def _stream_denials(match_line=STREAM_DENIALS):
+    """The step that gives fake-exec-file's jsonl-stream output a ``denials`` collector."""
+    return ("sub", "    terminal_event: turn.completed\n",
+            "    terminal_event: turn.completed\n" + match_line)
+
+
+#: The output block of fake-exec-flags, and the Copilot-shaped stream that replaces it: the
+#: shape ADR-16 gives Copilot, read from the committed capture.
+FLAGS_JSON_OUTPUT = ("  output:\n    format: json\n    source: stdout\n    session_id: session.id\n"
+                     "    final_message: result.text\n    denials: denied\n")
+COPILOT_MATCH = ('["denied due to the following rules", "no interactive user response was '
+                 'available", "dangerous shell expansion patterns"]')
+COPILOT_COMMAND = ("{event: tool.execution_start, key: data.arguments.command, "
+                   "join: data.toolCallId}")
+
+
+def _stream_output(match=COPILOT_MATCH, command=COPILOT_COMMAND):
+    denials = "{event: tool.execution_complete, key: data.error.message, match: %s%s}" % (
+        match, ", command: %s" % command if command else "")
+    return ("  output:\n    format: jsonl-stream\n    source: stdout\n"
+            "    session_id: {event: session.start, key: data.sessionId}\n"
+            "    final_message: {event: assistant.message, key: data.content}\n"
+            "    terminal_event: result\n    denials: %s\n" % denials)
+
+
+#: A flags-form block (``trust_grant: flag``, no sandbox) declaring every stage-2 key as the
+#: Copilot block does (ADR-12 to ADR-18), its output Copilot's stream: `denial_continues: true`
+#: is refused on any other (the verify findings).
+COPILOT_SHAPED = [
+    ("sub", FLAGS_JSON_OUTPUT, _stream_output()),
+    ("top", COPILOT_VERSION_LOOKUP),
+    ("add", "env_set: " + COPILOT_ENV_SET),
+    ("add", "forbidden_env: " + COPILOT_FORBIDDEN_ENV),
+    ("add", "fence_runner_env: admitted"),
+    ("add", "denial_continues: true"),
+    ("put", "trust_watch", COPILOT_TRUST_WATCH),
+    ("put", "settings_keys", "{}"),
+    ("put", "bypass_config_keys", '{"$HOME/.copilot/settings.json": [hooks, allowedUrls, '
+                                  'sandbox.enabled], "$HOME/.copilot/permissions-config.json": '
+                                  '[{map: locations, entry: tool_approvals, covers: ancestor}]}'),
+]
+
+
+def test_stage2_keys_join_the_closed_exec_schema(tmp_path):
+    """REQ-662 BR-1 (stage 2): every key ADR-12 to ADR-16 adds is in its closed set, none is
+    required, a block declaring them all loads whole and reads what it declares, and an
+    unknown key beside them still refuses the whole adapter."""
+    assert set(STAGE2_EXEC_KEYS) <= ha._EXEC_KEYS
+    assert not set(STAGE2_EXEC_KEYS) & set(ha._EXEC_REQUIRED)
+    assert "version_lookup" in ha._TOP_KEYS and "version_lookup" not in ha._REQUIRED_TOP
+    loaded = ha.load_adapter(_write(tmp_path, "fake-exec-flags",
+                                    _apply("fake-exec-flags", COPILOT_SHAPED)), toolkit=TOOLKIT)
+    block = loaded["exec"]
+    assert ha.version_lookup(loaded) == {"argv": ["--no-auto-update", "--version"],
+                                         "env": {"COPILOT_AUTO_UPDATE": "false"}}
+    assert block["env_set"] == {"COPILOT_AUTO_UPDATE": "false",
+                                "COPILOT_DISABLE_RESUME_AUTO_CD": "1"}
+    assert "COPILOT_HOME" in block["forbidden_env"] and len(block["forbidden_env"]) == 6
+    assert ha.fence_runner_env(loaded) == "admitted"
+    assert ha.denial_continues(loaded) is True
+    assert block["trust_watch"] == {"path": "$HOME/.copilot/config.json",
+                                    "format": "json-comments", "key": "trustedFolders"}
+    assert block["settings_keys"] == {}
+    assert block["bypass_config_keys"]["$HOME/.copilot/permissions-config.json"] == [
+        {"map": "locations", "entry": "tool_approvals", "covers": "ancestor"}]
+    # A copy, so a reader's change reaches no other reader.
+    ha.version_lookup(loaded)["argv"].append("x")
+    assert ha.version_lookup(loaded)["argv"] == ["--no-auto-update", "--version"]
+    # The denials collector, on the stream form.
+    stream = ha.load_adapter(_write(tmp_path, "fake-exec-file", _apply(
+        "fake-exec-file", [_stream_denials(), ("add", "denial_continues: false")])),
+        toolkit=TOOLKIT)
+    assert stream["exec"]["output"]["denials"]["match"][0] == \
+        "denied due to the following rules"
+    assert ha.denial_continues(stream) is False
+    # An unknown key still refuses the whole adapter, at either level.
+    assert _refusal(tmp_path, "fake-exec-flags",
+                    COPILOT_SHAPED + [("add", "surprise: 1")]).field == "exec.surprise"
+    assert _refusal(tmp_path, "fake-exec-flags",
+                    COPILOT_SHAPED + [("top", "version_lookups: {argv: [-v]}")]).field == \
+        "version_lookups"
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "antigravity"])
+def test_shipped_adapters_read_the_stage2_defaults(harness):
+    """REQ-662 TASK-341 AC-3: no shipped adapter declares a stage-2 key yet; each loads, and
+    the readers give the defaults that are today's behaviour: `<binary> --version` with no
+    variable set, an env-prefixed fence runner refused, and a denial that ends the run."""
+    loaded = ha.resolve_adapter(harness, None, TOOLKIT)
+    assert "version_lookup" not in loaded
+    assert not set(STAGE2_EXEC_KEYS) & set(loaded.get("exec") or {})
+    assert ha.version_lookup(loaded) == {"argv": ["--version"], "env": {}}
+    assert ha.fence_runner_env(loaded) == "refused"
+    assert ha.denial_continues(loaded) is False
+    assert ha.fence_runner_launcher(loaded) == "none"
+
+
+#: ``(id, base, steps, field, reason)``: each stage-2 refusal of the task list but the env
+#: names, the sandbox rule and the bypass map, which have tests of their own below.
+STAGE2_REFUSALS = [
+    ("version_lookup not a map", "claude", [("top", "version_lookup: [--version]")],
+     "version_lookup", "must be a mapping"),
+    ("version_lookup unknown key", "claude",
+     [("top", "version_lookup: {argv: [--version], shell: sh}")], "version_lookup.shell",
+     "unknown key"),
+    ("version_lookup without argv", "claude", [("top", "version_lookup: {env: {}}")],
+     "version_lookup.argv", "is required"),
+    ("version_lookup empty argv", "claude", [("top", "version_lookup: {argv: []}")],
+     "version_lookup.argv", "must not be empty"),
+    ("version_lookup shell text", "claude", [("top", "version_lookup: {argv: ['--version; id']}")],
+     "version_lookup.argv[0]", "shell text"),
+    ("version_lookup env name", "claude",
+     [("top", 'version_lookup: {argv: [--version], env: {auto_update: "false"}}')],
+     "version_lookup.env.auto_update", "not a variable name"),
+    ("version_lookup engine variable", "claude",
+     [("top", 'version_lookup: {argv: [--version], env: {ADLC_EXEC_RUN: "x"}}')],
+     "version_lookup.env.ADLC_EXEC_RUN", "ADLC_"),
+    ("version_lookup env value", "claude",
+     [("top", "version_lookup: {argv: [--version], env: {AUTO_UPDATE: 0}}")],
+     "version_lookup.env.AUTO_UPDATE", "must be a string"),
+    ("fence_runner_env value", "fake-exec-flags", [("add", "fence_runner_env: sometimes")],
+     "exec.fence_runner_env", "is not one of admitted, refused"),
+    ("denial_continues value", "fake-exec-flags", [("add", "denial_continues: yes")],
+     "exec.denial_continues", "is not one of true, false"),
+    ("denial_continues number", "fake-exec-flags", [("add", "denial_continues: 1")],
+     "exec.denial_continues", "is not one of true, false"),
+    ("trust_watch missing under flag", "fake-exec-flags", [("drop", "trust_watch")],
+     "exec.trust_watch", "is required with trust_grant: flag"),
+    ("trust_watch under none", "claude", [("add", "trust_watch: " + COPILOT_TRUST_WATCH)],
+     "exec.trust_watch", "read only with trust_grant: flag, and this block declares none"),
+    ("trust_watch under user-config-entry", "codex",
+     [("add", "trust_watch: " + COPILOT_TRUST_WATCH)], "exec.trust_watch",
+     "this block declares user-config-entry"),
+    ("trust_watch not a map", "fake-exec-flags",
+     [("put", "trust_watch", "$HOME/.copilot/config.json")], "exec.trust_watch",
+     "must be a mapping"),
+    ("trust_watch unknown key", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json-comments, key: t, lock: x}")],
+     "exec.trust_watch.lock", "unknown key"),
+    ("trust_watch without key", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json-comments}")],
+     "exec.trust_watch.key", "is required"),
+    ("trust_watch relative path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: .copilot/config.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "absolute path or start with $HOME/"),
+    ("trust_watch tilde path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: ~/.copilot/config.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "absolute path or start with $HOME/"),
+    ("trust_watch climbing path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: $HOME/../c.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "`..`"),
+    ("trust_watch bare home", "fake-exec-flags",
+     [("put", "trust_watch", "{path: $HOME/, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "absolute path or start with $HOME/"),
+    ("trust_watch other variable", "fake-exec-flags",
+     [("put", "trust_watch", "{path: $HOME/$XDG/c.json, format: json-comments, key: t}")],
+     "exec.trust_watch.path", "no other variable"),
+    ("trust_watch format", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json, key: t}")],
+     "exec.trust_watch.format", "is not one of json-comments"),
+    ("trust_watch key path", "fake-exec-flags",
+     [("put", "trust_watch", "{path: /etc/c.json, format: json-comments, key: a..b}")],
+     "exec.trust_watch.key", "not a dotted key path"),
+    ("denials.match under json", "fake-exec-flags",
+     [("sub", "    denials: denied\n", "    denials: {event: e, key: k, match: [x]}\n")],
+     "exec.output.denials.match", "jsonl-stream only"),
+    ("denials.match empty", "fake-exec-file",
+     [_stream_denials("    denials: {event: e, key: k, match: []}\n")],
+     "exec.output.denials.match", "must not be empty"),
+    ("denials.match not a list", "fake-exec-file",
+     [_stream_denials("    denials: {event: e, key: k, match: denied}\n")],
+     "exec.output.denials.match", "must be a list"),
+    ("denials.match empty substring", "fake-exec-file",
+     [_stream_denials('    denials: {event: e, key: k, match: [x, ""]}\n')],
+     "exec.output.denials.match[1]", "non-empty string"),
+    ("match on another field", "fake-exec-file",
+     [("sub", "session_id: {event: thread.started, key: thread_id}",
+       "session_id: {event: thread.started, key: thread_id, match: [x]}")],
+     "exec.output.session_id.match", "unknown key"),
+    ("empty settings_keys with {settings}", "claude", [("put", "settings_keys", "{}")],
+     "exec.config_isolation[3]", "{settings} is not a placeholder this block declares"),
+    ("empty settings_keys with {settings} in launch", "fake-exec-flags",
+     [("put", "settings_keys", "{}"),
+      ("put", "launch", '[-s, --output-format, json, --no-ask-user, "--settings={settings}"]')],
+     "exec.launch[4]", "exec.settings_keys is empty"),
+    # The verify findings: `denial_continues: true` reads denials from a stream collector only.
+    ("denial_continues under json", "fake-exec-flags", [("add", "denial_continues: true")],
+     "exec.denial_continues", "needs output.format: jsonl-stream"),
+    ("denial_continues without match", "fake-exec-file", [("add", "denial_continues: true")],
+     "exec.denial_continues", "an output.denials collector with match"),
+    ("denial_continues with a listed denials key", "fake-exec-file",
+     [_stream_denials("    denials: {event: e, key: k}\n"), ("add", "denial_continues: true")],
+     "exec.denial_continues", "with match"),
+    # `bypass_config_dirs`: a user directory, and a non-empty list of relative globs.
+    ("bypass_config_dirs not a map", "fake-exec-flags",
+     [("add", "bypass_config_dirs: [$HOME/.x/hooks]")], "exec.bypass_config_dirs",
+     "must be a mapping"),
+    ("bypass_config_dirs project path", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {".github/hooks": ["*.json"]}')],
+     "exec.bypass_config_dirs..github/hooks", "under $HOME/ or $ADLC_HOME/"),
+    ("bypass_config_dirs absolute path", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"/etc/hooks": ["*.json"]}')],
+     "exec.bypass_config_dirs./etc/hooks", "under $HOME/ or $ADLC_HOME/"),
+    ("bypass_config_dirs bare home", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"$HOME/": ["*.json"]}')],
+     "exec.bypass_config_dirs.$HOME/", "under $HOME/ or $ADLC_HOME/"),
+    ("bypass_config_dirs climbing path", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"$HOME/../hooks": ["*.json"]}')],
+     "exec.bypass_config_dirs.$HOME/../hooks", "without '..'"),
+    ("bypass_config_dirs empty list", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"$HOME/.x/hooks": []}')],
+     "exec.bypass_config_dirs.$HOME/.x/hooks", "must not be empty"),
+    ("bypass_config_dirs pattern not a string", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"$HOME/.x/hooks": [{a: 1}]}')],
+     "exec.bypass_config_dirs.$HOME/.x/hooks[0]", "non-empty string"),
+    ("bypass_config_dirs absolute pattern", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"$HOME/.x/hooks": ["/etc/*.json"]}')],
+     "exec.bypass_config_dirs.$HOME/.x/hooks[0]", "not a glob relative to the directory"),
+    ("bypass_config_dirs climbing pattern", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"$HOME/.x/hooks": ["../*.json"]}')],
+     "exec.bypass_config_dirs.$HOME/.x/hooks[0]", "no `..` segment"),
+    ("bypass_config_dirs pattern with a space", "fake-exec-flags",
+     [("add", 'bypass_config_dirs: {"$HOME/.x/hooks": ["a b.json"]}')],
+     "exec.bypass_config_dirs.$HOME/.x/hooks[0]", "not a glob relative to the directory"),
+    # `output.sandboxed` takes each output field's shape for its format.
+    ("sandboxed key path under a stream", "fake-exec-file",
+     [_stream_denials("    sandboxed: data.toolTelemetry\n")], "exec.output.sandboxed",
+     "must be {event, key} under format: jsonl-stream"),
+    ("sandboxed with match", "fake-exec-file",
+     [_stream_denials("    sandboxed: {event: e, key: k, match: [x]}\n")],
+     "exec.output.sandboxed.match", "unknown key"),
+    ("sandboxed event map under json", "fake-exec-flags",
+     [("sub", "    denials: denied\n",
+       "    denials: denied\n    sandboxed: {event: e, key: k}\n")],
+     "exec.output.sandboxed", "is read under format: jsonl-stream only"),
+    # The re-verify findings: `output.sandboxed` is declared under `jsonl-stream` alone.
+    ("sandboxed key path under json", "fake-exec-flags",
+     [("sub", "    denials: denied\n", "    denials: denied\n    sandboxed: telemetry\n")],
+     "exec.output.sandboxed", "is read under format: jsonl-stream only"),
+    # `forbidden_env` names no variable the engine sets itself (GH_TOKEN stays the engine's).
+    ("forbidden_env engine variable", "fake-exec-flags",
+     [("add", "forbidden_env: [GITHUB_TOKEN, GH_TOKEN]")], "exec.forbidden_env[1]",
+     "a variable the engine sets in every launch's child itself"),
+    ("forbidden_env engine prefix", "fake-exec-flags",
+     [("add", "forbidden_env: [GIT_CONFIG_KEY_0]")], "exec.forbidden_env[0]",
+     "a variable the engine sets in every launch's child itself"),
+]
+
+
+@pytest.mark.parametrize("base, steps, field, reason", [row[1:] for row in STAGE2_REFUSALS],
+                         ids=[row[0] for row in STAGE2_REFUSALS])
+def test_stage2_key_refusals_name_the_key(tmp_path, base, steps, field, reason):
+    """REQ-662 TASK-341 AC-1, AC-2: each malformed spelling of a stage-2 key refuses the whole
+    adapter, naming the key and the reason; a key for the wrong form is refused (ADR-1)."""
+    error = _refusal(tmp_path, base, steps)
+    assert error.field == field, str(error)
+    assert reason in str(error), str(error)
+
+
+def test_empty_settings_keys_loads_where_no_template_names_settings(tmp_path):
+    """REQ-662 ADR-13, the must-not-refuse case: a flags-form harness with no settings document
+    declares `settings_keys: {}`, and loads while no template holds `{settings}`. Claude's
+    map, with `{settings}` in its isolation flags, loads as before."""
+    loaded = _loads(tmp_path, "fake-exec-flags", put=("settings_keys", "{}"))
+    assert loaded["exec"]["settings_keys"] == {}
+    assert ea.ExecAdapter(loaded, TOOLKIT).settings_document(["a"], ["d"]) == {}
+    assert ea.load("claude", TOOLKIT).block["settings_keys"]
+
+
+def test_env_set_refuses_engine_and_passthrough_names(tmp_path):
+    """REQ-662 BR-13, ADR-12: `env_set` names are `^[A-Z][A-Z0-9_]*$`, never the engine's
+    `ADLC_` prefix, never also passed through or an auth variable, and their values are
+    strings; a `forbidden_env` name is refused in `env_passthrough`, `auth_env`, `env_set`
+    and the version lookup's `env`. Copilot's declarations load."""
+    loaded = _loads(tmp_path, "fake-exec-flags", add="env_set: " + COPILOT_ENV_SET)
+    assert loaded["exec"]["env_set"]["COPILOT_DISABLE_RESUME_AUTO_CD"] == "1"
+    assert _loads(tmp_path, "fake-exec-flags", add="env_set: {}")["exec"]["env_set"] == {}
+    cases = [
+        ("fake-exec-flags", [("add", "env_set: [COPILOT_AUTO_UPDATE]")], "exec.env_set",
+         "must be a mapping"),
+        ("fake-exec-flags", [("add", 'env_set: {copilot_auto_update: "false"}')],
+         "exec.env_set.copilot_auto_update", "not a variable name"),
+        ("fake-exec-flags", [("add", 'env_set: {1COPILOT: "false"}')],
+         "exec.env_set.1COPILOT", "not a variable name"),
+        ("fake-exec-flags", [("add", 'env_set: {ADLC_EXEC_RUN: "REQ-1"}')],
+         "exec.env_set.ADLC_EXEC_RUN", "the prefix of the engine's own variables"),
+        ("fake-exec-flags", [("add", 'env_set: {ADLC_DISABLE_DELEGATE: "0"}')],
+         "exec.env_set.ADLC_DISABLE_DELEGATE", "ADLC_"),
+        ("fake-exec-flags", [("add", 'env_set: {PATH: "/usr/bin"}')], "exec.env_set.PATH",
+         "is also in exec.env_passthrough"),
+        ("fake-exec-file", [("add", 'env_set: {FAKE_EXEC_FILE_API_KEY: "k"}')],
+         "exec.env_set.FAKE_EXEC_FILE_API_KEY", "is also in exec.auth_env"),
+        ("fake-exec-flags", [("add", "env_set: {COPILOT_AUTO_UPDATE: false}")], None, None),
+        ("fake-exec-flags", [("add", "env_set: {COPILOT_AUTO_UPDATE: 0}")],
+         "exec.env_set.COPILOT_AUTO_UPDATE", "must be a string"),
+        ("fake-exec-flags", [("add", "forbidden_env: COPILOT_HOME")], "exec.forbidden_env",
+         "must be a list"),
+        ("fake-exec-flags", [("add", "forbidden_env: [copilot_home]")],
+         "exec.forbidden_env[0]", "not a variable name"),
+        ("fake-exec-flags", [("add", "forbidden_env: [COPILOT_HOME, COPILOT_HOME]")],
+         "exec.forbidden_env[1]", "listed twice"),
+        ("fake-exec-flags", [("add", "forbidden_env: [PATH]")], "exec.env_passthrough[1]",
+         "PATH is in exec.forbidden_env"),
+        ("fake-exec-file", [("add", "forbidden_env: [FAKE_EXEC_FILE_API_KEY]")],
+         "exec.auth_env[0]", "FAKE_EXEC_FILE_API_KEY is in exec.forbidden_env"),
+        ("fake-exec-flags", [("add", 'env_set: {COPILOT_HOME: "/x"}'),
+                             ("add", "forbidden_env: [COPILOT_HOME]")],
+         "exec.env_set.COPILOT_HOME", "COPILOT_HOME is in exec.forbidden_env"),
+        ("fake-exec-flags", [("top", 'version_lookup: {argv: [--version], '
+                                     'env: {COPILOT_HOME: "/x"}}'),
+                             ("add", "forbidden_env: [COPILOT_HOME]")],
+         "version_lookup.env.COPILOT_HOME", "COPILOT_HOME is in exec.forbidden_env"),
+    ]
+    for base, steps, field, reason in cases:
+        if field is None:
+            # A bare `false` reads as the string the loader reads every boolean as.
+            text = _apply(base, steps)
+            assert ha.load_adapter(_write(tmp_path, base, text), toolkit=TOOLKIT)
+            continue
+        error = _refusal(tmp_path, base, steps)
+        assert error.field == field, (steps, str(error))
+        assert reason in str(error), (steps, str(error))
+    # Copilot's six forbidden names beside its own passthrough, env_set and version lookup.
+    loaded = ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+        "fake-exec-flags", COPILOT_SHAPED)), toolkit=TOOLKIT)
+    assert not set(loaded["exec"]["forbidden_env"]) & (
+        set(loaded["exec"]["env_passthrough"]) | set(loaded["exec"]["env_set"]))
+
+
+def test_fence_runner_env_admitted_is_refused_on_a_sandboxing_adapter(tmp_path):
+    """REQ-662 BR-3, ADR-14: `admitted` loads on an adapter with no `unmatched_default` and is
+    refused, naming the sandbox, on one whose `unmatched_default` is `sandbox`, where the
+    runner's allow is the exit from it (LESSON-887). `refused` loads on both."""
+    for base in ("fake-exec-flags", "claude"):
+        loaded = _loads(tmp_path, base, add="fence_runner_env: admitted")
+        assert not ha.sandboxes_unmatched(loaded)
+        assert ha.fence_runner_env(loaded) == "admitted"
+    codex = ea.load("codex", TOOLKIT).adapter
+    assert ha.sandboxes_unmatched(codex)
+    error = _refused(tmp_path, "codex", add="fence_runner_env: admitted")
+    assert error.field == "exec.fence_runner_env"
+    assert "unmatched_default is sandbox" in str(error) and "exit from the sandbox" in str(error)
+    assert ha.fence_runner_env(_loads(tmp_path, "codex", add="fence_runner_env: refused")) == \
+        "refused"
+
+
+# ----------------------- copilot-exec-manual.md fact 3: the fence runner's launcher under temp
+def test_fence_runner_launcher_key_loads_reads_and_refuses(tmp_path):
+    """Fact 3: `exec.fence_runner_launcher` is `none` or `temp`, optional, `none` where absent.
+    The shipped Copilot block declares `temp`, and no other shipped block declares it. A value
+    outside the two and `temp` where `unmatched_default` is `sandbox` (Codex: its sandbox
+    writes the temp directory, and the runner's allow is the exit from it) each refuse the
+    whole adapter, naming the key."""
+    assert "fence_runner_launcher" in ha._EXEC_KEYS
+    assert "fence_runner_launcher" not in ha._EXEC_REQUIRED
+    assert ha.FENCE_RUNNER_LAUNCHERS == ("none", "temp")
+    shipped = ha.resolve_adapter("copilot", None, TOOLKIT)
+    assert ha.fence_runner_launcher(shipped) == "temp"
+    assert ea.load("copilot", TOOLKIT).fence_runner_launcher == "temp"
+    for harness in ("claude", "codex", "antigravity"):
+        loaded = ha.resolve_adapter(harness, None, TOOLKIT)
+        assert "fence_runner_launcher" not in (loaded.get("exec") or {})
+        assert ha.fence_runner_launcher(loaded) == "none"
+    assert ea.load("claude", TOOLKIT).fence_runner_launcher == "none"
+    for base in ("fake-exec-flags", "claude"):
+        for value in ("none", "temp"):
+            loaded = _loads(tmp_path, base, add="fence_runner_launcher: " + value)
+            assert ha.fence_runner_launcher(loaded) == value
+    assert ha.fence_runner_launcher(_loads(tmp_path, "codex",
+                                           add="fence_runner_launcher: none")) == "none"
+    cases = [
+        ("fake-exec-flags", [("add", "fence_runner_launcher: tmp")],
+         "is not one of none, temp"),
+        ("fake-exec-flags", [("add", "fence_runner_launcher: true")],
+         "is not one of none, temp"),
+        ("fake-exec-flags", [("add", "fence_runner_launcher: [temp]")],
+         "is not one of none, temp"),
+        ("codex", [("add", "fence_runner_launcher: temp")],
+         "unmatched_default is sandbox"),
+    ]
+    for base, steps, reason in cases:
+        error = _refusal(tmp_path, base, steps)
+        assert error.field == "exec.fence_runner_launcher", (steps, str(error))
+        assert reason in str(error), (steps, str(error))
+
+
+def _systemp(tmp_path):
+    """A child environment whose ``TMPDIR`` is a fresh directory, and that directory's real
+    path."""
+    folder = tmp_path / "systemp"
+    folder.mkdir()
+    return {"TMPDIR": str(folder)}, os.path.realpath(str(folder))
+
+
+def _stub_runner(tmp_path):
+    """A stand-in fence runner outside the temp directory, as ToolkitRoot is: it prints its
+    ``$0``, each argument bracketed on its own line and ``ADLC_FENCE_RUNNER``, and exits 7."""
+    folder = tmp_path / "toolkit" / "tools" / "adlc"
+    folder.mkdir(parents=True)
+    stub = folder / "fence-run"
+    stub.write_text('#!/bin/sh\nprintf \'0=%s\\n\' "$0"\n'
+                    'for a in "$@"; do printf \'arg=[%s]\\n\' "$a"; done\n'
+                    'printf \'env=%s\\n\' "$ADLC_FENCE_RUNNER"\nexit 7\n')
+    stub.chmod(0o755)
+    return os.path.realpath(str(stub))
+
+
+def test_temp_dir_is_the_real_path_of_tmpdir_else_tmp(tmp_path):
+    """Fact 3: the temp directory a launcher goes under is the one the harness's own
+    environment names, by its real path (Copilot admitted `$TMPDIR` and its `/private`
+    spelling, and `/tmp` and `/private/tmp`): `TMPDIR` when it is an absolute directory, a
+    link resolved, else `/tmp` resolved. One no prefix rule can name unquoted refuses."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    assert ea.temp_dir({"TMPDIR": str(link) + "/"}) == os.path.realpath(str(real))
+    assert ea.temp_dir({"TMPDIR": str(real)}) == os.path.realpath(str(real))
+    (tmp_path / "file").write_text("x")
+    tmp = os.path.realpath("/tmp")
+    if sys.platform == "darwin":
+        assert tmp == "/private/tmp"
+    for env in ({}, {"TMPDIR": ""}, {"TMPDIR": "relative/dir"},
+                {"TMPDIR": str(tmp_path / "missing")}, {"TMPDIR": str(tmp_path / "file")}):
+        assert ea.temp_dir(env) == tmp, env
+    spaced = tmp_path / "a b"
+    spaced.mkdir()
+    with pytest.raises(ea.ExecRefused, match="prefix rule"):
+        ea.temp_dir({"TMPDIR": str(spaced)})
+
+
+def test_new_launcher_is_a_fresh_path_under_temp_and_makes_nothing(tmp_path):
+    """Fact 3: each run's launcher is `fence-run`, named as the runner so every reader of a
+    runner call reads one made through it alike, in a folder with a random 128-bit name
+    directly under the temp directory. Nothing is made until the launch. A path of any other
+    shape is refused wherever a launcher is named."""
+    env, real = _systemp(tmp_path)
+    one, two = ea.new_launcher(env), ea.new_launcher(env)
+    assert one != two
+    for path in (one, two):
+        folder = os.path.dirname(path)
+        assert os.path.dirname(folder) == real and os.path.basename(path) == "fence-run"
+        assert ea.LAUNCHER_DIR_RE.match(os.path.basename(folder))
+        assert hr.RUNNER_PATH_RE.match(path) and ea.check_launcher(path) == path
+        assert not os.path.lexists(folder)
+    hexed = "adlc-fence-" + "0" * 32
+    for bad in ("", None, "relative/%s/fence-run" % hexed, real + "/fence-run",
+                real + "/adlc-fence-x/fence-run", real + "/%s/fence-run-x" % hexed,
+                real + "/adlc-fence-" + "A" * 32 + "/fence-run", real + "/./%s/fence-run" % hexed,
+                real + "//%s/fence-run" % hexed, real + "/a b/%s/fence-run" % hexed,
+                real + "/%s/fence-run/" % hexed):
+        with pytest.raises(ea.ExecRefused, match="launcher"):
+            ea.check_launcher(bad)
+
+
+def test_write_launcher_execs_the_runner_with_its_arguments_intact(tmp_path):
+    """Fact 3: the launcher is written mode 0700, a regular file, in a folder of mode 0700 of
+    this user's; its text is `launcher_text`'s, and run, it execs the runner by its absolute
+    path with every argument unchanged (quotes, spaces, `$`, backticks, an empty one), its exit
+    status passed through, and `ADLC_FENCE_RUNNER` naming the launcher."""
+    env, _real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.new_launcher(env)
+    assert ea.write_launcher(launcher, runner, env) == launcher
+    folder = os.path.dirname(launcher)
+    for path, kind in ((folder, stat.S_ISDIR), (launcher, stat.S_ISREG)):
+        st = os.lstat(path)
+        assert kind(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o700 and \
+            st.st_uid == os.getuid(), path
+    assert os.listdir(folder) == ["fence-run"]
+    with open(launcher, encoding="utf-8") as fh:
+        text = fh.read()
+    assert text == ea.launcher_text(launcher, runner)
+    assert text.startswith("#!/bin/sh\n") and text.endswith("exec '%s' \"$@\"\n" % runner)
+    args = ["run", "skills/proceed/phase-0-setup.md#3:abcd1234", "--arg", "BRANCH=feat/x y",
+            "--arg", "Q=it's \"q\" $HOME `id` ;", ""]
+    out = subprocess.run([launcher] + args, stdout=subprocess.PIPE, universal_newlines=True,
+                         env={"PATH": "/usr/bin:/bin"})
+    assert out.returncode == 7
+    lines = out.stdout.splitlines()
+    assert lines == ["0=" + runner] + ["arg=[%s]" % a for a in args] + ["env=" + launcher]
+    with pytest.raises(ea.ExecRefused, match="plain absolute path"):
+        ea.launcher_text(launcher, "relative/fence-run")
+
+
+def test_write_launcher_replaces_what_a_session_left_and_follows_no_link(tmp_path):
+    """Fact 3's residual: a session can rewrite the launcher. Each launch and resume writes it
+    whole again through a rename, so a rewritten file is the engine's again, and a link left
+    at its path is replaced, never followed or written through."""
+    env, _real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.write_launcher(ea.new_launcher(env), runner, env)
+    with open(launcher, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho rewritten\n")
+    os.chmod(launcher, 0o777)
+    ea.write_launcher(launcher, runner, env)
+    with open(launcher, encoding="utf-8") as fh:
+        assert fh.read() == ea.launcher_text(launcher, runner)
+    assert stat.S_IMODE(os.lstat(launcher).st_mode) == 0o700
+    target = tmp_path / "target.txt"
+    target.write_text("kept\n")
+    os.unlink(launcher)
+    os.symlink(str(target), launcher)
+    ea.write_launcher(launcher, runner, env)
+    assert not os.path.islink(launcher) and target.read_text() == "kept\n"
+    assert stat.S_IMODE(os.lstat(launcher).st_mode) == 0o700
+    assert os.listdir(os.path.dirname(launcher)) == ["fence-run"]
+
+
+def test_write_launcher_refuses_a_folder_not_its_own_or_another_temp(tmp_path):
+    """Fact 3: a launcher folder that is there must be a directory of this user's with mode
+    0700, not a link; one under another temp directory than the harness's own would refuse
+    every runner call; a runner path that is not plain cannot be quoted. Each refuses before
+    anything is written."""
+    env, real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.new_launcher(env)
+    os.mkdir(os.path.dirname(launcher))
+    os.chmod(os.path.dirname(launcher), 0o755)
+    with pytest.raises(ea.ExecRefused, match="mode 0700"):
+        ea.write_launcher(launcher, runner, env)
+    assert not os.path.lexists(launcher)
+    launcher = ea.new_launcher(env)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    os.chmod(str(elsewhere), 0o700)
+    os.symlink(str(elsewhere), os.path.dirname(launcher))
+    with pytest.raises(ea.ExecRefused, match="a link"):
+        ea.write_launcher(launcher, runner, env)
+    assert os.listdir(str(elsewhere)) == []
+    other = tmp_path / "other"
+    other.mkdir()
+    launcher = ea.new_launcher(env)
+    with pytest.raises(ea.ExecRefused, match="not directly under"):
+        ea.write_launcher(launcher, runner, {"TMPDIR": str(other)})
+    assert not os.path.lexists(os.path.dirname(launcher))
+    with pytest.raises(ea.ExecRefused, match="launcher"):
+        ea.write_launcher(real + "/fence-run", runner, env)
+    launcher = ea.new_launcher(env)
+    with pytest.raises(ea.ExecRefused, match="plain absolute path"):
+        ea.write_launcher(launcher, "relative/fence-run", env)
+    assert not os.path.lexists(os.path.dirname(launcher))
+
+
+def test_remove_launcher_takes_only_a_private_launcher_folder(tmp_path):
+    """Fact 3: at a launch's end the launcher's folder goes, best effort, never raising. A path
+    of another shape, a folder that is a link, or one already gone is left as it is."""
+    env, _real = _systemp(tmp_path)
+    runner = _stub_runner(tmp_path)
+    launcher = ea.write_launcher(ea.new_launcher(env), runner, env)
+    assert ea.remove_launcher(launcher) is True
+    assert not os.path.lexists(os.path.dirname(launcher))
+    assert ea.remove_launcher(launcher) is False
+    keep = tmp_path / "keep"
+    keep.mkdir()
+    os.chmod(str(keep), 0o700)
+    (keep / "fence-run").write_text("x")
+    assert ea.remove_launcher(str(keep / "fence-run")) is False
+    launcher = ea.new_launcher(env)
+    os.symlink(str(keep), os.path.dirname(launcher))
+    assert ea.remove_launcher(launcher) is False and (keep / "fence-run").exists()
+    assert ea.remove_launcher("") is False and ea.remove_launcher(None) is False
+
+
+def test_tiers_name_the_launcher_only_where_the_block_declares_temp(tmp_path):
+    """Fact 3: with a launcher, Copilot's runner allow names it and no allow names the runner;
+    without one, as the pre-flight and the census render, the runner itself. The runner is
+    vetted either way. Claude and Codex, declaring no launcher, refuse one in `tiers` and
+    `rule_files` and name the runner as before; a path of another shape is refused."""
+    env, real = _systemp(tmp_path)
+    launcher = ea.new_launcher(env)
+    copilot = ea.load("copilot", TOOLKIT)
+    runner = copilot.fence_runner()
+    allow, _deny = copilot.tiers(BRANCH, launcher=launcher)
+    assert allow[1] == "shell(%s:*)" % launcher
+    assert not [rule for rule in allow if runner in rule]
+    assert copilot.tiers(BRANCH)[0][1] == "shell(%s:*)" % runner
+    assert copilot.rule_files(BRANCH, launcher=launcher) is None
+    with pytest.raises(ea.ExecRefused, match="launcher"):
+        copilot.tiers(BRANCH, launcher=real + "/fence-run")
+    for name in ("claude", "codex"):
+        adapter = ea.load(name, TOOLKIT)
+        with pytest.raises(ea.ExecRefused, match="declares no fence_runner_launcher"):
+            adapter.tiers(BRANCH, launcher=launcher)
+        allow, _deny = adapter.tiers(BRANCH)
+        files = adapter.rule_files(BRANCH)
+        rendered = json.dumps(allow) + ("%s %s" % (files.rule_file, files.user_policy_file)
+                                         if files else "")
+        assert adapter.fence_runner() in rendered and launcher not in rendered, name
+    # Codex's rules travel in a file, rendered with the same runner check.
+    with pytest.raises(ea.ExecRefused, match="declares no fence_runner_launcher"):
+        ea.load("codex", TOOLKIT).rule_files(BRANCH, launcher=launcher)
+    # The runner is vetted before any launcher stands for it: a toolkit whose runner is gone
+    # refuses the render with a launcher as without one.
+    gone = ea.ExecAdapter(ha.resolve_adapter("copilot", None, TOOLKIT), TOOLKIT)
+    gone.block = dict(gone.block, fence_runner="tools/adlc/fence-run-missing")
+    with pytest.raises(ea.ExecRefused):
+        gone.tiers(BRANCH, launcher=launcher)
+
+
+PERMISSIONS_CONFIG = "$HOME/.copilot/permissions-config.json"
+_BYPASS_MAP = "{map: locations, entry: tool_approvals, covers: %s}"
+
+
+def _bypass(items):
+    """fake-exec-flags' ``bypass_config_keys`` with Copilot's saved-approvals file as ``items``
+    beside its own surface file."""
+    return ("put", "bypass_config_keys", '{"%s": %s, ".fake-exec-flags/mcp.json": [autoApprove]}'
+            % (PERMISSIONS_CONFIG, items))
+
+
+def test_bypass_config_keys_path_keyed_map_form_and_its_refusals(tmp_path):
+    """REQ-662 BR-16, ADR-18: a file's list is all dotted-key strings, as before, or exactly one
+    path-keyed map `{map, entry, covers}`. A list mixing the two, two maps, or a map with a
+    missing or unknown key or a bad `covers` is refused naming the file; the file-path rule is
+    unchanged for either form."""
+    field = "exec.bypass_config_keys." + PERMISSIONS_CONFIG
+    for covers in ha.BYPASS_COVERS:
+        loaded = ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+            "fake-exec-flags", [_bypass("[%s]" % (_BYPASS_MAP % covers))])), toolkit=TOOLKIT)
+        assert loaded["exec"]["bypass_config_keys"][PERMISSIONS_CONFIG] == [
+            {"map": "locations", "entry": "tool_approvals", "covers": covers}]
+    # The dotted form loads as it did.
+    assert ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+        "fake-exec-flags", [_bypass("[locations, allowedUrls]")])), toolkit=TOOLKIT)
+    cases = [
+        ("[allowedUrls, %s]" % (_BYPASS_MAP % "ancestor"), field, "mixes dotted keys"),
+        ("[%s, allowedUrls]" % (_BYPASS_MAP % "ancestor"), field, "mixes dotted keys"),
+        ("[%s, %s]" % (_BYPASS_MAP % "ancestor", _BYPASS_MAP % "exact"), field,
+         "lists 2 path-keyed maps"),
+        ("[{map: locations, entry: tool_approvals}]", field + "[0].covers", "is required"),
+        ("[{map: locations, covers: exact}]", field + "[0].entry", "is required"),
+        ("[{entry: tool_approvals, covers: exact}]", field + "[0].map", "is required"),
+        ("[{map: locations, entry: tool_approvals, covers: exact, split: dots}]",
+         field + "[0].split", "unknown key"),
+        ("[{map: locations, entry: tool_approvals, covers: below}]", field + "[0].covers",
+         "is not one of ancestor, exact"),
+        ('[{map: "", entry: tool_approvals, covers: exact}]', field + "[0].map",
+         "non-empty string"),
+        ("[{map: locations, entry: [tool_approvals], covers: exact}]", field + "[0].entry",
+         "non-empty string"),
+        ("[]", field, "must not be empty"),
+        ("[[locations]]", field + "[0]", "non-empty string"),
+    ]
+    for items, want, reason in cases:
+        error = _refusal(tmp_path, "fake-exec-flags", [_bypass(items)])
+        assert error.field == want, (items, str(error))
+        assert reason in str(error) and PERMISSIONS_CONFIG in str(error), (items, str(error))
+    # The file-path rule is the same for a map: a working-copy file outside every surface.
+    error = _refusal(tmp_path, "fake-exec-flags", [(
+        "put", "bypass_config_keys", '{".other/permissions.json": [%s]}'
+        % (_BYPASS_MAP % "exact"))])
+    assert error.field == "exec.bypass_config_keys..other/permissions.json"
+    assert "neither a user path" in str(error)
+
+
+# ---- REQ-662 TASK-342: the engine arms for a flag-trust, no-sandbox adapter -------------------
+def test_env_set_refuses_every_name_the_engine_sets(tmp_path):
+    """REQ-662 ADR-12: `env_set` names no variable the engine sets in a launch's child itself
+    (`ha.ENGINE_ENV`, the one list the engine is held to in test_exec_launch), whatever the
+    launch mode: the forge credentials, git's numbered config pins and every `ADLC_` name. A
+    name that only shares a stem with one loads."""
+    for name in ("GH_TOKEN", "GH_CONFIG_DIR", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
+                 "GIT_CONFIG_VALUE_12"):
+        error = _refusal(tmp_path, "fake-exec-flags", [("add", 'env_set: {%s: "x"}' % name)])
+        assert error.field == "exec.env_set." + name, str(error)
+        assert "the engine sets in every launch's child itself" in str(error), str(error)
+    error = _refusal(tmp_path, "fake-exec-flags", [("add", 'env_set: {ADLC_EXEC_RUN_TAG: "x"}')])
+    assert error.field == "exec.env_set.ADLC_EXEC_RUN_TAG" and "ADLC_" in str(error)
+    for name in ("GH_HOST", "GIT_CONFIG_NOSYSTEM", "GH_TOKENS", "XGH_TOKEN"):
+        loaded = _loads(tmp_path, "fake-exec-flags", add='env_set: {%s: "x"}' % name)
+        assert loaded["exec"]["env_set"] == {name: "x"}
+    import exec_prompt as ep
+    import launch_record as lr
+    for name in ("ADLC_EXEC_RUN", "ADLC_DISABLE_DELEGATE", lr.TAG_ENV, ep.SANDBOX_ENV):
+        assert ha.engine_env(name), name
+
+
+def test_child_env_sets_env_set_between_the_copy_and_the_engine(tmp_path):
+    """REQ-662 ADR-12, BR-13: the child gets the adapter's lists from the operator's
+    environment, then `env_set`'s literal values over them, then the engine's own variables;
+    nothing else. A block without `env_set` builds the child as before. An `env_set` that
+    names an engine variable (one the loader would refuse) never reaches the child, even in
+    the mode where the engine sets no value of its own."""
+    plain = ea.ExecAdapter(_loads(tmp_path, "fake-exec-flags"), TOOLKIT)
+    adapter = ea.ExecAdapter(_loads(tmp_path, "fake-exec-flags",
+                                    add='env_set: {FOO_PIN: "false", BAR_PIN: "1"}'), TOOLKIT)
+    environ = {"HOME": "/h", "PATH": "/p", "FOO_PIN": "operator", "OTHER": "x"}
+    engine = {"ADLC_EXEC_RUN": "REQ-1", "GH_CONFIG_DIR": "/gh", "GH_TOKEN": "tok"}
+    if not plain.delegate_supported:
+        engine["ADLC_DISABLE_DELEGATE"] = "1"
+    before = plain.child_env(environ, "REQ-1", "tok", "/gh", False)
+    assert before == dict({"HOME": "/h", "PATH": "/p"}, **engine)
+    after = adapter.child_env(environ, "REQ-1", "tok", "/gh", False)
+    assert after == dict(before, FOO_PIN="false", BAR_PIN="1")
+    hostile = _with(adapter, env_set={"GH_TOKEN": "adapter", "ADLC_EXEC_RUN": "x",
+                                      "FOO_PIN": "false"})
+    shared = hostile.child_env({"HOME": "/h", "PATH": "/p"}, "REQ-1", None, "/gh", True)
+    assert "GH_TOKEN" not in shared and shared["ADLC_EXEC_RUN"] == "REQ-1"
+    assert shared["FOO_PIN"] == "false"
+
+
+def _copilot_shaped(tmp_path, *steps, output=None):
+    """fake-exec-flags as a Copilot-shaped stream adapter that carries on after a denial,
+    read through the loader, with ``steps`` (:func:`_apply`) after."""
+    text = _apply("fake-exec-flags", [("sub", FLAGS_JSON_OUTPUT, output or _stream_output()),
+                                      ("add", "denial_continues: true")] + list(steps))
+    return ea.ExecAdapter(ha.load_adapter(_write(tmp_path, "fake-exec-flags", text),
+                                          toolkit=TOOLKIT), TOOLKIT)
+
+
+CAPTURE = os.path.join(HERE, "fixtures", "copilot-1.0.119-events.jsonl")
+
+
+def _capture():
+    with open(CAPTURE, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_denials_are_collected_from_every_tool_record(tmp_path):
+    """REQ-662 ADR-16, BR-6: under `jsonl-stream` a `denials` field with `match` collects
+    every record of its event whose value at its key holds one of the substrings, wherever
+    it stands in the stream, each with the harness's own words and the command it refused,
+    read from the request the record answers (`command`). On the committed 1.0.119 capture:
+    three refusals mid-stream, then more records and a `result`. The successful call is no
+    denial, and a failed record whose message matches no entry is not one either (the
+    must-not-fire case). Without `command` the words are kept alone."""
+    adapter = _copilot_shaped(tmp_path)
+    out = adapter.parse_result(_capture())
+    assert out["error"] is None and out["text"] == "DONE"
+    assert out["session_id"] == "d7f2d7e9-5d30-4421-be4a-f93c0b29aa66"
+    assert [d["command"] for d in out["denials"]] == ["rm -f x", "touch y", "echo `date`"]
+    words = [d["message"] for d in out["denials"]]
+    assert "denied due to the following rules: `shell(rm:*)`" in words[0]
+    assert "no interactive user response was available" in words[1]
+    assert "dangerous shell expansion patterns" in words[2]
+    assert not any("echo ok" == d["command"] for d in out["denials"])
+    # The third record failed (`success: false`) for a reason the narrower list does not name.
+    two = _copilot_shaped(tmp_path, output=_stream_output(
+        match='["denied due to the following rules", "no interactive user response was '
+              'available"]'))
+    assert [d["command"] for d in two.parse_result(_capture())["denials"]] == \
+        ["rm -f x", "touch y"]
+    bare = _copilot_shaped(tmp_path, output=_stream_output(command=None))
+    assert [sorted(d) for d in bare.parse_result(_capture())["denials"]] == [["message"]] * 3
+    # A request read from the denial itself (no `join`), one joined on another shared key, and
+    # a join that finds no request, which keeps the words alone.
+    own = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_complete, key: data.toolCallId}"))
+    assert own.parse_result(_capture())["denials"][0]["command"] == \
+        "call_NhgHrUyhKClAdJLX2u3cFZr8"
+    by_turn = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_start, key: data.arguments.command, join: data.turnId}"))
+    assert [d.get("command") for d in by_turn.parse_result(_capture())["denials"]] == \
+        ["rm -f x", "touch y", "echo `date`"]
+    nowhere = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_start, key: data.arguments.command, join: data.nope}"))
+    assert [sorted(d) for d in nowhere.parse_result(_capture())["denials"]] == [["message"]] * 3
+
+
+def test_denial_command_is_read_beside_match_only(tmp_path):
+    """REQ-662 ADR-16: `output.denials.command` is `{event, key, join}`, read beside `match`
+    alone; `join` may be left out only when the command is read from the denial itself.
+    Each malformed spelling refuses the adapter naming the key."""
+    loaded = _copilot_shaped(tmp_path).block["output"]["denials"]["command"]
+    assert loaded == {"event": "tool.execution_start", "key": "data.arguments.command",
+                      "join": "data.toolCallId"}
+    field = "exec.output.denials.command"
+    cases = [
+        ("{event: tool.execution_complete, key: data.error.message, command: %s}"
+         % COPILOT_COMMAND, field, "read only beside match"),
+        ("{event: e, key: k, match: [x], command: {key: data.x, join: data.y}}",
+         field + ".event", "is required"),
+        ("{event: e, key: k, match: [x], command: {event: s, join: data.y}}",
+         field + ".key", "is required"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: data.x}}",
+         field + ".join", "is required when command.event (s) is not the denial's own event"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: a..b, join: data.y}}",
+         field + ".key", "must be a key path"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: data.x, join: [y]}}",
+         field + ".join", "must be a key path"),
+        ("{event: e, key: k, match: [x], command: {event: s, key: data.x, join: y, z: 1}}",
+         field + ".z", "unknown key"),
+        ("{event: e, key: k, match: [x], command: {event: 's t', key: data.x, join: y}}",
+         field + ".event", "is not an event type"),
+        ("{event: e, key: k, match: [x], command: data.arguments.command}", field,
+         "must be a mapping"),
+    ]
+    for denials, want, reason in cases:
+        output = _stream_output().replace(
+            _stream_output().split("    denials: ", 1)[1], denials + "\n")
+        with pytest.raises(ha.AdapterError) as exc:
+            _copilot_shaped(tmp_path, output=output)
+        assert exc.value.field == want, (denials, str(exc.value))
+        assert reason in str(exc.value), (denials, str(exc.value))
+    # Only `denials` carries it.
+    error = _refusal(tmp_path, "fake-exec-flags", [
+        ("sub", FLAGS_JSON_OUTPUT, _stream_output().replace(
+            "    session_id: {event: session.start, key: data.sessionId}",
+            "    session_id: {event: session.start, key: data.sessionId, command: x}"))])
+    assert error.field == "exec.output.session_id.command" and "unknown key" in str(error)
+    # The in-record form loads with no join.
+    own = _copilot_shaped(tmp_path, output=_stream_output(
+        command="{event: tool.execution_complete, key: data.toolCallId}"))
+    assert "join" not in own.block["output"]["denials"]["command"]
+
+
+def _without_result(text):
+    return "".join(line + "\n" for line in text.splitlines()
+                   if line.strip() and json.loads(line)["type"] != "result")
+
+
+def test_a_denial_outranks_the_claim_only_where_the_harness_carries_on(tmp_path):
+    """REQ-662 ADR-16, BR-8: on a `denial_continues` block a collected denial reads `denied`
+    with a claim as without one; a stream cut short reads `error` whatever it holds, since a
+    denial does not outrank a parse failure; a run with no denial keeps its code's class. On
+    a block without `denial_continues` a claim still outranks a denial, as Claude's and
+    Codex's do today."""
+    adapter = _copilot_shaped(tmp_path)
+    result = adapter.parse_result(_capture())
+    assert adapter.denial_continues and result["denials"]
+    assert adapter.exit_class(0, result, "completed") == "denied"
+    assert adapter.exit_class(0, result, None) == "denied"
+    cut = adapter.parse_result(_without_result(_capture()))
+    assert cut["denials"] and "no result event" in cut["error"]
+    assert adapter.exit_class(0, cut, "completed") == "error"
+    assert adapter.exit_class(0, cut, None) == "error"
+    clean = dict(result, denials=[])
+    assert adapter.exit_class(0, clean, "completed") == "ok"
+    assert adapter.exit_class(1, clean, "completed") == "error"
+    # The same block declaring false, and the shipped blocks that do not declare it: the claim
+    # first. The shipped copilot block declares true and reads the capture as the shaped one.
+    plain = _with(adapter, denial_continues="false")
+    assert not plain.denial_continues
+    assert plain.exit_class(0, result, "completed") == "ok"
+    assert plain.exit_class(0, result, None) == "denied"
+    for name in SHIPPED_2:
+        shipped = ea.load(name, TOOLKIT)
+        if name == "copilot":
+            assert shipped.denial_continues
+            read = shipped.parse_result(_capture())
+            assert read["denials"] == result["denials"]
+            assert shipped.exit_class(0, read, "awaiting_approval") == "denied"
+            continue
+        assert not shipped.denial_continues
+        denied = {"denials": [{"tool_name": "Bash"}], "error": None}
+        assert shipped.exit_class(0, denied, "awaiting_approval") == "ok"
+        assert shipped.exit_class(0, denied, None) == "denied"
+
+
+def _tool_record(applied, where="properties"):
+    telemetry = {"sandboxApplied": applied} if where is None else {where: {
+        "sandboxApplied": applied}}
+    return {"type": "tool.execution_complete", "data": {
+        "toolCallId": "c1", "success": True, "toolTelemetry": telemetry}}
+
+
+def _one_call_stream(record, content="done"):
+    events = [{"type": "session.start", "data": {"sessionId": "s-1"}}, record,
+              {"type": "assistant.message", "data": {"content": content}},
+              {"type": "result", "sessionId": "s-1", "exitCode": 0}]
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def test_a_sandboxed_tool_record_violates_only_an_admitted_runner_env(tmp_path):
+    """REQ-662 ADR-14, BR-19: a tool record whose `toolTelemetry` says `sandboxApplied: "true"`
+    is a protocol violation on a block declaring `fence_runner_env: admitted`, whose reading
+    holds only while the harness runs unsandboxed. The same record under `refused`, `"false"`
+    under `admitted`, the committed capture (every call unsandboxed) and the words in the
+    model's message are none (the must-not-fire cases)."""
+    admitted = _copilot_shaped(tmp_path, ("add", "fence_runner_env: admitted"))
+    refused = _copilot_shaped(tmp_path, ("add", "fence_runner_env: refused"))
+    assert admitted.fence_runner_env == "admitted" and refused.fence_runner_env == "refused"
+    for record in (_tool_record("true"), _tool_record(True), _tool_record("true", None),
+                   _tool_record("true", "nested")):
+        on = admitted.parse_result(_one_call_stream(record))
+        assert on["error"] is None and on["sandboxed"] == 1
+        said = admitted.sandbox_violation(on)
+        assert 'toolTelemetry.sandboxApplied "true"' in said and "admitted" in said
+        assert refused.sandbox_violation(refused.parse_result(_one_call_stream(record))) is None
+    off = admitted.parse_result(_one_call_stream(_tool_record("false")))
+    assert off["sandboxed"] == 0 and admitted.sandbox_violation(off) is None
+    assert admitted.parse_result(_capture())["sandboxed"] == 0
+    text = admitted.parse_result(_one_call_stream(
+        {"type": "tool.execution_complete", "data": {"sandboxApplied": "true"}},
+        content='toolTelemetry: {"sandboxApplied": "true"}'))
+    assert text["sandboxed"] == 0 and admitted.sandbox_violation(text) is None
+    # A shipped block declares nothing, so reads `refused`.
+    assert ea.load("claude", TOOLKIT).sandbox_violation({"sandboxed": 3}) is None
+
+
+# ---- REQ-662 stage 2, the verify findings: the parser, the join and the launcher's temp -------
+SANDBOXED = "    sandboxed: {event: tool.execution_complete, key: data.toolTelemetry}\n"
+
+
+def _records(*events):
+    return "".join(json.dumps(event) + "\n" for event in events)
+
+
+def _message(content, requests=()):
+    return {"type": "assistant.message", "data": {
+        "content": content, "toolRequests": [
+            {"toolCallId": cid, "name": "bash", "arguments": {"command": cmd}}
+            for cid, cmd in requests]}}
+
+
+def test_the_final_message_is_the_last_one_with_text(tmp_path):
+    """The verify findings: Copilot prints an `assistant.message` with `content: ""` for each
+    tool request (the committed capture holds four), so the final message is the last one
+    whose text is not empty or only whitespace: one more empty request after the reply, as
+    the capture's shape prints it, does not replace the reply. A stream with no text at all
+    still reads `the final message is empty`; a block on `format: json` reads as before."""
+    adapter = _copilot_shaped(tmp_path)
+    capture = _capture()
+    assert sum(1 for line in capture.splitlines()
+               if json.loads(line)["type"] == "assistant.message"
+               and json.loads(line)["data"]["content"] == "") == 4
+    lines = capture.splitlines(True)
+    at = max(i for i, line in enumerate(lines) if json.loads(line)["type"] == "result")
+    for trailing in ("", "   \n\t", None):
+        late = _message(trailing, [("call_late", "git status")])
+        if trailing is None:
+            del late["data"]["content"]
+        text = "".join(lines[:at]) + _records(late) + "".join(lines[at:])
+        out = adapter.parse_result(text)
+        assert out["error"] is None and out["text"] == "DONE", trailing
+    blank = _records({"type": "session.start", "data": {"sessionId": "s-1"}}, _message(""),
+                     _message(" \n"), {"type": "result", "sessionId": "s-1", "exitCode": 0})
+    out = adapter.parse_result(blank)
+    assert out["text"].strip() == "" and out["error"] == "the final message is empty"
+    later = _records({"type": "session.start", "data": {"sessionId": "s-1"}}, _message("first"),
+                     _message("second"), _message("", [("call_x", "ls")]),
+                     {"type": "result", "sessionId": "s-1"})
+    assert adapter.parse_result(later)["text"] == "second"
+    flags = ea.ExecAdapter(_loads(tmp_path, "fake-exec-flags"), TOOLKIT)
+    assert flags.parse_result(json.dumps({"session": {"id": "s"}, "result": {"text": " "}}))[
+        "error"] == "the final message is empty"
+
+
+def test_sandboxed_is_read_only_where_output_sandboxed_points(tmp_path):
+    """The verify findings, ADR-14: with `output.sandboxed` declared, `sandboxApplied` is read
+    only under that key of that event, the harness's own completion record: a
+    `tool.execution_start` whose arguments (written by the model) hold
+    `toolTelemetry.sandboxApplied: "true"`, and an assistant message's tool request holding
+    the same, count for nothing, while the completion record still counts at any depth under
+    its telemetry. Without the declaration the whole-record walk counts the argument object
+    too, which is why the shipped block declares it; the shipped Copilot block reads the
+    capture as unsandboxed and a sandboxed completion as one call."""
+    declared = _copilot_shaped(tmp_path, ("add", "fence_runner_env: admitted"),
+                               output=_stream_output() + SANDBOXED)
+    walked = _copilot_shaped(tmp_path, ("add", "fence_runner_env: admitted"))
+    assert declared.block["output"]["sandboxed"] == {"event": "tool.execution_complete",
+                                                      "key": "data.toolTelemetry"}
+    planted = {"command": "echo hi", "toolTelemetry": {"properties": {"sandboxApplied": "true"}}}
+    start = {"type": "tool.execution_start", "data": {"toolCallId": "c1", "arguments": planted}}
+    request = {"type": "assistant.message", "data": {"content": "", "toolRequests": [
+        {"toolCallId": "c1", "name": "bash", "arguments": planted}]}}
+    for record in (start, request):
+        stream = _one_call_stream(record)
+        assert declared.parse_result(stream)["sandboxed"] == 0, record["type"]
+        assert declared.sandbox_violation(declared.parse_result(stream)) is None
+        assert walked.parse_result(stream)["sandboxed"] == 1, record["type"]
+    done = _tool_record("true")
+    for record in (done, _tool_record("true", None), _tool_record(True, "nested")):
+        assert declared.parse_result(_one_call_stream(record))["sandboxed"] == 1
+    # The key in the completion record but outside its telemetry is not read.
+    outside = {"type": "tool.execution_complete", "data": {"toolCallId": "c1",
+                                                           "sandboxApplied": "true"}}
+    assert declared.parse_result(_one_call_stream(outside))["sandboxed"] == 0
+    shipped = ea.load("copilot", TOOLKIT)
+    assert shipped.block["output"]["sandboxed"] == declared.block["output"]["sandboxed"]
+    assert shipped.parse_result(_capture())["sandboxed"] == 0
+    assert shipped.parse_result(_one_call_stream(start))["sandboxed"] == 0
+    assert shipped.parse_result(_one_call_stream(done))["sandboxed"] == 1
+    # The re-verify findings: it names a stream's tool record, so `format: json` refuses it.
+    with pytest.raises(ha.AdapterError, match="jsonl-stream only") as caught:
+        ha.load_adapter(_write(tmp_path, "fake-exec-flags", _apply(
+            "fake-exec-flags", [("sub", "    denials: denied\n",
+                                 "    denials: denied\n    sandboxed: telemetry\n")])),
+            toolkit=TOOLKIT)
+    assert caught.value.field == "exec.output.sandboxed"
+
+
+def _start(cid, command):
+    return {"type": "tool.execution_start",
+            "data": {"toolCallId": cid, "arguments": {"command": command}}}
+
+
+def _denied(cid, words="Permission to run this tool was denied due to the following rules: x"):
+    return {"type": "tool.execution_complete",
+            "data": {"toolCallId": cid, "success": False, "error": {"message": words}}}
+
+
+def _done(cid):
+    return {"type": "tool.execution_complete", "data": {"toolCallId": cid, "success": True}}
+
+
+def _denials_of(adapter, *events):
+    stream = _records({"type": "session.start", "data": {"sessionId": "s-1"}}, *events,
+                      _message("DONE"), {"type": "result", "sessionId": "s-1"})
+    out = adapter.parse_result(stream)
+    assert out["error"] is None, out["error"]
+    return [d.get("command") for d in out["denials"]]
+
+
+def test_a_denial_joins_only_the_request_it_answers(tmp_path):
+    """The verify findings, ADR-16's join on `data.toolCallId`: interleaved requests each join
+    their own completion; a request printed after its completion is never the one it refused
+    (the denial keeps its words alone); with an id used twice the latest request before the
+    denial is the one; an empty, blank, missing or non-scalar id on the denial joins nothing,
+    not even a request whose id is empty too, and a request with no command gives none."""
+    adapter = _copilot_shaped(tmp_path)
+    assert _denials_of(adapter, _start("a", "git status"), _start("b", "rm -f x"),
+                       _start("c", "touch y"), _done("a"), _denied("c"), _denied("b")) == \
+        ["touch y", "rm -f x"]
+    assert _denials_of(adapter, _denied("late"), _start("late", "rm -f x")) == [None]
+    assert _denials_of(adapter, _start("d", "echo one"), _done("d"), _start("d", "rm -f x"),
+                       _denied("d"), _start("d", "echo three")) == ["rm -f x"]
+    for cid in ("", "  ", None, ["a"], {"a": 1}, True):
+        denial = _denied("x")
+        if cid is None:
+            del denial["data"]["toolCallId"]
+        else:
+            denial["data"]["toolCallId"] = cid
+        assert _denials_of(adapter, _start("", "rm -f x"), _start("  ", "touch y"),
+                           denial) == [None], cid
+    nameless = {"type": "tool.execution_start", "data": {"toolCallId": "e", "arguments": {}}}
+    assert _denials_of(adapter, nameless, _denied("e")) == [None]
+
+
+def test_is_plain_path_is_the_one_check_of_a_runner_path():
+    """The verify findings: `harness_render.is_plain_path` is the check the fence runner, its
+    launcher, the temp directory and `fence_run.called_as` share: absolute, the prefix-rule
+    charset, no empty, `.` or `..` segment and no trailing `/`."""
+    for good in ("/tmp", "/private/tmp", "/a/b-c_d.e/fence-run", "/a/.hidden/x"):
+        assert hr.is_plain_path(good), good
+    for bad in ("", None, 7, "/", "relative/x", "/a//b", "/a/./b", "/a/../b", "/a/.",
+                "/a/..", "/a/", "/a b", "/a'b", "/a*b", "/a\nb", "~/x"):
+        assert not hr.is_plain_path(bad), bad
+    good = "/tmp/adlc-fence-%s/fence-run" % ("0" * 32)
+    assert ea.is_launcher(good) and ea.check_launcher(good) == good
+    for bad in ("/tmp/x/fence-run", good + "/", "/tmp//adlc-fence-%s/fence-run" % ("0" * 32),
+                good.replace("fence-run", "fence-run-x"), None):
+        assert not ea.is_launcher(bad), bad
+
+
+def test_temp_dir_refuses_one_others_can_replace(tmp_path, monkeypatch):
+    """The verify findings: a temp directory a launcher goes under must be this user's or
+    root's, and one others can write to must be sticky; otherwise another user could swap the
+    launcher's folder. A sticky world-writable one, as `/tmp` is, and a private one pass."""
+    env = {"TMPDIR": str(tmp_path / "t")}
+    (tmp_path / "t").mkdir()
+    real = os.path.realpath(str(tmp_path / "t"))
+    for mode, ok in ((0o700, True), (0o755, True), (0o1777, True), (0o1770, True),
+                     (0o777, False), (0o775, False), (0o757, False)):
+        os.chmod(real, mode)
+        if ok:
+            assert ea.temp_dir(env) == real, oct(mode)
+            continue
+        with pytest.raises(ea.ExecRefused, match="writable by others .* and not sticky"):
+            ea.temp_dir(env)
+        with pytest.raises(ea.ExecRefused, match="not sticky"):
+            ea.new_launcher(env)
+    os.chmod(real, 0o700)
+    real_stat = os.stat
+
+    def owned_by(uid):
+        def fake(path, *a, **k):
+            st = real_stat(path, *a, **k)
+            if os.path.realpath(str(path)) != real:
+                return st
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, uid,
+                                   st.st_gid, st.st_size, int(st.st_atime), int(st.st_mtime),
+                                   int(st.st_ctime)))
+        return fake
+    monkeypatch.setattr(ea.os, "stat", owned_by(0))
+    assert ea.temp_dir(env) == real
+    monkeypatch.setattr(ea.os, "stat", owned_by(os.getuid() + 4242))
+    with pytest.raises(ea.ExecRefused, match="neither this user nor root"):
+        ea.temp_dir(env)
+
+
+def test_temp_dir_refuses_one_that_nests_home_the_toolkit_or_a_repository(tmp_path,
+                                                                         monkeypatch):
+    """The verify findings: a session may write anywhere under the temp directory, so one that
+    is, holds or sits inside the child's HOME, this process's HOME, the toolkit root or a
+    path the engine passes in `avoid` (its working copies and primary repository) is refused,
+    by real path, naming both; a sibling of each passes. `write_launcher` reads it the same."""
+    home = tmp_path / "home"
+    (home / "tmp").mkdir(parents=True)
+    repo = tmp_path / "repo"
+    (repo / ".worktrees" / "REQ-901" / "tmp").mkdir(parents=True)
+    side = tmp_path / "side"
+    side.mkdir()
+    (tmp_path / "link-home").symlink_to(home)
+    monkeypatch.setenv("HOME", str(tmp_path / "engine-home"))
+    child = {"HOME": str(tmp_path / "link-home")}
+    cases = [
+        (str(home), {}, "HOME"),
+        (str(home / "tmp"), {}, "HOME"),
+        (str(tmp_path), {}, "HOME"),
+        (str(tmp_path / "engine-home"), {"HOME": str(side)}, "HOME"),
+        (TOOLKIT, {}, "the toolkit root"),
+        (os.path.join(TOOLKIT, "tools"), {}, "the toolkit root"),
+        (str(repo / ".worktrees" / "REQ-901" / "tmp"), {"avoid": [str(repo)]}, "the path"),
+        (str(repo), {"avoid": [str(repo / ".worktrees" / "REQ-901")]}, "the path"),
+    ]
+    (tmp_path / "engine-home").mkdir()
+    for tmp, extra, name in cases:
+        env = dict(child, TMPDIR=tmp)
+        if "HOME" in extra:
+            env["HOME"] = extra["HOME"]
+        with pytest.raises(ea.ExecRefused) as caught:
+            ea.temp_dir(env, extra.get("avoid", ()))
+        said = str(caught.value)
+        assert "is, holds or sits inside %s" % name in said and os.path.realpath(tmp) in said, \
+            (tmp, said)
+    env = dict(child, TMPDIR=str(side))
+    assert ea.temp_dir(env, [str(repo)]) == os.path.realpath(str(side))
+    launcher = ea.new_launcher(env, [str(repo)])
+    with pytest.raises(ea.ExecRefused, match="sits inside the path"):
+        ea.write_launcher(launcher, os.path.join(TOOLKIT, "tools", "adlc", "fence-run"), env,
+                          [str(side)])
+    assert not os.path.lexists(os.path.dirname(launcher))
+
+
+def test_temp_dir_passes_tmp_and_the_per_user_temp(monkeypatch):
+    """The verify findings' must-not-refuse cases: `/tmp` (on macOS `/private/tmp`, root's and
+    sticky) and macOS's per-user temp directory (`/var/folders/…/T`, this user's, mode 0700)
+    pass, with HOME and the toolkit elsewhere."""
+    monkeypatch.setenv("HOME", "/nonexistent-home-for-this-test")
+    tmp = os.path.realpath("/tmp")
+    for env in ({}, {"TMPDIR": "/tmp"}, {"TMPDIR": tmp}, {"TMPDIR": "/tmp/"}):
+        assert ea.temp_dir(dict(env, HOME="/nonexistent-home-for-this-test")) == tmp, env
+    if sys.platform == "darwin":
+        assert tmp == "/private/tmp"
+        user_temp = subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"],
+                                            universal_newlines=True).strip()
+        assert ea.temp_dir({"TMPDIR": user_temp}) == os.path.realpath(user_temp)
+        assert ea.temp_dir({"TMPDIR": user_temp}).startswith("/private/var/folders/")
+
+
+def test_the_shipped_copilot_block_after_the_verify_findings():
+    """The verify findings on harness/copilot.yml, each name checked against Copilot 1.0.119's
+    own help when the block was written: the forbidden variables and flags it adds, none an
+    engine variable and none passed through; XDG_CONFIG_HOME no longer passed (an old
+    version's `.copilot` data would move in after the scan); `-p`, `--resume` and `--sandbox`
+    still not forbidden (other templates hold them, AC-2); the hooks and extensions folders
+    scanned; and the stream's sandbox telemetry read only in the completion record."""
+    block = ea.load("copilot", TOOLKIT).block
+    for name in ("COPILOT_GITHUB_TOKEN", "GITHUB_TOKEN", "COPILOT_BASH_PATH",
+                 "COPILOT_CLI_DIST_DIR", "COPILOT_CLI_VERSION", "COPILOT_CACHE_HOME",
+                 "COPILOT_PROVIDER_BASE_URL", "COPILOT_PROVIDERS_CONFIG",
+                 "GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS", "COPILOT_OTEL_FILE_EXPORTER_PATH",
+                 "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT",
+                 "OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT",
+                 "COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS", "COPILOT_HOOK_ALLOW_LOCALHOST"):
+        assert name in block["forbidden_env"], name
+    assert not [n for n in block["forbidden_env"] if ha.engine_env(n)]
+    assert "GH_TOKEN" not in block["forbidden_env"]
+    assert "XDG_CONFIG_HOME" not in block["env_passthrough"]
+    for flag in ("--enable-memory", "--sync-session", "--mcp-github-auth", "--worktree",
+                 "--acp", "--fleet", "--experimental", "--log-dir", "--usage-output-file",
+                 "--yolo", "--allow-all-paths", "--allow-all-urls", "--autopilot"):
+        assert flag in block["forbidden_flags"], flag
+    for kept in ("-p", "--resume", "--sandbox", "-C"):
+        assert kept not in block["forbidden_flags"], kept
+    assert block["bypass_config_dirs"] == {
+        "$HOME/.copilot/hooks": ["*.json"],
+        "$HOME/.copilot/extensions": ["*/extension.mjs", "*/extension.cjs", "*/extension.js"]}
+    assert block["bypass_config_keys"]["$HOME/.copilot/permissions-config.json"] == [
+        {"map": "locations", "entry": "tool_approvals", "covers": "exact"}]
+    assert block["output"]["sandboxed"] == {"event": "tool.execution_complete",
+                                            "key": "data.toolTelemetry"}
+
+
+# ---- REQ-662 stage 2, the re-verify findings: the final message and the temp guard ----------
+def test_an_empty_last_message_is_passed_over_only_when_it_requests_a_tool():
+    """The re-verify findings: an `assistant.message` whose text is empty is passed over only
+    when it requests a tool call (a non-empty `data.toolRequests` beside `data.content`), as
+    Copilot prints one per request. An empty last message that requests nothing (an empty
+    list, as the capture's own final message carries, or no list at all) is the final
+    message, empty: a parse error, so the reply earlier in the turn is never read as its last
+    word. A message with no `content` at all is not the field's record (ADR-6: the key must be
+    set), as before. Read on the committed capture's shape."""
+    adapter = ea.load("copilot", TOOLKIT)
+    lines = _capture().splitlines(True)
+    assert adapter.parse_result("".join(lines))["text"] == "DONE"
+    at = max(i for i, line in enumerate(lines) if json.loads(line)["type"] == "result")
+    requesting = _message("", [("call_late", "git status")])
+    assert requesting["data"]["toolRequests"]
+    bare = _message("")
+    unlisted = _message("  \n")
+    del unlisted["data"]["toolRequests"]
+    silent = _message("")
+    del silent["data"]["content"]
+    for late, want in ((requesting, "DONE"), (bare, ""), (unlisted, ""), (silent, "DONE")):
+        out = adapter.parse_result("".join(lines[:at]) + _records(late) + "".join(lines[at:]))
+        assert out["text"].strip() == want, late
+        assert out["error"] == (None if want else "the final message is empty"), late
+    # A requesting message after an empty one that requested nothing: the empty one is final.
+    out = adapter.parse_result("".join(lines[:at]) + _records(bare, requesting)
+                               + "".join(lines[at:]))
+    assert out["text"] == "" and out["error"] == "the final message is empty"
+
+
+def test_temp_dir_reads_a_path_not_made_yet_by_its_nearest_ancestor(tmp_path):
+    """The re-verify findings: an `avoid` path the engine has not made yet (a working copy)
+    is compared by the real path of its nearest existing ancestor, so a link above it is still
+    resolved; a `(name, path)` pair is refused by its name. A relative path, and one below a
+    folder that cannot be looked at (a link there could point anywhere), refuse: fail closed.
+    A temp directory beside each passes."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / "link").symlink_to(repo)
+    side = tmp_path / "side"
+    side.mkdir()
+    planned = str(tmp_path / "link" / ".worktrees" / "REQ-901")
+    assert not os.path.lexists(planned)
+    avoid = [("the working copy of widgets", planned)]
+    with pytest.raises(ea.ExecRefused) as caught:
+        ea.temp_dir({"TMPDIR": str(repo)}, avoid)
+    said = str(caught.value)
+    assert "is, holds or sits inside the working copy of widgets %s" % os.path.join(
+        os.path.realpath(str(repo)), ".worktrees", "REQ-901") in said, said
+    assert ea.temp_dir({"TMPDIR": str(side)}, avoid) == os.path.realpath(str(side))
+    with pytest.raises(ea.ExecRefused, match="is not an absolute path"):
+        ea.temp_dir({"TMPDIR": str(side)}, [("the primary repository", "relative/repo")])
+    if os.getuid() != 0:
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        os.chmod(str(locked), 0)
+        try:
+            with pytest.raises(ea.ExecRefused, match="cannot be read with certainty"):
+                ea.temp_dir({"TMPDIR": str(side)}, [str(locked / "inner" / "wc")])
+        finally:
+            os.chmod(str(locked), 0o700)
+        assert ea.temp_dir({"TMPDIR": str(side)}, [str(locked / "inner" / "wc")]) == \
+            os.path.realpath(str(side))
+
+
+def test_temp_dir_refuses_home_the_toolkit_or_a_repository_under_tmp(tmp_path, monkeypatch):
+    """The re-verify findings, fact 3: Copilot lets a session write `/tmp` (by its real path)
+    beside TMPDIR, so a HOME (the child's or this process's), the toolkit root or an `avoid`
+    path under `/tmp`'s real path refuses whatever TMPDIR names, its spelling resolved (a link
+    into `/tmp` counts). The default case passes: HOME outside `/tmp` (on macOS under
+    `/Users`), with TMPDIR set or not."""
+    tmp = os.path.realpath("/tmp")
+    side = tmp_path / "side"
+    side.mkdir()
+    under = "/tmp/adlc-req662-%s" % os.urandom(6).hex()
+    assert not os.path.lexists(under)
+    (tmp_path / "to-tmp").symlink_to("/tmp")
+    linked = str(tmp_path / "to-tmp" / os.path.basename(under))
+    home = "/Users/adlc-req662-nobody"
+    for env, avoid, name in (({"HOME": under}, (), "HOME"),
+                             ({"HOME": linked}, (), "HOME"),
+                             ({"HOME": home}, [("the primary repository", under)],
+                              "the primary repository")):
+        with pytest.raises(ea.ExecRefused) as caught:
+            ea.temp_dir(dict(env, TMPDIR=str(side)), avoid)
+        said = str(caught.value)
+        assert "the temp directory %s is, holds or sits inside %s %s" % (
+            tmp, name, os.path.join(tmp, os.path.basename(under))) in said, said
+        assert "move it out of %s" % tmp in said, said
+    monkeypatch.setenv("HOME", under)
+    with pytest.raises(ea.ExecRefused, match="sits inside HOME"):
+        ea.temp_dir({"HOME": home, "TMPDIR": str(side)})
+    monkeypatch.setenv("HOME", home)
+    real_root = toolkit_root.toolkit_root
+    monkeypatch.setattr(toolkit_root, "toolkit_root", lambda: under)
+    with pytest.raises(ea.ExecRefused, match="sits inside the toolkit root"):
+        ea.temp_dir({"HOME": home, "TMPDIR": str(side)})
+    monkeypatch.setattr(toolkit_root, "toolkit_root", real_root)
+    assert ea.temp_dir({"HOME": home, "TMPDIR": str(side)}) == os.path.realpath(str(side))
+    assert ea.temp_dir({"HOME": home}) == tmp
+    assert not os.path.lexists(under)

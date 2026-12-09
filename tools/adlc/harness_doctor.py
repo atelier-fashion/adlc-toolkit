@@ -219,13 +219,15 @@ def deny_under_allow_status(adapter, result):
 def installed_version(adapter):
     """The installed binary's version, as ``adlc harness detect`` reports it for a detect
     name and from a PATH lookup of ``binary`` for a fixture adapter, or ``None`` when the
-    binary is absent. Mirrors :func:`binary_present`."""
+    binary is absent. Mirrors :func:`binary_present`. Either way the read takes the adapter's
+    ``version_lookup`` (REQ-662 ADR-12): detect reads the shipped adapter's, and a fixture is
+    read with its own."""
     import harness
     if adapter["name"] in ha.detect_table():
         found = harness.probe(adapter["name"])
         return found.version if found.state == "present" else None
     path = shutil.which(adapter["binary"])
-    return harness._version(path) if path else None
+    return harness._version(path, adapter=adapter) if path else None
 
 
 def exec_line(adapter, toolkit):

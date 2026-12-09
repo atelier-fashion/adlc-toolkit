@@ -5,10 +5,14 @@ placeholder, and fail on a scan of zero blocks. `exec-no-bypass` matches with th
 engine's own `exec_adapter.forbidden_in`; it is the backstop, and the control is the
 engine's closed-world argv check (BR-16). Each fixture under
 `fixtures/exec-lints/<case>/harness/` holds one violation; the must-not-fire cases are
-the real tree and a Codex-shaped block carrying architecture ADR-7's forbidden list.
+the real tree, a Codex-shaped block carrying architecture ADR-7's forbidden list and a
+Copilot-shaped one carrying ADR-13's. Copilot's fire cases are a sweep: every entry of the
+shipped `harness/copilot.yml` `forbidden_flags`, planted in turn into a copy of the clean
+Copilot fixture's launch.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -47,6 +51,7 @@ def vocabulary(case):
     ("equals-approval-mode", "launch", "--approval-mode yolo"),
     ("config-override", "launch", "-c"),
     ("isolation", "config_isolation", "--allow-all"),
+    ("allow-all-tools", "launch", "--allow-all-tools"),
 ])
 def test_exec_no_bypass_fires_on_each_spelling(case, key, entry):
     """AC-2: each spelling, `=` and two-token forms and a Codex `-c` override included."""
@@ -99,6 +104,69 @@ def test_exec_no_bypass_passes_a_codex_shaped_block():
     """The must-not-fire case for ADR-7's whole Codex list, `-c`, `-p` and `--config` in it."""
     assert no_bypass("clean") == []
     assert vocabulary("clean") == []
+
+
+def test_exec_no_bypass_passes_a_copilot_shaped_block():
+    """The must-not-fire case for ADR-13's whole Copilot list (REQ-662 TASK-345): `--resume`
+    in the resume template and the isolation flags are outside it, and `-r` in it."""
+    assert no_bypass("copilot-clean") == []
+    assert vocabulary("copilot-clean") == []
+
+
+SHIPPED_COPILOT = REPO_ROOT / "harness" / "copilot.yml"
+COPILOT_CLEAN = FIXTURES / "copilot-clean" / "harness" / "copilot.yml"
+
+
+def _shipped_copilot_forbidden():
+    """The shipped Copilot block's `forbidden_flags`, read at collection: the sweep's cases."""
+    return list(harness_yaml.load_file(str(SHIPPED_COPILOT))["exec"]["forbidden_flags"])
+
+
+def _copilot_copy(tmp_path, planted=None):
+    """A copy of the clean Copilot fixture under ``tmp_path/harness``, its `forbidden_flags`
+    the shipped list and, with ``planted``, that entry's tokens (`--flag value` as two) at the
+    end of its launch template. Returns the directory the lints scan."""
+    lines = COPILOT_CLEAN.read_text(encoding="utf-8").split("\n")
+    head = lines.index("  forbidden_flags:")
+    tail = head + 1
+    while lines[tail].startswith("    - "):
+        tail += 1
+    lines[head + 1:tail] = ["    - %s" % entry for entry in _shipped_copilot_forbidden()]
+    if planted is not None:
+        [launch] = [i for i, line in enumerate(lines) if line.startswith("  launch: [")]
+        assert lines[launch].endswith("]")
+        tokens = ", ".join(json.dumps(tok) for tok in planted.split())
+        lines[launch] = lines[launch][:-1] + ", " + tokens + "]"
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    (harness / "copilot.yml").write_text("\n".join(lines), encoding="utf-8")
+    block = harness_yaml.load_file(str(harness / "copilot.yml"))["exec"]
+    assert block["forbidden_flags"] == _shipped_copilot_forbidden()
+    return harness
+
+
+def test_the_copilot_sweep_covers_the_shipped_list():
+    """The sweep's source is the shipped block, never empty, each entry once."""
+    shipped = _shipped_copilot_forbidden()
+    assert shipped and len(set(shipped)) == len(shipped)
+    assert set(exec_adapter.ENGINE_FORBIDDEN_FLAGS) - set(shipped) == set()
+
+
+@pytest.mark.parametrize("entry", _shipped_copilot_forbidden())
+def test_exec_no_bypass_fires_on_every_shipped_copilot_entry(tmp_path, entry):
+    """AC-2, the verify findings: each entry of the shipped Copilot `forbidden_flags`, planted
+    alone into the clean Copilot fixture's launch, is the one finding."""
+    findings = check.check_exec_no_bypass(REPO_ROOT, _copilot_copy(tmp_path, entry))
+    assert [(f.check, f.message) for f in findings] == [
+        ("exec-no-bypass", f"exec.launch holds the forbidden entry {entry!r}")]
+    assert findings[0].file.endswith("copilot.yml") and findings[0].line > 1
+
+
+def test_exec_no_bypass_passes_the_clean_copilot_copy(tmp_path):
+    """The sweep's must-not-fire case: the same copy with nothing planted."""
+    harness = _copilot_copy(tmp_path)
+    assert check.check_exec_no_bypass(REPO_ROOT, harness) == []
+    assert check.check_exit_class_vocabulary(REPO_ROOT, harness) == []
 
 
 def test_exit_class_vocabulary_is_closed(monkeypatch):
