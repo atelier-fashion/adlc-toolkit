@@ -1,10 +1,10 @@
 ---
 id: REQ-662
 title: "Exec adapters for Copilot CLI, Codex, Gemini CLI and Cursor, accepted only on passing REQ-664 probes"
-status: in-progress
+status: complete
 deployable: false
 created: 2026-10-27
-updated: 2026-12-09
+updated: 2026-12-10
 component: "adlc/harness"
 domain: "adlc"
 stack: ["sh", "python", "yaml", "markdown"]
@@ -257,6 +257,8 @@ residuals (BR-19); REQ-659's structural halt is the gate.
 - [x] **Answered for Codex (2026-11-18): allowed by a prefix rule, outside the sandbox.** The design routes the Step 0 branch push through the runner (architecture ADR-9), and a push needs the network. The real runs show a runner inside the sandbox cannot push: while the runner line carried a bare fence id, Codex matched no rule, the runner ran sandboxed, and its push failed with `remote unpack failed: unable to create temporary object directory`; with the id quoted the allow matched and the branch reached the origin (`codex-exec-manual.md`, fact 1 and row `push-through-runner`). So the runner is allowed, its reach is bounded by ADR-7's audit alone, and that is declared as BR-19 (f). The allocation fence's own sandboxed control run was not made; the push decides the question. **Partly answered (2026-11-17):** `runner-prefix` reads `pass` on Codex with the runner allowed by a prefix rule: the runner was admitted and all twelve controls were refused. The sandboxed control run of the allocation fence is not done. On Codex, should the runner be allowed by a prefix rule, which REQ-655 records runs it outside the `workspace-write` sandbox, or left unmatched so it runs inside the sandbox? Inside, the network-using fences (`gh`, `git push` of id refs) may fail. Outside, ADR-7's audit is the only bound (BR-19 f). The `runner-prefix` variant and a sandboxed control run of the close-out's allocation fence decide it.
 
 ## Amendments
+
+- **2026-12-10, stage 3 (Antigravity) delivered, and the REQ is complete.** Pull request #423 carries it, merged as `dad6c92`. With Codex, Copilot and Antigravity delivered and the Cursor stage withdrawn (REQ-739), no stage is owed. No real `agy` run has yet sent a prompt with the send tag: the four recorded runs predate it, and the live script sends it from now on.
 
 - **2026-12-09, what stage 3's review changed.** The Phase-5 panel and its arbiter upheld four findings on the `agy` block, and the user decided two of them.
   - **The transcript binding.** A transcript binds to a launch by the first line of the prompt sent, not the whole prompt (ADR-24 amended). The engine makes that line a send tag, unique to that prompt, on every block that declares `denial_transcript`. `agy` had stored prompts of up to 31 KB whole, and the engine's own prompt is far larger.

@@ -806,7 +806,7 @@ Each REQ gets one headless `codex exec` session in a linked worktree, under the 
 
 ### Antigravity CLI
 
-The adapter is `harness/antigravity.yml` (REQ-658). Its probe facts are `agy` 1.5.27, from the 2026-12-09 run of `adlc harness probe antigravity` (probe tool 5.4.0, 31 launches, the version stable across 32 reads), committed as [`.adlc/research/harness-probes/antigravity.json`](.adlc/research/harness-probes/antigravity.json). A fact the adapter dates to 1.4.12 is the 2026-10-31 run's, row by row in `.adlc/research/antigravity-compatibility.md`, from the probe and a set of recorded sessions, and the 1.5.27 run reads the same on every row the adapter cites it for. The render ran end to end against the 1.4.12 binary: ETHOS reached a session and a subagent, and the session sidecar recorded `harness=antigravity`. No lite REQ has been run end to end on `agy` yet, and that dogfood is the operator's to run.
+The adapter is `harness/antigravity.yml` (REQ-658). Its probe facts are `agy` 1.5.27, from the 2026-12-09 run of `adlc harness probe antigravity` (probe tool 5.4.0, 31 launches, the version stable across 32 reads), committed as [`.adlc/research/harness-probes/antigravity.json`](.adlc/research/harness-probes/antigravity.json). A fact the adapter dates to 1.4.12 is the 2026-10-31 run's, row by row in `.adlc/research/antigravity-compatibility.md`, from the probe and a set of recorded sessions, and the 1.5.27 run reads the same on every row the adapter cites it for. The render ran end to end against the 1.4.12 binary: ETHOS reached a session and a subagent, and the session sidecar recorded `harness=antigravity`. No lite REQ was run end to end on `agy`: REQ-658 closed on 2026-12-10 with that dogfood declared unmet.
 
 `agy` updates itself and has no flag for it: a 2026-11-23 run straddled 1.4.12 to 1.5.15, and a 2026-12-09 attempt moved 1.5.15 to 1.5.27 after one launch. `AGY_CLI_DISABLE_AUTO_UPDATE=true` turns the updater off, and `=1` does not. So `adlc harness detect`, the doctor rows and the exec gate read the version as `agy --version` with that variable set (`version_lookup` in the adapter). Set it yourself for an interactive session you want to keep on the version the adapter states.
 
@@ -860,7 +860,7 @@ The toolkit has no Gemini CLI adapter. Gemini CLI is no longer available to indi
 - On 1.4.12 `agy` judged a compound line part by part, so `;`, `&&` and `$()` are parsed, and how far that goes in a session is unverified. On 1.5.27, headless, nothing is refused that no deny names, so every chain the `fence-vs-allowlist` controls tried after an allowed command ran.
 - A deny holds only in the spelling it names: on 1.5.27 `git -C <path> push --force` ran under a deny of `git push --force`.
 - The `env-prefix` and `shell-opener` wrapper shapes stay `unverified`, and no REQ-664 result lifts an omission resting on them.
-- The dogfood notes record the prompt count (REQ-658 BR-15).
+- No dogfood run was recorded, so the prompt count of an interactive lite REQ is unmeasured (REQ-658 BR-15, declared unmet).
 - The allowlist is not the gate: REQ-659's structural halt is, under the exec engine.
 <!-- /harness-loss: antigravity -->
 
