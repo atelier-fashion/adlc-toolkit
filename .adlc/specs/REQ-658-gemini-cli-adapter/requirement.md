@@ -1,10 +1,10 @@
 ---
 id: REQ-658
 title: "Antigravity CLI adapter: `agy` as a harness, evidence first, then `harness/antigravity.yml` and the route the evidence supports"
-status: in-progress
+status: complete
 deployable: false
 created: 2026-10-27
-updated: 2026-11-23
+updated: 2026-12-10
 component: "adlc/harness"
 domain: "adlc"
 stack: ["python", "sh", "json", "markdown", "yaml"]
@@ -175,6 +175,8 @@ _Permissions: not applicable — single-user machine tooling. Section omitted de
 - Windows.
 
 ## Deferred
+
+**Closed 2026-12-10, with AC-15 and BR-15, the dogfood gate, declared unmet.** The operator closed the REQ without the `agy` dogfood run. No lite REQ was run end to end on `agy`, so nothing below that a dogfood run would have measured is measured. The exec route for `agy`, REQ-662 stage 3, merged with its own recorded real runs. Every item below stays as written: declared, not owed.
 
 PR #241 merged as `31bc467` on 2026-10-31 with AC-15's dogfood owed, on the operator's approval, so this REQ stays `in-progress` until the items below close (the same treatment as REQ-655 and REQ-656). The implementing run stopped at `pr-ready`, because BR-15 makes the dogfood and the merge the operator's decision.
 

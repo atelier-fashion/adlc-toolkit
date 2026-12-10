@@ -1,10 +1,10 @@
 ---
 id: REQ-731
 title: "Reject Negative Pagination Limits"
-status: draft
+status: cancelled
 deployable: true
 created: 2026-12-02
-updated: 2026-12-02
+updated: 2026-12-10
 component: "API/pagination"
 domain: "pagination"
 stack: ["javascript", "express"]
@@ -14,6 +14,8 @@ lane: "full"
 lane_reason: "fixes API query validation for a shared pagination parser"
 lane_forced: false
 ---
+
+> **Cancelled 2026-12-10.** This is the copy of the lite REQ the Copilot dogfood run (REQ-656) wrote in `atelier-fashion`, kept as that run's record. It is not toolkit work, and the operator closed it here. Nothing in `atelier-fashion` is changed by this.
 
 ## Description
 
