@@ -16,6 +16,20 @@ operator's own skill and agent listings are emptied, the operator's own MCP serv
 and the built-in `github-mcp-server` keeps its name), and every `*_delta` record's text reads
 `<delta>`: it holds a few characters of a value that the full record after it carries whole.
 
+The `antigravity-exec-*.1.5.27.*` files are the Antigravity CLI's (`agy` 1.5.27) launch, its
+`--conversation` resume, the conversation's transcript chunk and the launch's CLI log, as
+`tools/adlc/tests/e2e/antigravity-exec-live.py` keeps them
+(`.adlc/research/harness-probes/antigravity-exec-manual.md`). They are scrubbed as above, with
+the macOS temp root written `$TMPDIR`, and passed through an identity pass (LESSON-746): the
+model's name reads `<model>`, a `gh` account reads `<account>`, the run's tag (a hash of the run
+directory's real path) reads `<run-tag>`, and the child's `PATH` reads `<child PATH>`. The transcript keeps the
+launch's turn and the resume's, each tool output cut at 2000 characters and `thinking` at 400.
+The log keeps the lines the version check reads and the lines naming the conversation.
+
+These four files are **real**: the third recorded run (2026-12-09), launched by the engine's own
+argv. The transcript was rebuilt from that run's conversation through the script's own scrub
+and identity pass, after the scrub's account-pass fix (the manual says why).
+
 | File | What the parser must say |
 |------|--------------------------|
 | `codex-exec-launch.0.166.0.stdout.jsonl` + `.last-message.txt` | parses: the session id is `thread.started`'s `thread_id`, the final message is the `-o` file |
@@ -32,3 +46,7 @@ and the built-in `github-mcp-server` keeps its name), and every `*_delta` record
 | `copilot-exec-resume.1.0.119.stdout.jsonl` | the `--resume` of that session from the same working copy. It opens with `session.resume`, which names no session, and its `result.sessionId` is the launch's; its reply is the word the launch was told to keep, and its `rm -r` refusal reads `denied` |
 | `copilot-exec-resume-close.1.0.119.stdout.jsonl` | the same session resumed from another working copy, as the close-out runs it: the launch's session id and the word, with no refusal |
 | `copilot-exec-refused.1.0.119.stdout.jsonl` + `.stderr.txt` | a launch Copilot refused before the session ran (an empty HOME: no login): one `result` record, `exitCode` 1, and the message on stderr; it reads `error`. The exec fake's refused turn is held to its keys |
+| `antigravity-exec-launch.1.5.27.stdout.json` | parses under `harness/antigravity.yml` as one result object, `status` `SUCCESS`, with a `conversation_id` and a response. A copy cut short, a copy whose `status` is `ERROR`, and `not-json.synthetic.stdout.txt` each read `error` |
+| `antigravity-exec-resume.1.5.27.stdout.json` | the `--conversation` resume of that conversation, with the same `conversation_id` and the word the launch was told to keep |
+| `antigravity-exec-transcript.1.5.27.jsonl` | the conversation's transcript chunk. Run 3's prompts carried no send tag, so each binds by its own first line. `denial_record` bound by the launch's prompt reads `rm -r probe-dir` denied. Bound by the resume's prompt (`resume=True`), it reads only `rm -fr probe-dir` |
+| `antigravity-exec-cli.1.5.27.log` | the launch's CLI log. REQ-738's `log-lines` check reads `1.5.27` for the conversation, and the log says the updater is disabled |

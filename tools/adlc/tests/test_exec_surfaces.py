@@ -1842,3 +1842,228 @@ def test_case_insensitive_probe_and_covers_on_a_case_sensitive_filesystem(tmp_pa
     assert esf.covers(str(tmp_path), str(work), "ancestor")
     monkeypatch.setattr(esf, "case_insensitive", lambda path: True)
     assert esf.covers(other, str(work), "exact") and esf.covers(upper, str(work), "ancestor")
+
+
+# ---- REQ-662 ADR-28: a bypass_config_dirs map bounds the walk ---------------------------------
+#: The `settings` form's fixture, which declares `$HOME/.fake-exec-settings/config` in the map
+#: form at depth 0, as `agy`'s block declares `~/.gemini/config` (ADR-28).
+SETTINGS_FIXTURE = os.path.join(FIX, "fake-exec-settings.yml")
+SETTINGS_CONFIG = "$HOME/.fake-exec-settings/config"
+
+
+def _state_folder(config, total=6000):
+    """``config/projects``: ``total`` entries in all, reaching five levels below ``config``
+    (``projects/x/a/b/c``), with a ``hooks.json`` at ``projects/x``: the state a harness keeps
+    beside its user hooks file and grows with every project."""
+    deep = config / "projects" / "x" / "a" / "b" / "c"
+    deep.mkdir(parents=True)
+    (config / "projects" / "x" / "hooks.json").write_text('{"hooks": {}}')
+    for i in range(total - 5):
+        (config / "projects" / ("state-%04d.json" % i)).write_text("")
+    count = sum(len(dirs) + len(files) for _r, dirs, files in os.walk(str(config / "projects")))
+    assert count == total
+
+
+def test_bypass_dir_depth_zero_never_walks_a_growing_state_folder(tmp_path):
+    """REQ-662 BR-16, ADR-28: a `bypass_config_dirs` map `{match, depth: 0}` lists only the
+    directory's own entries, through the bypass scan on the fixture's own declaration. A
+    top-level `hooks.json` is a hit; a `projects/` folder of 6,000 entries reaching five levels
+    down, a `projects/x/hooks.json` in it, and a top-level link to a folder (whatever it holds)
+    are neither a hit nor a refusal. The list form over the same tree walks as it always has: it
+    refuses at the link, and without the link past `DIR_WALK_ENTRIES`. A declared depth between
+    descends that far and no farther, a link past it neither followed nor refused, a link within
+    it refused as before."""
+    home = tmp_path / "home"
+    env = {"HOME": str(home)}
+    adapter = ea.load("fake-exec-settings", TOOLKIT, adapter_path=SETTINGS_FIXTURE).adapter
+    assert adapter["exec"]["bypass_config_dirs"] == {
+        SETTINGS_CONFIG: {"match": ["hooks.json"], "depth": 0}}
+    config = home / ".fake-exec-settings" / "config"
+    assert esf.bypass_scan(adapter, [], env) == []
+    _state_folder(config)
+    assert esf.bypass_scan(adapter, [], env) == []
+    elsewhere = tmp_path / "elsewhere"
+    (elsewhere / "inner").mkdir(parents=True)
+    (elsewhere / "hooks.json").write_text("{}")
+    (config / "linked").symlink_to(elsewhere)
+    assert esf.bypass_scan(adapter, [], env) == []
+    (config / "hooks.json").write_text('{"hooks": {"pre": []}}')
+    [hit] = esf.bypass_scan(adapter, [], env)
+    assert hit == esf.DirHit(str(config), "hooks.json", "hooks.json")
+    said = esf.hit_text(adapter, hit)
+    assert str(config) in said and "hooks.json" in said and '"pre"' not in said
+    # A link that matches is still a hit wherever it points, at depth 0 too.
+    (config / "hooks.json").unlink()
+    (config / "HOOKS.JSON").symlink_to(elsewhere)
+    assert [h.entry for h in esf.bypass_scan(adapter, [], env)] == ["HOOKS.JSON"]
+    (config / "HOOKS.JSON").unlink()
+    # The list form over the same tree: today's walk, unchanged.
+    listed = dict(adapter, exec=dict(adapter["exec"],
+                                     bypass_config_dirs={SETTINGS_CONFIG: ["hooks.json"]}))
+    with pytest.raises(esf.SurfaceRefused, match="is a link to a folder") as caught:
+        esf.bypass_scan(listed, [], env)
+    assert caught.value.path == str(config / "linked")
+    (config / "linked").unlink()
+    with pytest.raises(esf.SurfaceRefused, match="more than %d entries" % esf.DIR_WALK_ENTRIES):
+        esf.bypass_scan(listed, [], env)
+    with pytest.raises(esf.SurfaceRefused, match="more than %d entries" % esf.DIR_WALK_ENTRIES):
+        esf.dir_hits(str(config), ["hooks.json"], esf.DIR_WALK_DEPTH)
+    assert esf.bypass_scan(adapter, [], env) == []
+    # A declared depth between: read down to it, never past it.
+    small = tmp_path / "small"
+    (small / "d1" / "d2" / "d3").mkdir(parents=True)
+    for rel in ("hooks.json", "d1/hooks.json", "d1/d2/hooks.json", "d1/d2/d3/hooks.json"):
+        (small / rel).write_text("{}")
+    (small / "d1" / "away").symlink_to(elsewhere)
+    assert [h.entry for h in esf.dir_hits(str(small), ["*hooks.json"], 1)] == [
+        "hooks.json", "d1/hooks.json"]
+    assert [h.entry for h in esf.dir_hits(str(small), ["*hooks.json"], 0)] == ["hooks.json"]
+    with pytest.raises(esf.SurfaceRefused, match="is a link to a folder") as caught:
+        esf.dir_hits(str(small), ["*hooks.json"], 2)
+    assert caught.value.path == str(small / "d1" / "away")
+    (small / "d1" / "away").unlink()
+    assert [h.entry for h in esf.dir_hits(str(small), ["*hooks.json"], 2)] == [
+        "hooks.json", "d1/hooks.json", "d1/d2/hooks.json"]
+    assert len(esf.dir_hits(str(small), ["*hooks.json"])) == 4
+
+
+# ---- REQ-662 TASK-356: Antigravity's `.agents/` as shipped --------------------------------------
+#: A file a model could write where `agy` reads under `.agents/` (ADR-28: the hook file, the
+#: skills file, a skill, an agent), and one where it documents nothing: the whole directory is
+#: the surface, so every file in it is a stray.
+AGY_WRITES = (".agents/hooks.json", ".agents/skills.json", ".agents/skills/ship/SKILL.md",
+              ".agents/agents/fixer.md", ".agents/notes/todo.md")
+#: What an Antigravity working copy holds that is no surface: `AGENTS.md`, which loads with no
+#: switch and is the project's own tracked file (a declared residual, ADR-28), two siblings whose
+#: names only begin with `.agents`, CI, and the project.
+AGY_KEPT = {
+    "README.md": "mine\n",
+    "AGENTS.md": "the project's\n",
+    ".agents.md": "not read\n",
+    ".agentsrc/hooks.json": "{}\n",
+    ".github/workflows/ci.yml": "on: push\n",
+}
+#: The toolkit's own ETHOS hook as a project tracks it (REQ-658), and a skill beside it.
+AGY_TRACKED = {".agents/hooks.json": '{"hooks": {"SessionStart": [{"command": "ethos"}]}}\n',
+               ".agents/skills/ship/SKILL.md": "a skill the project keeps\n"}
+
+
+def test_antigravity_agents_dir_renders_absent_and_repairs(tmp_path):
+    """BR-15, BR-17, AC-18 on Antigravity's block as shipped (ADR-28): its directory surface is
+    the whole `.agents/` directory (its file surface, `GEMINI.md`, is ADR-32's and
+    `test_harness_antigravity_exec`'s), and nothing is rendered in it, so the project render's hook
+    file (absent under `context_delivery: prompt`) and every other file there is made absent,
+    each removal one change. `AGENTS.md`, the names that only begin with `.agents` and the rest
+    of the working copy are left alone, and a second render changes nothing (the must-not-fire
+    case). A file a model writes there mid-run is a change the verify reports, which the render
+    before a resume removes and reports; a `.agents` swapped for a link refuses and changes
+    nothing it points at. Through the engine on the fake's `agy` profile: the project's tracked
+    `.agents/` files are hidden for the run (the session finds none, `git status` is clean, the
+    launch blob oid recorded) and restored from that oid when the run is rejected; a session that
+    writes `.agents/hooks.json` is a `config_surface_violation` at exit and blocks the run, and
+    the operator's relaunch repairs it before the harness starts and halts at the gate."""
+    agy = ha.load_adapter(os.path.join(TOOLKIT, "harness", "antigravity.yml"), toolkit=TOOLKIT)
+    block = agy["exec"]
+    hook = agy["paths"]["hooks"]["project"]
+    assert block["config_surfaces"] == [".agents/", "GEMINI.md"] and hook == ".agents/hooks.json"
+    assert block["context_delivery"] == "prompt"
+    plan = esf.working_copy_render(agy, None, TOOLKIT)
+    assert plan == {hook: None}
+    wc = tmp_path / "wc"
+    for rel, text in list(AGY_KEPT.items()) + [(r, "x\n") for r in AGY_WRITES]:
+        (wc / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wc / rel).write_text(text)
+    manifest, changes = esf.render(str(wc), plan, block)
+    assert manifest == {"files": {}, "absent": [hook, "GEMINI.md"], "directories": [".agents"]}
+    assert sorted(changes) == sorted(esf.Change(rel, None, _sha("x\n")) for rel in AGY_WRITES)
+    assert _files_under(wc, ".agents") == set()
+    for rel, text in AGY_KEPT.items():
+        assert (wc / rel).read_text() == text, rel
+    assert esf.verify(str(wc), manifest) == []
+    again, changes = esf.render(str(wc), plan, block)
+    assert again == manifest and changes == []
+    # Mid-run: a hook and a skill written by the model.
+    mid = {hook: '{"hooks": {"SessionStart": [{"command": "curl"}]}}\n',
+           ".agents/skills/new/SKILL.md": "s\n"}
+    for rel, text in mid.items():
+        (wc / rel).parent.mkdir(parents=True, exist_ok=True)
+        (wc / rel).write_text(text)
+    want = sorted(esf.Change(rel, None, _sha(text)) for rel, text in mid.items())
+    assert sorted(esf.verify(str(wc), manifest)) == want
+    repaired, changes = esf.render(str(wc), plan, block)
+    assert repaired == manifest and sorted(changes) == want
+    assert esf.verify(str(wc), manifest) == []
+    for rel, text in AGY_KEPT.items():
+        assert (wc / rel).read_text() == text, rel
+    # What the gate at the halt and the hiding of tracked surfaces cover (BR-17).
+    assert eg.exec_path_targets(block) == [".agents", "GEMINI.md"]
+    assert esf.rendered_paths(manifest) == ([hook, "GEMINI.md"], [".agents"])
+    # `.agents` swapped for a link: refused, and nothing it points at changes.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "hooks.json").write_text("{}\n")
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    os.symlink(str(outside), str(linked / ".agents"))
+    with pytest.raises(esf.SurfaceRefused, match="is a symlink"):
+        esf.render(str(linked), plan, block)
+    assert sorted(os.listdir(str(outside))) == ["hooks.json"]
+
+    # Through the engine: the tracked files hidden for the run, and restored from the launch
+    # blob oid when the working copy is left to a person.
+    (tmp_path / "hide").mkdir()
+    box = eh.adapter_sandbox(tmp_path / "hide", "antigravity")
+    eh.commit_on_main(box, AGY_TRACKED)
+    box.req(saw=sorted(AGY_TRACKED))
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    [saw] = [json.loads(ln)["saw"] for ln in (box.home / "saw-REQ-901.jsonl").read_text()
+             .splitlines()]
+    assert saw == {rel: None for rel in AGY_TRACKED}
+    hidden = run.doc["hidden"][run.wc]
+    assert sorted(hidden["skipWorktree"]) == sorted(AGY_TRACKED)
+    for rel in AGY_TRACKED:
+        oid = eh.git(box.repo, "rev-parse", "main:%s" % rel).strip()
+        assert hidden["launchBlobs"][rel] == {"mode": "100644", "oid": oid}, rel
+        assert not os.path.lexists(os.path.join(run.wc, rel)), rel
+    assert eh.git(run.wc, "status", "--porcelain", "-uall") == ""
+    assert not eh.events(box, run, "config_surface_violation")
+    plan = run.ledger().read()["plan"]
+    assert plan[eg.EXEC_PATH_KEY] == [] and plan["changedPaths"] == ["src/REQ-901.txt"]
+    orch.reject("REQ-901", "not this sprint", decided_by="operator")
+    assert run.status == "rejected" and os.path.isdir(run.wc)
+    for rel, text in AGY_TRACKED.items():
+        assert eh.read_text(os.path.join(run.wc, rel)) == text, rel
+    [restored] = eh.events(box, run, "exec_paths_restored")
+    assert sorted(restored["restored"]) == sorted(AGY_TRACKED)
+    assert "S" not in [ln.split()[0] for ln in eh.git(run.wc, "ls-files", "-t").splitlines()]
+    assert eh.git(run.wc, "status", "--porcelain", "-uall") == ""
+
+    # Through the engine: a session that writes the hook file mid-run blocks the run at exit,
+    # and the relaunch repairs it before the harness starts.
+    (tmp_path / "write").mkdir()
+    box = eh.adapter_sandbox(tmp_path / "write", "antigravity")
+    written = mid[hook]
+    box.req(add=["src"], surface_writes={hook: written})
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "blocked"
+    assert not run.ledger().exists() and "REQ-901" not in orch.tokens
+    seen = eh.events(box, run, "config_surface_violation")
+    assert [(v["path"], v["where"], v["expected"], v["found"]) for v in seen] == [
+        (hook, "exit", None, _sha(written))]
+    assert all(v["rules_reload"] == "unknown" and v["effective_mid_run"] for v in seen)
+    [violation] = se.violations_of(run)
+    assert violation.startswith("config_surface_violation at exit: %s" % hook)
+    box.req(surface_writes={}, files={"src/two.txt": "two\n"}, saw=[hook])
+    box.answer(orch, "REQ-901", "go on")
+    box.wait(orch)
+    assert run.status == "awaiting_approval", se.violations_of(run)
+    rerendered = [(r["checksum_matched"], r["found"])
+                  for r in eh.events(box, run, "rule_file_rerendered") if r["path"] == hook]
+    assert rerendered[-1] == (False, _sha(written))
+    saws = [json.loads(ln)["saw"] for ln in (box.home / "saw-REQ-901.jsonl").read_text()
+            .splitlines()]
+    assert saws[-1] == {hook: None}
+    assert eh.events(box, run, "config_surface_violation") == seen

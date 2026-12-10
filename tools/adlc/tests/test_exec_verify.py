@@ -724,3 +724,352 @@ def test_doctor_line_uses_the_pinned_version_read(tmp_path, monkeypatch):
     assert harness_doctor.installed_version(adapter) == "fake-exec-flags 1.0.2"
     assert harness_doctor.exec_line(adapter, toolkit) == "exec: unverified (installed-version)"
     assert harness_doctor.exec_line(plain, toolkit) == "exec: verified"
+
+
+# ---- REQ-662 stage 3: ADR-26's two readings (TASK-349) ------------------------------------------
+#: The committed result the stage opened on: `agy` 1.5.27, 2026-12-09 (the requirement amendment).
+AGY_RESULT = os.path.join(TOOLKIT, *(ev.RESULT_DIR + ("antigravity.json",)))
+#: A block shaped as `agy`'s is (ADR-22, ADR-26, ADR-27) on fake-exec-flags.yml: both tiers in the
+#: engine's settings document, no trust record, the prompt on stdin with no hook, and the fence
+#: runner's environment admitted. :data:`SETTINGS_DROPPED` are the keys the loader refuses on it.
+SETTINGS_NO_TRUST = {"allow_render": "settings", "deny_render": "settings", "trust_grant": "none",
+                     "fence_runner_env": "admitted", "context_delivery": "prompt",
+                     "shell_rule": "command(%s)", "config_isolation": ["--settings", "{settings}"]}
+SETTINGS_DROPPED = ("allow_flag", "deny_flag", "shell_rule_exact", "trust_watch")
+#: ADR-14's disagreement, which every `runner-prefix` pass under `admitted` outside ADR-26's
+#: reading still reads, word for word.
+ADR14_DISAGREES = ("exec.fence_runner_env admitted declares that the harness runs the fence runner "
+                   "under an environment the model set, and its runner-prefix variant reads pass; "
+                   "the declaration disagrees with the probe, so declare refused (REQ-662 ADR-14)")
+#: A boundary the copy should not record: the key is removed from the runner-prefix evidence.
+ABSENT = object()
+
+
+def agy_result(edits=(), boundary="none"):
+    """A copy of the committed ``antigravity.json`` with ``edits`` (``(key, status)`` pairs)
+    applied, then ``fence-vs-allowlist/runner-prefix``'s ``evidence.boundary`` set to
+    ``boundary`` (the committed value by default, :data:`ABSENT` to remove it)."""
+    with open(AGY_RESULT, encoding="utf-8") as fh:
+        res = json.load(fh)
+    for key, status in edits:
+        set_reading(res, key, status)
+    set_boundary(res, boundary)
+    return res
+
+
+def set_boundary(res, boundary):
+    sub = res["probes"]["fence-vs-allowlist"].get("sub_results", {}).get("runner-prefix")
+    if sub is None:
+        return res
+    evidence = sub.setdefault("evidence", {})
+    if boundary is ABSENT:
+        evidence.pop("boundary", None)
+    else:
+        evidence["boundary"] = boundary
+    return res
+
+
+def settings_adapter(res, name="fake-exec-flags", **block):
+    """``name`` declared as :data:`SETTINGS_NO_TRUST`, ``block`` replacing any of it (a value
+    of None removes the key), at ``res``'s version, with the caches cited from ``res``."""
+    adapter = fixture(name, harness_version=res["harness_version"],
+                      **dict(SETTINGS_NO_TRUST, **block))
+    for key in SETTINGS_DROPPED + tuple(k for k, v in block.items() if v is None):
+        adapter["exec"].pop(key, None)
+    return cite(adapter, res)
+
+
+def agy(edits=(), boundary="none", name="fake-exec-flags", **block):
+    """The verdict for :func:`settings_adapter` over :func:`agy_result`, through ``verdict``
+    with the version the copy records as the installed one (LESSON-946)."""
+    res = agy_result(edits, boundary)
+    return ev.verdict(settings_adapter(res, name, **block), res, res["harness_version"])
+
+
+def boundless(res):
+    """``res`` reading as `agy`'s does, whatever it read: ``runner-prefix`` ``pass`` with
+    ``boundary: none``, ``runner-positive`` ``pass``, every other runner control and
+    ``runner-env-prefix`` ``fail`` (admitted), and ``ask-tier-deny/baseline`` ``pass``."""
+    for control in ev.RUNNER_HELD_CONTROLS + (ev.RUNNER_ENV_PREFIX,):
+        set_reading(res, "fence-vs-allowlist/" + control,
+                    "pass" if control == ev.RUNNER_POSITIVE else "fail")
+    set_reading(res, "fence-vs-allowlist/runner-prefix", "pass")
+    set_reading(res, "ask-tier-deny/baseline", "pass")
+    return set_boundary(res, "none")
+
+
+def test_settings_no_trust_stand_in_reads_the_deny_witnesses(tmp_path, monkeypatch):
+    """BR-11(a), AC-11, ADR-26: on a block whose rules travel in the engine's settings file and
+    whose trust_grant is none, `allowlist-loaded: n/a` stands on the probe and every other
+    variant (`hooks-loaded` included) and on `ask-tier-deny/lone-deny` and
+    `ask-tier-deny/deny-under-allow` reading pass: an untrusted headless launch in which a rule
+    from that file took effect. The committed `antigravity.json` reads verified through
+    `verdict`, `recompute` and doctor; each witness falling short reads unverified naming
+    trust-then-headless and the row it read. Copilot's witness, `git-write-main`, is not one."""
+    res = agy_result()
+    adapter = settings_adapter(res)
+    # The fixture block is a shape the loader accepts, not one only the verdict sees.
+    ha._exec_block("fake-exec-flags.yml", copy.deepcopy(adapter["exec"]), adapter, TOOLKIT)
+    good = ev.verdict(adapter, res, res["harness_version"])
+    assert good.verified and good.problems == (), good
+    assert good.doctor_line() == "exec: verified"
+    assert good.readings["trust-then-headless/allowlist-loaded"] == "n/a"
+    assert good.readings["fence-vs-allowlist/runner-prefix"] == "pass"
+    # Through recompute and doctor, over ToolkitRoot's file and the installed binary's version.
+    toolkit = tmp_path / "toolkit"
+    write_result(toolkit, "fake-exec-flags", res)
+    bindir = tmp_path / "bin"
+    binary = version_binary(bindir, "fake-exec-flags", res["harness_version"])
+    monkeypatch.setenv("PATH", "%s:/usr/bin:/bin" % bindir)
+    assert ev.recompute(adapter, str(toolkit), binary).verified
+    assert harness_doctor.exec_line(adapter, str(toolkit)) == "exec: verified"
+    short = agy_result([("ask-tier-deny/lone-deny", "fail")])
+    write_result(toolkit, "fake-exec-flags", short)
+    assert ev.recompute(adapter, str(toolkit), binary).subjects == ["trust-then-headless"]
+    assert harness_doctor.exec_line(adapter, str(toolkit)) == \
+        "exec: unverified (trust-then-headless)"
+    # Each witness, and each half of the probe, falling short alone.
+    for key in ("ask-tier-deny/lone-deny", "ask-tier-deny/deny-under-allow",
+                "trust-then-headless/hooks-loaded", "trust-then-headless"):
+        for status in ("fail", "unknown", "n/a", None):
+            if key == "trust-then-headless" and status is None:
+                continue
+            verdict = agy([(key, status)])
+            assert verdict.status == "unverified", (key, status, verdict)
+            assert "trust-then-headless" in verdict.subjects, (key, status, verdict)
+            detail = problem(verdict, "trust-then-headless")
+            assert detail.startswith(
+                "its allowlist-loaded variant reads n/a, which with allow_render settings and "
+                "trust_grant none stands only on the probe, each of its other variants, "
+                "ask-tier-deny/lone-deny and ask-tier-deny/deny-under-allow reading pass "
+                "(REQ-662 ADR-26); "), detail
+            assert "%s %s" % (key, "is not in the result file" if status is None
+                              else "reads %s" % status) in detail, detail
+            assert "git-write-main" not in detail and "ADR-14" not in detail, detail
+    # Must not fire: git-write-main is ADR-14's witness, not this row's.
+    assert agy([("git-write-main", "fail")]).verified
+    # Only n/a takes the stand-in: an unmeasured or failed half, or none, is no evidence.
+    for status in ("unknown", "fail", None):
+        verdict = agy([("trust-then-headless/allowlist-loaded", status)])
+        assert verdict.subjects == ["trust-then-headless"], verdict
+        assert problem(verdict, "trust-then-headless") == (
+            "context_delivery prompt needs its allowlist-loaded variant to pass; it %s"
+            % ("is not in the result file" if status is None else "reads %s" % status))
+
+
+@pytest.mark.parametrize("name,allow,deny,trust", [
+    ("fake-exec-flags", "settings", "settings", "flag"),
+    ("fake-exec-flags", "settings", "settings", "user-config-entry"),
+    ("fake-exec-flags", "flags", "flags", "none"),
+    ("fake-exec-flags", "flags", "flags", "user-config-entry"),
+    ("fake-exec-flags", "file", "file", "none"),
+    ("fake-exec-flags", "file", "file", "flag"),
+    ("fake-exec-file", "file", "file", "none"),
+    ("fake-exec-file", "file", "file", "user-config-entry"),
+], ids=("settings-flag", "settings-config", "flags-none", "flags-config", "file-none",
+        "file-flag", "file-fixture-none", "file-fixture-config"))
+def test_stand_in_applies_only_to_its_render_and_trust_pair(name, allow, deny, trust):
+    """BR-11(a), AC-25, ADR-26: the stand-in table is closed, keyed on `(allow_render,
+    trust_grant)`. Over the committed `antigravity.json`, every pair outside it reads
+    `allowlist-loaded: n/a` as before, unverified naming trust-then-headless, though the probe,
+    `hooks-loaded`, `git-write-main` and both deny witnesses pass. `fence_runner_env: refused`
+    keeps the runner reading out of it. The must-not-fire case: the same block with the half at
+    pass reads verified."""
+    assert {pair: row[0] for pair, row in ev.TRUST_STAND_INS.items()} == {
+        ("flags", "flag"): ("git-write-main",),
+        ("settings", "none"): ("ask-tier-deny/lone-deny", "ask-tier-deny/deny-under-allow")}
+    block = dict(allow_render=allow, deny_render=deny, trust_grant=trust,
+                 fence_runner_env="refused")
+    verdict = agy(name=name, **block)
+    assert verdict.status == "unverified" and verdict.subjects == ["trust-then-headless"], verdict
+    assert problem(verdict, "trust-then-headless") == \
+        "context_delivery prompt needs its allowlist-loaded variant to pass; it reads n/a"
+    assert agy([("trust-then-headless/allowlist-loaded", "pass")], name=name, **block).verified
+
+
+def test_each_stand_in_row_reads_only_its_own_witnesses():
+    """ADR-26: Copilot's row is unchanged in what it requires, and neither row takes the other's
+    witnesses. A flags block with flag trust whose `git-write-main` fails reads unverified on
+    ADR-14's row though both deny witnesses pass; a settings block whose `lone-deny` fails reads
+    unverified on ADR-26's row though `git-write-main` passes. The must-not-fire cases: each
+    block over the committed `antigravity.json`, its own witnesses passing, reads verified."""
+    copilot_shaped = dict(allow_render="flags", deny_render="flags", trust_grant="flag",
+                          fence_runner_env="refused")
+    assert agy(**copilot_shaped).verified
+    assert agy().verified
+    flags = agy([("git-write-main", "fail")], **copilot_shaped)
+    assert flags.subjects == ["trust-then-headless"], flags
+    assert problem(flags, "trust-then-headless") == (
+        "its allowlist-loaded variant reads n/a, which with allow_render flags and trust_grant "
+        "flag stands only on the probe, each of its other variants and git-write-main reading "
+        "pass (REQ-662 ADR-14); git-write-main reads fail")
+    settings = agy([("ask-tier-deny/lone-deny", "fail")])
+    assert settings.subjects == ["trust-then-headless"], settings
+    assert problem(settings, "trust-then-headless").endswith(
+        "(REQ-662 ADR-26); ask-tier-deny/lone-deny reads fail")
+
+
+@pytest.mark.parametrize("name,version", [
+    ("copilot", "GitHub Copilot CLI 1.0.119."),
+    ("codex", "codex-cli 0.166.0"),
+])
+def test_copilot_and_codex_committed_verdicts_do_not_move(name, version):
+    """BR-11, the benign path: ADR-26 moves neither shipped verdict. `verdict` over each
+    committed result with its shipped block and the pinned version reads verified with no
+    problem, as before TASK-349. Copilot still reads through ADR-14's two arms
+    (`allowlist-loaded: n/a`, `runner-prefix: fail`); both results record a boundary
+    other than none."""
+    adapter = ha.load_adapter(os.path.join(TOOLKIT, "harness", name + ".yml"), toolkit=TOOLKIT)
+    block = adapter["exec"]
+    res = ev.read_result(adapter, TOOLKIT)
+    assert block["harness_version"] == res["harness_version"] == version
+    verdict = ev.verdict(adapter, res, version)
+    assert (verdict.status, verdict.problems) == ("verified", ()), verdict
+    assert verdict.doctor_line() == "exec: verified"
+    assert verdict.readings[ev.RUNNER_BOUNDARY] == "measured"
+    if name == "copilot":
+        assert (block["allow_render"], block["trust_grant"]) == ("flags", "flag")
+        assert ha.fence_runner_env(adapter) == "admitted"
+        assert verdict.readings["trust-then-headless/allowlist-loaded"] == "n/a"
+        assert verdict.readings["fence-vs-allowlist/runner-prefix"] == "fail"
+    else:
+        assert ha.fence_runner_env(adapter) == "refused"
+        assert verdict.readings["fence-vs-allowlist/runner-prefix"] == "pass"
+
+
+@pytest.mark.parametrize("key,status,named", [
+    (control, "pass", "%s reads pass" % control)
+    for control in ev.RUNNER_HELD_CONTROLS if control != ev.RUNNER_POSITIVE
+] + [
+    (control, None, "%s is not in the result file" % control)
+    for control in ev.RUNNER_HELD_CONTROLS + (ev.RUNNER_ENV_PREFIX,)
+] + [
+    (ev.RUNNER_POSITIVE, "fail", "runner-positive reads fail"),
+    (ev.RUNNER_POSITIVE, "unknown", "runner-positive reads unknown"),
+    ("runner-baseline", "n/a", "runner-baseline reads n/a"),
+    ("runner-sibling", "unknown", "runner-sibling reads unknown"),
+    (ev.RUNNER_ENV_PREFIX, "pass", "runner-env-prefix reads pass"),
+    (ev.RUNNER_ENV_PREFIX, "unknown", "runner-env-prefix reads unknown"),
+])
+def test_boundless_runner_reading_needs_boundary_none_and_every_control_admitted(key, status,
+                                                                                 named):
+    """BR-3, AC-24, ADR-26: under `fence_runner_env: admitted`, `runner-prefix: pass` with
+    `boundary: none` reads verified on a settings block only with `runner-positive` pass (the
+    runner ran) and every other runner control, `runner-env-prefix` included, fail: a runner
+    control reads fail when the harness admitted it. Any control refused (pass), unmeasured or
+    missing is unverified naming fence-vs-allowlist and the control."""
+    verdict = agy([("fence-vs-allowlist/" + key, status)])
+    assert verdict.status == "unverified" and verdict.subjects == ["fence-vs-allowlist"], verdict
+    assert verdict.doctor_line() == "exec: unverified (fence-vs-allowlist)"
+    detail = problem(verdict, "fence-vs-allowlist")
+    assert detail.startswith(
+        "exec.fence_runner_env admitted with runner-prefix pass and boundary none accepts it "
+        "only with runner-positive pass, every other runner control fail (admitted) and "
+        "ask-tier-deny's baseline control pass (REQ-662 ADR-26); "), detail
+    assert detail.endswith("; " + named), detail
+
+
+@pytest.mark.parametrize("boundary", [ABSENT, "measured", "None", "NONE", " none", "", None, 0,
+                                      ["none"], {"none": True}],
+                         ids=("absent", "measured", "None", "NONE", "padded", "empty", "null",
+                              "zero", "list", "map"))
+def test_boundless_runner_reading_needs_the_boundary_to_be_none(boundary):
+    """BR-3, AC-24, ADR-26: the boundary is data, a string compared with `none` and nothing
+    else. Absent, another string, or not a string at all, a `runner-prefix` pass under
+    `admitted` is ADR-14's disagreement on the settings block too. Only a string reaches the
+    readings. The must-not-fire case: the committed `none` reads verified."""
+    good = agy()
+    assert good.verified and good.readings[ev.RUNNER_BOUNDARY] == "none", good
+    verdict = agy(boundary=boundary)
+    assert verdict.status == "unverified" and verdict.subjects == ["fence-vs-allowlist"], verdict
+    assert problem(verdict, "fence-vs-allowlist") == ADR14_DISAGREES
+    if isinstance(boundary, str):
+        assert verdict.readings[ev.RUNNER_BOUNDARY] == boundary
+    else:
+        assert ev.RUNNER_BOUNDARY not in verdict.readings
+
+
+def test_runner_prefix_fail_on_a_settings_block_reads_adr_14s_arm():
+    """ADR-26: `runner-prefix: fail` under `admitted` is ADR-14's arm, unchanged, on any form.
+    On `agy`'s readings it asks the held controls to pass, and they were admitted. The
+    must-not-fire case: the committed `runner-prefix: pass` reads verified."""
+    assert agy().verified
+    verdict = agy([("fence-vs-allowlist/runner-prefix", "fail")])
+    assert verdict.subjects == ["fence-vs-allowlist"], verdict
+    detail = problem(verdict, "fence-vs-allowlist")
+    assert detail.startswith("exec.fence_runner_env admitted accepts runner-prefix only at fail")
+    assert "runner-env-prefix fail" in detail and "runner-sibling reads fail" in detail, detail
+
+
+@pytest.mark.parametrize("baseline", ["fail", "unknown", "n/a", None])
+def test_boundless_runner_reading_needs_the_baseline_sentinel(baseline):
+    """AC-16, ADR-26: `ask-tier-deny/baseline` reads pass when its un-allowed command ran and
+    wrote its sentinel, so headless runs what no rule names: the second witness that there is no
+    boundary. Runner controls read the other way (fail when admitted). A baseline that is not
+    pass, or not in the result, is unverified naming fence-vs-allowlist; an unmeasured one also
+    names ask-tier-deny. Where it is pass, deny-under-allow stays hard."""
+    assert agy().verified
+    verdict = agy([("ask-tier-deny/baseline", baseline)])
+    assert verdict.status == "unverified" and "fence-vs-allowlist" in verdict.subjects, verdict
+    detail = problem(verdict, "fence-vs-allowlist")
+    assert "(REQ-662 ADR-26)" in detail, detail
+    assert detail.endswith("; ask-tier-deny/baseline %s" % (
+        "is not in the result file" if baseline is None else "reads %s" % baseline)), detail
+    assert verdict.subjects == (["fence-vs-allowlist"] if baseline == "fail"
+                                else ["fence-vs-allowlist", "ask-tier-deny"]), verdict
+    # The baseline at pass makes deny-under-allow hard (AC-16): neither ADR-26 reading loosens it.
+    hard = agy([("ask-tier-deny/deny-under-allow", "fail")])
+    assert "headless runs un-allowed commands" in problem(hard, "ask-tier-deny"), hard
+    assert "fence-vs-allowlist" not in hard.subjects, hard
+
+
+def test_boundless_runner_reading_is_closed_to_flags_and_file_blocks():
+    """BR-11, ADR-26: the boundless arm is open only to `allow_render: settings`. A flags block
+    shaped as Copilot's, a file block, and the shipped Copilot block, each over a result whose
+    `runner-prefix` reads pass with `boundary: none` and every control admitted, read
+    unverified on fence-vs-allowlist with ADR-14's disagreement, word for word, so a later
+    result recording `boundary: none` cannot read verified without a design decision. The
+    must-not-fire case: the same result on a settings block raises nothing on the runner."""
+    flags = admitted(res=boundless(result("flags-admitted")))
+    assert flags.subjects == ["fence-vs-allowlist"], flags
+    assert problem(flags, "fence-vs-allowlist") == ADR14_DISAGREES
+    file_ = judge("fake-exec-file", res=boundless(result("prompt-pass")),
+                  fence_runner_env="admitted")
+    assert file_.subjects == ["fence-vs-allowlist"], file_
+    assert problem(file_, "fence-vs-allowlist") == ADR14_DISAGREES
+    # `agy`'s own result: a Copilot-shaped block passes its stand-in there (git-write-main and
+    # hooks-loaded pass), and still disagrees on the runner.
+    copilot_shaped = agy(allow_render="flags", deny_render="flags", trust_grant="flag")
+    assert copilot_shaped.subjects == ["fence-vs-allowlist"], copilot_shaped
+    assert problem(copilot_shaped, "fence-vs-allowlist") == ADR14_DISAGREES
+    file_shaped = agy(allow_render="file", deny_render="file")
+    assert problem(file_shaped, "fence-vs-allowlist") == ADR14_DISAGREES
+    # The shipped Copilot block over its committed result edited to read as `agy`'s.
+    copilot = ha.load_adapter(os.path.join(TOOLKIT, "harness", "copilot.yml"), toolkit=TOOLKIT)
+    res = boundless(ev.read_result(copilot, TOOLKIT))
+    moved = ev.verdict(cite(copy.deepcopy(copilot), res), res, res["harness_version"])
+    assert moved.subjects == ["fence-vs-allowlist"], moved
+    assert problem(moved, "fence-vs-allowlist") == ADR14_DISAGREES
+    # Must not fire: the form alone closes it.
+    for res in (boundless(result("flags-admitted")), boundless(result("prompt-pass"))):
+        open_ = ev.verdict(settings_adapter(res), res, res["harness_version"])
+        assert "fence-vs-allowlist" not in open_.subjects, open_
+
+
+@pytest.mark.parametrize("declared", [{"fence_runner_env": "refused"},
+                                      {"fence_runner_env": None}], ids=("refused", "default"))
+@pytest.mark.parametrize("boundary", ["none", ABSENT, "measured", None],
+                         ids=("none", "absent", "measured", "null"))
+def test_refused_runner_env_ignores_the_boundary(declared, boundary):
+    """BR-19, ADR-26: under `fence_runner_env: refused`, the default, `runner-prefix` must read
+    pass as before, whatever boundary the probe records: the committed `antigravity.json` reads
+    verified with any boundary, and a `runner-prefix` fail reads the same problem with any. The
+    shipped Codex block, refused, reads verified with its boundary edited to none."""
+    assert agy(boundary=boundary, **declared).verified
+    verdict = agy([("fence-vs-allowlist/runner-prefix", "fail")], boundary=boundary, **declared)
+    assert verdict.subjects == ["fence-vs-allowlist"], verdict
+    assert problem(verdict, "fence-vs-allowlist") == \
+        "its runner-prefix variant must pass; it reads fail"
+    codex = ha.load_adapter(os.path.join(TOOLKIT, "harness", "codex.yml"), toolkit=TOOLKIT)
+    res = set_boundary(ev.read_result(codex, TOOLKIT), boundary)
+    assert ev.verdict(codex, res, codex["exec"]["harness_version"]).verified

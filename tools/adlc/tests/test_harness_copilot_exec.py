@@ -172,16 +172,17 @@ def test_copilot_context_delivery_hooks_is_refused_by_the_preflight(tmp_path):
     assert not box.argvs()
 
 
-def test_antigravity_stays_unstaged_and_refused_by_name():
-    """REQ-662 Amendments: stage 2 stages Copilot alone; Antigravity keeps its placeholder and
-    is refused by name, the refusal naming what is staged."""
-    loaded = ha.load_adapter(os.path.join(TOOLKIT, "harness", "antigravity.yml"),
-                             toolkit=TOOLKIT)
-    assert loaded["exec"] == {"flags": "unverified"}
+def test_an_unstaged_adapter_is_refused_naming_the_staged_ones():
+    """REQ-662 Amendments: stage 2 staged Copilot and stage 3 Antigravity, so no shipped adapter
+    keeps a placeholder; the test-only `viafix` adapter, which does, is refused by name, the
+    refusal naming what is staged."""
+    assert ea.staged_harnesses(TOOLKIT) == ["copilot", "codex", "antigravity"]
+    viafix = os.path.join(HERE, "fixtures", "harness", "viafix.yml")
+    assert ha.load_adapter(viafix, toolkit=TOOLKIT)["exec"] == {"flags": "unverified"}
     with pytest.raises(ea.ExecRefused) as caught:
-        ea.load("antigravity", TOOLKIT)
-    assert str(caught.value) == ("harness antigravity has no exec block yet (REQ-662 ships one "
-                                 "harness per stage; copilot, codex are staged)")
+        ea.load("viafix", TOOLKIT, adapter_path=viafix)
+    assert str(caught.value) == ("harness viafix has no exec block yet (REQ-662 ships one "
+                                 "harness per stage; copilot, codex, antigravity are staged)")
 
 
 def test_copilot_launch_and_resume_argv_snapshot():
@@ -703,11 +704,13 @@ def test_the_runner_under_the_toolkit_is_refused_where_the_launcher_runs(tmp_pat
     assert run.exec["exitClass"] == "denied", run.exec
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex"])
-def test_claude_and_codex_name_the_runner_itself(tmp_path, harness):
-    """Fact 3 changes nothing for an adapter declaring no launcher: its run's record names
+@pytest.mark.parametrize("harness", ["claude", "codex", "antigravity"])
+def test_adapters_without_a_launcher_name_the_runner_itself(tmp_path, harness):
+    """Fact 3 changes nothing for an adapter declaring no launcher (Claude, Codex, and
+    Antigravity, whose session calls the runner at ToolkitRoot, ADR-27): its run's record names
     none, and its prompt's runner lines and its allow name the runner under the toolkit."""
     box = eh.adapter_sandbox(tmp_path, harness)
+    assert box.adapter().fence_runner_launcher == "none"
     orch = box.go(shared=True)
     run = orch.runs["REQ-901"]
     assert "runnerLauncher" not in run.doc
@@ -723,7 +726,8 @@ def test_prompt_runner_lines_name_the_runner_they_are_given():
     runner line and note, and the runner under the toolkit without one, for each adapter."""
     launcher = "/private/tmp/adlc-fence-%s/fence-run" % ("a" * 32)
     real = os.path.join(os.path.realpath(TOOLKIT), "tools", "adlc", "fence-run")
-    for adapter in (copilot(), ea.load("claude", TOOLKIT), ea.load("codex", TOOLKIT)):
+    for adapter in (copilot(), ea.load("claude", TOOLKIT), ea.load("codex", TOOLKIT),
+                    ea.load("antigravity", TOOLKIT)):
         for runner, named in ((launcher, launcher), (None, real)):
             prompt = ep.pipeline_prompt(TOOLKIT, TOOLKIT, "REQ-901", BRANCH, "/abs/repo", WT,
                                         adapter=adapter, runner=runner).decode("utf-8")

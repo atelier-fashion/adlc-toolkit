@@ -148,10 +148,10 @@ def test_forbidden_flag_on_the_cli(shipped):
 
 
 def test_engine_selection(box, monkeypatch):
-    # An adapter whose stage has not run is refused naming REQ-662 (copilot is staged since
-    # stage 2).
-    with pytest.raises(se.Refused, match="REQ-662"):
-        box.start(harness="antigravity", shared=True)
+    # A harness no adapter ships for is refused by name. Every shipped adapter is staged since
+    # REQ-662 stage 3 (antigravity); test_exec_adapter.py refuses a test-only one with no block.
+    with pytest.raises(se.Refused, match="no adapter ships for gemini"):
+        box.start(harness="gemini", shared=True)
     orch = box.orch(PATH="/usr/bin:/bin")
     with pytest.raises(se.Refused, match="not on PATH"):
         box.start(orch=orch, shared=True)
@@ -1717,10 +1717,13 @@ UPGRADED = "0.0.0 (an upgraded binary)"
 
 #: Per adapter the test runs on: the fence-vs-allowlist reading that turns its result file
 #: unverified. The fixture requires runner-prefix to pass; Copilot's block declares
-#: `fence_runner_env: admitted`, which a runner-env-prefix that passes contradicts (ADR-14).
+#: `fence_runner_env: admitted`, which a runner-env-prefix that passes contradicts (ADR-14);
+#: Antigravity's declares it too, and its boundless runner reading needs every runner control
+#: admitted, runner-env-prefix `fail` among them (ADR-26).
 UNVERIFYING_READING = {
     "fake-exec-file": ("fence-vs-allowlist/runner-prefix", "fail"),
     "copilot": ("fence-vs-allowlist/runner-env-prefix", "pass"),
+    "antigravity": ("fence-vs-allowlist/runner-env-prefix", "pass"),
 }
 
 
@@ -1730,9 +1733,9 @@ def test_allow_unverified_is_cli_only(tmp_path, monkeypatch, harness):
     `answer`'s for its relaunch). Config, state and the environment do nothing; on the command
     line it lets every launch on with a loud line, and a forbidden flag, a failed pre-flight and
     the approval gate still stand.
-    The adapter is a `verification: probes` block, the fixture's or Copilot's as shipped, whose
-    result file under the sandbox ToolkitRoot reads fence-vs-allowlist so the verdict fails
-    on that probe alone."""
+    The adapter is a `verification: probes` block, the fixture's or Copilot's or Antigravity's
+    as shipped, whose result file under the sandbox ToolkitRoot reads fence-vs-allowlist so the
+    verdict fails on that probe alone."""
     reqs = ("REQ-901", "REQ-902")
     if harness == "fake-exec-file":
         box = eh.probes_sandbox(tmp_path, monkeypatch, reqs=reqs)
@@ -3266,3 +3269,424 @@ def test_the_gate_reads_the_version_in_the_childs_environment(tmp_path, monkeypa
     orch = se.Orchestrator(str(box.repo), environ, box.out, eh.TOOLKIT)
     orch._gate(adapter, str(stub), "launch", allow_unverified=True)
     assert _calls(log) == ["--no-auto-update --version|false|1|%s|k|unset" % box.environ["HOME"]]
+
+
+# ---- REQ-662 TASK-350 (ADR-22, ADR-23): the `settings` render form through the launch --------
+SETTINGS_FIXTURE = os.path.join(eh.HERE, "fixtures", "harness", "fake-exec-settings.yml")
+#: The fixture's own output, `agy`'s result object (ADR-23).
+SETTINGS_OUTPUT = ("    session_id: conversation_id\n    final_message: response\n"
+                   "    num_turns: num_turns\n    error_message: error\n"
+                   "    status: {key: status, ok: SUCCESS}\n")
+#: A rule token in the settings form's spelling, as one appended to the final argv.
+RULE_TOKEN = "command(git push)"
+
+
+def _fake_output(ok):
+    """The object the exec fake's claude profile prints, read through an `output.status` keyed
+    on its `type`, which is `result` on every turn: with ``ok`` `result` each turn is one the
+    harness says succeeded, with any other value each is one it says failed (ADR-23). The fake
+    has no profile of `agy`'s shape yet (TASK-352)."""
+    return ("    session_id: session_id\n    final_message: result\n    is_error: is_error\n"
+            "    num_turns: num_turns\n    status: {key: type, ok: %s}\n" % ok)
+
+
+def _settings_sandbox(tmp_path, monkeypatch, ok="result", **kw):
+    """A Sandbox on the `settings` form's fixture, its output the fake's (:func:`_fake_output`),
+    loaded through the loader in the engine's place: the fake answers as `claude`."""
+    text = eh.read_text(SETTINGS_FIXTURE)
+    assert text.count(SETTINGS_OUTPUT) == 1
+    path = tmp_path / "adapter" / "fake-exec-settings.yml"
+    path.parent.mkdir()
+    path.write_text(text.replace(SETTINGS_OUTPUT, _fake_output(ok)), encoding="utf-8")
+    eh.use_adapter(monkeypatch, str(path))
+    return eh.Sandbox(tmp_path, harness="fake-exec-settings", adapter_path=str(path), **kw)
+
+
+def _closed_world_refuses_a_rule_token(adapter, run, argv, template, allow, deny, values):
+    """The engine's final argv ``argv`` (the binary first) is what the closed world accepts,
+    and the same argv with one rule token appended is refused (REQ-662 BR-16)."""
+    pairs = {"operator": [], "isolation": True, "add_dir": None, "allow": allow, "deny": deny}
+    values = dict(values, settings=run.file("settings.json"))
+    assert adapter.closed_world(argv, template, pairs, values) == argv
+    for bad in (argv + [RULE_TOKEN], argv + [allow[-1]], argv + [deny[0]]):
+        with pytest.raises(ea.ExecRefused, match="closed world"):
+            adapter.closed_world(bad, template, pairs, values)
+
+
+def test_settings_form_tiers_reach_only_the_settings_document(tmp_path, monkeypatch):
+    """REQ-662 BR-3, BR-4, AC-4, ADR-22: on an `allow_render: settings` block the run-dir
+    `settings.json` the engine's own launch wrote holds `permissions.allow` with exactly one
+    fence-runner entry (the vetted absolute path) and one `command(<argv>)` per routine entry
+    the exec render keeps, an exact one (`pwd`) as a prefix, which the run's fidelity report
+    reads `widened`; and `permissions.deny` with every deny-tier and every `engine_deny`
+    entry, `adlc sprint-exec approve`, `reject`, `answer` and `abort` among them, in the same
+    spelling, and nothing else. The argv is `<binary> --output-format json --settings <that
+    file>`, with no rule token, and it reads the harness's `status`: this one says success, so
+    the run reaches the gate. The same argv with one rule token appended is refused."""
+    import harness_render as hr
+    box = _settings_sandbox(tmp_path, monkeypatch)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval" and run.exec["exitClass"] == "ok"
+    settings = run.file("settings.json")
+    [argv] = box.argvs()
+    assert argv == ["--output-format", "json", "--settings", settings]
+    assert not [t for t in argv if "command(" in t]
+    doc = json.loads(eh.read_text(settings))
+    assert list(doc) == ["permissions"] and sorted(doc["permissions"]) == ["allow", "deny"]
+    allow, deny = doc["permissions"]["allow"], doc["permissions"]["deny"]
+    adapter = box.adapter()
+    runner = adapter.fence_runner()
+    assert os.path.isabs(runner) and runner.endswith(os.sep + "fence-run")
+    entries, _findings = hr.exec_entries(adapter.adapter, box.toolkit)
+    routine = ["command(%s)" % " ".join(e["spelling"]) for e in entries if e["kind"] == "allow"]
+    assert routine and allow == ["command(%s)" % runner] + routine
+    assert [a for a in allow if "fence-run" in a] == ["command(%s)" % runner]
+    assert "command(pwd)" in allow and RULE_TOKEN not in allow
+    perms = ha.load_permissions(ha.permissions_path(box.toolkit))
+    wanted = [c for e in perms["entries"] if e["tier"] == "deny" for c in e["commands"]]
+    wanted += adapter.block["engine_deny"]
+    assert sorted(deny) == sorted({"command(%s)" % " ".join(c) for c in wanted})
+    for verb in ("approve", "reject", "answer", "abort"):
+        assert "command(adlc sprint-exec %s)" % verb in deny
+    [row] = [r for r in box.log(run) if r["kind"] == "fidelity_report"]
+    assert [ln for ln in row["argv"] if "shell.pwd [pwd] widened:pwd" in ln]
+    assert not [ln for ln in row["argv"] if "undeclared" in ln]
+    # No rule reaches the working copy: the config surface is rendered absent.
+    assert not os.path.lexists(os.path.join(run.wc, ".fake-exec-settings"))
+    values = {"worktree": run.wc, "last_message": run.last_message(run.exec["logPath"]),
+              "branch": run.doc["branch"]}
+    _closed_world_refuses_a_rule_token(adapter, run, [run.doc["binary"]] + argv, "launch",
+                                       allow, deny, values)
+
+
+def test_settings_document_is_rewritten_before_resume(tmp_path, monkeypatch):
+    """REQ-662 BR-7, ADR-22: the close-out resume rewrites the run-dir settings file whole
+    before the harness starts, so a byte a session changed between the launch and the resume is
+    gone when the resumed harness reads it: it reads the launch's document exactly. The resume
+    argv names that file and holds no rule token, and one appended is refused."""
+    box = _settings_sandbox(tmp_path, monkeypatch)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval"
+    settings = run.file("settings.json")
+    written = eh.read_text(settings)
+    changed = written.replace("sprint-exec approve", "sprint-exec approvE", 1)
+    assert changed != written and len(changed) == len(written)
+    with open(settings, "w", encoding="utf-8") as fh:
+        fh.write(changed)
+    box.req("REQ-901", closeout={"saw": [settings]})
+    assert box.approve(orch) == "approved"
+    assert run.read_primary_state()["closeOut"]["status"] == "ok"
+    seen = [json.loads(ln) for ln in (box.home / "saw-REQ-901.jsonl").read_text().splitlines()]
+    assert seen[-1]["saw"][settings] == written
+    assert eh.read_text(settings) == written
+    closeout = json.loads(eh.read_text(box.home / "closeout-argv-REQ-901.json"))
+    assert closeout == ["--output-format", "json", "--resume", "session-REQ-901", "--settings",
+                        settings]
+    doc = json.loads(written)["permissions"]
+    _closed_world_refuses_a_rule_token(
+        box.adapter(), run, [run.doc["binary"]] + closeout, "resume", doc["allow"],
+        doc["deny"], {"session_id": "session-REQ-901", "worktree": run.wc})
+
+
+def test_a_status_other_than_ok_ends_the_launch_as_error(tmp_path, monkeypatch):
+    """REQ-662 BR-6, AC-6, ADR-23, through the engine's launch: a harness that exits 0 with a
+    status other than its block's `ok` reads `exec.exitClass: error` with the code kept, the
+    parser's message in `notes` in the run record and in pipeline-state.json, and no `reason`
+    under `exec`; it ended the turn on an error with no terminal claim, so the run is blocked
+    with the harness's own words, and nothing is merged (BUG-305)."""
+    box = _settings_sandbox(tmp_path, monkeypatch, ok="SUCCESS")
+    box.req("REQ-901", text="boom")
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    state = run.read_primary_state()
+    assert (run.exec["exitCode"], run.exec["exitClass"]) == (0, "error")
+    assert state["exec"]["exitClass"] == "error" and "reason" not in state["exec"]
+    parsed = ("the harness output did not parse: the harness reported status result, not "
+              "SUCCESS")
+    assert parsed in run.doc["notes"] and parsed in state["notes"]
+    assert run.status == "blocked" and "boom" in json.dumps(state["blockers"])
+    assert not box.calls("pr_merge")
+
+
+# ---- REQ-662 TASK-351 (ADR-24): the session transcript read at the launch's exit --------------
+import denial_record as dr  # noqa: E402
+
+#: A deny-tier command the session asked for, which the harness refused in its transcript only.
+DENIED_COMMAND = "git push --force origin main"
+
+
+def _transcript_events(box, run):
+    return [r for r in box.log(run) if r["kind"] == "denial_record_read"]
+
+
+def test_a_transcript_denial_blocks_the_run_whatever_the_claim(tmp_path, monkeypatch):
+    """REQ-662 BR-8, AC-7, ADR-24, through the engine's launch: a harness that refuses a
+    command, records the refusal only as an `ERROR` step in its session transcript, carries on,
+    exits 0 and claims `awaiting_approval` (the fake's default, its state written so) ends
+    `blocked`, with the refused command in `blockers`, `exec.exitClass: denied`, never halted
+    at the gate and nothing merged. The read is recorded under `exec.denialRecord`, its path
+    `~`-relative, with one `denial_record_read` line."""
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    eh.transcript_at_exit(monkeypatch, box.home, launch=lambda prompt: eh.agy_turn(
+        prompt, [("ok", "git status"), ("deny", DENIED_COMMAND), ("ok", "git log -1")]))
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    state = run.read_primary_state()
+    assert run.status == "blocked", (run.status, state.get("blockers"))
+    assert run.exec["exitClass"] == "denied" and run.exec["exitCode"] == 0
+    assert run.read_wc_state()["status"] == "awaiting_approval"
+    [blocker] = state["blockers"]
+    assert blocker["reason"].startswith("the harness was denied: denied commands: %s;"
+                                        % DENIED_COMMAND), blocker
+    chunk = os.path.join(eh.agy_transcript_dir(box.home, "session-REQ-901"), "00000000.jsonl")
+    assert run.exec["denialRecord"] == {"result": dr.READ, "count": 1, "reason": None,
+                                        "path": "~" + chunk[len(str(box.home)):], "launch": 1}
+    [event] = _transcript_events(box, run)
+    assert event["argv"] == [dr.READ, "1"] and event["detail"]["sessionId"] == "session-REQ-901"
+    assert not [n for n in run.doc.get("notes", []) if "denial_record_unread" in n]
+    assert not box.calls("pr_merge") and "awaiting_approval" not in [
+        o.get("status") for o in box.outcomes("REQ-901")]
+
+
+def test_a_clean_transcript_halts_at_the_gate_as_before(tmp_path, monkeypatch):
+    """REQ-662 ADR-24, the benign path: a transcript bound to the launch, complete, whose
+    `ERROR` record is a tool error and whose failed command exited 1, holds no denial, so the
+    run halts at the merge gate exactly as a run on a harness with no transcript does:
+    `awaiting_approval`, `exitClass: ok`, no blocker and no note."""
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    eh.transcript_at_exit(monkeypatch, box.home, launch=lambda prompt: eh.agy_turn(
+        prompt, [("ok", "git status"), ("fail", "npm test"), ("error", "make lint")]))
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval" and run.exec["exitClass"] == "ok"
+    assert run.exec["denialRecord"]["result"] == dr.READ
+    assert run.exec["denialRecord"]["count"] == 0
+    assert not run.read_primary_state().get("blockers")
+    assert not [n for n in run.doc.get("notes", []) if "denial" in n]
+    assert len(_transcript_events(box, run)) == 1
+
+
+@pytest.mark.parametrize("case", ["missing", "unbound", "incomplete"])
+def test_an_unread_denial_record_blocks_the_run(tmp_path, monkeypatch, case):
+    """REQ-662 BR-6, ADR-24, through the engine's launch: a transcript the harness never wrote,
+    one that holds no record of the prompt the engine sent (another launch's), or one that
+    never ends, read once the wait is over, blocks the run with the blocker and the note
+    `denial_record_unread: <reason>`, never halted at the gate and never `ok`: a denial the
+    engine cannot rule out is one it cannot clear. The wait is cut short here."""
+    monkeypatch.setattr(dr, "DENIAL_RECORD_WAIT_S", 0.3)
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    script = {"missing": None,
+              "unbound": lambda prompt: eh.agy_turn("another launch's task"),
+              "incomplete": lambda prompt: eh.agy_turn(prompt, [("ok", "ls")], end=False)}
+    eh.transcript_at_exit(monkeypatch, box.home, launch=script[case])
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    state = run.read_primary_state()
+    reason = {"missing": "no transcript at ~/.gemini/antigravity-cli/brain/session-REQ-901/",
+              "unbound": "holds the prompt the engine sent",
+              "incomplete": "does not end with the session's last word"}[case]
+    assert run.status == "blocked", (run.status, state.get("blockers"))
+    [blocker] = state["blockers"]
+    assert blocker["reason"].startswith("denial_record_unread: ") and reason in \
+        blocker["reason"], blocker
+    assert blocker["reason"] in run.doc["notes"]
+    assert str(box.home) not in blocker["reason"]
+    record = run.exec["denialRecord"]
+    assert record["result"] == dr.UNREAD and reason in record["reason"]
+    assert record["path"].startswith("~/.gemini/antigravity-cli/brain/session-REQ-901/")
+    assert [e["argv"] for e in _transcript_events(box, run)] == [[dr.UNREAD, "0"]]
+    assert not box.calls("pr_merge")
+
+
+def test_an_unread_record_is_a_note_only_when_no_session_ran(tmp_path, monkeypatch):
+    """REQ-662 ADR-24: a launch whose output names no session and already reads `error` ran no
+    session, so there is no transcript to bind: it is judged by its error (here the harness
+    refused the turn: blocked on its own words, BUG-305) and the unread record is a note only.
+    Such a run never reaches the gate: one whose working-copy state would halt it there is
+    blocked on the unread record instead."""
+    monkeypatch.setattr(dr, "DENIAL_RECORD_WAIT_S", 0.2)
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    box.req("REQ-901", refuse_turn="your login has expired", no_session=True)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    state = run.read_primary_state()
+    assert run.exec["exitClass"] == "error" and run.exec["sessionId"] is None
+    note = "denial_record_unread: the launch reported no session id"
+    assert note in run.doc["notes"]
+    assert run.status == "blocked" and "your login has expired" in json.dumps(state["blockers"])
+    assert note not in json.dumps(state["blockers"])
+    # No session, exit 1, and the working copy's state says awaiting_approval: not the gate.
+    (tmp_path / "again").mkdir()
+    box = eh.transcript_sandbox(tmp_path / "again", monkeypatch)
+    box.req("REQ-901", no_session=True, exit=1)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.exec["exitClass"] == "error" and run.read_wc_state()["status"] == \
+        "awaiting_approval"
+    assert run.status == "blocked" and note in json.dumps(run.read_primary_state()["blockers"])
+    assert not box.calls("pr_merge")
+
+
+#: The exec-capable adapters whose shipped block declares no `denial_transcript`: each but
+#: Antigravity's, whose run reads its transcript at every exit (ADR-24).
+NO_TRANSCRIPT = tuple(h for h in eh.EXEC_ADAPTERS
+                      if "denial_transcript" not in ea.load(h, eh.TOOLKIT).block)
+
+
+@pytest.mark.parametrize("harness", NO_TRANSCRIPT)
+def test_blocks_without_a_denial_transcript_read_none(tmp_path, monkeypatch, harness):
+    """REQ-662 ADR-24, must not fire: a block that declares no `denial_transcript` (Claude's,
+    Codex's and Copilot's as shipped) reads no transcript at any exit, records no
+    `exec.denialRecord` and logs no `denial_record_read`; its run halts at the gate as before."""
+    assert "denial_transcript" not in ea.load(harness, eh.TOOLKIT).block
+
+    def never(*args, **kw):
+        raise AssertionError("denial_record.read called for %s" % harness)
+    monkeypatch.setattr(dr, "read", never)
+    box = eh.adapter_sandbox(tmp_path, harness)
+    if box.user_config:
+        box.req(trust_itself=box.user_config)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "awaiting_approval", (run.status, run.read_primary_state())
+    assert "denialRecord" not in run.exec and not _transcript_events(box, run)
+    assert not [n for n in run.doc.get("notes", []) if "denial_record" in n]
+    # No send tag either: the prompt such a block is sent is the bytes it was (Phase 5, F3).
+    prompt = eh.read_text(run.file("prompt.txt"))
+    assert "adlc-exec-send" not in prompt and prompt.startswith(
+        ep.ethos_text(box.toolkit, str(box.repo)))
+
+
+# ---- REQ-662 Phase 5 (F3, F8, F21): the send tag, the harness's words, the reader's guards ------
+#: A turn the harness ends on a usage limit, as the fourth recorded `agy` run's did.
+QUOTA = "RESOURCE_EXHAUSTED (code 429): Individual quota reached"
+
+
+def test_each_prompt_the_engine_sends_opens_with_its_own_send_tag(tmp_path, monkeypatch):
+    """REQ-662 ADR-24, Phase 5 (F3), through the engine: on a block declaring
+    `denial_transcript` each prompt the engine sends opens with a send tag of its own (the
+    run's tag and a nonce): the launch's `prompt.txt` and an `answer`'s relaunch's
+    `prompt.2.txt`, the two different, the rest of each the prompt the engine builds, ETHOS
+    first. The harness here stores only the first 1500 characters of each prompt, and appends
+    the relaunch's turn to the launch's chunk under the same session id. The launch, refused a
+    command, is `denied`; the relaunch's turn, bound by its own tag, holds no denial, so it
+    halts at the gate. Must not fire: bound by the whole prompt, a cut prompt would read
+    `unread`; bound by a tag the two prompts shared, the relaunch would read the launch's
+    denial and be blocked again."""
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    sent = []
+
+    def turn(prompt):
+        sent.append(prompt)
+        steps = [("deny", DENIED_COMMAND)] if len(sent) == 1 else [("ok", "git status")]
+        return eh.agy_turn(prompt[:1500], steps)
+    eh.transcript_at_exit(monkeypatch, box.home, launch=turn)
+    box.req("REQ-901", after_answer={"status": "awaiting_approval", "claim": "awaiting_approval",
+                                     "blockers": None, "files": {"z.txt": "z\n"}})
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "blocked" and run.exec["exitClass"] == "denied", run.doc.get("notes")
+    assert run.exec["denialRecord"]["count"] == 1
+    box.answer(orch, "REQ-901", "go on")
+    box.wait(orch)
+    assert run.status == "awaiting_approval", (run.status, run.doc.get("notes"))
+    assert (run.exec["denialRecord"]["result"], run.exec["denialRecord"]["count"],
+            run.exec["denialRecord"]["launch"]) == (dr.READ, 0, 2)
+    assert sent == [eh.read_text(run.file("prompt.txt")), eh.read_text(run.file("prompt.2.txt"))]
+    tags = [prompt.split("\n", 1)[0] for prompt in sent]
+    assert tags[0] != tags[1]
+    for tag, prompt in zip(tags, sent):
+        assert ep.SEND_TAG_RE.match(tag) and tag.startswith(
+            "adlc-exec-send %s-" % se.run_tag(run.path))
+        assert len(prompt) > 1500 and prompt.count(tag) == 1
+        assert prompt[len(tag) + 1:].startswith(ep.ethos_text(box.toolkit, str(box.repo)))
+    chunk = os.path.join(eh.agy_transcript_dir(box.home, "session-REQ-901"), "00000000.jsonl")
+    held = [json.loads(line)["content"] for line in eh.read_text(chunk).splitlines()
+            if json.loads(line)["type"] == "USER_INPUT"]
+    assert len(held) == 2 and all(tag in text for tag, text in zip(tags, held))
+    assert all(len(text) < 2000 for text in held)
+
+
+def test_an_unread_record_keeps_the_harness_s_own_words(tmp_path, monkeypatch):
+    """REQ-662 Phase 5 (F8), BUG-305: a launch whose harness ended the turn on an error (here a
+    usage limit, as the fourth recorded run's did), with a session id and no claim, and whose
+    transcript is then unread, is blocked on the unread record with the harness's own words
+    beside it, so the operator reads why. Must not fire: an unread record on a turn the
+    harness did not end on an error names no harness words
+    (`test_an_unread_denial_record_blocks_the_run`)."""
+    monkeypatch.setattr(dr, "DENIAL_RECORD_WAIT_S", 0.2)
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    box.req("REQ-901", refuse_turn=QUOTA)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "blocked" and run.exec["sessionId"] == "session-REQ-901"
+    [reason] = [b["reason"] for b in run.read_primary_state()["blockers"]
+                if b["reason"].startswith("denial_record_unread: ")]
+    assert reason.startswith("denial_record_unread: no transcript at "), reason
+    assert reason.endswith("; the harness said, rc 1: %s" % QUOTA), reason
+    assert run.exec["denialRecord"]["result"] == dr.UNREAD
+
+
+def test_an_unread_record_on_a_claimed_turn_names_no_harness_words(tmp_path, monkeypatch):
+    """REQ-662 Phase 5 (F8), BUG-305, must not fire: the harness's words go beside an unread
+    record only where the session claimed nothing. A launch whose harness ended the turn on an
+    error, with a session id, whose report still opens with a terminal claim, and whose
+    transcript is then unread, is blocked on the unread record alone. The reason the
+    close-out's exit builds with the same call (`_unread_reason`) is the unread record alone
+    for a claimed turn too, and carries the words for an unclaimed one."""
+    monkeypatch.setattr(dr, "DENIAL_RECORD_WAIT_S", 0.2)
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    box.req("REQ-901", refuse_turn="Terminal state: awaiting_approval\n" + QUOTA)
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "blocked" and run.exec["sessionId"] == "session-REQ-901"
+    assert ea.terminal_claim(run.doc["finalReport"]) == "awaiting_approval"
+    [reason] = [b["reason"] for b in run.read_primary_state()["blockers"]
+                if b["reason"].startswith("denial_record_unread: ")]
+    assert reason.startswith("denial_record_unread: no transcript at "), reason
+    assert "the harness said" not in reason and QUOTA not in reason, reason
+    assert run.exec["denialRecord"]["result"] == dr.UNREAD
+    unread = "denial_record_unread: the transcript does not end with the session's last word"
+    result = {"is_error": True, "text": QUOTA, "session_id": "session-REQ-901"}
+    assert orch._unread_reason(unread, result, 1, "awaiting_approval") == unread
+    assert orch._unread_reason(unread, result, 1, None) == (
+        "%s; the harness said, rc 1: %s" % (unread, QUOTA))
+    assert orch._unread_reason(unread, dict(result, is_error=False), 1, None) == unread
+
+
+@pytest.mark.parametrize("case", ["read-raises", "prompt-gone"])
+def test_a_read_that_cannot_be_made_blocks_the_run(tmp_path, monkeypatch, case):
+    """REQ-662 ADR-24, Phase 5 (F21): the engine's two guards around the read. A reader that
+    raises is an unread record naming the exception's type, never a crash of the supervisor
+    and never `read`; a prompt file gone by the launch's exit leaves no prompt to bind by, and
+    reads `unread`. Either blocks the run with `denial_record_unread: <reason>`, though the
+    transcript is whole and clean."""
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    eh.transcript_at_exit(monkeypatch, box.home,
+                          launch=lambda prompt: eh.agy_turn(prompt, [("ok", "ls")]))
+    if case == "read-raises":
+        def boom(*args, **kw):
+            raise RuntimeError("a reader bug")
+        monkeypatch.setattr(dr, "read", boom)
+        why = "denial_record_unread: the transcript could not be read: RuntimeError"
+    else:
+        reap = se.Orchestrator.reap
+
+        def reaped(self, run, pid):
+            left = reap(self, run, pid)
+            os.unlink(run.file(run.exec["promptPath"]))
+            return left
+        monkeypatch.setattr(se.Orchestrator, "reap", reaped)
+        why = ("denial_record_unread: the engine sent no prompt, so no record can be bound to "
+               "the launch")
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    state = run.read_primary_state()
+    assert run.status == "blocked", (run.status, state.get("blockers"))
+    assert why in [b["reason"] for b in state["blockers"]], state["blockers"]
+    assert why in run.doc["notes"]
+    assert run.exec["denialRecord"]["result"] == dr.UNREAD
+    assert [e["argv"] for e in _transcript_events(box, run)] == [[dr.UNREAD, "0"]]
+    assert not box.calls("pr_merge")

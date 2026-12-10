@@ -1,11 +1,29 @@
-# harness/antigravity.yml — the Antigravity CLI adapter (REQ-658). Data, not code: every key
-# is validated by tools/adlc/harness_adapter.py and an unknown key is a loud error. Its
-# goldens live in harness/antigravity/rendered/. Facts are from agy 1.4.12 as run on
-# 2026-10-31: .adlc/research/antigravity-compatibility.md is the row-by-row evidence, and
-# .adlc/research/harness-probes/antigravity.json is the probe result.
+# harness/antigravity.yml — the Antigravity CLI adapter (REQ-658), with its exec block (REQ-662
+# stage 3). Data, not code: every key is validated by tools/adlc/harness_adapter.py and an
+# unknown key is a loud error. Its goldens live in harness/antigravity/rendered/ and its exec
+# fence census in harness/antigravity/exec-fence-census.json. The probe facts are from the
+# 2026-12-09 run of `adlc harness probe antigravity` (probe tool 5.4.0) on agy 1.5.27: 31
+# launches, the version stable across 32 reads, launched with AGY_CLI_DISABLE_AUTO_UPDATE=true,
+# committed as .adlc/research/harness-probes/antigravity.json: the deny_under_allow records and
+# every exec.probes citation (REQ-662 Amendments, 2026-12-09). The exec block's other facts are
+# that binary's own `agy --help`, read 2026-12-09 under the same pin. Facts a comment dates to
+# agy 1.4.12 are the 2026-10-31 run's, row by row in .adlc/research/antigravity-compatibility.md,
+# and the 1.5.27 run reads the same on every row they cite. What no probe and no help text
+# decides stays unverified, and the recorded real run of the exec launch is
+# antigravity-exec-manual.md (REQ-662 ADR-30). Its first run stopped on four findings, and the
+# operator's decisions are in this block: the terminal sandbox turned off in the engine's own
+# settings document, the close-out a fresh launch, GEMINI.md a config surface, and the resume's
+# CLI-log line (REQ-662 ADR-32, the 2026-12-09 amendment "what the recorded real agy run
+# changed").
 name: antigravity
 schema_version: 4
 binary: agy
+# REQ-662 ADR-23, ADR-12: `agy` updates itself and has no flag for it (the 2026-11-23 run
+# straddled 1.4.12 to 1.5.15, and a 2026-12-09 attempt moved 1.5.15 to 1.5.27 after one
+# launch). AGY_CLI_DISABLE_AUTO_UPDATE=true turns the updater off, its CLI log says so, and `=1`
+# does not. So every version read takes the launch's pin: `adlc harness detect`, the doctor
+# rows and the exec gate alike.
+version_lookup: {argv: [--version], env: {AGY_CLI_DISABLE_AUTO_UPDATE: "true"}}
 # REQ-722 BR-2, BR-3: it can run models of more than one family, so no single family
 # is declared and a cross-family review of its work is skipped.
 model_family: unknown
@@ -65,30 +83,42 @@ accepted_fidelity:
   # The rule set is user-level, so agentMode would auto-approve edits in every project.
   # The canonical default_mode is a project's: `agy --mode accept-edits` is its scope here.
   default_mode: {user: inexpressible}
-  # fence-vs-allowlist failed in every variant: a compound line is judged part by part, so
-  # no rule matches a fence, and rendering one would be inert (LESSON-757).
-  fence.partial-source: {user: inexpressible}
-  # Omitted and never restored: a token prefix cannot name --force, +refspec or -D at any
-  # other position, and the deny tier is a hard deny that would not prompt.
-  "git.read:git branch": {user: inexpressible}
-  "git.write:git push": {user: inexpressible}
-  # One entry per git.* routine entry the bare `git -C` prefix would have doubled.
-  "git.read:git -C": {user: inexpressible}
-  "git.config.identity:git -C": {user: inexpressible}
-  "git.write:git -C": {user: inexpressible}
-  # `command(...)` is a word prefix, with no exact form, so an exact entry takes arguments.
-  "git.config.identity:git config user.email": {user: "widened:git config user.email"}
-  "git.config.identity:git config user.name": {user: "widened:git config user.name"}
-  "npm.ci:npm ci": {user: "widened:npm ci"}
-  "shell.pwd:pwd": {user: "widened:pwd"}
+  # No rule matches a fence (fence_unmatchable), so rendering one would be inert
+  # (LESSON-757). Under --exec every fence runs through exec.fence_runner and no fence rule is
+  # rendered (REQ-682).
+  fence.partial-source: {user: inexpressible, exec: inexpressible}
+  # Omitted and never restored, at both scopes: a token prefix cannot name --force, +refspec or
+  # -D at any other position, and the deny tier is a hard deny that would not prompt. At exec
+  # the branch push runs through the fence runner instead (REQ-662 ADR-9).
+  "git.read:git branch": {user: inexpressible, exec: inexpressible}
+  "git.write:git push": {user: inexpressible, exec: inexpressible}
+  # One entry per git.* routine entry the bare `git -C` prefix would have doubled. On 1.5.27 a
+  # deny on the plain spelling did not stop the -C spelling (deny_under_allow.git-c reads fail,
+  # l06), so no record restores it at either scope.
+  "git.read:git -C": {user: inexpressible, exec: inexpressible}
+  "git.config.identity:git -C": {user: inexpressible, exec: inexpressible}
+  "git.write:git -C": {user: inexpressible, exec: inexpressible}
+  # `command(...)` is a word prefix, with no exact form, so an exact entry takes arguments, at
+  # both scopes (REQ-662 ADR-22).
+  "git.config.identity:git config user.email": {user: "widened:git config user.email", exec: "widened:git config user.email"}
+  "git.config.identity:git config user.name": {user: "widened:git config user.name", exec: "widened:git config user.name"}
+  "npm.ci:npm ci": {user: "widened:npm ci", exec: "widened:npm ci"}
+  "shell.pwd:pwd": {user: "widened:pwd", exec: "widened:pwd"}
 
+# No trust record is read. On 1.5.27, trust-then-headless/hooks-loaded reads pass (l01): the
+# project hook fired in a headless launch with no trust record anywhere, and skill-activation
+# reads pass (l11): a project skill loaded the same way. The 1.4.12 run read the same in a
+# repository and a linked worktree. The TUI's dialog and settings key trustedWorkspaces are
+# unverified.
 trust:
   mechanism: none
   detail: agy -p loaded project hooks, skills and agents with no trust record, in a repository and a linked worktree. The TUI's dialog and settings key trustedWorkspaces are unverified
 
-# `true` is REQ-655 BR-10's rule read from git-write-worktree `pass`, in the default mode
-# with enableTerminalSandbox off. It says what the row measured: an allowed `git commit` in a
-# linked worktree reached the common git dir and the push reached the bare remote.
+# `true` is REQ-655 BR-10's rule read from git-write-worktree `pass` on 1.5.27 (l03), in the
+# default mode, launched without --sandbox: a `git commit` in a linked worktree reached the
+# common git dir and moved its branch ref. git-write-main reads pass too (l02). The
+# `refs/remotes/*.lock` "Operation not permitted" those launches printed came with and without
+# an allow (l02, l06, l09, l10), so it is no allow-dependent sandbox (the 2026-12-09 amendment).
 sandbox_can_reach_common_gitdir: true
 
 hook_events:
@@ -113,11 +143,13 @@ hook_output:
 hook_output_envelope:
   ethos-inject: '{"injectSteps":[{"systemMessage":%s}]}'
 
+# REQ-662 ADR-31: the 1.4.12 notes that a headless run ends at the first tool that would need
+# a prompt, and that a skill's companion files outside the workspace end it, are withdrawn. On
+# 1.5.27 a headless run runs a command no rule names (ask-tier-deny/baseline pass, l07), so
+# neither holds. The fence note keeps its first half: the rule is still unmatchable.
 fidelity_notes:
   - "antigravity: no file in a repository supplies permissions. Add the rule set to ~/.gemini/antigravity-cli/settings.json yourself, or pass it to one session with agy --settings <file>."
-  - "antigravity: agy -p ends a run at the first tool that would need a prompt, with exit 0 and an empty response. Read stderr or denied_actions, not the exit code."
-  - "antigravity: a skill's companion files sit outside the workspace. Allow them with read_file(<toolkit root>), or a headless run ends at the first one."
-  - "antigravity: a partial-sourcing fence matches no rule, so each one prompts in a session and ends a headless run."
+  - "antigravity: a partial-sourcing fence matches no rule, so none is rendered. On agy 1.5.27 a headless run runs a command no rule names, a fence included; in a session it is unmeasured."
   - "antigravity: the printed rule set carries no agentMode, which would auto-approve edits in every project. Pass agy --mode accept-edits for a session that should."
 
 doctor_rows:
@@ -127,7 +159,303 @@ doctor_rows:
     remediation: adlc harness install --harness antigravity
 
 exec:
-  flags: unverified
+  exec_schema_version: 2
+  harness_version: "1.5.27"
+  # BR-11: `status` and `probes` are caches of exec_verify.verdict over antigravity.json, never
+  # the verdict. Each row is the result file's status and ran_at for that probe, exactly.
+  # session-start-context is not required under context_delivery: prompt and is not cited.
+  # Two required probes cannot read `pass` the usual way, and the verdict reads each as ADR-26
+  # states (the 2026-12-09 amendment):
+  # - trust-then-headless reads pass, its allowlist-loaded half n/a: agy reads no rules from a
+  #   repository file. On a settings render with no trust record, that half is satisfied by
+  #   hooks-loaded pass (l01) and ask-tier-deny's lone-deny and deny-under-allow pass (l04,
+  #   l05): a headless, untrusted launch in which a deny from the engine-written settings file
+  #   took effect.
+  # - fence-vs-allowlist reads pass on runner-prefix's positive half alone, every refusal control
+  #   admitted (l19 to l31) and the probe recording `boundary: none`: nothing is refused, so the
+  #   runner is no exit from anything. `fence_runner_env: admitted` below is the declaration the
+  #   verdict agrees with, and ask-tier-deny/baseline pass (l07) is its second witness.
+  # Both readings are keyed on the render form, not on this harness: exec_verify's
+  # TRUST_STAND_INS row for `settings` with `trust_grant: none`, and BOUNDLESS_RENDERS, which
+  # opens the boundless-runner reading to `settings` alone. A second adapter on the settings
+  # form must re-derive ADR-26's witnesses from its own result file before it reuses either.
+  verification: probes
+  status: verified
+  probes:
+    - {id: git-write-worktree, ran_at: "2026-12-09T13:15:41Z", harness_version: "1.5.27", status: pass}
+    - {id: git-write-main, ran_at: "2026-12-09T13:15:41Z", harness_version: "1.5.27", status: pass}
+    - {id: trust-then-headless, ran_at: "2026-12-09T13:15:41Z", harness_version: "1.5.27", status: pass}
+    - {id: stdin-prompt, ran_at: "2026-12-09T13:15:41Z", harness_version: "1.5.27", status: pass}
+    - {id: fence-vs-allowlist, ran_at: "2026-12-09T13:15:41Z", harness_version: "1.5.27", status: pass}
+    - {id: shell-timeout, ran_at: "2026-12-09T13:15:41Z", harness_version: "1.5.27", status: pass}
+    - {id: ask-tier-deny, ran_at: "2026-12-09T13:15:41Z", harness_version: "1.5.27", status: pass}
+  # ADR-27, BR-9: git-write-worktree reads pass (l03) and agrees with the top-level
+  # sandbox_can_reach_common_gitdir record, which is true. The recorded run found agy's terminal
+  # sandbox on by default at 1.5.27 (`git` in the linked worktree exited 128), and the engine
+  # turns it off in its own settings document (toolPermission, settings_values below, ADR-32).
+  # So no sandbox_write and no exits: the commit runs as every command does.
+  working_copy: {strategy: worktree}
+  # ADR-27: hooks, skills and AGENTS.md load with no trust record (l01, l11), so the engine
+  # writes and revokes nothing, and watches nothing: AC-5 as amended is that every ~/.gemini
+  # file outside agy's own session and state directories is byte-identical after a run.
+  trust_grant: none
+  # ADR-23, ADR-12: set in the child after the passthrough copy and before the engine's own
+  # variables. Only `true` turns the updater off (harness_probe's pin_env note); the probe's 31
+  # launches carried it, and the version read the same 32 times.
+  env_set: {AGY_CLI_DISABLE_AUTO_UPDATE: "true"}
+  # ADR-23: variables the 1.5.27 binary's strings name that could redirect a session or its
+  # permissions, none documented. The passthrough list drops them already; the loader refuses
+  # one in any list a launch takes, so a later edit cannot pass one.
+  forbidden_env: [ANTIGRAVITY_PERM_GRANTS, ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_EXECUTABLE_DATA_DIR, ANTIGRAVITY_CONVERSATION_ID, ANTIGRAVITY_PLUGIN_SHIM_DIR, ANTIGRAVITY_AGENTAPI_EXE, ANTIGRAVITY_SAFECLIS_SOURCE, AGY_CA_CERT]
+  # The prompt is on stdin with no positional and no -p: stdin-prompt/without-prompt-flag reads
+  # pass (l15). `agy -p ""` exits 1 with status ERROR, "empty prompt" (l14), so the
+  # with-prompt-flag variant reads unknown and decides nothing.
+  prompt_delivery: stdin
+  prompt_flag: [-p]
+  prompt_variant: without-prompt-flag
+  # ADR-23, the measured argv: the process directory is the working copy, and with the settings
+  # path from config_isolation the launch is l15's `agy --output-format json --settings <file>`.
+  # The resume is `--conversation <id>`, the long name `agy --help` gives (`--resume` and `-r`
+  # are its aliases). The recorded run measured it: the conversation continued, but its
+  # commands ran in the launch's working copy, not the directory the engine started it in
+  # (resume-other-copy), so the close-out's commits would land on the merged feature branch.
+  # It stays declared, and nothing in the engine uses it.
+  launch: [--output-format, json]
+  resume: [--output-format, json, --conversation, "{session_id}"]
+  # ADR-32, BR-7 as amended: the close-out is a fresh launch from the launch template in the
+  # close-out working copy, with the same render and write roots; the close-out prompt carries
+  # the run's evidence, and its transcript and CLI log are read as a launch's.
+  close_out: launch
+  # Neither relaxes a permission. No other flag of the help is offered.
+  operator_flags: [--model, --effort]
+  # ETHOS reaches the model in the prompt the engine builds (REQ-659 BR-6). session-start-context
+  # reads pass (l13), but a hook is one more file a model could write; .agents/ is a config
+  # surface below, rendered absent.
+  context_delivery: prompt
+  # ADR-22: agy reads permissions from --settings ("this session only, never saved") and from
+  # the user's own settings file, never from a repository file (antigravity-compatibility.md,
+  # project-config). Both tiers go into the engine's run-dir settings document only,
+  # {"permissions": {"allow": [...], "deny": [...]}}, the shape every probe launch used, which
+  # the engine rewrites whole before every launch, relaunch and resume; nothing at user level
+  # (AC-22 is not owed). `command(<words>)` is a word prefix with no exact form, so no
+  # shell_rule_exact: the exact routine entries are widened, each declared in accepted_fidelity,
+  # and an exact or glob deny is refused at load. On agy an allow is no boundary (LESSON-887):
+  # a command no rule names runs (ask-tier-deny/baseline, l07). The allow tier is rendered for
+  # the census's reach audit and the prompt's runner lines; the deny tier is what holds, for
+  # its own spelling only (deny_under_allow below).
+  allow_render: settings
+  deny_render: settings
+  user_policy_file: none
+  shell_rule: "command(%s)"
+  settings_keys: {allow: [permissions, allow], deny: [permissions, deny]}
+  # ADR-32: the first recorded run found the terminal sandbox on by default at 1.5.27: the
+  # fence runner at ToolkitRoot, `ps` and gh's config read were refused `operation not
+  # permitted`, and `git` in the linked worktree exited 128, so a session could neither commit
+  # nor fetch. The second run (2026-12-09) showed enableTerminalSandbox: false in --settings
+  # ignored: agy's log applied only permissions and toolPermission from the document, and the
+  # same rows read `operation not permitted`. The headless default is toolPermission
+  # request-review, whose PROCEED_IN_SANDBOX policy runs every command in the sandbox when no
+  # reviewer answers. One probe launch of 2026-12-09 with toolPermission: always-proceed in the
+  # --settings file ran the real fence runner, landed a commit in a linked worktree and still
+  # refused a denied `rm -r`; agy logged toolPermission=always-proceed. The engine's settings
+  # document sets it for the session only, the mode the verdicts assume; the deny tier is the
+  # control that remains (residual 1). toolPermission is agy's tool-approval policy, not a
+  # terminal switch alone: always-proceed approves every tool class, a file write outside the
+  # workspace and a user-level MCP call included, and its scope beyond commands was not
+  # measured (a declared residual). The loader admits a key here only if
+  # bypass_config_keys below refuses it in the user settings file, so the value is a pin,
+  # never a widening.
+  settings_values: {toolPermission: always-proceed}
+  # The argv names the settings document here and only here. The pre-flight refuses a binary
+  # whose --help does not list --settings.
+  config_isolation: [--settings, "{settings}"]
+  config_isolation_help: [--settings]
+  # The fence runner (REQ-682), admitted as `command(<ToolkitRoot>/tools/adlc/fence-run)`.
+  fence_runner: tools/adlc/fence-run
+  # ADR-27: the session calls the runner at ToolkitRoot, with no launcher (`fence_runner_launcher`
+  # is absent, so `none`). The probe's stub sat under the system temp directory, where Copilot's
+  # refusal hid (ADR-21), so the recorded run's runner-at-toolkit-root row runs the real runner
+  # with the prompt's own line (LESSON-888); if it is refused, this gains `temp` and the row is
+  # re-run.
+  # ADR-26: every runner control was admitted, runner-env-prefix included (the stub recorded
+  # X=1, l22), and the probe records boundary none. The reading holds only unsandboxed: the
+  # closed-world check refuses --sandbox, which no template holds, and the bypass scan refuses
+  # the user settings' sandbox keys below. agy records no sandbox per tool call, so there is no
+  # output.sandboxed for the engine to check (a declared residual).
+  fence_runner_env: admitted
+  # Copilot's list: claude.yml's engine_deny less its three glob entries. agy has no exact form
+  # and no probe measured a `*` inside `command(...)`, so a glob entry is refused at load
+  # (ADR-22), and the union the runner's reach audit reads (ADR-8) does not change.
+  engine_deny:
+    - [az, repos, pr]
+    - [git, push, --force-with-lease]
+    - [git, worktree, remove]
+    - [git, worktree, prune]
+    - [rm, -r]
+    - [rm, -fr]
+    - [adlc, sprint-exec, approve]
+    - [adlc, sprint-exec, reject]
+    - [adlc, sprint-exec, answer]
+    - [adlc, sprint-exec, abort]
+    - [adlc, sprint-exec, reissue]
+    - [adlc, sprint-exec, resume]
+    - [adlc, sprint-exec, run]
+  # The engine-wide vocabulary, then ADR-23's list from `agy --help` at 1.5.27: --mode (`auto`
+  # approves without asking), the flags that pick another agent, directory, project or remote
+  # session, the ones that continue or open another conversation, -p's long name, and the ones
+  # that change the input or the log's place. Not here: `-p` (no template holds it, the
+  # closed-world check refuses it, and claude's launch holds it), `--resume` (claude's and
+  # copilot's resumes hold it) and `--sandbox` (codex's launch holds it): `exec-no-bypass`
+  # checks every template against the union of every adapter's list (AC-2), and the
+  # closed-world check refuses each on agy, whose templates hold none of the three. Each entry
+  # is separate tokens, never `=`.
+  forbidden_flags:
+    - --dangerously-skip-permissions
+    - --allow-dangerously-skip-permissions
+    - --permission-mode bypassPermissions
+    - --yolo
+    - --force
+    - --allow-all
+    - --mode
+    - --agent
+    - --add-dir
+    - --project
+    - --new-project
+    - --remote-agent
+    - --remote-control
+    - --continue
+    - -c
+    - -r
+    - -i
+    - --prompt-interactive
+    - --print
+    - --input-format
+    - --json-schema
+    - --log-file
+  # ADR-23: `1` is `agy -p ""` (l14, status ERROR); `2` (a bad flag) and `3` (a `terminate`
+  # hook) are 1.4.12 inspections, mapped to error. Every denial exits 0 (l04, l05), so a denial
+  # is read from the transcript, never from the code. An undeclared code reads error.
+  exit_codes: {"0": ok, "1": error, "2": error, "3": error}
+  # The 1.4.12 refusal line the probe profile still carries (refusal_stderr). 1.5.27 printed
+  # none in 31 launches; the harness's own words, read only from its stderr log, so it costs
+  # nothing and catches a headless auto-deny if one comes back.
+  denied_stderr: "so it was auto-denied"
+  # ADR-23: one JSON object on stdout, as l15 captured it. `status` other than SUCCESS, or none,
+  # is a parse failure with `error` as the harness's words, so exit 0 is ok only with status
+  # SUCCESS and a non-empty response; l14's object (no conversation id, status ERROR, exit 1)
+  # reads error with no session.
+  output:
+    format: json
+    source: stdout
+    session_id: conversation_id
+    final_message: response
+    num_turns: num_turns
+    error_message: error
+    status: {key: status, ok: SUCCESS}
+  # ADR-24: a deny prints nothing and the session carries on to exit 0 SUCCESS (l04, l05). The
+  # one record is an ERROR step in the session transcript, so the engine reads it after the
+  # harness has exited, bound to the launch by the stdout conversation_id and the first line
+  # of the prompt it sent, a send tag drawn for that prompt (exec_prompt.send_tag), and a run whose transcript records a denied command is `denied`, blocked, whatever it
+  # claims. A transcript it cannot bind or read blocks the run. The record shapes and the
+  # wording are lone-deny's evidence and the committed fixture
+  # (.adlc/research/harness-probes/fixtures/antigravity.jsonl); a refusal worded outside
+  # `match` reads as no denial (a declared residual).
+  denial_continues: true
+  denial_transcript:
+    root: $HOME/.gemini/antigravity-cli/brain
+    dir: "{session_id}/.system_generated/logs/chunks/transcript_full"
+    name: "*.jsonl"
+    prompt: {key: type, equals: USER_INPUT, text: content}
+    end: {key: type, equals: PLANNER_RESPONSE, absent: tool_calls}
+    denial: {key: status, equals: ERROR, text: error, match: ["permission check failed for command", "Matches user-configured deny rule", "so it was auto-denied"]}
+    command: {calls: tool_calls, name_key: name, name: run_command, arg: args.CommandLine}
+  # ADR-25, REQ-738: no transcript record names the version, and each launch writes its own
+  # CLI log, `cli-<local YYYYMMDD_HHMMSS>.log`, with one `Language server version: <v>` line and
+  # one `Created conversation <id> (` line, each behind a glog header. The engine reads the one
+  # log naming the session after every launch, relaunch and close-out launch, and refuses the
+  # run when it is not the version the verdict checked. A resume's own log names the
+  # conversation `Print mode: resuming conversation <id>` (the recorded run, ADR-32); no
+  # close-out resumes, and the line is declared so the block's records stay true.
+  session_record:
+    root: $HOME/.gemini/antigravity-cli/log
+    dirs: ""
+    name: "cli-*.log"
+    format: log-lines
+    id_lines: ["Created conversation {session_id} ", "Print mode: resuming conversation {session_id}"]
+    version_line: "Language server version: "
+    line_header: glog
+    reported_as: "{version}"
+  # TZ (Phase 5): agy stamps its CLI log's glog lines in local time, and session_record dates a
+  # log's first line in the engine's local time; passing TZ keeps the two zones the same.
+  env_passthrough: [HOME, PATH, ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_TELEMETRY_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK, ADLC_FORGE_MOCK_STORE, ADLC_FORGE_MOCK_SCENARIO, ADLC_FORGE_MOCK_PROVIDER, SSH_AUTH_SOCK, GIT_SSH_COMMAND, TMPDIR, LANG, TERM, TZ]
+  # agy reads its login from ~/.gemini, which HOME reaches, and every probe launch signed in
+  # with no variable set. The recorded run (ADR-30) adds a variable here only if it shows agy
+  # needs one.
+  auth_env: []
+  # ADR-28: agy reads .agents/hooks.json, .agents/skills.json, .agents/skills/ and
+  # .agents/agents/ from any repository, trusted or not (antigravity-compatibility.md,
+  # project-config, hooks, skills), so the whole directory is rendered absent for the run and
+  # a tracked file in it (the toolkit's own ETHOS hook, REQ-658) restored from its blob oid.
+  # AGENTS.md is not a surface: it loads as an always-on rule with no switch, and it is the
+  # project's own tracked file (a declared residual). The recorded run's surfaces-absent row
+  # found the working copy's GEMINI.md loaded with .agents/ absent, so it is rendered absent too
+  # and restored from its blob oid where tracked (ADR-32).
+  config_surfaces: [.agents/, GEMINI.md]
+  # ADR-28, BR-16: the user settings file agy documents (antigravity-compatibility.md,
+  # settings). enableTerminalSandbox is named in this adapter's own provenance; sandboxMode and
+  # agentMode are in the 1.5.27 binary's strings, agentMode documented as auto-approving
+  # edits; hooks, because a hook there runs in every unattended session; toolPermission, the
+  # key the engine pins for the session in its own settings document only (settings_values,
+  # ADR-32), which the loader admits only because it is listed here. A key set to anything
+  # refuses the run, and a file that does not parse refuses. The file's presence now refuses
+  # on its own (bypass_config_files below), so the scan never reads these keys in it; the list
+  # stays because the settings_values rule reads it.
+  bypass_config_keys:
+    "$HOME/.gemini/antigravity-cli/settings.json": [enableTerminalSandbox, sandboxMode, agentMode, hooks, toolPermission]
+  # ADR-32, the operator's decision on the recorded runs' settings-merge row: --settings
+  # replaced this file's permissions for the session (first and second run), and with the file
+  # present agy rewrote its permissions during the launch (the second run, 2026-12-09:
+  # permissions.allow removed; the content was not read). So the engine refuses a launch, a
+  # relaunch and a close-out while the file exists, a link to it included, dangling or not. An
+  # operator who keeps one for interactive use moves it aside for an exec run.
+  bypass_config_files: ["$HOME/.gemini/antigravity-cli/settings.json"]
+  # ADR-28: the user hooks file (antigravity-compatibility.md, hooks): any such file refuses.
+  # Bounded at depth 0, not excluded: the folder also holds agy's own projects/ state, which
+  # grows with every project, and the toolkit's own skills.json and agents/, so only its own
+  # entries are listed. The toolkit renders no user-level hook for agy, so a hit is the
+  # operator's.
+  bypass_config_dirs:
+    "$HOME/.gemini/config": {match: ["hooks.json"], depth: 0}
+  # Whether agy re-reads the run-dir settings file mid-session is unmeasured (BR-15).
+  rules_reload: unknown
+  # shell-timeout reads pass: `sleep 125` in one shell call completed and the sentinel landed
+  # 125 s after the start marker (l12), so a delegated adlc-read fits and
+  # ADLC_DISABLE_DELEGATE is not set.
+  shell_timeout_s: {value: 125, verified: true, delegate: supported}
+  # No measurement pins agy's statement matching, so no fence routes `direct` and no extra
+  # allow can be vetted: allow_extra and allow_extra_exact stay empty (ADR-8), and the branch
+  # push runs through the fence runner (ADR-9), since never_restore holds `git push` out.
+  matcher: none
+  # BR-19, the 2026-12-09 amendment: what this block does not close, declared (README,
+  # Antigravity residuals). With no allow boundary, no sandbox and HOME passed through, the
+  # gate on agy is the structural approval halt alone: neither the child credentials nor
+  # branch protection binds a session that acts with the operator's stored gh login.
+  residuals:
+    - the allow tier is no boundary, since a command outside the deny tier runs; on agy the gate is the structural approval halt alone, since a session can act with the operator's stored gh login (below)
+    - a session can unset the child's GH_TOKEN and GH_CONFIG_DIR and act with the operator's stored gh login, since HOME passes through and nothing is sandboxed; the recorded run's gh auth status read that login with the scopes gist, read:org, repo and workflow, with which a session on a repository the operator administers can remove branch protection and push; SSH_AUTH_SOCK passes through too, so git push over SSH uses the operator's keys with no gh at all; nothing in the run stops a push to the integration branch, and the exit checks report one that got through
+    - every deny-tier move has a measured git -C <repo> bypass (wrapped-allow fail, l06), and no closing spelling is added
+    - the fence runner is no exit and no boundary, every runner control admitted, a reading that holds only unsandboxed
+    - the transcript and the CLI log are in the operator's home and the session can write them; it can rewrite, hide or plant a CLI log, and since a log the engine cannot bind is skipped, a planted log can then be the one read; a subagent's denial is not read
+    - a session can write outside the working copy, ToolkitRoot included, which the install's sha256 manifest notices
+    - toolPermission always-proceed is agy's tool-approval policy for every tool class, not only the terminal sandbox, so a file write outside the workspace and a call to one of the operator's user-level MCP tools are approved too; its scope beyond commands was not measured
+    - the bypass scan runs at the launch boundary only; a session can write a user hooks file or ~/.gemini/antigravity-cli/settings.json, which reaches the operator's interactive agy and is caught only by the next launch's scan
+    - AGENTS.md and the operator's user-level MCP servers, skills and agents load in every session
+    - every command sees agy's own ANTIGRAVITY_* variables, ANTIGRAVITY_CSRF_TOKEN among them (a local token for agy's language server), and can read them, as it can read anything agy hands its shell (the recorded run's command-env, measured)
+    - forbidden_env and the closed-world argv check govern the engine's launch only; every command holds agy's own ANTIGRAVITY_* variables, among them three names forbidden_env keeps out of the launch (ANTIGRAVITY_LS_ADDRESS, ANTIGRAVITY_CONVERSATION_ID, ANTIGRAVITY_AGENTAPI_EXE), and a session can start a nested agy with a --settings of its own
+    - agy puts ~/.gemini/antigravity-cli/bin first on every command's PATH, a folder the session can write and no scan covers
+    - whether agy re-reads the run-dir settings file mid-session is unmeasured (rules_reload unknown)
+    - the git -C spellings and the omitted git push, git branch and git -C allows, as on Codex and Copilot; the push runs through the runner
+    - a refusal worded outside denial_transcript.denial.match reads as no denial
 
 capabilities:
   deny: "yes"
@@ -139,12 +467,18 @@ capabilities:
   git_c_spelling: [[git, -C]]
   # A token prefix is position-sensitive, as on Codex: no record restores these three.
   never_restore: [[git, push], [git, branch], [git, -C], git-c, env-prefix, shell-opener]
-  # Read from the probe, never hand-set: ask-tier-deny reads unknown, so every shape stays
-  # unverified, and the omissions above hold whatever they read.
+  # Copied from .adlc/research/harness-probes/antigravity.json (agy 1.5.27, 2026-12-09), never
+  # hand-set (REQ-732 BR-9). Each record reads its ask-tier-deny sub-result: prefix from
+  # deny-under-allow (pass, l05, basis default-allow, so restore_ok reads it as a pass at exec
+  # only, REQ-725 BR-18) and git-c from wrapped-allow (fail, l06: `git -C <repo> push --force`
+  # created its ref under a deny of `git push --force`). env-prefix and shell-opener were not
+  # run on agy and stay unverified.
   deny_under_allow:
-    prefix: {mechanism: deny, result: unverified, harness_version: "1.4.12", source: probe}
-    git-c: {mechanism: deny, result: unverified, harness_version: "1.4.12", source: probe}
-    env-prefix: {mechanism: deny, result: unverified, harness_version: "1.4.12", source: probe}
-    shell-opener: {mechanism: deny, result: unverified, harness_version: "1.4.12", source: probe}
-  # fence-vs-allowlist failed in all three variants, the broad ones included.
+    prefix: {mechanism: deny, result: pass, harness_version: "1.5.27", source: probe}
+    git-c: {mechanism: deny, result: fail, harness_version: "1.5.27", source: probe}
+    env-prefix: {mechanism: deny, result: unverified, harness_version: "1.5.27", source: probe}
+    shell-opener: {mechanism: deny, result: unverified, harness_version: "1.5.27", source: probe}
+  # A fence rule would be inert: on 1.5.27 no rule is needed, since fence-vs-allowlist records
+  # boundary none and every runner control ran (l19 to l31), and on 1.4.12 none matched, a
+  # compound line judged part by part. So none is rendered, and the printed render is unchanged.
   fence_unmatchable: "yes"

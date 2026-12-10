@@ -8,7 +8,10 @@ engine's closed-world argv check (BR-16). Each fixture under
 the real tree, a Codex-shaped block carrying architecture ADR-7's forbidden list and a
 Copilot-shaped one carrying ADR-13's. Copilot's fire cases are a sweep: every entry of the
 shipped `harness/copilot.yml` `forbidden_flags`, planted in turn into a copy of the clean
-Copilot fixture's launch.
+Copilot fixture's launch. Antigravity's (REQ-662 stage 3) run on a copy of every shipped
+adapter, so `agy`'s list is in the union: each of its entries planted into its own launch,
+each it adds to Claude's planted into Claude's, another adapter's planted into its own, and an
+exit code outside the vocabulary.
 """
 from __future__ import annotations
 
@@ -238,6 +241,7 @@ def test_both_lints_pass_on_the_tree(capsys):
         assert not line.startswith(line_head + "0 ")
         assert line.endswith("skipped %d without one (%s)"
                              % (len(placeholders), ", ".join(placeholders) or "none"))
+        assert "antigravity" in _scanned(line), line
 
 
 def test_template_tokens_share_nothing_with_forbidden_union():
@@ -272,3 +276,114 @@ def test_check_sh_fails_on_a_fixture_template(tmp_path):
     assert proc.returncode != 0
     assert ("harness/claude.yml:6: exec-no-bypass: exec.launch holds the forbidden entry "
             "'--yolo'") in proc.stdout.splitlines()
+
+
+# ---- REQ-662 TASK-356: Antigravity in the union -----------------------------------------------
+SHIPPED_HARNESS = REPO_ROOT / "harness"
+
+
+def _shipped(name):
+    """The shipped ``harness/<name>.yml`` exec block, read raw as the lints read it."""
+    return harness_yaml.load_file(str(SHIPPED_HARNESS / (name + ".yml")))["exec"]
+
+
+def _shipped_names():
+    return sorted(p.stem for p in SHIPPED_HARNESS.glob("*.yml"))
+
+
+def _scanned(line):
+    """The adapter names a lint's `scanned N exec block(s) (a, b, ...)` line lists."""
+    return line.split("exec block(s) (", 1)[1].split(")", 1)[0].split(", ")
+
+
+def _shipped_union(tmp_path, launch=None, exit_codes=None):
+    """A copy of every shipped `harness/*.yml` under ``tmp_path/harness``: the real union, with
+    Antigravity's block in it. ``launch`` maps an adapter to the tokens put at the end of its
+    launch template; ``exit_codes`` maps one to the entries put at the end of its exit-code map.
+    Returns the directory the lints scan."""
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    for name in _shipped_names():
+        lines = (SHIPPED_HARNESS / (name + ".yml")).read_text(encoding="utf-8").split("\n")
+        for key, plant in (("launch", (launch or {}).get(name)),
+                           ("exit_codes", (exit_codes or {}).get(name))):
+            if plant is None:
+                continue
+            [at] = [i for i, line in enumerate(lines) if line.startswith("  %s: " % key)]
+            close = "]" if key == "launch" else "}"
+            assert lines[at].endswith(close), lines[at]
+            lines[at] = lines[at][:-1] + ", " + ", ".join(plant) + close
+        (harness / (name + ".yml")).write_text("\n".join(lines), encoding="utf-8")
+    assert "antigravity" in _shipped_names()
+    return harness
+
+
+def _owners(entry):
+    """Each shipped adapter whose own list, the engine's seed included, holds ``entry``, in the
+    order the lint names them."""
+    seed = list(exec_adapter.ENGINE_FORBIDDEN_FLAGS)
+    return ", ".join(name for name in _shipped_names()
+                     if entry in seed + _shipped(name).get("forbidden_flags", []))
+
+
+def test_both_lints_pass_on_a_copy_of_the_shipped_union(tmp_path, capsys):
+    """The must-not-fire case for the sweeps below: the copy with nothing planted, Antigravity's
+    block scanned beside the others."""
+    harness = _shipped_union(tmp_path)
+    assert check.check_exec_no_bypass(REPO_ROOT, harness) == []
+    assert check.check_exit_class_vocabulary(REPO_ROOT, harness) == []
+    for line in capsys.readouterr().err.splitlines():
+        if " exec block(s) (" in line:
+            assert _scanned(line) == _shipped_names(), line
+
+
+@pytest.mark.parametrize("entry", _shipped("antigravity")["forbidden_flags"])
+def test_exec_no_bypass_fires_on_every_shipped_antigravity_entry(tmp_path, entry):
+    """AC-2 with `agy` in the union: each entry of the shipped Antigravity `forbidden_flags`
+    (ADR-23), planted alone into its own launch, is the one finding."""
+    harness = _shipped_union(tmp_path, launch={"antigravity": [
+        json.dumps(tok) for tok in entry.split()]})
+    findings = check.check_exec_no_bypass(REPO_ROOT, harness)
+    assert [(f.check, f.message) for f in findings] == [
+        ("exec-no-bypass", f"exec.launch holds the forbidden entry {entry!r}")]
+    assert findings[0].file.endswith("antigravity.yml") and findings[0].line > 1
+
+
+#: Each entry Antigravity's list holds that Claude's does not: the union carries it to Claude.
+AGY_BEYOND_CLAUDE = [entry for entry in _shipped("antigravity")["forbidden_flags"]
+                     if entry not in _shipped("claude")["forbidden_flags"]]
+
+
+@pytest.mark.parametrize("entry", AGY_BEYOND_CLAUDE)
+def test_the_union_carries_each_antigravity_entry_to_claudes_launch(tmp_path, entry):
+    """AC-2's union: a token only `agy`'s list (and perhaps another's) forbids, on Claude's
+    launch, is the one finding, naming every adapter that forbids it, Antigravity first."""
+    assert len(entry.split()) == 1
+    harness = _shipped_union(tmp_path, launch={"claude": [json.dumps(entry)]})
+    findings = check.check_exec_no_bypass(REPO_ROOT, harness)
+    assert _owners(entry).startswith("antigravity")
+    assert [(f.file.rsplit("/", 1)[-1], f.message) for f in findings] == [
+        ("claude.yml", f"exec.launch holds {entry!r}, which {_owners(entry)} forbids: every "
+                       f"launch and resume token must be outside the union of forbidden_flags")]
+
+
+def test_the_union_reaches_antigravitys_templates(tmp_path):
+    """The other way round: `--config`, which only Codex forbids, on Antigravity's launch is the
+    one finding, naming codex."""
+    harness = _shipped_union(tmp_path, launch={"antigravity": ["--config"]})
+    findings = check.check_exec_no_bypass(REPO_ROOT, harness)
+    assert _owners("--config") == "codex"
+    assert [(f.file.rsplit("/", 1)[-1], f.message) for f in findings] == [
+        ("antigravity.yml", "exec.launch holds '--config', which codex forbids: every launch "
+                            "and resume token must be outside the union of forbidden_flags")]
+
+
+def test_exit_class_vocabulary_fires_on_an_antigravity_code_outside_it(tmp_path):
+    """BR-8 with `agy` scanned: an exit code its map sends outside ok | denied | timeout | error
+    is the one finding, and `exec-no-bypass` stays clean on the same copy."""
+    harness = _shipped_union(tmp_path, exit_codes={"antigravity": ['"42": refused']})
+    [finding] = check.check_exit_class_vocabulary(REPO_ROOT, harness)
+    assert finding.check == "exit-class-vocabulary" and finding.file.endswith("antigravity.yml")
+    assert finding.message == ("exec.exit_codes maps '42' to 'refused', outside the closed "
+                               "ExitClass ok | denied | timeout | error")
+    assert check.check_exec_no_bypass(REPO_ROOT, harness) == []

@@ -87,12 +87,12 @@ def two(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def claude_only(tmp_path_factory):
-    """A toolkit copy whose one exec-capable adapter is ``claude``. In the real tree codex and
-    copilot are exec-capable too (REQ-662 stages 1 and 2), route every fence claude runs
-    `direct` through the runner, and the runner accepts the union (ADR-8), so no real-tree
-    fence reads `direct` to fence-run. Here one does."""
+    """A toolkit copy whose one exec-capable adapter is ``claude``. In the real tree codex,
+    copilot and antigravity are exec-capable too (REQ-662 stages 1 to 3), route every fence
+    claude runs `direct` through the runner, and the runner accepts the union (ADR-8), so no
+    real-tree fence reads `direct` to fence-run. Here one does."""
     root = rs.toolkit_copy(str(tmp_path_factory.mktemp("claude-only") / "tk"))
-    for other in ("codex", "copilot"):
+    for other in ("codex", "copilot", "antigravity"):
         os.remove(os.path.join(root, "harness", other + ".yml"))
         os.remove(os.path.join(root, fc.golden_path(other)))
     assert [a.name for a in fc.exec_adapters(root)] == ["claude"]

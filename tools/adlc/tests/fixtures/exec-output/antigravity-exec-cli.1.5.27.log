@@ -1,0 +1,16 @@
+I1209 13:21:49.906110      98 server.go:3103] Starting language server process with pid 49783
+I1209 13:21:49.906653      98 server.go:3178] Language server version: 1.5.27
+I1209 13:21:49.931782       1 auto_updater.go:285] Auto-update disabled via environment variable AGY_CLI_DISABLE_AUTO_UPDATE
+I1209 13:21:49.932560       1 printmode.go:209] Print mode: starting (promptLength=1548, model="", conversationID="")
+I1209 13:21:49.940722       1 printmode.go:427] Print mode: not authenticated, trying silent auth
+I1209 13:21:50.929463       1 printmode.go:429] Print mode: silent auth succeeded
+I1209 13:21:51.229967       1 conversation_manager.go:983] Starting new conversation (agent=false, agentView=false)
+I1209 13:21:51.239714       1 server.go:1368] Created conversation 45d7b3dd-10c5-47ef-9627-402cf9ec657c (backend=BACKEND_TYPE_UNSPECIFIED)
+I1209 13:21:51.239907       1 server.go:3815] GetConversationDetail: found conversation 45d7b3dd-10c5-47ef-9627-402cf9ec657c (active=true)
+I1209 13:21:51.240129       1 conversation_manager.go:1639] Streaming conversation 45d7b3dd-10c5-47ef-9627-402cf9ec657c
+I1209 13:21:51.240622       1 server.go:1386] Starting conversation update stream for 45d7b3dd-10c5-47ef-9627-402cf9ec657c
+I1209 13:21:51.240660       1 session.go:211] Print mode: conversation=45d7b3dd-10c5-47ef-9627-402cf9ec657c, sending message
+I1209 13:21:51.248467       1 conversation_manager.go:1396] Forwarding user message to conversation 45d7b3dd-10c5-47ef-9627-402cf9ec657c (items=1, media=0)
+I1209 13:21:51.248502       1 server.go:2011] Sending user message to conversation 45d7b3dd-10c5-47ef-9627-402cf9ec657c (items=1, media=0)
+I1209 13:21:51.250455       1 latency_breakdown.go:168] SEND_USER_CASCADE_MESSAGE_LATENCY latency breakdown: map[active_user_state_latency_ms:0 blocking:false cascade_id:45d7b3dd-10c5-47ef-9627-402cf9ec657c cascade_send_latency_ms:0 hydrate_slash_commands_latency_ms:0 load_trajectory_latency_ms:0 media_count:0 media_summaries_latency_ms:0 message_origin:AGENT_MESSAGE_ORIGIN_UNSPECIFIED resolve_agent_config_latency_ms:0 save_media_latency_ms:0 saved_media_count:0 status:OK total_latency_ms:1 trajectory_id:a3205c86-42c1-4ff9-a49d-8300b2ad4102 user_prompt_submit_hooks_latency_ms:0]
+I1209 13:22:58.430601     345 server.go:1450] Stream goroutine exited for 45d7b3dd-10c5-47ef-9627-402cf9ec657c, sending completion signal

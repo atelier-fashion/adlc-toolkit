@@ -43,6 +43,12 @@ DENIAL = {"tool_name": "Bash", "tool_input": {"command": LINE}}
 #: message for a `shell(rm -f:*)` deny, as the exec fake writes it, and the command it refused.
 COPILOT_DENIAL = {"message": "Permission to run this tool was denied due to the following "
                              "rules: `shell(%s:*)`" % PREFIX, "command": LINE}
+#: The same call as the engine reads it from Antigravity's transcript (REQ-662 ADR-24): the
+#: ``ERROR`` step's text for a `command(rm -f)` deny, as the exec fake writes it, and the command
+#: the step before it ran.
+AGY_DENIAL = {"message": 'permission check failed for command "%s": Permission denied for '
+                         'command(%s). Matches user-configured deny rule.' % (LINE, LINE),
+              "command": LINE}
 #: Two fence ids of the runner's shape (`fence_run._ID_RE`).
 FENCE_A = "proceed/phase-0-setup.md#7:0123abcd"
 FENCE_B = "proceed/phase-6-verify.md#3:89abcdef"
@@ -83,16 +89,24 @@ def refusal(harness, line=LINE, prefix=PREFIX):
         return {"refused": [[line, prefix]]}
     if harness == "copilot":
         return {"refused": [[line, "denied-by-rule", "shell(%s:*)" % prefix]]}
+    if harness == "antigravity":
+        # The command itself, refused by the deny tier's `rm -f` rule and recorded only in the
+        # session transcript (REQ-662 ADR-24).
+        return {"commands": [line]}
     return {"denials": [{"tool_name": "Bash", "tool_input": {"command": line}}]}
 
 
 def no_refusal(harness):
+    if harness == "antigravity":
+        return {"commands": []}
     return {"refused": []} if harness in ("codex", "copilot") else {"denials": []}
 
 
 #: The adapters whose run goes on to the gate after a refused call. On one that declares
 #: `denial_continues` a refusal blocks the run whatever the session claims (REQ-662 ADR-16),
-#: so its rows are pinned by their own test.
+#: so its rows are pinned by their own test, whether the refusal is read from the stream
+#: (Copilot's) or from the session transcript (Antigravity's, `denial_transcript`), which joins
+#: the result before the launch's line events are recorded (REQ-662 ADR-24).
 CARRY_ON = tuple(h for h in eh.EXEC_ADAPTERS if not ea.load(h, eh.TOOLKIT).denial_continues)
 DENIAL_BLOCKS = tuple(h for h in eh.EXEC_ADAPTERS if h not in CARRY_ON)
 
@@ -130,6 +144,8 @@ def words_of(box, run, harness):
         return words
     if harness == "copilot":
         return json.dumps(COPILOT_DENIAL)[:300]
+    if harness == "antigravity":
+        return json.dumps(AGY_DENIAL)[:300]
     return json.dumps(DENIAL)
 
 

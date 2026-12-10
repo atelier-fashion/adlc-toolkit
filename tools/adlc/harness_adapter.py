@@ -148,8 +148,10 @@ PROMPT_DELIVERIES = ("stdin",)
 #: the adapter's own ``prompt_flag`` tokens: present in ``launch`` or absent.
 PROMPT_VARIANTS = ("with-prompt-flag", "without-prompt-flag")
 CONTEXT_DELIVERIES = ("hooks", "prompt")
-ALLOW_RENDERS = ("flags", "file")
-EXEC_DENY_RENDERS = ("flags", "file", "none")
+#: ``settings`` (REQ-662 ADR-22): both tiers in the engine's run-dir settings document only,
+#: which the argv names through ``config_isolation``'s ``{settings}``, with no flag pairs.
+ALLOW_RENDERS = ("flags", "file", "settings")
+EXEC_DENY_RENDERS = ("flags", "file", "settings", "none")
 RULES_RELOADS = ("startup", "live", "unknown")
 TIMEOUT_DELEGATES = ("supported", "unsupported")
 #: The shortest verified shell timeout a delegated ``adlc-read`` fits in (REQ-662 BR-10).
@@ -202,6 +204,31 @@ TRUST_WATCH_KEYS = ("path", "format", "key")
 BOOLEANS = ("true", "false")
 #: ``exec.denial_continues`` when a block does not declare it (REQ-662 ADR-16).
 DENIAL_CONTINUES_DEFAULT = "false"
+#: ``exec.close_out`` (REQ-662 ADR-32): how the engine starts the close-out session. ``resume``
+#: resumes the REQ's own session in the close-out copy; ``launch`` starts a fresh session there
+#: from the ``launch`` template, for a harness whose resume runs in the launch's working copy.
+CLOSE_OUTS = ("resume", "launch")
+CLOSE_OUT_DEFAULT = "resume"
+#: The top-level settings key ``exec.settings_values`` never names besides the first segment of
+#: a ``settings_keys`` path (REQ-662 ADR-32): a value there would carry hooks, not pin a key.
+SETTINGS_VALUES_REFUSED = ("hooks",)
+#: An ``exec.settings_values`` string a YAML reader would type as null, a boolean or a number,
+#: under the YAML 1.2 core schema or YAML 1.1's types: null (``~``, ``null``, ``Null``,
+#: ``NULL``), ``True``, ``TRUE``, ``False`` and ``FALSE``, YAML 1.1's ``yes``, ``no``, ``on``,
+#: ``off``, ``y`` and ``n`` in any case, a float, ``.inf`` and ``.nan``, a signed integer, and
+#: the integers ``0x1f``, ``0o17``, ``0b101``, ``1_000`` and ``1:30`` (base 60). The subset
+#: types only ``-?[0-9]+`` (an integer) and keeps every other plain scalar a string, which
+#: :func:`settings_value` writes as ``true`` and ``false`` or as that string, so the settings
+#: document would carry a string where the file seems to say null, ``off`` or ``0.5``. Quoting
+#: does not help, since a quoted scalar reads as the same string: such a string cannot be
+#: pinned. A string that is ``-?[0-9]+`` can only have been quoted, so it means the string and
+#: passes.
+_SETTINGS_VALUE_UNTYPED_RE = re.compile(
+    r"^(?!-?[0-9]+\Z)(?:~|null|Null|NULL|True|TRUE|False|FALSE|(?i:y|n|yes|no|on|off)"
+    r"|[-+]?(?:\.[0-9_]+|[0-9][0-9_]*(?:\.[0-9_]*)?)(?:[eE][-+]?[0-9]+)?"
+    r"|[-+]?0(?:x[0-9a-fA-F_]+|o[0-7_]+|b[01_]+)"
+    r"|[-+]?[0-9][0-9_]*(?::[0-5]?[0-9])+(?:\.[0-9_]*)?"
+    r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))\Z")
 #: The top-level ``version_lookup`` when an adapter declares none (REQ-662 ADR-12): the
 #: binary's ``--version``, with no variable set.
 VERSION_LOOKUP_DEFAULT = {"argv": ["--version"], "env": {}}
@@ -237,15 +264,24 @@ _EXEC_REQUIRED = ("working_copy", "trust_grant", "launch", "forbidden_flags", "e
                   "prompt_flag", "prompt_variant", "context_delivery", "allow_render",
                   "deny_render", "user_policy_file", "config_surfaces", "rules_reload",
                   "bypass_config_keys", "shell_timeout_s", "matcher")
-#: Keys one render form reads (REQ-662 ADR-1), as ``((axis, value), required, optional)``. On
-#: that form the required keys must be present and the optional ones may be; on any other form
-#: every one of them is refused, so a block carries no field the engine would never read.
-_EXEC_FORM_KEYS = (
-    (("allow_render", "flags"), ("allow_flag", "shell_rule", "settings_keys"),
-     ("shell_rule_exact",)),
-    (("allow_render", "file"), ("rule_file",), ()),
-    (("deny_render", "flags"), ("deny_flag",), ()),
-)
+#: The keys the render forms read (REQ-662 ADR-1, ADR-22), per key: each form ``(axis, value)``
+#: that reads it, and whether that form requires it. A key is required where a form that
+#: requires it applies, and refused only where no form that reads it applies, so a key two
+#: forms read (``shell_rule`` under ``flags`` and ``settings``) is legal on either and a block
+#: carries no field the engine would never read. ``config_isolation`` is not here: it is a
+#: general key, legal on every form, which ``settings`` only makes required
+#: (:func:`_exec_settings_form`).
+_EXEC_FORM_KEYS = {
+    "allow_flag": ((("allow_render", "flags"), True),),
+    "shell_rule": ((("allow_render", "flags"), True), (("allow_render", "settings"), True)),
+    "settings_keys": ((("allow_render", "flags"), True), (("allow_render", "settings"), True)),
+    "shell_rule_exact": ((("allow_render", "flags"), False),
+                         (("allow_render", "settings"), False)),
+    "rule_file": ((("allow_render", "file"), True),),
+    "deny_flag": ((("deny_render", "flags"), True),),
+    # REQ-662 ADR-32: values the engine pins in its own settings document.
+    "settings_values": ((("allow_render", "settings"), False),),
+}
 #: Claude's file tools. A bare name in an allow list admits the tool on every path (BUG-265).
 EXEC_FILE_TOOLS = ("Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep")
 
@@ -262,8 +298,13 @@ _EXEC_KEYS = set(_EXEC_REQUIRED) | {
     # repository, which must hold none.
     "bypass_config_dirs",
     # REQ-662 ADR-21: the child's GH_TOKEN is the harness's own login too.
-    "child_token_login"} | {
-    key for _form, required, optional in _EXEC_FORM_KEYS for key in required + optional}
+    "child_token_login",
+    # REQ-662 ADR-24: where the session transcript a denial is read from lives.
+    "denial_transcript",
+    # REQ-662 ADR-32: a close-out that is a fresh launch, not a resume.
+    "close_out",
+    # REQ-662 ADR-32: user files whose presence alone refuses a launch.
+    "bypass_config_files"} | set(_EXEC_FORM_KEYS)
 _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: Where the parsed output holds each field. ``denials`` is the list a run's refusals land in.
 #: ``error_message`` is the harness's own message on a turn it ended itself, kept apart from the
@@ -288,6 +329,11 @@ _EXEC_OUTPUT_STREAM_ONLY = ("terminal_event",)
 #: BUG-309). A stream that carries it is whole, and its result is ``is_error`` true; it must
 #: not be ``terminal_event``, or every completed turn would read as failed.
 _EXEC_OUTPUT_STREAM_OPTIONAL = ("failed_event",)
+#: Optional, and refused under any format but ``json``: ``status`` is ``{key, ok}``, the key
+#: path of the harness's own outcome in the result object and the value it holds on success
+#: (REQ-662 ADR-23). Every key is required.
+_EXEC_OUTPUT_JSON_ONLY = ("status",)
+OUTPUT_STATUS_KEYS = ("key", "ok")
 #: The one placeholder ``final_message`` names under ``source: file``: the engine fills it
 #: with a file in the run directory, so the harness writes no last message anywhere else.
 _LAST_MESSAGE = "{last_message}"
@@ -628,25 +674,143 @@ def _user_path(path):
 
 
 def _exec_forms(src, block, data):
-    """The render forms (REQ-662 ADR-1): the keys each form reads, and the deny capability a
-    rendered deny needs."""
+    """The render forms (REQ-662 ADR-1, ADR-22): the two ``settings`` keys paired, the keys
+    each form reads, and the deny capability a rendered deny needs."""
     _enum(src, "exec.allow_render", block["allow_render"], ALLOW_RENDERS)
     _enum(src, "exec.deny_render", block["deny_render"], EXEC_DENY_RENDERS)
-    for (axis, value), required, optional in _EXEC_FORM_KEYS:
-        for key in required + optional:
-            if block[axis] == value:
-                if key in required and key not in block:
-                    raise AdapterError(src, "exec." + key, "is required with %s: %s"
-                                       % (axis, value))
-            elif key in block:
-                raise AdapterError(src, "exec." + key, "is read only with %s: %s, and this "
-                                   "block declares %s: %s (REQ-662 ADR-1)"
-                                   % (axis, value, axis, block[axis]))
+    # Paired before the form table, so a block that pairs them wrong is told that, naming both
+    # keys, rather than which key the other form would need.
+    allow, deny = block["allow_render"], block["deny_render"]
+    if allow == "settings" and deny != "settings":
+        raise AdapterError(src, "exec.allow_render", "settings needs deny_render: settings, and "
+                           "this block declares deny_render: %s: one settings document holds "
+                           "both tiers, and a deny tier rendered elsewhere is one the harness "
+                           "reading that document may never read (REQ-662 ADR-22)" % deny)
+    if deny == "settings" and allow != "settings":
+        raise AdapterError(src, "exec.deny_render", "settings needs allow_render: settings, and "
+                           "this block declares allow_render: %s: the deny tier is written to "
+                           "the settings document only beside the allow tier (REQ-662 ADR-22)"
+                           % allow)
+    for key, forms in _EXEC_FORM_KEYS.items():
+        applies = [(axis, value, required) for (axis, value), required in forms
+                   if block[axis] == value]
+        if not applies:
+            if key in block:
+                raise AdapterError(src, "exec." + key, "is read only with %s, and this block "
+                                   "declares %s (REQ-662 ADR-1, ADR-22)" % (
+                                       " or ".join("%s: %s" % form for form, _req in forms),
+                                       ", ".join(sorted({"%s: %s" % (axis, block[axis])
+                                                         for (axis, _v), _req in forms}))))
+            continue
+        for axis, value, required in applies:
+            if required and key not in block:
+                raise AdapterError(src, "exec." + key, "is required with %s: %s"
+                                   % (axis, value))
     caps = data.get("capabilities")
     if block["deny_render"] != "none" and not (isinstance(caps, dict)
                                                and caps.get("deny") == "yes"):
         raise AdapterError(src, "exec.deny_render", "%s needs capabilities.deny: yes; a harness "
                            "that cannot deny declares none" % block["deny_render"])
+    if allow == "settings":
+        _exec_settings_form(src, block)
+
+
+#: The placeholder that names the engine's run-dir settings document on the argv.
+_SETTINGS_TOKEN = "{settings}"
+
+
+def _exec_settings_form(src, block):
+    """``allow_render: settings`` (REQ-662 ADR-22): the tiers reach the harness only in the
+    engine's settings document, so the block must say where in it each tier goes and how the
+    argv names it. ``settings_keys`` names ``allow``, and ``deny`` when ``deny_render:
+    settings``, each a non-empty key path, neither inside the other; ``config_isolation`` holds
+    ``{settings}`` as one whole token. Without either the rules would be written and never read
+    (LESSON-946: a guard whose input never arrives guards nothing). A ``user_policy_file`` other
+    than ``none`` is refused with the rest of that key's rules."""
+    keys = _need_map(src, "exec.settings_keys", block["settings_keys"])
+    tiers = ("allow", "deny") if block["deny_render"] == "settings" else ("allow",)
+    paths = {}
+    for tier in tiers:
+        field = "exec.settings_keys." + tier
+        if tier not in keys:
+            raise AdapterError(src, field, "is required with allow_render: settings: it is where "
+                               "the settings document holds the %s tier, and without it the "
+                               "tier is never written where the harness reads it (REQ-662 "
+                               "ADR-22)" % tier)
+        path = keys[tier]
+        if not isinstance(path, list) or not path or \
+                not all(isinstance(part, str) and part for part in path):
+            raise AdapterError(src, field, "must be a non-empty key path, a list of non-empty "
+                               "strings such as [permissions, %s]" % tier)
+        paths[tier] = path
+    if len(paths) == 2:
+        short, long_ = sorted(paths.values(), key=len)
+        if long_[:len(short)] == short:
+            raise AdapterError(src, "exec.settings_keys.deny", "%r and settings_keys.allow %r "
+                               "are the same key path or one holds the other: each tier needs a "
+                               "place of its own in the settings document"
+                               % (paths["deny"], paths["allow"]))
+    if "config_isolation" not in block:
+        raise AdapterError(src, "exec.config_isolation", "is required with allow_render: "
+                           "settings: it names the settings document on the argv as %s, and "
+                           "without it the rules are written and never read (REQ-662 ADR-22)"
+                           % _SETTINGS_TOKEN)
+    tokens = _need_list(src, "exec.config_isolation", block["config_isolation"])
+    if _SETTINGS_TOKEN not in tokens:
+        raise AdapterError(src, "exec.config_isolation", "holds no %s as one whole token: with "
+                           "allow_render: settings it is the only way the argv names the "
+                           "settings document, so the rules would be written and never read "
+                           "(REQ-662 ADR-22)" % _SETTINGS_TOKEN)
+
+
+def _exec_settings_values(src, block):
+    """``settings_values`` (REQ-662 ADR-32): top-level keys of the engine's settings document,
+    each set to ``true``, ``false``, an integer or a plain string, written there before the
+    tiers. It is read only under ``allow_render: settings`` (:data:`_EXEC_FORM_KEYS`). A list or
+    map value is refused, and so is a string a YAML reader would type as null, a boolean or a
+    number (:data:`_SETTINGS_VALUE_UNTYPED_RE`), because the subset keeps it a string. A key that
+    is the first segment of a ``settings_keys`` path, or ``hooks``, is refused: the key would
+    carry rules or hooks, not pin a value. A key the block's ``bypass_config_keys`` does not
+    list by name for a user file is refused too, so every value the engine sets for a session
+    is one the bypass scan refuses at user level: a pin, never a widening. Only a file's list of
+    dotted-key names counts there; a path-keyed map (ADR-18) names a map of paths, not a key the
+    scan refuses at the top level, so it pins nothing. Each refusal names the key."""
+    if "settings_values" not in block:
+        return
+    field = "exec.settings_values"
+    values = _need_map(src, field, block["settings_values"])
+    if not values:
+        raise AdapterError(src, field, "must not be empty: omit the key instead")
+    rules = {path[0] for path in (block.get("settings_keys") or {}).values()
+             if isinstance(path, list) and path}
+    pinned = set()
+    for path, names in block["bypass_config_keys"].items():
+        if _user_path(path) and isinstance(names, list) and \
+                all(isinstance(name, str) for name in names):
+            pinned.update(names)
+    for key, value in values.items():
+        at = "%s.%s" % (field, key)
+        if isinstance(value, (dict, list)):
+            raise AdapterError(src, at, "must be a scalar (true, false, an integer or a plain "
+                               "string): a value is pinned whole, never a structure")
+        if isinstance(value, str) and _SETTINGS_VALUE_UNTYPED_RE.match(value):
+            raise AdapterError(src, at, "%r reads as null, a boolean or a number to a YAML "
+                               "reader, and this loader keeps it a string, so the settings "
+                               "document would carry the string %s: spell true, false, an "
+                               "integer or a plain string (REQ-662 ADR-32)"
+                               % (value, json.dumps(value)))
+        if key in rules:
+            raise AdapterError(src, at, "%r is the first segment of a settings_keys path, where "
+                               "the tiers are written: a value there would carry rules, not pin "
+                               "a setting (REQ-662 ADR-32)" % key)
+        if key in SETTINGS_VALUES_REFUSED:
+            raise AdapterError(src, at, "%r is where the harness reads hooks: a value there "
+                               "would run them, not pin a setting (REQ-662 ADR-32)" % key)
+        if key not in pinned:
+            raise AdapterError(src, at, "%r is not among this block's bypass_config_keys for a "
+                               "user settings file, so the bypass scan would not refuse it at "
+                               "user level: settings_values pins only a key the scan refuses, "
+                               "never widens one (REQ-662 ADR-32)" % key)
 
 
 def _exec_working_copy(src, block, data):
@@ -760,6 +924,31 @@ def denial_continues(data):
     """Whether the harness carries on after a denial (``exec.denial_continues``, REQ-662
     ADR-16): False where the block does not declare it."""
     return _exec_of(data).get("denial_continues", DENIAL_CONTINUES_DEFAULT) == "true"
+
+
+def close_out(data):
+    """``exec.close_out`` of the loaded adapter ``data`` (REQ-662 ADR-32): ``resume`` or
+    ``launch``, :data:`CLOSE_OUT_DEFAULT` where the block does not declare it."""
+    return _exec_of(data).get("close_out", CLOSE_OUT_DEFAULT)
+
+
+def settings_value(value):
+    """One ``exec.settings_values`` value as the settings document holds it (REQ-662 ADR-32).
+    The YAML subset keeps ``true`` and ``false`` as strings and the schema decides (see
+    ``shell_timeout_s.verified``): here they are JSON booleans, an integer a number, and a plain
+    string a string. The loader admits nothing else: no null and no float, which the subset
+    would keep as strings (:data:`_SETTINGS_VALUE_UNTYPED_RE`)."""
+    if value in BOOLEANS:
+        return value == "true"
+    return value
+
+
+def settings_values(data):
+    """``exec.settings_values`` of the loaded adapter ``data``, each value as the engine writes
+    it into its settings document (:func:`settings_value`): ``{}`` where the block declares
+    none."""
+    return {key: settings_value(value)
+            for key, value in (_exec_of(data).get("settings_values") or {}).items()}
 
 
 def engine_env(name):
@@ -880,11 +1069,24 @@ def _exec_sandbox_write(src, block, data):
                               block.get("harness_version")))
 
 
-#: ``exec.session_record``'s keys, every one required (REQ-738 BR-1): where a harness files a
-#: session's record, and which field of its first line names the version that created it.
+#: ``exec.session_record``'s keys under ``format: json-first-line``, every one required
+#: (REQ-738 BR-1): where a harness files a session's record, and which field of its first line
+#: names the version that created it. ``format`` itself is optional and defaults to
+#: ``json-first-line``; ``log-lines`` has keys of its own (``session_record.LOG_LINES_KEYS``,
+#: REQ-662 ADR-25).
 SESSION_RECORD_KEYS = session_record.KEYS
 _SESSION_DIRS_RE = re.compile(r"^%[Ymd](/?%[Ymd])*$")
 _SESSION_NAME_RE = re.compile(r"^[A-Za-z0-9_.*{}/-]+$")
+
+
+def _home_path(src, field, root):
+    """``root`` is a path under ``$HOME/``, with no empty, ``.`` or ``..`` segment and no other
+    variable: where a harness files what a session writes (REQ-738 BR-1, REQ-662 ADR-24)."""
+    rest = root[len("$HOME/"):]
+    if not root.startswith("$HOME/") or not rest or "$" in rest \
+            or {"", ".", ".."} & set(rest.split("/")):
+        raise AdapterError(src, field, "%r must be a path under $HOME/, with no `..` and no "
+                           "other variable" % root)
 
 
 def _exec_session_record(src, block):
@@ -895,30 +1097,37 @@ def _exec_session_record(src, block):
     when ``dirs`` is empty), by the file name ``name`` gives the launch's session id: no other
     file is ever opened for it. ``name`` may hold one ``/`` when ``{session_id}`` is in the
     part before it: the harness files each session in a directory of its own (REQ-662
-    ADR-12)."""
+    ADR-12).
+
+    ``format`` (REQ-662 ADR-25) is ``json-first-line``, the default and the rules above, or
+    ``log-lines``, whose own keys and rules are ``session_record.validate``'s: the record is a
+    log file under ``root`` itself, bound by its content. ``root``, ``dirs`` and
+    ``reported_as`` read the same under both."""
     if "session_record" not in block:
         return
     field = "exec.session_record"
     spec = _need_map(src, field, block["session_record"])
-    _unknown(src, field + ".", spec, set(SESSION_RECORD_KEYS))
-    for key in SESSION_RECORD_KEYS:
-        if key not in spec:
-            raise AdapterError(src, "%s.%s" % (field, key), "is required")
-        if key == "dirs":
-            if not isinstance(spec[key], str):
-                raise AdapterError(src, field + ".dirs", "must be a string (empty when the "
-                                   "records sit under root itself)")
-            continue
-        _need_str(src, "%s.%s" % (field, key), spec[key])
-    root = spec["root"]
-    rest = root[len("$HOME/"):]
-    if not root.startswith("$HOME/") or not rest or "$" in rest \
-            or {"", ".", ".."} & set(rest.split("/")):
-        raise AdapterError(src, field + ".root", "%r must be a path under $HOME/, with no `..` "
-                           "and no other variable" % root)
+    fmt = _enum(src, field + ".format", spec.get("format", session_record.FORMAT_DEFAULT),
+                session_record.FORMATS)
+    try:
+        session_record.validate(spec, fmt)
+    except session_record.SpecError as exc:
+        raise AdapterError(src, "%s.%s" % (field, exc.key), exc.reason)
+    _home_path(src, field + ".root", spec["root"])
     if spec["dirs"] and not _SESSION_DIRS_RE.match(spec["dirs"]):
         raise AdapterError(src, field + ".dirs", "%r must be empty or a strftime pattern of "
                            "%%Y, %%m, %%d and `/` only" % spec["dirs"])
+    if fmt == session_record.JSON_FIRST_LINE:
+        _json_first_line(src, field, spec)
+    if spec["reported_as"].count("{version}") != 1 \
+            or _ROOT_PLACEHOLDER_RE.search(spec["reported_as"].replace("{version}", "")):
+        raise AdapterError(src, field + ".reported_as", "%r must hold {version} once and no "
+                           "other placeholder" % spec["reported_as"])
+
+
+def _json_first_line(src, field, spec):
+    """The ``json-first-line`` rules of ``name``, ``record_type``, ``id_key`` and
+    ``version_key`` (REQ-738 BR-1, REQ-662 ADR-12)."""
     name = spec["name"]
     stripped = name.replace("{session_id}", "")
     if not _SESSION_NAME_RE.match(name) or name.count("{session_id}") != 1 \
@@ -944,10 +1153,6 @@ def _exec_session_record(src, block):
         if not _KEY_PATH_RE.match(spec[key]):
             raise AdapterError(src, "%s.%s" % (field, key), "%r is not a dotted key path"
                                % spec[key])
-    if spec["reported_as"].count("{version}") != 1 \
-            or _ROOT_PLACEHOLDER_RE.search(spec["reported_as"].replace("{version}", "")):
-        raise AdapterError(src, field + ".reported_as", "%r must hold {version} once and no "
-                           "other placeholder" % spec["reported_as"])
 
 
 def _routine_commands(src, field, toolkit):
@@ -1173,8 +1378,10 @@ def _bypass_path_map(src, field, spec):
 def _exec_surfaces(src, block):
     """``config_surfaces`` and ``bypass_config_keys`` (REQ-662 BR-15, BR-16). Either may be
     empty only where ``config_isolation`` keeps the harness from reading config at all. A file's
-    list of bypass keys is all dotted-key strings, or exactly one path-keyed map (ADR-18)."""
-    isolated = bool(block.get("config_isolation"))
+    list of bypass keys is all dotted-key strings, or exactly one path-keyed map (ADR-18).
+    Under ``allow_render: settings`` every block declares ``config_isolation``, to name the
+    settings document (ADR-22), so there it is no sign that the harness reads no config."""
+    isolated = bool(block.get("config_isolation")) and block["allow_render"] != "settings"
     surfaces = []
     for i, item in enumerate(_need_list(src, "exec.config_surfaces", block["config_surfaces"])):
         path = _project_path(src, "exec.config_surfaces[%d]" % i, item).rstrip("/")
@@ -1219,12 +1426,22 @@ def _exec_surfaces(src, block):
 #: A ``bypass_config_dirs`` pattern: a glob relative to its directory, matched case-folded
 #: against each entry's path below it with ``/`` between components (``*`` crosses them).
 _DIR_PATTERN_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]!/-]+\Z")
+#: A ``bypass_config_dirs`` value's map form (REQ-662 ADR-28): ``{match, depth}``, every key
+#: required. ``match`` is the list form's patterns; ``depth`` how many levels below the
+#: directory the walk descends, ``0`` listing its own entries only.
+BYPASS_DIR_KEYS = ("match", "depth")
+#: The deepest ``depth`` a map may name: ``exec_surfaces.DIR_WALK_DEPTH``, the walk the list
+#: form keeps. That module imports this one, so the bound is restated here and a test holds the
+#: two equal.
+BYPASS_DIR_MAX_DEPTH = 4
 
 
 def _exec_bypass_dirs(src, block):
     """``bypass_config_dirs`` (the verify findings, F3): optional, a map from a user directory
     (``$HOME/`` or ``$ADLC_HOME/``, no ``..``) to a non-empty list of glob patterns, each
-    relative to it with no ``..`` segment. The harness loads every file there in every
+    relative to it with no ``..`` segment, or to the map ``{match: [<pattern>...], depth: N}``
+    whose ``match`` takes the list's rules and whose ``depth`` is a whole number from 0 to
+    :data:`BYPASS_DIR_MAX_DEPTH` (REQ-662 ADR-28). The harness loads every file there in every
     repository, so an entry below it that matches a pattern refuses the run; an absent or
     empty directory passes, and one the engine cannot list refuses
     (``exec_surfaces.bypass_scan``). Working-copy directories are config surfaces instead."""
@@ -1238,6 +1455,20 @@ def _exec_bypass_dirs(src, block):
             raise AdapterError(src, field, "must be a directory under $HOME/ or $ADLC_HOME/ "
                                "without '..': the scan reads the operator's own directories; "
                                "a working-copy directory is a config surface")
+        if isinstance(patterns, dict):
+            _unknown(src, field + ".", patterns, set(BYPASS_DIR_KEYS))
+            for key in BYPASS_DIR_KEYS:
+                if key not in patterns:
+                    raise AdapterError(src, "%s.%s" % (field, key), "is required: the map form "
+                                       "is {match, depth} (REQ-662 ADR-28); the list form keeps "
+                                       "the walk's own depth")
+            depth = patterns["depth"]
+            if isinstance(depth, bool) or not isinstance(depth, int) or \
+                    not 0 <= depth <= BYPASS_DIR_MAX_DEPTH:
+                raise AdapterError(src, field + ".depth", "%r is not a whole number from 0 to %d, "
+                                   "the deepest the walk goes (REQ-662 ADR-28)"
+                                   % (depth, BYPASS_DIR_MAX_DEPTH))
+            field, patterns = field + ".match", patterns["match"]
         items = _need_list(src, field, patterns)
         if not items:
             raise AdapterError(src, field, "must not be empty: list the patterns of the files "
@@ -1250,6 +1481,36 @@ def _exec_bypass_dirs(src, block):
                 raise AdapterError(src, pfield, "%r is not a glob relative to the directory "
                                    "(letters, digits, `_.-/`, `*?[]!`, no leading `/` and no "
                                    "`..` segment)" % pattern)
+
+
+def _exec_bypass_files(src, block):
+    """``bypass_config_files`` (REQ-662 ADR-32): optional, a non-empty list of user files
+    (``$HOME/`` or ``$ADLC_HOME/``, no ``..``, never the bare prefix and no trailing ``/``),
+    each listed once, whose presence alone refuses a launch, a relaunch and a close-out at the
+    bypass scan (``exec_surfaces.bypass_scan``), naming the file: one the harness rewrites, or
+    reads in a way no key names, which the operator moves aside for an exec run. A link there
+    counts as present, a dangling one included. A working-copy file is a config surface
+    instead. A trailing ``/`` is refused because a regular file under that spelling reads as
+    absent, so the entry would never refuse."""
+    if "bypass_config_files" not in block:
+        return
+    field = "exec.bypass_config_files"
+    items = _need_list(src, field, block["bypass_config_files"])
+    if not items:
+        raise AdapterError(src, field, "must not be empty: omit the key instead")
+    roots = [p.rstrip("/") for p in _USER_PATH_PREFIXES]
+    seen = []
+    for i, path in enumerate(items):
+        at = "%s[%d]" % (field, i)
+        _need_str(src, at, path)
+        if not _user_path(path) or path.rstrip("/") in roots or path.endswith("/"):
+            raise AdapterError(src, at, "%r must be a file under $HOME/ or $ADLC_HOME/, without "
+                               "'..' and with no trailing '/': the scan reads the operator's own "
+                               "files; a working-copy file is a config surface (REQ-662 ADR-32)"
+                               % (path,))
+        if path in seen:
+            raise AdapterError(src, at, "%r is listed twice" % path)
+        seen.append(path)
 
 
 #: ``exec.child_token_login``'s keys, every one required (REQ-662 ADR-21).
@@ -1284,24 +1545,116 @@ def _exec_child_token_login(src, block):
 
 def _exec_denial_continues(src, block):
     """``denial_continues`` (REQ-662 ADR-16): ``true`` or ``false``. ``true`` says the harness
-    carries on after a denial, so a run is ``denied`` only by the denials the stream records;
-    it is refused unless ``output.format`` is ``jsonl-stream`` and ``output.denials`` carries
-    ``match``, the collector that reads them. Without it no denial would be read, and a run
-    the harness refused mid-stream would end ``ok``."""
-    if "denial_continues" not in block:
-        return
-    value = _enum(src, "exec.denial_continues", block["denial_continues"], BOOLEANS)
+    carries on after a denial, so a run is ``denied`` only by the denials a collector reads;
+    it is refused unless the block has one: ``output.format`` ``jsonl-stream`` with an
+    ``output.denials`` carrying ``match``, which reads them from the stream, or a
+    ``denial_transcript``, which reads them from the session transcript after exit (ADR-24).
+    Without either no denial would be read, and a run the harness refused mid-session would end
+    ``ok``. The converse holds for the transcript: a ``denial_transcript`` on a block that does
+    not declare ``true`` is refused, naming both keys, because there a session's claim outranks
+    a denial, so the denials the collector records would be read and then ignored."""
+    value = DENIAL_CONTINUES_DEFAULT
+    if "denial_continues" in block:
+        value = _enum(src, "exec.denial_continues", block["denial_continues"], BOOLEANS)
     if value != "true":
+        if "denial_transcript" in block:
+            raise AdapterError(src, "exec.denial_transcript", "needs denial_continues: true, and "
+                               "this block %s: without it a session's claim outranks a denial, "
+                               "so the denials a denial_transcript collects would be recorded "
+                               "and ignored (REQ-662 ADR-16, ADR-24)"
+                               % ("declares denial_continues: false"
+                                  if "denial_continues" in block
+                                  else "does not declare denial_continues"))
+        return
+    if "denial_transcript" in block:
         return
     out = block.get("output") if isinstance(block.get("output"), dict) else {}
     denials = out.get("denials")
     if out.get("format") != "jsonl-stream" or not isinstance(denials, dict) or \
             "match" not in denials:
         raise AdapterError(src, "exec.denial_continues", "true needs output.format: "
-                           "jsonl-stream and an output.denials collector with match: a "
-                           "harness that carries on after a denial is read as denied only from "
-                           "the denials its stream records, and this block reads none "
-                           "(REQ-662 ADR-16)")
+                           "jsonl-stream and an output.denials collector with match, or a "
+                           "denial_transcript: a harness that carries on after a denial is read "
+                           "as denied only from the denials a collector reads, and this block "
+                           "declares neither (REQ-662 ADR-16, ADR-24)")
+
+
+#: ``exec.denial_transcript``'s keys, every one required (REQ-662 ADR-24): where the session
+#: transcript lives (``root``, ``dir``, ``name``) and which records mean what.
+DENIAL_TRANSCRIPT_KEYS = ("root", "dir", "name", "prompt", "end", "denial", "command")
+#: The record keys' own keys, every one required: the launch's prompt record, the session's
+#: last record, a denial record, and the tool call a denial refused.
+DENIAL_TRANSCRIPT_RECORDS = {
+    "prompt": ("key", "equals", "text"),
+    "end": ("key", "equals", "absent"),
+    "denial": ("key", "equals", "text", "match"),
+    "command": ("calls", "name_key", "name", "arg"),
+}
+#: The record keys whose value is a key path into a record; ``equals`` and ``name`` are values
+#: and ``match`` a list of substrings.
+_DENIAL_TRANSCRIPT_PATHS = ("key", "text", "absent", "calls", "name_key", "arg")
+_TRANSCRIPT_DIR_RE = re.compile(r"^[A-Za-z0-9_.{}/-]+\Z")
+_TRANSCRIPT_NAME_RE = re.compile(r"^[A-Za-z0-9_.*-]+\Z")
+
+
+def _exec_denial_transcript(src, block):
+    """``denial_transcript: {root, dir, name, prompt, end, denial, command}`` (REQ-662 ADR-24),
+    optional: the harness records a denial only in its session transcript, which the engine
+    reads after exit. ``root`` is a path under ``$HOME/``; ``dir`` a relative path holding
+    ``{session_id}`` once, no other placeholder and no empty, ``.`` or ``..`` segment; ``name``
+    a file name with at most one ``*``. ``prompt``, ``end``, ``denial`` and ``command`` say
+    which records mean what, each key required, a key path never with an empty segment, and
+    ``denial.match`` a non-empty list of non-empty substrings. It needs ``denial_continues:
+    true`` (:func:`_exec_denial_continues`, read after this one, so a malformed transcript is
+    refused as itself first)."""
+    if "denial_transcript" not in block:
+        return
+    field = "exec.denial_transcript"
+    spec = _need_map(src, field, block["denial_transcript"])
+    _unknown(src, field + ".", spec, set(DENIAL_TRANSCRIPT_KEYS))
+    for key in DENIAL_TRANSCRIPT_KEYS:
+        if key not in spec:
+            raise AdapterError(src, "%s.%s" % (field, key), "is required: denial_transcript is "
+                               "{%s} (REQ-662 ADR-24)" % ", ".join(DENIAL_TRANSCRIPT_KEYS))
+    _home_path(src, field + ".root", _need_str(src, field + ".root", spec["root"]))
+    directory = _need_str(src, field + ".dir", spec["dir"])
+    stripped = directory.replace("{session_id}", "")
+    if directory.count("{session_id}") != 1 or "{" in stripped or "}" in stripped:
+        raise AdapterError(src, field + ".dir", "%r must hold {session_id} exactly once and no "
+                           "other placeholder: the transcript is the launch's own session's"
+                           % directory)
+    if {"", ".", ".."} & set(directory.split("/")):
+        raise AdapterError(src, field + ".dir", "%r has an empty, `.` or `..` segment: it is a "
+                           "path below root, and never leaves it" % directory)
+    if not _TRANSCRIPT_DIR_RE.match(directory):
+        raise AdapterError(src, field + ".dir", "%r must be letters, digits, `.`, `_`, `-` and "
+                           "`/` besides {session_id}" % directory)
+    name = _need_str(src, field + ".name", spec["name"])
+    if not _TRANSCRIPT_NAME_RE.match(name) or name.count("*") > 1 or name in (".", ".."):
+        raise AdapterError(src, field + ".name", "%r must be a file name: no `/`, at most one "
+                           "`*`, and otherwise letters, digits, `.`, `_` and `-`" % name)
+    for record, keys in DENIAL_TRANSCRIPT_RECORDS.items():
+        rfield = "%s.%s" % (field, record)
+        sub = _need_map(src, rfield, spec[record])
+        _unknown(src, rfield + ".", sub, set(keys))
+        for key in keys:
+            kfield = "%s.%s" % (rfield, key)
+            if key not in sub:
+                raise AdapterError(src, kfield, "is required: %s is {%s} (REQ-662 ADR-24)"
+                                   % (record, ", ".join(keys)))
+            if key == "match":
+                items = _need_list(src, kfield, sub[key])
+                if not items:
+                    raise AdapterError(src, kfield, "must not be empty: a record is a denial "
+                                       "when its text holds one of these substrings (REQ-662 "
+                                       "ADR-24)")
+                for k, item in enumerate(items):
+                    _need_str(src, "%s[%d]" % (kfield, k), item)
+                continue
+            value = _need_str(src, kfield, sub[key])
+            if key in _DENIAL_TRANSCRIPT_PATHS and not _KEY_PATH_RE.match(value):
+                raise AdapterError(src, kfield, "%r is not a dotted key path (`key` or `a.b`, "
+                                   "no empty segment)" % value)
 
 
 def _exec_shell_timeout(src, spec):
@@ -1340,13 +1693,15 @@ def _exec_output(src, block):
     would read a file the harness was never told to write. Under ``jsonl-stream`` alone,
     ``denials`` may also carry ``match``, a non-empty list of substrings: a record of that event
     is a denial when its value at ``key`` holds one (REQ-662 ADR-16); beside ``match``,
-    ``command`` says where the refused command is read (:func:`_denial_command`)."""
+    ``command`` says where the refused command is read (:func:`_denial_command`). Under
+    ``json`` alone, ``status`` may name the harness's own outcome (:func:`_output_status`)."""
     out = block["output"]
     if not isinstance(out, dict):
         raise AdapterError(src, "exec.output", "must be a mapping {format, source, final_message, "
                            "session_id} at exec_schema_version %d" % EXEC_SCHEMA_VERSION)
     _unknown(src, "exec.output.", out, set(_EXEC_OUTPUT_REQUIRED) | set(_EXEC_OUTPUT_PATHS)
-             | set(_EXEC_OUTPUT_STREAM_ONLY) | set(_EXEC_OUTPUT_STREAM_OPTIONAL))
+             | set(_EXEC_OUTPUT_STREAM_ONLY) | set(_EXEC_OUTPUT_STREAM_OPTIONAL)
+             | set(_EXEC_OUTPUT_JSON_ONLY))
     for key in _EXEC_OUTPUT_REQUIRED:
         if key not in out:
             raise AdapterError(src, "exec.output." + key, "is required")
@@ -1380,6 +1735,8 @@ def _exec_output(src, block):
         raise AdapterError(src, "exec.output.sandboxed", "is read under format: jsonl-stream "
                            "only: it names the event of the harness's own tool record, and a "
                            "json result has none (REQ-662 ADR-14)")
+    if "status" in out:
+        _output_status(src, fmt, out["status"])
     for key in _EXEC_OUTPUT_PATHS:
         if key not in out:
             continue
@@ -1422,6 +1779,27 @@ def _exec_output(src, block):
                     _need_str(src, "%s.match[%d]" % (field, k), item)
             if "command" in value:
                 _denial_command(src, field, value)
+
+
+def _output_status(src, fmt, spec):
+    """``output.status: {key, ok}`` (REQ-662 ADR-23), under ``format: json`` only: ``key`` is a
+    key path into the result object and ``ok`` the value it holds when the harness says the turn
+    succeeded, both non-empty strings. A result whose value there is anything else, or absent,
+    is a parse failure, so exit ``0`` alone is not ``ok``."""
+    field = "exec.output.status"
+    if fmt != "json":
+        raise AdapterError(src, field, "is read under format: json only: it is a key of the one "
+                           "result object, and a stream has none (REQ-662 ADR-23)")
+    _need_map(src, field, spec)
+    _unknown(src, field + ".", spec, set(OUTPUT_STATUS_KEYS))
+    for key in OUTPUT_STATUS_KEYS:
+        if key not in spec:
+            raise AdapterError(src, "%s.%s" % (field, key), "is required: output.status is "
+                               "{key, ok} (REQ-662 ADR-23)")
+        _need_str(src, "%s.%s" % (field, key), spec[key])
+    if not _KEY_PATH_RE.match(spec["key"]):
+        raise AdapterError(src, field + ".key", "must be a key path into the JSON result "
+                           "(`key` or `a.b`)")
 
 
 def _denial_command(src, field, denials):
@@ -1519,8 +1897,12 @@ def _exec_block(src, block, data, toolkit=None):
                                "file (this block declares %s); declare none"
                                % block["deny_render"])
     _exec_surfaces(src, block)
+    _exec_settings_values(src, block)
     _exec_bypass_dirs(src, block)
+    _exec_bypass_files(src, block)
     _exec_shell_timeout(src, block["shell_timeout_s"])
+    if "close_out" in block:
+        _enum(src, "exec.close_out", block["close_out"], CLOSE_OUTS)
     if "denied_stderr" in block:
         pattern = _need_str(src, "exec.denied_stderr", block["denied_stderr"])
         try:
@@ -1529,6 +1911,7 @@ def _exec_block(src, block, data, toolkit=None):
             raise AdapterError(src, "exec.denied_stderr", "is not a regular expression: %s"
                                % exc)
     _exec_output(src, block)
+    _exec_denial_transcript(src, block)
     _exec_denial_continues(src, block)
     _exec_child_token_login(src, block)
     _exec_session_record(src, block)
@@ -1564,6 +1947,7 @@ def _exec_block(src, block, data, toolkit=None):
                 raise AdapterError(src, "exec.%s[%d]" % (key, i),
                                    "first token %r %s, so the allow would admit any command "
                                    "(REQ-682 BR-7, REQ-662 BR-3)" % (first, why))
+    _exec_exact_form(src, block)
     codes = _need_map(src, "exec.exit_codes", block["exit_codes"])
     for code, klass in codes.items():
         # Quoted, in canonical form: exit_class looks a code up as str(rc).
@@ -1596,6 +1980,29 @@ def _exec_block(src, block, data, toolkit=None):
     if missing:
         raise AdapterError(src, "exec.forbidden_flags", "must carry the engine-wide vocabulary; "
                            "missing %s" % ", ".join(missing))
+
+
+def _exec_exact_form(src, block):
+    """A block on a form that spells its rules through ``shell_rule`` with no
+    ``shell_rule_exact`` has no exact form (REQ-662 ADR-22, BR-4): the harness matches every rule
+    as a prefix. A deny it cannot spell is refused, never silently widened, so an ``engine_deny``
+    entry holding ``*`` (its spelling is the exact form's, BUG-269) is refused, and so is any
+    ``allow_extra_exact`` entry, each naming the entry."""
+    forms = [value for (_axis, value), _req in _EXEC_FORM_KEYS["shell_rule_exact"]]
+    if block["allow_render"] not in forms or "shell_rule_exact" in block:
+        return
+    for i, item in enumerate(block.get("engine_deny") or []):
+        if any("*" in str(tok) for tok in item):
+            raise AdapterError(src, "exec.engine_deny[%d]" % i, "%r holds `*`, whose spelling is "
+                               "the exact form's, and this block declares no shell_rule_exact: "
+                               "the harness has no exact form, so the glob deny cannot be "
+                               "spelled (REQ-662 ADR-22, BR-4)" % (item,))
+    extras = block.get("allow_extra_exact") or []
+    if extras:
+        raise AdapterError(src, "exec.allow_extra_exact[0]", "%r is an exact allow, and this "
+                           "block declares no shell_rule_exact: the harness has no exact form, "
+                           "so it would be spelled as a prefix and admit more than it names "
+                           "(REQ-662 ADR-22, BR-4)" % (extras[0],))
 
 
 def _config_surface(src, field, spec):

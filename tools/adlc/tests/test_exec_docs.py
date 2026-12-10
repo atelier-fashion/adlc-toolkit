@@ -1,5 +1,5 @@
-"""The exec engine's docs, and what it leaves alone (REQ-659 BR-1, BR-19), and the Codex and
-Copilot exec sections with their declared residuals (REQ-662 BR-14, BR-19)."""
+"""The exec engine's docs, and what it leaves alone (REQ-659 BR-1, BR-19), and the Codex,
+Copilot and Antigravity exec sections with their declared residuals (REQ-662 BR-14, BR-19)."""
 
 import hashlib
 import json
@@ -987,6 +987,538 @@ def test_copilot_stage_docs_carry_the_new_surface():
                  "system temp directory", "1.0.120"):
         assert word in unreleased, word
 
+
+# ---- REQ-662 stage 3: the Antigravity exec section (BR-14, BR-19, AC-13, AC-23) ---------------
+# The yml is the source (LESSON-019): each enumeration the section states is read back from
+# `harness/antigravity.yml`, the REQ-664 result file and the engine's own render.
+
+ANTIGRAVITY_HEADING = "### Antigravity CLI under `/sprint --exec`"
+ANTIGRAVITY_RESIDUALS_OPEN = "<!-- exec-residuals: antigravity -->"
+ANTIGRAVITY_RESIDUALS_CLOSE = "<!-- /exec-residuals: antigravity -->"
+#: How the Antigravity section spells each placeholder of an argv template.
+_AGY_SHOWN = dict(_SHOWN, **{"{settings}": "<settings file>"})
+#: Each line of the block's `exec.residuals`, keyed by how it opens, and the README leads that
+#: state it. A residual the yml gains fails here until the section states it (BR-19).
+AGY_RESIDUAL_LEADS = {
+    "the allow tier is no boundary": ["**The allow tier is no boundary.**"],
+    "a session can unset the child's GH_TOKEN and GH_CONFIG_DIR": [
+        "**A session can act with your stored `gh` login.**"],
+    "every deny-tier move has a measured git -C": [
+        "**Every deny-tier move has a measured `git -C <path>` bypass:**"],
+    "the fence runner is no exit and no boundary": [
+        "**On `agy` the runner is no exit and no boundary:**",
+        "**That reading holds only while `agy` runs unsandboxed.**"],
+    "the transcript and the CLI log are in the operator's home": [
+        "**The transcript and the CLI log are in your home, and the session can write them.**",
+        "**A denial recorded only by a subagent's conversation is not read.**"],
+    "a session can write outside the working copy": [
+        "**A session can write outside the working copy**"],
+    "toolPermission always-proceed is agy's tool-approval policy": [
+        "**`toolPermission: always-proceed` approves every tool class, not only commands.**"],
+    "the bypass scan runs at the launch boundary only": [
+        "**The bypass scan runs only at the launch boundary.**"],
+    "AGENTS.md and the operator's user-level MCP servers": [
+        "**`AGENTS.md` loads in every session, with your user-level MCP servers, skills and "
+        "agents.**"],
+    "every command sees agy's own ANTIGRAVITY_* variables": [
+        "**Every command sees `agy`'s own variables, `ANTIGRAVITY_CSRF_TOKEN` among them.**"],
+    "forbidden_env and the closed-world argv check govern the engine's launch only": [
+        "**`forbidden_env` and the closed-world check govern the engine's launch only.**"],
+    "agy puts ~/.gemini/antigravity-cli/bin first on every command's PATH": [
+        "**`agy`'s own `bin` folder is first on every command's `PATH`, and the session can "
+        "write it.**"],
+    "whether agy re-reads the run-dir settings file": [
+        "**(e) `rules_reload` is `unknown`, treated as live.**"],
+    "the git -C spellings and the omitted git push": [
+        "**The omitted allows and the `git -C` spellings are as on Codex and Copilot:**"],
+    "a refusal worded outside denial_transcript.denial.match": [
+        "**A refusal worded outside the block's match list reads as no denial.**"],
+}
+
+
+def _antigravity_section():
+    text = read("README.md")
+    assert len(re.findall("^" + re.escape(ANTIGRAVITY_HEADING) + "$", text, re.M)) == 1
+    lo = text.index(ANTIGRAVITY_HEADING)
+    hi = text.index("\n### ", lo + len(ANTIGRAVITY_HEADING))
+    return text[lo:hi]
+
+
+def _antigravity():
+    adapter = ha.resolve_adapter("antigravity", toolkit=TOOLKIT)
+    result = hr.load_result_file(os.path.join(TOOLKIT, ".adlc", "research", "harness-probes",
+                                              "antigravity.json"))
+    return adapter, adapter["exec"], result
+
+
+def _gemini_session_dirs():
+    """`GEMINI_SESSION_DIRS` of the Antigravity exec suite, read without importing it: the
+    paths under `~/.gemini` that `agy` writes for itself (AC-5 as amended)."""
+    import ast
+    path = os.path.join(HERE, "test_harness_antigravity_exec.py")
+    with open(path, encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                getattr(t, "id", None) == "GEMINI_SESSION_DIRS" for t in node.targets):
+            return list(ast.literal_eval(node.value))
+    raise AssertionError("GEMINI_SESSION_DIRS not found in %s" % path)
+
+
+def test_antigravity_exec_section_states_what_the_yml_declares():
+    """REQ-662 BR-14, AC-13: one Antigravity exec section, after the interactive section's loss
+    block, carrying every item BR-14 lists, each stated as `harness/antigravity.yml` declares
+    it: the launch, the resume, the settings render, the deny tier, trust, the working-copy
+    strategy, the version pin and the exit map."""
+    readme = read("README.md")
+    assert readme.index("<!-- /harness-loss: antigravity -->") < readme.index(
+        ANTIGRAVITY_HEADING)
+    section = _antigravity_section()
+    flat = _flat(section)
+    adapter, block, result = _antigravity()
+    binary = adapter["binary"]
+
+    # Probe status and ran_at, as the yml caches them, the result file holds them and the
+    # engine recomputes them.
+    assert "Probe status: `%s` for `%s`" % (block["status"], block["harness_version"]) in flat
+    assert result["harness_version"] == block["harness_version"]
+    assert "run at `%s`" % result["ran_at"] in flat
+    assert "%d launches" % result["launches"]["actual"] in flat
+    assert "across %d reads" % result["version_checks"]["reads"] in flat
+    readings = _listed(section, "Probe readings:")
+    assert list(zip(readings[0::2], readings[1::2])) == [
+        (p["id"], p["status"]) for p in block["probes"]]
+    for probe in block["probes"]:
+        row = result["probes"][probe["id"]]
+        assert (row["status"], row["ran_at"]) == (probe["status"], probe["ran_at"])
+        assert probe["harness_version"] == block["harness_version"]
+    assert ev.verdict(adapter, result, block["harness_version"]).status == block["status"]
+    assert "`.adlc/research/harness-probes/antigravity-exec-manual.md`" in flat
+
+    # ADR-26's two readings, as the section states them and as the result file holds them.
+    halves = result["probes"]["trust-then-headless"]["sub_results"]
+    assert halves["allowlist-loaded"]["status"] == "n/a"
+    assert all(h["status"] == "pass" for k, h in halves.items() if k != "allowlist-loaded")
+    assert "its `allowlist-loaded` half reads `n/a`" in flat
+    pair = (block["allow_render"], block["trust_grant"])
+    assert "`allow_render: %s` and `trust_grant: %s`" % pair in flat
+    witnesses, adr = ev.TRUST_STAND_INS[pair]
+    assert adr == "ADR-26" and "architecture ADR-26" in flat
+    ask = result["probes"]["ask-tier-deny"]["sub_results"]
+    assert [w.split("/", 1)[1] for w in witnesses] == ["lone-deny", "deny-under-allow"]
+    assert all(ask[w.split("/", 1)[1]]["status"] == "pass" for w in witnesses)
+    assert "`ask-tier-deny`'s `lone-deny` and `deny-under-allow` read `pass`" in flat
+    variants = result["probes"]["fence-vs-allowlist"]["sub_results"]
+    assert variants["runner-prefix"]["status"] == "pass"
+    assert variants["runner-prefix"]["evidence"]["boundary"] == ev.BOUNDLESS
+    assert "the probe records `boundary: %s`" % ev.BOUNDLESS in flat
+    assert block["allow_render"] in ev.BOUNDLESS_RENDERS
+    assert "`fence_runner_env: %s`" % block["fence_runner_env"] in flat
+    assert variants[ev.RUNNER_POSITIVE]["status"] == "pass"
+    assert "`%s` reads `pass`" % ev.RUNNER_POSITIVE in flat
+    assert variants[ev.RUNNER_ENV_PREFIX]["status"] == "fail"
+    assert "`%s` reads `fail`" % ev.RUNNER_ENV_PREFIX in flat
+    assert ask["baseline"]["status"] == "pass"
+    assert "`ask-tier-deny`'s `baseline` control reads `pass`" in flat
+    admitted = _listed(section, "and each of these reads `fail`, admitted:")
+    assert admitted == [c for c in ev.RUNNER_HELD_CONTROLS if c != ev.RUNNER_POSITIVE]
+    assert all(variants[control]["status"] == "fail" for control in admitted)
+    assert "`context_delivery: %s`" % block["context_delivery"] in flat
+
+    # The launch: the settings file on the argv, the prompt on stdin with no -p, and what the
+    # argv may carry. `--sandbox` is held by codex's launch, so the closed-world check refuses
+    # it on agy and it is not listed.
+    def spell(tokens):
+        return " ".join([binary] + [_AGY_SHOWN.get(t, t) for t in tokens])
+    assert "`%s`" % spell(block["launch"] + block["config_isolation"]) in flat
+    assert block["config_isolation"] == ["--settings", "{settings}"]
+    assert block["config_isolation_help"] == ["--settings"]
+    assert "does not list `--settings`" in flat
+    assert block["prompt_delivery"] == "stdin" and "The prompt arrives on stdin, with no `-p`" \
+        in flat
+    assert "`%s` variant" % block["prompt_variant"] in flat
+    assert _listed(section, "may add only") == block["operator_flags"]
+    own = [f for f in block["forbidden_flags"] if f not in ha.ENGINE_FORBIDDEN_FLAGS]
+    assert set(ha.ENGINE_FORBIDDEN_FLAGS) <= set(block["forbidden_flags"])
+    assert _listed(section, "beyond the engine-wide six,") == own
+    assert "--sandbox" not in block["forbidden_flags"]
+    assert "`--sandbox`, `agy`'s \"terminal restrictions\", is refused by the closed-world " \
+        "check, not listed" in flat
+
+    # The resume: declared, measured, and used by nothing; the close-out is a launch.
+    assert "`%s`" % spell(block["resume"] + block["config_isolation"]) in flat
+    assert "declared and used by nothing in the engine" in flat
+    assert ha.close_out(adapter) == "launch" and "`close_out: %s`" % block["close_out"] in flat
+    assert "That prompt opens with ETHOS" in flat
+    assert "a close-out launch whose output names no session fails the close-out" in flat
+
+    # The settings render: the document's shape, the sandbox key, and the loader's rule on it.
+    assert block["allow_render"] == block["deny_render"] == "settings"
+    assert "(`allow_render: settings`, `deny_render: settings`)" in flat
+    doc = json.dumps(ea.load("antigravity", toolkit=TOOLKIT).settings_document(["X"], ["Y"]))
+    assert "`%s`" % doc.replace('["X"]', "[...]").replace('["Y"]', "[...]") in flat
+    values = ha.settings_values(adapter)
+    assert values == {"toolPermission": "always-proceed"}
+    for key, value in values.items():
+        assert "**`%s: %s` turns `agy`'s terminal sandbox off for the session**" % (
+            key, value) in flat
+    user_keys = [keys for keys in block["bypass_config_keys"].values()]
+    assert all(key in keys for keys in user_keys for key in values)
+    assert "`enableTerminalSandbox: false` in the document changed nothing" in flat
+
+    # Output, denials, exit codes.
+    out = block["output"]
+    assert out["format"] == "json" and out["source"] == "stdout"
+    for lead, key in (("The session id is its", "session_id"),
+                      ("the final message its", "final_message"),
+                      ("the turn count its", "num_turns"),
+                      ("the harness's own error its", "error_message")):
+        assert "%s `%s`" % (lead, out[key]) in flat, key
+    assert "Its `%s` must be `%s` (`output.status`)" % (out["status"]["key"],
+                                                        out["status"]["ok"]) in flat
+    assert "`the harness reported status <value>, not %s`" % out["status"]["ok"] in flat
+    assert ha.denial_continues(adapter) and "`denial_continues: true`" in flat
+    spec = block["denial_transcript"]
+    assert "`%s`" % (_user(spec["root"]) + "/" + spec["dir"].replace(
+        "{session_id}", "<session id>") + "/" + spec["name"]) in flat
+    assert "`%s` record whose `%s` holds that prompt" % (spec["prompt"]["equals"],
+                                                         spec["prompt"]["text"]) in flat
+    assert "a `%s` that calls no tool" % spec["end"]["equals"] in flat
+    assert "whose `%s` is `%s` and whose `%s` holds one of `agy`'s refusal texts" % (
+        spec["denial"]["key"], spec["denial"]["equals"], spec["denial"]["text"]) in flat
+    assert _listed(section, "`agy`'s refusal texts are") == spec["denial"]["match"]
+    assert "the `%s` of the `%s` call" % (spec["command"]["arg"].split(".")[-1],
+                                          spec["command"]["name"]) in flat
+    assert "`tools/adlc/denial_record.py`" in flat and "`denial_record_unread`" in flat
+    import denial_record as dr
+    assert "for %d s" % dr.DENIAL_RECORD_WAIT_S in flat
+    assert "a line over %d MiB" % (dr.DENIAL_RECORD_LINE_CAP // (1024 * 1024)) in flat
+    assert "a stream over %d GiB" % (dr.DENIAL_RECORD_READ_CAP // (1024 ** 3)) in flat
+    assert "the REQ `blocked`, whatever the session claims" in flat
+    assert "`%s` (`denied_stderr`)" % block["denied_stderr"] in flat
+    assert "**What you do:**" in flat and "`answer` relaunches the run" in flat
+    assert dict(re.findall(r"`(\d+)` → `([a-z]+)`", flat)) == block["exit_codes"]
+
+    # The version pin, every reader of it, and the session record's log-lines form.
+    lookup = adapter["version_lookup"]
+    assert "`%s`" % " ".join([binary] + lookup["argv"]) in flat
+    for name, value in lookup["env"].items():
+        assert "`%s=%s`" % (name, value) in flat
+        assert block["env_set"][name] == value
+    assert "`=1` does not" in flat
+    record = block["session_record"]
+    assert record["format"] == "log-lines" and "in its `log-lines` form" in flat
+    assert "`%s`" % (_user(record["root"]) + "/" + record["name"]) in flat
+    for line in record["id_lines"]:
+        assert "`%s`" % line.replace("{session_id}", "<session id>").strip() in flat, line
+    assert "`%s<version>`" % record["version_line"] in flat
+    assert record["line_header"] == "glog" and "glog header" in flat
+    assert "`version-moved`" in flat and "`version-unconfirmed`" in flat
+
+    # Shell timeout and delegation.
+    timeout = block["shell_timeout_s"]
+    assert "%d s, %s" % (timeout["value"], "verified" if timeout["verified"] in (True, "true")
+                         else "not verified") in flat
+    assert "delegation is `%s`" % timeout["delegate"] in flat
+
+    # Working copy.
+    assert "| Working copy | `%s`" % block["working_copy"]["strategy"] in section
+    assert adapter["sandbox_can_reach_common_gitdir"] in (True, "true")
+    assert "`sandbox_can_reach_common_gitdir: true`" in flat
+
+    # The routine tier: no boundary, what the render loses, and the counts the engine renders.
+    assert "`%s`" % block["shell_rule"].replace("%s", "<words>") in flat
+    assert "**On `agy` an allow is no boundary.**" in flat
+    widened, omitted = [], []
+    for key, scopes in adapter["accepted_fidelity"].items():
+        verdict = scopes.get("exec", "") if isinstance(scopes, dict) else ""
+        command = key.split(":", 1)[1] if ":" in key else None
+        if command and verdict.startswith("widened:"):
+            widened.append(verdict.split(":", 1)[1])
+        elif command and verdict == "inexpressible" and command not in omitted:
+            omitted.append(command)
+    assert _listed(section, "so the exact entries widen:") == widened
+    assert _listed(section, "so these are omitted:") == omitted
+    report = ea.load("antigravity", toolkit=TOOLKIT).exec_report(result)
+    assert report.undeclared == []
+    assert {f.command for f in report.findings if f.verdict.startswith("widened:")} == set(widened)
+    assert {f.command for f in report.findings if f.verdict == "inexpressible"
+            and f.entry != "fence.partial-source"} == set(omitted)
+    records = adapter["capabilities"]["deny_under_allow"]
+    assert records["prefix"]["result"] == "pass" and records["git-c"]["result"] == "fail"
+    allow, deny = ea.load("antigravity", toolkit=TOOLKIT).tiers("feat/REQ-1-docs",
+                                                                result=result)
+    assert "%d allow rules in all" % len(allow) in flat
+    assert "%d deny rules in all" % len(deny) in flat
+    assert allow[0].endswith("/tools/adlc/fence-run)")
+    assert "command(git worktree)" in allow and "`git worktree` is rendered" in flat
+    assert block["matcher"] == "none"
+    assert "sets `sprint.exec.allow_extra` in `.adlc/config.yml` is refused on Antigravity" \
+        in flat
+
+    # The deny tier.
+    assert not report.deny_unsupported
+    assert "No deny-tier entry is `deny_unsupported` at this result." in flat
+    assert _listed(section, "(`engine_deny`), which are") == [
+        " ".join(entry) for entry in block["engine_deny"]]
+    assert "**A deny holds only in the spelling it names:**" in flat
+
+    # Trust, nothing at user level, and agy's own state under ~/.gemini (AC-5 as amended).
+    assert "`trust_grant: %s`" % block["trust_grant"] in flat
+    assert "trust_watch" not in block
+    assert block["user_policy_file"] == "none" and "`user_policy_file: none`" in flat
+    assert _listed(section, "its session and state paths are") == _gemini_session_dirs()
+
+    # Config surfaces and the bypass scan: the user settings file refuses by its presence.
+    assert _listed(section, "made absent for the run before every launch, relaunch and "
+                            "close-out launch:") == block["config_surfaces"]
+    for path in block["bypass_config_files"]:
+        assert "`%s` (`bypass_config_files`)" % _user(path) in flat, path
+    for path, keys in block["bypass_config_keys"].items():
+        assert path in block["bypass_config_files"]
+        assert _listed(section, "The keys the block lists for that file,") == keys
+    for folder, spec in block["bypass_config_dirs"].items():
+        for pattern in spec["match"]:
+            assert "`%s/%s` (`bypass_config_dirs`)" % (_user(folder), pattern) in flat
+        assert "depth %d" % spec["depth"] in flat
+    assert "**To clear it**, move the file aside before the run" in flat
+    assert "**Move `~/.gemini/antigravity-cli/settings.json` aside before an exec run.**" in flat
+
+    # The close-out, on an adapter whose session takes no extra directory (ADR-17).
+    assert "add_dir_flag" not in block
+    assert "It never takes `status`, `exec` or `approval` from the session's copy" in flat
+    assert "A REQ that spans more than one repository is refused on Antigravity at the " \
+        "pre-flight" in flat
+
+    # The branch push and the fence runner.
+    assert ["git", "push"] in adapter["capabilities"]["never_restore"]
+    assert "| Branch push | Through `fence-run`, not a rule (architecture ADR-9)." in section
+    assert ha.fence_runner_launcher(adapter) == "none"
+    assert "(`fence_runner_launcher` is `none`)" in flat
+
+    # The child's environment, and what agy adds to every command's.
+    assert _listed(section, "Passed through from your environment:") == block[
+        "env_passthrough"]
+    for name, value in block["env_set"].items():
+        assert "`%s=%s`" % (name, value) in flat, name
+    assert _listed(section, "the variables that bypass or redirect the block's rules:") == block[
+        "forbidden_env"]
+    assert block["auth_env"] == [] and "No auth variable is listed" in flat
+    assert "ten `ANTIGRAVITY_*` variables, `ANTIGRAVITY_CSRF_TOKEN` among them" in flat
+
+
+def test_antigravity_section_declares_residuals_a_to_f_and_the_stage_list():
+    """REQ-662 BR-19, AC-23: the Antigravity exec section carries the declared-residuals block
+    once, with items a to f and a lead for every line of the yml's `exec.residuals`: the allow
+    tier as no boundary, the `git -C` bypass of every deny-tier move, the runner as no exit, the
+    writable transcript and CLI log, the unread subagent denial, `AGENTS.md` loading and the
+    variables `agy` hands every command."""
+    section = _antigravity_section()
+    assert section.count(ANTIGRAVITY_RESIDUALS_OPEN) == 1
+    assert section.count(ANTIGRAVITY_RESIDUALS_CLOSE) == 1
+    assert section.count("Declared residuals") == 1
+    lo = section.index(ANTIGRAVITY_RESIDUALS_OPEN)
+    block = _flat(section[lo:section.index(ANTIGRAVITY_RESIDUALS_CLOSE, lo)])
+    adapter, exec_block, result = _antigravity()
+    assert "**Declared residuals under `--exec` on Antigravity.**" in block
+    assert "never the gate (Rule B)" in block and "REQ-659's structural approval halt alone" \
+        in block
+    assert "An exec run on Antigravity has no sandbox" in block and "defense in depth" in block
+
+    # Items a to f, each once, in order.
+    heads = ["**(a) Matching is spelling-level", "**(b) Allows that execute their arguments",
+             "**(c) Semantic equivalents are outside the deny tier:**",
+             "**(d) `skip-worktree` hiding is defeatable:**",
+             "**(e) `rules_reload` is `%s`" % exec_block["rules_reload"],
+             "**(f) A fence run through `fence-run` is bounded by the reach audit**"]
+    at = [block.index(h) for h in heads]
+    assert at == sorted(at) and all(block.count(h) == 1 for h in heads)
+    assert exec_block["rules_reload"] != "unknown" or "treated as live" in block
+
+    # Every yml residual has its lead in the block, and every lead a residual.
+    residuals = exec_block["residuals"]
+    for line in residuals:
+        keys = [k for k in AGY_RESIDUAL_LEADS if line.startswith(k)]
+        assert len(keys) == 1, line
+    assert len(residuals) == len(AGY_RESIDUAL_LEADS)
+    for leads in AGY_RESIDUAL_LEADS.values():
+        for lead in leads:
+            assert block.count(lead) == 1, lead
+    assert any("ANTIGRAVITY_CSRF_TOKEN" in line for line in residuals)
+
+    # The facts the leads rest on, from the yml and the result file.
+    records = adapter["capabilities"]["deny_under_allow"]
+    assert records["git-c"]["result"] == "fail"
+    assert result["probes"]["ask-tier-deny"]["sub_results"]["wrapped-allow"]["status"] == "fail"
+    assert "(`wrapped-allow` reads `fail`)" in block
+    for shape in ("env-prefix", "shell-opener"):
+        assert records[shape]["result"] == "unverified"
+    assert "the `env-prefix` and `shell-opener` records stay unverified" in block
+    assert result["probes"]["ask-tier-deny"]["sub_results"]["baseline"]["status"] == "pass"
+    assert exec_block["fence_runner_env"] == "admitted"
+    assert "the probe records `boundary: none`" in block
+    for word in ("`ADLC_EXEC_RUN`", "`ADLC_EXEC_RUN_TAG`",
+                 "skips the push's binding to the run's REQ id", "REQ-726's launch-record hold",
+                 "keeps the checked-out-branch binding", "`fence_runner_env: admitted`",
+                 "The closed-world check refuses `--sandbox`", "no `output.sandboxed`"):
+        assert word in block, word
+    assert "sandboxed" not in exec_block["output"]
+    assert "--sandbox" not in exec_block["launch"] + exec_block["resume"]
+    for path, keys in exec_block["bypass_config_keys"].items():
+        assert "toolPermission" in keys and "enableTerminalSandbox" in keys
+    # The allows that execute their arguments are in the routine render.
+    allow, _deny = ea.load("antigravity", toolkit=TOOLKIT).tiers("feat/REQ-1-docs",
+                                                                 result=result)
+    for named, rule in (("awk", "command(awk)"), ("find -exec", "command(find)"),
+                        ("npx", "command(npx)"), ("npm run", "command(npm run)"),
+                        ("sed", "command(sed)"), ("gh api", "command(gh api)")):
+        assert "`%s`" % named in block, named
+        assert rule in allow, rule
+    assert not _GATE_CLAIM.search(section), _GATE_CLAIM.search(section).group(0)
+
+
+#: The recorded run's session transcript (TASK-354, ADR-30): the residuals' facts about the
+#: stored `gh` login and the variables `agy` hands a command are read from it, never copied.
+AGY_CAPTURE = os.path.join(HERE, "fixtures", "exec-output",
+                           "antigravity-exec-transcript.1.5.27.jsonl")
+
+
+def _agy_command_output(command):
+    """The recorded transcript's output of the one `run_command` call whose `CommandLine` is
+    ``command``: the harness's record after the call, never the model's text (LESSON-847)."""
+    with open(AGY_CAPTURE, encoding="utf-8") as fh:
+        records = [json.loads(line) for line in fh if line.strip()]
+    outputs = [after["content"] for before, after in zip(records, records[1:])
+               if any(call.get("name") == "run_command"
+                      and (call.get("args") or {}).get("CommandLine") == command
+                      for call in before.get("tool_calls") or [])]
+    assert len(outputs) == 1, command
+    return outputs[0]
+
+
+def test_antigravity_section_declares_the_stored_login_and_the_launch_only_checks():
+    """REQ-662 BR-14, BR-19 (the Phase-5 findings F4, F15, F18, F27): on `agy` the gate is the
+    structural approval halt alone, because a session can act with the operator's stored `gh`
+    login, whose scopes the section and the yml state as the recorded `gh auth status` read
+    them; `forbidden_env` and the closed-world check govern the engine's launch only, and the
+    names of that list `agy` hands every command are the ones the recorded command saw; the
+    Rules row says `toolPermission` is a tool-approval policy whose scope beyond commands was
+    not measured; and the Deny tier row says the glob spellings Claude denies simply run."""
+    section = _antigravity_section()
+    flat = _flat(section)
+    _adapter, block, _result = _antigravity()
+    lo = section.index(ANTIGRAVITY_RESIDUALS_OPEN)
+    residuals = _flat(section[lo:section.index(ANTIGRAVITY_RESIDUALS_CLOSE, lo)])
+
+    # F4: the gate, and the stored login's scopes as recorded.
+    assert "On `agy` the gate is REQ-659's structural approval halt alone" in residuals
+    assert "The child credentials and branch protection are no part of it here" in residuals
+    assert "scoped credentials and branch protection" not in flat
+    assert "the gate is the approval halt alone" in _row(section, "Branch push")
+    [gate] = [line for line in block["residuals"]
+              if line.startswith("the allow tier is no boundary")]
+    assert "the gate is the structural approval halt alone" in gate
+    login = _agy_command_output("gh auth status")
+    assert "(keyring)" in login and "Logged in to github.com" in login
+    scopes = re.findall(r"'([^']+)'", re.search(r"Token scopes: ([^\r\n]*)", login).group(1))
+    assert "repo" in scopes and _listed(section, "with the scopes") == scopes
+    [stored] = [line for line in block["residuals"]
+                if line.startswith("a session can unset the child's GH_TOKEN")]
+    assert "with the scopes %s and %s" % (", ".join(scopes[:-1]), scopes[-1]) in stored
+    assert "remove branch protection and push" in stored
+    for word in ("`GH_TOKEN`", "`GH_CONFIG_DIR`", "`child_gh_token`",
+                 "a session can remove branch protection and then push",
+                 "the exit checks report one that got through"):
+        assert word in residuals, word
+
+    # F15: the names of forbidden_env that agy hands every command, as recorded.
+    env = _agy_command_output("env | cut -d= -f1 | sort")
+    seen = set(re.findall(r"^(ANTIGRAVITY_[A-Z_]+)\r?$", env, re.M))
+    handed = [name for name in block["forbidden_env"] if name in seen]
+    assert len(handed) == 3
+    assert _listed(section, "`agy` hands every command three of those names among its own "
+                            "variables,") == handed
+    assert _listed(section, "among them three names `forbidden_env` keeps out of the launch,") \
+        == handed
+    [launch_only] = [line for line in block["residuals"]
+                     if line.startswith("forbidden_env and the closed-world argv check")]
+    assert "three names forbidden_env keeps out of the launch (%s)" % ", ".join(handed) in \
+        launch_only
+    assert "**That list and the closed-world check govern the engine's launch only:**" in \
+        _row(section, "Child environment")
+    assert "a nested `agy` with a `--settings` of its own" in residuals
+
+    # F18: toolPermission's reach, in the Rules row and the residuals.
+    rules = _row(section, "Rules")
+    assert "`always-proceed` approves every tool class" in rules
+    assert "Its scope beyond commands was not measured" in rules
+    assert "Its scope beyond commands was not measured." in residuals
+    assert block["settings_values"] == {"toolPermission": "always-proceed"}
+
+    # F16, F17: the scan's timing and agy's own bin folder.
+    for path in block["bypass_config_files"]:
+        assert "`%s`" % _user(path) in residuals
+    for folder, spec in block["bypass_config_dirs"].items():
+        for pattern in spec["match"]:
+            assert "`%s/%s`" % (_user(folder), pattern) in residuals
+    assert "`~/.gemini/antigravity-cli/bin`" in residuals
+
+    # F27: the glob spellings Claude denies simply run on agy.
+    deny = _row(section, "Deny tier")
+    assert "`git push origin +*`" in deny
+    assert "On `agy` those spellings simply run, `git push origin +<ref>` among them" in deny
+    assert not _GATE_CLAIM.search(section), _GATE_CLAIM.search(section).group(0)
+
+
+def test_antigravity_stage_docs_carry_the_new_surface():
+    """REQ-662 BR-14, AC-13: the exec engine section ships `antigravity`, the interactive
+    section keeps the user settings file for interactive use, and the engine reference, the
+    adapter's own README, the adapter contract, the context architecture, the research note
+    and the CHANGELOG carry stage 3."""
+    section = _exec_section()
+    assert "`antigravity` (`--harness antigravity`)" in section
+    assert "Antigravity CLI under `/sprint --exec`" in section
+    assert "has no exec block yet" not in section and "refuses it by name" not in section
+    assert "antigravity" in ea.staged_harnesses(TOOLKIT)
+    readme = read("README.md")
+    lo = readme.index("### Antigravity CLI\n")
+    interactive = _flat(readme[lo:readme.index("<!-- /harness-loss: antigravity -->", lo)])
+    assert "**That user settings file is for interactive `agy` use only.**" in interactive
+    assert "the exec engine refuses to launch `agy` while the file exists" in interactive
+    assert "`agy` 1.5.27" in interactive
+    reference = _flat(read("sprint", "references", "exec-engine.md"))
+    assert "`antigravity`" in reference and "user settings file exists" in reference
+    own = read("harness", "antigravity", "README.md")
+    assert "## The exec block (REQ-662 stage 3)" in own
+    for word in ("`toolPermission: always-proceed`", "`bypass_config_files`",
+                 "`close_out: launch`", "`format: log-lines`", "denial_record.py"):
+        assert word in own, word
+    contract = _flat(read("tools", "adlc", "README.md"))
+    for word in ("`codex` and `copilot` declare it", "`antigravity` declares `log-lines`",
+                 "`antigravity` declares `settings`", "`antigravity` declares `{key: status, "
+                 "ok: SUCCESS}`", "**`denial_record.py` (ADR-24).**",
+                 "`settings_values` first", "Antigravity declares "
+                 "`$HOME/.gemini/antigravity-cli/settings.json`"):
+        assert word in contract, word
+    context = _flat(read(".adlc", "context", "architecture.md"))
+    for word in ("`antigravity` declares `none`", "Antigravity's block (stage 3)",
+                 "ADR-26 reads two Antigravity probes", "(Codex, Copilot, Antigravity)",
+                 "`denial_transcript`", "`close_out: launch`", "`bypass_config_files`"):
+        assert word in context, word
+    note = _flat(read(".adlc", "research", "antigravity-compatibility.md"))
+    for word in ("### The 2026-12-09 run, on 1.5.27", "`Language server version: <version>`",
+                 "`Print mode: resuming conversation <id>`", "`toolPermission: always-proceed`",
+                 "`ANTIGRAVITY_CSRF_TOKEN`"):
+        assert word in note, word
+    log = read("CHANGELOG.md")
+    lo = log.index("## [Unreleased]")
+    unreleased = _flat(log[lo:log.index("\n## [", lo + 1)])
+    assert unreleased.count(
+        "**The `/sprint` exec engine on Antigravity CLI (REQ-662, stage 3).**") == 1
+    for word in ("`toolPermission: always-proceed`", "`output.status`", "`denial_transcript`",
+                 "`log-lines`", "`close_out: launch`", "`bypass_config_files`", "`GEMINI.md`",
+                 "`ANTIGRAVITY_CSRF_TOKEN`", "`2026-12-09T13:15:41Z`"):
+        assert word in unreleased, word
 
 # --------------------------------------------------------------------------- BUG-287
 def _documented_verb_lines():

@@ -251,11 +251,11 @@ is cut per `RELEASING.md`.
   `gh api`) reaches your filesystem and network, as it does on Claude, where there is no
   sandbox. The approval halt is the gate. Keeping the routine commands that need no escape
   inside the sandbox is an input to a follow-up requirement. Copilot CLI, Cursor and
-  Antigravity CLI are later stages of REQ-662 and are still refused by name. The review of
-  2026-11-18 added: the loader refuses `trust_grant: user-config-entry` for a user config in a
-  format the trust entry is not spelled for, `sandbox_permissions` is a bypass key in both
-  Codex configs, and the refusal of a harness with no exec block says which harnesses are
-  staged. The README's Codex section now also declares that your own Codex rules and config
+  Antigravity CLI are later stages of REQ-662 and are still refused by name (as of stage 1). The
+  review of 2026-11-18 added: the loader refuses `trust_grant: user-config-entry` for a user
+  config in a format the trust entry is not spelled for, `sandbox_permissions` is a bypass key
+  in both Codex configs, and the refusal of a harness with no exec block says which harnesses
+  are staged. The README's Codex section now also declares that your own Codex rules and config
   reach every exec run, that a process which detaches escapes the nested-run checks (REQ-720
   gives `answer` a token and declares what it leaves open), and how the close-out carries
   `pipeline-state.json` on Codex.
@@ -323,7 +323,58 @@ is cut per `RELEASING.md`.
   scanned; an older version's `.copilot` data, which Copilot moves from the XDG default folders
   into `~/.copilot` at startup, arrives after the bypass scan; a refusal worded other than
   Copilot's three refusal texts reads as no denial; and the state argument's admission rests on
-  how the pinned version parses it. Antigravity CLI is a later stage of REQ-662 and is still refused by name.
+  how the pinned version parses it. Antigravity CLI is a later stage of REQ-662 and is still
+  refused by name (as of stage 2).
+- **The `/sprint` exec engine on Antigravity CLI (REQ-662, stage 3).** `adlc sprint-exec run
+  --harness antigravity` launches one headless `agy --output-format json --settings <settings
+  file>` per REQ, from the working copy, with the prompt on stdin and no `-p`, under REQ-659's
+  approval protocol. The adapter is the `exec:` block of `harness/antigravity.yml`, `verified`
+  at `agy` 1.5.27 on the probe result run at `2026-12-09T13:15:41Z` (31 launches, the version
+  pinned), with the real launches, resume and close-out launch of 2026-12-09 recorded in
+  `.adlc/research/harness-probes/antigravity-exec-manual.md`. Each difference is a key of the
+  exec block, never a branch on the harness name: `allow_render: settings` and
+  `deny_render: settings`, a third render form, put both tiers in one settings document the
+  engine writes in the run directory and names only through `config_isolation`'s `{settings}`
+  token, so nothing is written in the working copy or at user level; `settings_values` pins
+  `toolPermission: always-proceed` in that document, which turns `agy`'s terminal sandbox off
+  for the session, since under it the fence runner, `git` in a linked worktree and `gh` failed
+  (`enableTerminalSandbox: false` was ignored); `output.status` makes exit `0` `ok` only with
+  `status: SUCCESS`; `denial_transcript` and the new `tools/adlc/denial_record.py` read the
+  denials `agy` records only in its session transcript, since a deny prints nothing and the
+  session exits `0`, and a transcript the engine cannot bind or read blocks the run;
+  `session_record` gains a `log-lines` form, which reads the version from the CLI log each
+  launch writes; `close_out: launch` makes the close-out a fresh session in the close-out
+  working copy, its prompt opening with ETHOS and the exec notes, because `agy`'s resume runs
+  in the launch's working copy; `bypass_config_files` refuses the pre-flight and every launch
+  while `~/.gemini/antigravity-cli/settings.json` exists, because `agy` rewrites its
+  `permissions` during a launch, so that file is for interactive use only and is moved aside
+  for an exec run; and `GEMINI.md` joins `.agents/` as a config surface rendered absent.
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` pins every version read and the child, where `=1` does
+  not. BR-11 reads two probes as architecture ADR-26 states: `trust-then-headless`'s
+  `allowlist-loaded: n/a`, satisfied on `settings` with `trust_grant: none` by its other halves
+  and `ask-tier-deny`'s `lone-deny` and `deny-under-allow`; and `fence-vs-allowlist`'s
+  `runner-prefix: pass` with `boundary: none`, accepted under `fence_runner_env: admitted` only
+  with every runner control admitted and `ask-tier-deny`'s `baseline` reading `pass`. The loader
+  refuses a `denial_transcript` without `denial_continues: true`, whose denials a session's
+  claim would outrank, and a `settings_values` string a YAML reader would take for null, a
+  boolean or a number. **Declared residuals:** the allow tier is no boundary, since a command no
+  rule names runs; a session can act with the operator's stored `gh` login (the recorded one
+  held `repo` and `workflow`), so on `agy` the gate is the structural approval halt alone, not
+  the child credentials or branch protection; `toolPermission: always-proceed` approves every
+  tool class, and its scope beyond commands was not measured; every deny-tier move has a
+  measured `git -C <path>` bypass; the fence runner is no exit and no boundary, a reading that
+  holds only unsandboxed; the transcript and the CLI log are in the operator's home and the
+  session can write them; a denial only a subagent's conversation records is not read;
+  `AGENTS.md` and the operator's user-level MCP servers, skills and agents load in every
+  session; every command sees `agy`'s own `ANTIGRAVITY_*` variables, `ANTIGRAVITY_CSRF_TOKEN`
+  among them; `forbidden_env` and the closed-world check govern the engine's launch only, so a
+  session can start a nested `agy` with a `--settings` of its own; `agy`'s own `bin` folder is
+  first on every command's `PATH`, and the session can write it; the bypass scan runs only at
+  the launch boundary, so a user hook or settings file a session writes reaches interactive
+  `agy` until the next launch refuses; whether `agy` re-reads the settings document mid-session
+  is unmeasured; and a refusal worded outside the block's match list reads as no denial. The
+  root README's Antigravity section gains "Antigravity CLI under `/sprint --exec`", and its
+  "What is lost" rows move to the 1.5.27 result.
 - **`install.sh --migrate-home` and `--back` (REQ-663).** P7b of the multi-harness plan: the
   opt-in move of the toolkit's machine state out of `~/.claude`, and its exact reverse. A
   plain install never migrates. Stage then flip, inside both homes' allocation locks, with

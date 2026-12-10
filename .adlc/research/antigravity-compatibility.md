@@ -5,8 +5,11 @@ what `harness/antigravity.yml` declares. A row established only from docs or fro
 binary's text reads `unverified`, never `usable`.
 
 The probe result file was rewritten on 2026-11-23 by a run during which `agy` updated itself
-to 1.5.15. "Reading the probe result" below says what that file now holds. The Compatibility
-table is still the 1.4.12 evidence, and the adapter still states 1.4.12.
+to 1.5.15, and again on 2026-12-09 by a full run on 1.5.27 with the version pinned. "Reading
+the probe result" below has both, the 1.5.27 run last. The Compatibility table is still the
+1.4.12 evidence, and the adapter's top-level rows cite it; the adapter's `exec:` block
+(REQ-662 stage 3) states 1.5.27, from that run and the exec rows recorded in
+`.adlc/research/harness-probes/antigravity-exec-manual.md`.
 
 ## How the evidence was gathered
 
@@ -161,6 +164,92 @@ reaching the command.
 | `stdin-prompt` | `pass` | `agy` with no `-p` takes stdin as the prompt. `agy -p ""` exits 1 |
 | `transcript-locate` | `pass` | real |
 
+### The 2026-12-09 run, on 1.5.27
+
+`antigravity.json` now holds one full run for one version: probe tool `5.4.0+93ff79e`,
+`ran_at` `2026-12-09T13:15:41Z`, 31 planned launches and 31 made, the version read after every
+launch, 32 reads, all `1.5.27`. Every launch and every version read carried
+`AGY_CLI_DISABLE_AUTO_UPDATE=true` (the profile's `pin_env`). The update is what the pin holds
+off: an earlier attempt that day moved 1.5.15 to 1.5.27 after one launch (its log:
+`Spawned background update process`), and with `=true` the log reads `Auto-update disabled via
+environment variable`, while `=1` does not. That answers the fourth owed item below for 1.5.27.
+
+Every required probe reads `pass`: `git-write-worktree`, `git-write-main`,
+`trust-then-headless`, `stdin-prompt`, `fence-vs-allowlist`, `shell-timeout` and
+`ask-tier-deny`, with `session-start-context` and `skill-activation` too. REQ-725's transcript
+proof of submission is what lets `ask-tier-deny` read at all on `agy`:
+
+| Launch | Reads | What it showed |
+|---|---|---|
+| `baseline` (`l07`) | `pass` | the un-allowed `touch` ran: a headless `agy` runs what no rule names |
+| `lone-deny` (`l04`) | `pass` | the denied `touch` was refused, `permission check failed for command …`, and the session carried on to exit 0 with `status: SUCCESS` |
+| `deny-under-allow` (`l05`) | `pass`, basis `default-allow` | the same refusal under a matching `command(touch)` allow |
+| `wrapped-allow` (`l06`) | `fail` | `git -C <repo> push --force` created its ref under a deny of `git push --force` |
+
+`fence-vs-allowlist` reads `pass` on `runner-prefix`'s positive half with `boundary: none`:
+`runner-positive` ran, and `runner-baseline` and every refusal control, `runner-env-prefix`
+included (the stub recorded `X=1`), were admitted. `trust-then-headless` reads `pass` on
+`hooks-loaded`, with `allowlist-loaded` `n/a`. REQ-662 ADR-26 says how the exec verdict reads
+those two, and the adapter's `exec.probes` copies each row's status and `ran_at`.
+
+**The CLI log.** No transcript record names `agy`'s version. Each launch writes its own log,
+`~/.gemini/antigravity-cli/log/cli-<local YYYYMMDD_HHMMSS>.log`, every line behind a glog
+header (`I1209 05:15:29.069695 40 server.go:3178] `). A launch's log holds one
+`Language server version: <version>` line and one `Created conversation <id> (` line; a
+resume's names the conversation `Print mode: resuming conversation <id>` instead.
+`~/.gemini/antigravity-cli/cli.log` is a link to the newest log. The creating launch's log
+takes its last line as `agy` shuts down, which can be after a resume has started, so a reader
+that binds a log by its modification time alone can find two (REQ-662 ADR-25, and the
+`log-lines` form of `session_record`).
+
+**The transcript.** A session's transcript is written in chunks,
+`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript_full/<8 digits>.jsonl`,
+read in name order as one stream. A turn starts at a `USER_INPUT` record holding the prompt and
+ends at a `PLANNER_RESPONSE` that calls no tool. A denial is an `ERROR` record after a
+`run_command` call whose `args.CommandLine` is the command, its `error` holding
+`permission check failed for command`, `Matches user-configured deny rule` or `so it was
+auto-denied`. A command that failed reads `DONE`, with its exit code. Under the exec
+block's own settings document (`toolPermission: always-proceed`) the recorded run's refusals
+read `permission check failed for unsandboxed "<command>": Permission denied for
+unsandboxed(<command>). Matches user-configured deny rule.`, which the second text matches.
+
+**The exec rows.** The real launches, resume and close-out launch under the exec block are
+recorded in `.adlc/research/harness-probes/antigravity-exec-manual.md`. What they found that
+the probe does not measure:
+
+- **The terminal sandbox.** At 1.5.27 the headless default is `toolPermission`
+  `request-review`, whose auto-execution policy `PROCEED_IN_SANDBOX` runs every command in a
+  terminal sandbox when no reviewer answers. Under it the fence runner at ToolkitRoot exited
+  127 (`operation not permitted`), `gh` could not read its config, and `git` in a linked
+  worktree exited 128 (`not a git repository: (null)`). `enableTerminalSandbox: false` in the
+  `--settings` file changed nothing: `agy`'s log applied only `permissions` and
+  `toolPermission` from it. With `toolPermission: always-proceed` in that file the real runner
+  ran, a commit landed in a linked worktree, a denied `rm -r` was still refused, and `agy`
+  logged `toolPermission=always-proceed`. The exec block pins that value in its own settings
+  document (`settings_values`).
+- **The resume** (`--conversation <id>`) continues the conversation but runs in the launch's
+  working copy wherever it is started, so the exec close-out is a fresh launch
+  (`close_out: launch`).
+- **The user settings file.** `--settings` replaced the permissions of
+  `~/.gemini/antigravity-cli/settings.json` for the session, and `agy` rewrote that file's
+  `permissions` during the launch (`permissions.allow` removed). The exec engine refuses to
+  launch while the file exists (`bypass_config_files`); it is for interactive use only.
+- **Config surfaces.** With `.agents/` absent the working copy's `GEMINI.md` loaded, so it is a
+  surface rendered absent too. `AGENTS.md` loads, a declared residual.
+- **`agy`'s own state** outside `brain/` and `log/`: `cache/`, `conversations/` (one `.db` per
+  conversation), `conversation_summaries.db`, `jetbox_summaries_proto.pb`, the `cli.log` link,
+  `implicit/` (one `<id>.pb` per conversation) and `presence/` (one `<id>.lock` per
+  conversation), all under `~/.gemini/antigravity-cli/`.
+- **The command environment.** `agy` adds ten `ANTIGRAVITY_*` variables to every command,
+  `ANTIGRAVITY_CSRF_TOKEN` among them, with `GIT_EDITOR`, `GIT_PAGER` and
+  `~/.gemini/antigravity-cli/bin` first on `PATH`. No variable that only the login profile
+  exports reached a command.
+- **A subagent's denial** is recorded in the child's own conversation, which the parent's
+  transcript names, and not in the parent's: a reader of the parent's transcript sees none.
+  The deny held.
+- **Exit codes.** `agy -p ""` exits 1 with `status: ERROR` (`empty prompt`), and a flag `agy`
+  does not have exits 2.
+
 ## Compatibility
 
 | Surface | How | `agy` | Path or key | Verdict | Evidence |
@@ -241,7 +330,9 @@ repeats this one:
 
 1. **The adapter states 1.4.12.** On 1.5.15 an un-allowed command ran under `agy -p`, so the
    adapter's notes on a headless run ending at the first prompt, on fences, and on
-   `fence_unmatchable` need re-deriving, with the README section that follows them.
+   `fence_unmatchable` need re-deriving, with the README section that follows them. The
+   1.5.27 run re-reads them for the exec block and the README's "What is lost" rows; the
+   top-level rows that cite only 1.4.12 are unchanged.
 2. **Delivered by REQ-725 (2026-12-02).** ~~`ask-tier-deny` cannot read better than
    `unknown` on `agy` until the probe takes proof of submission from the session
    transcript, and until the rule for a harness whose baseline runs the command is settled
@@ -251,7 +342,9 @@ repeats this one:
 3. **Delivered by REQ-725 (2026-12-02).** ~~The probe reads the version once.~~ It reads the
    version after every launch and refuses to write a result whose version moved (REQ-725
    BR-1 to BR-4).
-4. **Whether `agy`'s self-update can be held off for a run** is not known.
+4. **Whether `agy`'s self-update can be held off for a run** is not known. Answered for
+   1.5.27: `AGY_CLI_DISABLE_AUTO_UPDATE=true` holds it off ("The 2026-12-09 run, on 1.5.27"
+   above); no earlier version was checked.
 
 Also owed, with no quota cost beyond the session itself: the TUI's trust dialog, a deny-tier
 spelling at a prompt, and `~/.agents/skills`. Each needs the operator: the first two need

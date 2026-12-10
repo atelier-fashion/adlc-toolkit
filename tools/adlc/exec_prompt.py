@@ -16,6 +16,7 @@ Sources are read from the toolkit install and the primary path, never a working 
 
 import os
 import re
+import secrets
 
 import harness_adapter as ha
 
@@ -55,6 +56,9 @@ PIPELINE_ALLOW = {
 #: The close-out prompt's: log prefixes and mentions, each anchored on its own content.
 CLOSEOUT_ALLOW = {
     "/wrapup": (
+        # The ETHOS line the pipeline prompt also allows: a fresh close-out launch opens with
+        # the ETHOS text (REQ-662 ADR-32).
+        r"\*\*Applies when\*\*: Running `/proceed`, `/wrapup`, or any multi-phase skill\..*",
         r"The target is the argument: whatever follows `/wrapup` in the invocation .*",
         r"Close-out mode exists for the actor that \*\*performed a merge it did not implement\*\*.*",
         r"- Name files: `ASSUME-xxx-slug\.md`\. Determine the next ID .*",
@@ -412,14 +416,25 @@ SANDBOX_COMMIT_NOTE = (
 #: such record: a harness that does not sandbox what no rule matches, or an older record.
 COMMIT_MODES = (None, "exits", "roots")
 
-_EXEC_NOTES = """The argument to this pipeline is {req}, on branch `{branch}`.
+#: The exec notes' first two lines, which hold for the pipeline prompt alone: its argument, and
+#: that its companion files are inlined. A fresh close-out launch carries the notes without
+#: them (:func:`closeout_prompt`, REQ-662 ADR-32).
+_PIPELINE_NOTES = """The argument to this pipeline is {req}, on branch `{branch}`.
 Every companion file the text names is inlined in this prompt, so do not look for them on disk.
-`git -C` is not on your allowlist: where the text writes `git -C <worktree> <command>`, run `<command>` from your working copy.
+"""
+
+#: The exec notes every session of a run reads, the pipeline prompt's after its two lines and a
+#: fresh close-out launch's (REQ-662 ADR-32), up to :data:`REFUSED_LINE_NOTE`; the git note for
+#: the session's commit mode follows them (:func:`git_note`).
+_SHARED_NOTES = """`git -C` is not on your allowlist: where the text writes `git -C <worktree> <command>`, run `<command>` from your working copy.
 Toolkit skills and agents are not loaded in this session. Wherever the text says to invoke `/<skill>`, or to follow a skill, reference or agent file, run `{runner} show <skill>/SKILL.md` (or `agents/<name>.md`, or the `references/` file the skill names) and follow what it prints. A file it refuses is not part of this run.
 Dispatch no toolkit agent by name: none is loaded, and a name the Agent tool does not list runs a generic agent without the checklist. Run each agent's checklist inline from `{runner} show agents/<name>.md`, as the dispatch paragraph's inline arm says: an inline review reports findings only, applies no fixes, and runs no test runner, build tool, package manager or interpreter.
 A fence shown as a `{runner} run <id>` call runs only that way. Replace each `'<…>'` stub with its value as one single-quoted literal, every `'` in it written `'\\''`, or pass a file with `--arg-file NAME=PATH`: the runner reads only a file inside your working copy, so write it in that copy's `.adlc-scratch/` folder, and never commit it. Run each such call as a command of its own, never chained after another command: a chained call can run inside the harness's sandbox, where it cannot push, fetch or write `<state>`. Exit 69 with a `fence_run_sandboxed:` line is that case and not a refusal: nothing ran, so run the same line again on its own; if it answers the same way a second time, report the line and stop. Exit 65 with a `fence_run_bad_value:` line means a value you passed has the wrong shape, such as a relative path where the fence takes an absolute one, or an `--arg-file` outside your working copy: nothing ran, so correct the value the line names and run the call again. For a PR number, 65 can also mean it is not the open PR of your working copy's branch: correct it from `repos[<id>].prNumber` in the state file and run the line once more, and if a second 65 names the same value, report it as a blocker and stop instead of retrying. Only exit 3 with an `opaque_entry_refused:` line is a refusal; the line the runner prints names the case, never the number alone. Never source a partial yourself: no allow admits `.` or `source`. Exit 3 with an `opaque_entry_refused:` line is the runner refusing, so report the line and stop as the gate protocol says.
 Exit 75 with a `fence_run_unverified:` line means the runner could not read the forge to check that a PR number you passed is the open PR of your working copy's branch: nothing ran, so run the same line once more, and if it answers the same way, report it as a blocker and stop.
-""" + REFUSED_LINE_NOTE + SANDBOXED_GIT_NOTE
+""" + REFUSED_LINE_NOTE
+
+#: The pipeline prompt's exec notes for a run without the commit roots (:func:`exec_notes`).
+_EXEC_NOTES = _PIPELINE_NOTES + _SHARED_NOTES + SANDBOXED_GIT_NOTE
 
 
 def git_note(commit_mode=None):
@@ -438,7 +453,7 @@ def exec_notes(commit_mode=None):
     note = git_note(commit_mode)
     if note is SANDBOXED_GIT_NOTE:
         return _EXEC_NOTES
-    return _EXEC_NOTES[:-len(SANDBOXED_GIT_NOTE)] + note
+    return _PIPELINE_NOTES + _SHARED_NOTES + note
 
 
 def ethos_text(toolkit, primary):
@@ -787,6 +802,44 @@ def _finish(text, kind, extra_tokens=()):
     return text.encode("utf-8")
 
 
+#: REQ-662 ADR-24 (Phase 5): the line a prompt opens with on an adapter that declares
+#: ``denial_transcript``. ``denial_record`` binds a launch's turn to the ``USER_INPUT`` record
+#: one of whose lines is, whole, the first line of the prompt the engine sent, so that line is
+#: the engine's alone and new at every send: the run's tag (``sprint_exec.run_tag``, the
+#: ``ADLC_EXEC_RUN_TAG`` the run's children carry) and a nonce drawn for this one prompt. A
+#: launch, a relaunch and a close-out each get their own, so a resume's turn starts at its own
+#: record. Bound by this line and never by the whole text, a transcript that stores the prompt
+#: cut short still binds. The harness writes the first ``USER_INPUT`` record holding the line
+#: (the nonce is drawn for this send, so no earlier record holds it), and on a block whose
+#: close-out is a launch (``close_out: launch``) every read binds as a launch
+#: (``resume=False``), so the turn starts at that record and a record the session adds later
+#: cannot come before it. On a harness that lets a session write its own transcript file, a
+#: session that rewrites it is the block's declared transcript residual.
+SEND_TAG = "adlc-exec-send %s-%s: the engine's mark on this prompt, not an instruction"
+SEND_TAG_RE = re.compile(r"adlc-exec-send [0-9a-f]{32}-[0-9a-f]{16}: the engine's mark on this "
+                         r"prompt, not an instruction\Z")
+_RUN_TAG_RE = re.compile(r"[0-9a-f]{32}\Z")
+
+
+def send_tag(run_tag):
+    """:data:`SEND_TAG` for ``run_tag`` (32 hex digits) with a nonce drawn now: a first line no
+    other prompt the engine sends holds. Anything else for ``run_tag`` stops the build."""
+    if not isinstance(run_tag, str) or not _RUN_TAG_RE.match(run_tag):
+        raise PromptBuildError("a send tag needs the run's tag, 32 hex digits, not %s"
+                               % repr(run_tag)[:80])
+    return SEND_TAG % (run_tag, secrets.token_hex(8))
+
+
+def _tagged(tag, text):
+    """``text``, opened by ``tag`` on a line of its own; ``text`` itself when ``tag`` is None. A
+    tag that is not a :func:`send_tag` line stops the build."""
+    if tag is None:
+        return text
+    if not isinstance(tag, str) or not SEND_TAG_RE.match(tag):
+        raise PromptBuildError("not a send tag: %s" % repr(tag)[:120])
+    return tag + "\n" + text
+
+
 #: BUG-312: Step 0 item 4's fetch fence is the engine's under exec, and so is the remote check
 #: that confirms each repo's integration branch. The session cannot run it, so the engine
 #: states what it resolved, per repo (LESSON-920), and the session records that, rather than
@@ -807,7 +860,7 @@ def integration_branches_note(branches):
 
 def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=None,
                     adapter=None, forge_repo=None, state=None, commit_mode=None, fetched=True,
-                    integration_branches=None, runner=None):
+                    integration_branches=None, runner=None, tag=None):
     """The exact bytes of a first launch, or of an ``answer`` relaunch (BR-6, BR-14).
 
     ``adapter`` is the run's ``ExecAdapter``: its census routes the fences (REQ-662 ADR-8).
@@ -820,7 +873,8 @@ def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=N
     ``integration_branches`` (repo id -> branch), the engine's resolution, is stated after the
     unattended block (:data:`INTEGRATION_BRANCHES_NOTE`, BUG-312). ``runner`` is the run's
     launcher on an adapter declaring ``fence_runner_launcher: temp``: every runner line and the
-    notes name it in place of the runner (:func:`_runner`)."""
+    notes name it in place of the runner (:func:`_runner`). ``tag``, a :func:`send_tag` line,
+    opens the bytes on a line of its own; without one they are as before (REQ-662 ADR-24)."""
     routed = pipeline_parts(toolkit, adapter, fetched, runner)
     parts = [ethos_text(toolkit, primary), routed[0][1]]
     for rel, text in routed[1:]:
@@ -835,7 +889,7 @@ def pipeline_prompt(toolkit, primary, req, branch, repo_path, worktree, answer=N
                      "`pipeline-state.json` and resume from its `currentPhase`. The operator's "
                      "answer:\n\n--- BEGIN OPERATOR ANSWER ---\n%s\n--- END OPERATOR ANSWER ---\n"
                      % answer)
-    text = "\n\n".join(parts)
+    text = _tagged(tag, "\n\n".join(parts))
     _coverage(toolkit, text)
     return _finish(text, "pipeline")
 
@@ -964,25 +1018,51 @@ STATE_FILE_NOTE = (
     "ends. Never commit it.\n\n")
 
 
+#: The close-out prompt's head, on either kind of close-out: the worktree line, then what the
+#: session is (:data:`CLOSEOUT_RESUMED` or :data:`CLOSEOUT_FRESH`), the shared sentences, and
+#: what a resumed session already knows of the fence runner (:data:`CLOSEOUT_RESUMED_RUNNER`).
+CLOSEOUT_HEAD = ("WORKTREE PATH (mandatory): %s\n\n%s Run the close-out mode below for %s (the "
+                 "argument carries `--close-out`), in that worktree, on branch `%s`, which the "
+                 "orchestrator created from the integration branch. It is unattended: no operator "
+                 "is present. You never merge.%s\n\n")
+CLOSEOUT_RESUMED = "You are resuming this REQ's own session."
+CLOSEOUT_RESUMED_RUNNER = (" A fence shown as a `%s run <id>` call runs only that way, as "
+                           "earlier in this session.")
+#: A close-out that is a fresh launch (``close_out: launch``, REQ-662 ADR-32).
+CLOSEOUT_FRESH = ("This is a new session, started only for this REQ's close-out: nothing ran in "
+                  "it before this prompt.")
+
+
 def closeout_prompt(toolkit, req, branch, worktree, evidence, deploy_command="", adapter=None,
-                    state_file=None, commit_mode=None, runner=None):
-    """The resumed close-out's bytes, built by section (BR-14). ``adapter`` and
-    ``commit_mode`` as for :func:`pipeline_prompt`, the mode being the close-out launch's own.
-    ``state_file`` is the close-out working copy's copy of the primary repo path's
-    ``pipeline-state.json``, on a harness with no second writable directory: the prompt then
-    opens with :data:`STATE_FILE_NOTE`. Without it the bytes are as before. ``runner`` as for
-    :func:`pipeline_prompt`."""
+                    state_file=None, commit_mode=None, runner=None, primary=None, tag=None):
+    """The close-out's bytes, built by section (BR-14). ``adapter`` and ``commit_mode`` as for
+    :func:`pipeline_prompt`, the mode being the close-out launch's own. ``state_file`` is the
+    close-out working copy's copy of the primary repo path's ``pipeline-state.json``, on a
+    harness with no second writable directory: the prompt then opens with
+    :data:`STATE_FILE_NOTE`. Without it the bytes are as before. ``runner`` and ``tag`` as for
+    :func:`pipeline_prompt`: the tag opens the bytes, before any state file note.
+
+    On an adapter whose close-out is a fresh launch (``close_out: launch``, REQ-662 ADR-32) the
+    session has seen nothing of the run, so the bytes open with the ETHOS text (from
+    ``primary``'s vendored copy, else the toolkit's) and carry the exec notes every session
+    reads (:data:`_SHARED_NOTES`, then the git note for ``commit_mode``) in place of the
+    resumed session's reminder. Every other adapter's bytes are unchanged."""
     note = git_note(commit_mode)
     body = route_fences(toolkit, [("wrapup/SKILL.md", closeout_view(toolkit))], adapter,
                         runner)[0]
-    head = ("WORKTREE PATH (mandatory): %s\n\nYou are resuming this REQ's own session. Run "
-            "the close-out mode below for %s (the argument carries `--close-out`), in that "
-            "worktree, on branch `%s`, which the orchestrator created from the integration "
-            "branch. It is unattended: no operator is present. You never merge. A fence shown "
-            "as a `%s run <id>` call runs only that way, as earlier in this session.\n\n"
-            % (worktree, req, branch, _runner(toolkit, runner))) + REFUSED_LINE_NOTE + note + "\n"
+    shown = _runner(toolkit, runner)
+    if adapter is not None and adapter.close_out == "launch":
+        # The pipeline prompt's notes past its argument line and its inlined-companions line,
+        # which hold for the pipeline prompt only; they end with REFUSED_LINE_NOTE and the git
+        # note for ``commit_mode``, as the resumed head does.
+        head = ethos_text(toolkit, primary or toolkit) + "\n\n" \
+            + CLOSEOUT_HEAD % (worktree, CLOSEOUT_FRESH, req, branch, "") \
+            + (_SHARED_NOTES + note).replace("{runner}", shown) + "\n"
+    else:
+        head = CLOSEOUT_HEAD % (worktree, CLOSEOUT_RESUMED, req, branch,
+                                CLOSEOUT_RESUMED_RUNNER % shown) + REFUSED_LINE_NOTE + note + "\n"
     if state_file:
         head = STATE_FILE_NOTE % state_file + head
     tail = "\n--- RUN EVIDENCE ---\n%s\n--- END RUN EVIDENCE ---\n" % evidence
     tokens = (deploy_command,) if deploy_command else ()
-    return _finish(head + body + tail, "close-out", tokens)
+    return _finish(_tagged(tag, head + body + tail), "close-out", tokens)

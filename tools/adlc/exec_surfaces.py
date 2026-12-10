@@ -38,8 +38,11 @@ commit roots the engine resolved for that working copy (REQ-726 ADR-1), and the 
 exactly those there and nothing in the user config. Each ``bypass_config_dirs`` directory, a
 user folder whose files the harness loads in every repository, must hold no file matching its
 patterns: one that does refuses the run naming the file, and a folder that cannot be listed
-refuses too. Path-keyed saved approvals (REQ-662 ADR-18) are compared case-folded only where
-the filesystem compares names without case (:func:`covers`).
+refuses too. Each ``bypass_config_files`` path, a user file the harness rewrites or reads in a
+way no key names, refuses the run by its presence alone, naming it: a link there counts, a
+dangling one included, and nothing in it is read (REQ-662 ADR-32). Path-keyed saved approvals
+(REQ-662 ADR-18) are compared case-folded only where the filesystem compares names without case
+(:func:`covers`).
 
 What the render writes or removes in a working copy is hidden from git for the run, best
 effort (BR-17): a tracked path is marked ``skip-worktree`` and restored from the blob oid
@@ -101,6 +104,9 @@ Hit = namedtuple("Hit", "path key value lines", defaults=(None,))
 #: One file found in a ``bypass_config_dirs`` directory: the directory, the entry's path below
 #: it (``/`` between components) and the pattern it matched. Names the file, never its text.
 DirHit = namedtuple("DirHit", "path entry pattern")
+#: One ``bypass_config_files`` path that is present (REQ-662 ADR-32): its absolute path. Its
+#: presence alone refuses the run; nothing in it is read, so it names the file and nothing else.
+FileHit = namedtuple("FileHit", "path")
 #: One config surface: its path, and whether it is a directory.
 Surface = namedtuple("Surface", "rel directory")
 
@@ -1317,7 +1323,7 @@ def _dir_problem(path, exc):
                           % (path, exc.__class__.__name__), path)
 
 
-def dir_hits(path, patterns):
+def dir_hits(path, patterns, depth=DIR_WALK_DEPTH):
     """The :class:`DirHit` s of the ``bypass_config_dirs`` directory ``path``: each entry at
     any depth below it whose path relative to it (``/`` between components) matches one of
     ``patterns`` (``fnmatch``, case-folded on both sides, so ``*`` crosses components), at most
@@ -1328,7 +1334,17 @@ def dir_hits(path, patterns):
     ``path`` and reads at most :data:`DIR_WALK_ENTRIES` entries; a folder deeper than that, or
     more entries, refuses rather than read part. ``path`` absent is clean, and so is an empty
     directory; ``path`` not a directory, or any folder below it that cannot be listed, refuses
-    (:class:`SurfaceRefused`): what the harness loads from it is unknown."""
+    (:class:`SurfaceRefused`): what the harness loads from it is unknown.
+
+    ``depth`` below :data:`DIR_WALK_DEPTH` is the reach a ``bypass_config_dirs`` map declares
+    (``{match, depth}``, REQ-662 ADR-28): the harness loads nothing deeper, so a folder deeper
+    than ``depth`` is not listed, and a link there that matches no pattern is neither followed
+    nor refused, whatever it points at. At ``0`` only ``path``'s own entries are read, so a
+    state folder that grows beside the file (``projects/``) is never walked. The list form
+    passes no ``depth`` and keeps the walk above exactly, as does a declared ``depth`` at the
+    walk's own limit."""
+    bounded = depth < DIR_WALK_DEPTH
+    depth = min(depth, DIR_WALK_DEPTH)
     try:
         st = os.stat(path)
     except FileNotFoundError:
@@ -1345,7 +1361,7 @@ def dir_hits(path, patterns):
     folded = [(p, p.casefold()) for p in patterns]
     hits, seen, stack, read = [], set(), [(path, "", 0)], 0
     while stack:
-        folder, rel, depth = stack.pop()
+        folder, rel, level = stack.pop()
         try:
             here = os.stat(folder)
             if (here.st_dev, here.st_ino) in seen:
@@ -1367,23 +1383,50 @@ def dir_hits(path, patterns):
                 hits.append(DirHit(path, name, match))
                 if len(hits) >= DIR_HITS_MAX:
                     return hits
+            # A folder here would be read past the declared reach: the harness loads nothing
+            # from it, so it is neither listed nor, if it is a link, followed (ADR-28).
+            beyond = bounded and level + 1 > depth
             try:
                 if entry.is_symlink():
-                    if match is None and entry.is_dir():
+                    if match is None and not beyond and entry.is_dir():
                         raise SurfaceRefused(
                             "%s is a link to a folder, and the scan follows no link below %s, "
                             "so whether it holds a file the harness loads in every repository "
                             "is unknown (REQ-662 BR-16): put the folder itself there, or move "
                             "the link aside, then run again" % (entry.path, path), entry.path)
                     continue
+                if beyond:
+                    continue
                 if entry.is_dir():
-                    if depth + 1 > DIR_WALK_DEPTH:
+                    if level + 1 > depth:
                         raise _dir_too_big(path, "a folder %d deep (%s)"
-                                           % (depth + 1, entry.path))
-                    below.append((entry.path, name + "/", depth + 1))
+                                           % (level + 1, entry.path))
+                    below.append((entry.path, name + "/", level + 1))
             except OSError as exc:
                 raise _dir_problem(entry.path, exc)
         stack.extend(reversed(below))
+    return hits
+
+
+def file_hits(paths):
+    """The :class:`FileHit` s of the ``bypass_config_files`` paths ``paths`` (absolute), in
+    order: each one present, read with ``lstat``, so a link counts whatever it points at, a
+    dangling one included, and nothing is opened or followed. A path that is absent, or under a
+    component that is not a directory, is clean. One whose presence cannot be told (a folder
+    above it that cannot be searched) refuses (:class:`SurfaceRefused`), since its presence
+    alone would refuse (REQ-662 ADR-32)."""
+    hits = []
+    for path in paths:
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise SurfaceRefused("whether %s exists cannot be told (%s), and its presence alone "
+                                 "refuses the run (REQ-662 ADR-32): make the folder above it "
+                                 "searchable, or move it aside, then run again"
+                                 % (path, exc.__class__.__name__), path)
+        hits.append(FileHit(path))
     return hits
 
 
@@ -1413,19 +1456,32 @@ def bypass_scan(adapter, roots, environ, commit_roots=None, checked=()):
     whose location covers a working copy in ``roots`` or a path in ``checked`` (the main
     repository roots); it is read in a JSON config only.
 
-    Each ``bypass_config_dirs`` directory is listed first (:func:`dir_hits`): a file there the
-    harness loads in every repository is a :class:`DirHit`."""
+    Each ``bypass_config_files`` path is looked at first (:func:`file_hits`): one that is
+    present, a link included, is a :class:`FileHit`, and its bypass keys, if the block lists
+    any for it, are not read, since its presence alone refuses (REQ-662 ADR-32). Then each
+    ``bypass_config_dirs`` directory is listed (:func:`dir_hits`): a file there the harness
+    loads in every repository is a :class:`DirHit`. A value in the map form ``{match, depth}``
+    is walked no deeper than its ``depth`` (REQ-662 ADR-28); the list form keeps the walk's
+    own."""
     data = _data(adapter)
     block = data.get("exec") or {}
     commit_roots = commit_roots or {}
     targets = list(roots) + [p for p in checked if p not in roots]
-    hits = []
+    hits = file_hits([user_path(rel, environ) for rel in block.get("bypass_config_files") or ()])
+    present = {hit.path for hit in hits}
     for rel, patterns in (block.get("bypass_config_dirs") or {}).items():
-        hits += dir_hits(user_path(rel, environ).rstrip("/") or "/", list(patterns))
+        where = user_path(rel, environ).rstrip("/") or "/"
+        if isinstance(patterns, dict):
+            # The map form declares how deep the harness reads (REQ-662 ADR-28).
+            hits += dir_hits(where, list(patterns["match"]), patterns["depth"])
+        else:
+            hits += dir_hits(where, list(patterns))
     for rel, keys in (block.get("bypass_config_keys") or {}).items():
         user = is_user_path(rel)
         if user:
             paths = [(user_path(rel, environ), None)]
+            if paths[0][0] in present:
+                continue        # a FileHit already: its presence refuses, its keys are moot
         else:
             paths = []
             for root in roots:
@@ -1452,7 +1508,12 @@ def bypass_scan(adapter, roots, environ, commit_roots=None, checked=()):
 def hit_text(data, hit):
     """The refusal for one :class:`Hit`: ``sets <key> = <value>`` for a one-line value, and
     ``sets <key> (<lines>)`` for one that spans lines, which quotes nothing from it (REQ-721
-    ADR-6, BR-17). For a :class:`DirHit`, the file found, never its text."""
+    ADR-6, BR-17). For a :class:`DirHit`, the file found, never its text; for a
+    :class:`FileHit`, the path that is present."""
+    if isinstance(hit, FileHit):
+        return ("harness %s: %s exists, and the engine refuses to run the harness while it does "
+                "(bypass_config_files, REQ-662 ADR-32): move it aside for the exec run, then "
+                "run again" % (data.get("name"), hit.path))
     if isinstance(hit, DirHit):
         return ("harness %s: %s holds %s, a file matching %s that the harness loads in every "
                 "repository (bypass_config_dirs), so the run is refused (REQ-662 BR-16): move "
