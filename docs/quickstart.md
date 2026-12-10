@@ -151,7 +151,8 @@ Type this, with `REQ-xxx` replaced by the id `/adlc:spec` printed in step 7, for
 /adlc:proceed REQ-xxx
 ```
 
-`/adlc:proceed` is written to run to the end without asking you anything. For a lite-lane
+`/adlc:proceed` is written to run to the end on its own, apart from approving the merge
+(see below). For a lite-lane
 requirement it skips spec validation, architecture and the task breakdown. It works in
 its own git worktree on a `feat/` branch: it implements the change and its test, runs one
 review pass, checks that the diff stayed inside the lite lane, pushes the branch, opens a
@@ -205,3 +206,6 @@ against a release is recorded. While it does:
 - No recorded run shows that the reply in step 6 gets the project setup committed and
   pushed. If `git status` shows setup files still uncommitted after step 6, run
   `git add -A && git commit -m "adlc init" && git push` before step 7.
+- No recorded run shows `/adlc:wrapup` writing its lesson or `NO_ENTRY:` line after the
+  merge on this route. The 6.0.0 release run stopped at the merge, which needs your
+  approval, and so never reached it.

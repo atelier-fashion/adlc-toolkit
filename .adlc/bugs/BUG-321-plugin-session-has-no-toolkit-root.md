@@ -1,7 +1,7 @@
 ---
 id: BUG-321
 title: "On the plugin route, a command that sources a partial without the ToolkitRoot line reads ~/.claude/skills"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-10
 updated: 2026-12-10
@@ -58,3 +58,7 @@ Regression tests are off for this project. A failing-first case was still writte
 - `scripts/session-start.sh`: the `CLAUDE_ENV_FILE` line also sets `ADLC_TOOLKIT_ROOT` when unset
 - `partials/tests/session-start.test.sh`: the expected line, and the BUG-321 cases
 - `README.md`: the hook's PATH line as written now
+
+## Deployment
+
+Merged in #426 as `9cd8273`. Confirmed live by the 6.0.0 `plugin-sandbox.sh` run of 2026-12-10: `guard_transcripts` PASSed in both cases, with no read refused under the guard. It ships in 6.0.0.

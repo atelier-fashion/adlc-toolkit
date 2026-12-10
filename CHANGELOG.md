@@ -17,7 +17,7 @@ tag pointing at the last commit of its release; pure-bookkeeping commits (ID cou
 "mark complete") are folded into their feature's release. `#N` references are GitHub
 PRs (`atelier-fashion/adlc-toolkit`).
 
-**The five epochs:**
+**The six epochs:**
 
 1. **1.x — SDLC toolkit** — the original SDLC skill pipeline.
 2. **2.x — ADLC** — rebrand SDLC → ADLC; tag-based retrieval and cross-repo support.
@@ -27,16 +27,64 @@ PRs (`atelier-fashion/adlc-toolkit`).
 5. **5.x — Works anywhere** — provider-agnostic delegation, one-command install +
    `adlc doctor`, configurable agent tiers, collision-safe multi-user ids, and the
    GitHub/Azure DevOps forge adapter: the toolkit stops assuming its author's machine.
+6. **6.x — Any harness** — one framework renders the skills, rules and hooks for Claude
+   Code, Codex CLI, Copilot CLI and Antigravity CLI; an exec engine runs one headless
+   session per REQ on them; the toolkit installs as a Claude Code plugin.
 
 ---
 
 ## [Unreleased]
 
+## [6.0.0] — 2026-12-10
+
+Plugin: `adlc@adlc-toolkit` 6.0.0 (`claude plugin update adlc@adlc-toolkit`).
+
+**The 6.x epoch: any harness.** The toolkit was a set of Claude Code skills. Now it is a harness-agnostic pipeline with a program for an orchestrator.
+- **Four harnesses.** The same skills, rules and hooks render from one framework (`harness/*.yml`, `templates/permissions.yml`, `templates/hooks.yml`) for Claude Code, Codex CLI, Copilot CLI and Antigravity CLI. `adlc harness probe` measures each harness's behaviour before an adapter claims it.
+- **An exec engine.** `adlc sprint-exec` launches one headless session per REQ on Codex, Copilot or Antigravity, reads what comes back as data, and holds every merge for an operator's one-time-token `approve`.
+- **A plugin route.** The toolkit installs as the Claude Code plugin `adlc@adlc-toolkit`, beside the symlink route.
+- **A Phase-5 panel that weighs findings.** It has a cross-family reviewer, and an arbiter that upholds or refutes a finding on evidence.
+
+**Breaking changes.**
+- **The Cursor harness is retired (REQ-739).** `--harness cursor` and `adlc harness probe cursor` are refused with a reason, and `.cursor/` renders are no longer written or checked.
+- **The Teton Code provenance surface is reversed.** The provenance lines, the `harness-skip` and `provenance-safe-fence` checks, and `/analyze`'s condensed checklist are gone.
+- **`templates/claude-settings-template.json` is replaced** by `templates/permissions.yml` and `templates/hooks.yml`. Run `adlc harness render --harness <name>` to produce a harness's settings.
+- **Re-run `/init` (`/adlc:init` on the plugin install) in every consumer project.** The vendored partials, templates, agents and workflow runtime changed; the list is below. A project without `.adlc/agents/` falls back to ToolkitRoot's `agents/`, which a sandboxed read cannot reach.
+
+**Vendored copies changed since 5.4.0.** `/template-drift` reports these `stale`, or `missing` for a new file, until `/init` re-runs. `ETHOS.md` did not change.
+- **Partials.**
+  - New: `adlc-home.sh`, `cross-family-review.sh`, `ethos-inject.sh`, `lessons.sh`, `regression-check.sh`, `session-record.sh` and `session-transcript.sh`, each with its `.md` where it has one.
+  - Changed: `attribution.sh`, `conflict-bound.sh`, `delegate-tools-path.sh`, `emit-step-telemetry.sh`, `ethos-include.sh`, `forge.sh`, `id-alloc.sh`, `id-recheck.sh`, `intake.sh`, `lane-check.sh`, `lesson-check.sh` and `trial-merge.sh`, plus their `.md` notes.
+- **Templates.**
+  - New: `hooks.yml`, `permissions.yml`, and `instructions/AGENTS.md` and `instructions/CLAUDE.md`.
+  - Changed: `bug-template.md` and `config-template.yml`. `/init` copies the config template only when `.adlc/config.yml` is absent.
+  - Removed: `claude-settings-template.json`.
+- **Agents.**
+  - New: `arbiter.md` and `cross-family-reviewer.md`.
+  - Changed: `architecture-reviewer.md`, `correctness-reviewer.md`, `delegate-pre-pass.md`, `lite-reviewer.md`, `pipeline-runner.md`, `quality-reviewer.md`, `reflector.md`, `security-auditor.md`, `task-implementer.md` and `test-auditor.md`.
+- **Workflow runtime.** `adlc-sprint.workflow.js` and its `README.md`.
+
+The per-change detail follows.
+
+**Release gates.** Lint, every Python test file, the TOML tests under Python 3.11, the
+partial, workflow and Space tests, `space/build.mjs --check` and `install.sh --dry-run`
+passed. The two end-to-end gates did not exit 0, and this release ships under a recorded
+waiver. In both, the plugin installed, the session hook, read guard, doctor, `/adlc:init`,
+`/adlc:spec` and `/adlc:status` checks passed, and the lite `/adlc:proceed` run opened its
+PR and stopped at `pr-ready` for the merge, as BUG-313 intends. The gates' failures are in
+the gates themselves, to be fixed in 6.0.1:
+- **`quickstart_e2e.py`** expects the headless pipeline to merge (BUG-323).
+- **`plugin-sandbox.sh`** fails `lite_pipeline` on a reused throwaway repo (BUG-324). It
+  fails `suite_partials` on one intake case that assumes the suite runs outside
+  `/var/folders` (BUG-325).
+
+Not confirmed by any run of this release: `/adlc:wrapup` writing its lesson or `NO_ENTRY:`
+line after the merge on the plugin route. `docs/quickstart.md` lists it under "What has not
+been checked", and its `quickstart-verified` line stays `none`.
+
 A second install route: the toolkit as a Claude Code plugin that works on a machine
 that never ran `install.sh` (REQ-669). The symlink live install stays, for contributors
-and the maintainer. One skill text serves both routes. The plugin version for this
-release, and the Claude directory submission reference, are added when the release
-is cut per `RELEASING.md`.
+and the maintainer. One skill text serves both routes.
 
 ### Added
 
