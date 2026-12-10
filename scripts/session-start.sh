@@ -29,7 +29,10 @@
 #      there, so a config another writer creates meanwhile is never replaced.
 #      tools/adlc/tests/test_config_scaffold_parity.py pins the two byte-equal.
 #   3. PATH. When CLAUDE_ENV_FILE is set, one line appends <root>/scripts AFTER
-#      the user's PATH, so `adlc doctor` runs and a ~/bin/adlc still wins. A
+#      the user's PATH, so `adlc doctor` runs and a ~/bin/adlc still wins. The
+#      same line sets ADLC_TOOLKIT_ROOT to <root> when it is unset (BUG-321), so a
+#      command that sources a partial without the ToolkitRoot line still finds the
+#      plugin's tools, never ~/.claude/skills. A
 #      marker comment on that line keeps a second run from appending again. A
 #      marker line for a different root (a plugin update, then a resumed
 #      session) is replaced by this root's line; the same root's line is kept.
@@ -264,7 +267,7 @@ adlc_ss_main() {
 
   # 3. Unset means nothing to do, and no file is created.
   if [ -n "$adlc_ss_env" ]; then
-    adlc_ss_line="export PATH=\"\$PATH:$adlc_ss_root/scripts\" $adlc_ss_marker"
+    adlc_ss_line="export ADLC_TOOLKIT_ROOT=\"\${ADLC_TOOLKIT_ROOT:-$adlc_ss_root}\" PATH=\"\$PATH:$adlc_ss_root/scripts\" $adlc_ss_marker"
     case $adlc_ss_env in
       /*)
         if [ -d "$adlc_ss_env" ]; then

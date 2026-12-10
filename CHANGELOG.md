@@ -992,6 +992,18 @@ is cut per `RELEASING.md`.
 
 ### Fixed
 
+- **A plugin session names its toolkit for every command (BUG-321).** The plugin's
+  SessionStart hook line in `CLAUDE_ENV_FILE` now also sets `ADLC_TOOLKIT_ROOT` to the
+  plugin root when it is unset. A command that sources a partial without the ToolkitRoot
+  line used to fall back to `~/.claude/skills`, which on the plugin route does not hold
+  the toolkit; it now finds the plugin's tools. Found by the 6.0.0 release gate, where
+  the read guard refused `~/.claude/skills/tools/adlc/forge_config.py`.
+- **The plugin-sandbox gate accepts a pipeline that stops for the merge (BUG-322).** Since
+  BUG-313 the pipeline's merge is in the deny tier, which an unattended session cannot
+  confirm. When `/adlc:proceed` stops at `pr-ready` with its PR open, the gate now merges
+  as the operator would and runs `/adlc:wrapup`, and the lesson check reads any remote
+  branch, since the close-out PR's merge waits on a person too.
+
 - **`adlc doctor` no longer FAILs a Codex or Copilot nobody set up (BUG-320).** With `codex` or
   `copilot` on `PATH` and nothing rendered for it, as on a fresh plugin install,
   `render-currency:codex` and `render-currency:copilot` read FAIL, naming every agent copy

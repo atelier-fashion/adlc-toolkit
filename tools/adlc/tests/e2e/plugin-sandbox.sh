@@ -1035,7 +1035,10 @@ lite_pipeline() {
   [ "$lane" = lite ] || { e2e_check "$c" lite_pipeline FAIL "$reqid has lane '$lane', not lite"; return; }
   e2e_claude "$E2E_PH" "$r" "$c-proceed" "$OPT_PIPELINE_BUDGET" "$((OPT_PIPELINE_TIMEOUT_MIN * 60))" "/adlc:proceed $reqid" \
     --permission-mode acceptEdits --allowedTools "$E2E_TOOLS_WORK"
+  lp_logs="$E2E_LOGS/$c-proceed.jsonl${E2E_TRANSCRIPT:+
+$E2E_TRANSCRIPT}"
   bad=''
+  how='merged by the pipeline'
   pr=$(E2E_PASS_GH=1 && export E2E_PASS_GH && cd "$E2E_WORK" && e2e_run_in "$E2E_PH" gh pr list --repo "$OPT_REPO" --state all \
     --search "$reqid in:title,body" --json number --jq '.[0].number' 2>/dev/null)
   if [ -z "$pr" ] || [ "$pr" = null ]; then
@@ -1043,15 +1046,38 @@ lite_pipeline() {
     bad="$bad no PR for $reqid in $OPT_REPO;"
   else
     state=$(E2E_PASS_GH=1 && export E2E_PASS_GH && cd "$E2E_WORK" && e2e_run_in "$E2E_PH" gh pr view "$pr" --repo "$OPT_REPO" --json state --jq .state 2>/dev/null)
-    [ "$state" = MERGED ] || bad="$bad PR #$pr is $state, not MERGED;"
+    # The run's final report leads with its terminal tag (proceed/phases-6-8-ship.md). A
+    # stream can hold more than one result, so the last line that opens with a tag wins.
+    terminal=$(e2e_py result-text "$E2E_LOGS/$c-proceed.jsonl" | command grep -E '^[*_]*(pr-ready|merged|blocked|failed)' \
+      | tail -n 1 | command grep -o -E 'pr-ready|merged|blocked|failed' | head -n 1)
+    if [ "$state" = OPEN ] && [ "$terminal" = pr-ready ]; then
+      # BUG-322: the pipeline's own merge is in the deny tier (BUG-313), Claude Code's
+      # ask list, which an unattended session cannot confirm. A run that stops at
+      # pr-ready with its PR open has done its part: the gate merges as the operator
+      # would, then runs the close-out the merge owner owes (/adlc:wrapup).
+      (E2E_PASS_GH=1 && export E2E_PASS_GH && cd "$E2E_WORK" \
+        && e2e_run_in "$E2E_PH" gh pr merge "$pr" --repo "$OPT_REPO" --squash --delete-branch) > "$E2E_LOGS/$c-operator-merge.log" 2>&1
+      state=$(E2E_PASS_GH=1 && export E2E_PASS_GH && cd "$E2E_WORK" && e2e_run_in "$E2E_PH" gh pr view "$pr" --repo "$OPT_REPO" --json state --jq .state 2>/dev/null)
+      how='pr-ready, then merged by the gate as the operator'
+      if [ "$state" = MERGED ]; then
+        e2e_claude "$E2E_PH" "$r" "$c-wrapup" "$OPT_BUDGET" 1800 "/adlc:wrapup $reqid" \
+          --permission-mode acceptEdits --allowedTools "$E2E_TOOLS_WORK"
+        lp_logs="$lp_logs
+$E2E_LOGS/$c-wrapup.jsonl${E2E_TRANSCRIPT:+
+$E2E_TRANSCRIPT}"
+      fi
+    fi
+    [ "$state" = MERGED ] || bad="$bad PR #$pr is $state, not MERGED (terminal: ${terminal:-none});"
   fi
   (E2E_PASS_GH=1 && export E2E_PASS_GH && cd "$r" && e2e_run_in "$E2E_PH" git fetch -q origin) > /dev/null 2>&1
-  lesson=$(git -C "$r" log --since="$start" --name-only --format= origin/main -- .adlc/knowledge/lessons 2>/dev/null | command grep 'LESSON-' | head -n 1)
-  if [ -z "$lesson" ] && ! command grep -q 'NO_ENTRY:' "$E2E_LOGS/$c-proceed.jsonl" ${E2E_TRANSCRIPT:+"$E2E_TRANSCRIPT"}; then
-    bad="$bad neither a new lesson on main nor the wrapup NO_ENTRY line;"
+  # A close-out PR's merge is in the deny tier too, so its lesson may wait on an open
+  # branch: any remote ref counts, not main alone.
+  lesson=$(git -C "$r" log --since="$start" --name-only --format= --remotes -- .adlc/knowledge/lessons 2>/dev/null | command grep 'LESSON-' | head -n 1)
+  if [ -z "$lesson" ] && ! printf '%s\n' "$lp_logs" | tr '\n' '\0' | xargs -0 command grep -q 'NO_ENTRY:' 2>/dev/null; then
+    bad="$bad neither a new lesson on origin nor the wrapup NO_ENTRY line;"
   fi
   if [ -z "$bad" ]; then
-    e2e_check "$c" lite_pipeline PASS "$reqid lane lite, PR #$pr MERGED, ${lesson:-NO_ENTRY line in the wrapup}"
+    e2e_check "$c" lite_pipeline PASS "$reqid lane lite, PR #$pr MERGED ($how), ${lesson:-NO_ENTRY line in the wrapup}"
   else
     e2e_check "$c" lite_pipeline FAIL "$bad"
   fi
