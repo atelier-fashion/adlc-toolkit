@@ -1,7 +1,7 @@
 ---
 id: BUG-320
 title: "adlc doctor FAILs render-currency for Codex or Copilot on a machine that never rendered them"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-10
 updated: 2026-12-10
@@ -79,3 +79,8 @@ Regression tests are off for this project (no `.adlc/config.yml`). A test was st
 - `tools/adlc/tests/test_harness_adapters.py` — the schema-4 assertion is dropped; the Copilot deny-under-allow test renders first, so it still reaches a FAIL
 - `tools/adlc/tests/test_harness_codex.py`, `tools/adlc/tests/test_harness_framework.py` — an installed, unrendered adapter now reads SKIP on every row; the FAIL cases render first
 - `tools/adlc/README.md`, `.adlc/specs/REQ-658-gemini-cli-adapter/architecture.md`, `CHANGELOG.md` — the rule at every schema
+
+## Deployment
+
+Merged in #425 as `d70a235` on 2026-12-10. The toolkit has no deploy target: it ships in the 6.0.0 release, whose `plugin-sandbox.sh` gate re-runs the doctor checks that found it.
+

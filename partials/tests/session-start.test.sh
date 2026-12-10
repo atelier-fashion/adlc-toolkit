@@ -362,7 +362,7 @@ check "case_config_absent_scaffolded_disabled: ends in a newline" "" "$(tail -c 
 # ===========================================================================
 # 8. case_env_file_path_appended_once (BR-7)
 # ===========================================================================
-WANT_LINE="export PATH=\"\$PATH:$CACHE/scripts\" # adlc-plugin-path"
+WANT_LINE="export ADLC_TOOLKIT_ROOT=\"\${ADLC_TOOLKIT_ROOT:-$CACHE}\" PATH=\"\$PATH:$CACHE/scripts\" # adlc-plugin-path"
 new_home envfile
 ENVF="$SANDBOX/session-env/s1/sessionstart-hook-0.sh"
 mkdir -p "$(dirname "$ENVF")"
@@ -385,6 +385,13 @@ ON_PATH=$( PATH="/usr/bin:/bin:$PY_DIR"; . "$ENVF"; command -v adlc )
 check "case_env_file_path_appended_once: adlc resolves to the plugin's shim" "$SHIM" "$ON_PATH"
 VIA_PATH=$( cd "$WORK" && HOME=$CASE_HOME && export HOME && PATH="/usr/bin:/bin:$PY_DIR" && . "$ENVF" && adlc --version 2>&1 )
 check "case_env_file_path_appended_once: adlc --version runs through PATH" "$(cat "$TOOLKIT/VERSION")" "$VIA_PATH"
+# BUG-321: the same line names the plugin as ToolkitRoot when nothing else did, so a
+# command that sources a partial without the ToolkitRoot line never falls back to
+# ~/.claude/skills; a ToolkitRoot already set is kept.
+ROOT_UNSET=$( unset ADLC_TOOLKIT_ROOT; PATH=/usr/bin:/bin; . "$ENVF"; printf '%s' "$ADLC_TOOLKIT_ROOT" )
+check "case_env_file_toolkit_root_bug321: unset ToolkitRoot becomes the plugin root" "$CACHE" "$ROOT_UNSET"
+ROOT_SET=$( ADLC_TOOLKIT_ROOT=/elsewhere/skills; PATH=/usr/bin:/bin; . "$ENVF"; printf '%s' "$ADLC_TOOLKIT_ROOT" )
+check "case_env_file_toolkit_root_bug321: a ToolkitRoot already set is kept" "/elsewhere/skills" "$ROOT_SET"
 
 new_home envabsent
 ENVF2="$SANDBOX/session-env/s2/sessionstart-hook-0.sh"
@@ -411,7 +418,7 @@ check "case_env_file_unset_no_file: nothing in the project directory" "./relroot
 # source directory) must not become every other session's ToolkitRoot.
 DEV="$SANDBOX/dev/adlc-checkout"
 mk_plugin_copy "$DEV" || { echo "session-start.test.sh: could not build the dev checkout" >&2; exit 1; }
-DEV_LINE="export PATH=\"\$PATH:$DEV/scripts\" # adlc-plugin-path"
+DEV_LINE="export ADLC_TOOLKIT_ROOT=\"\${ADLC_TOOLKIT_ROOT:-$DEV}\" PATH=\"\$PATH:$DEV/scripts\" # adlc-plugin-path"
 
 # A dev root with a pointer already naming the cache copy: left byte-identical
 # and not rewritten, one note, and the config and PATH steps still run.
