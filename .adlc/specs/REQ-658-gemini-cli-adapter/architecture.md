@@ -138,6 +138,8 @@ this event to `SessionStart` would register the hook twice.
 
 ### ADR-10: "nothing rendered" SKIPs, from schema 4
 
+*Amended 2026-12-10 by BUG-320: the SKIP holds at every schema.* Codex and Copilot are installed on machines that never asked for their adapters too, and a fresh plugin install with either CLI on `PATH` read FAIL (found by the 6.0.0 release gate's `plugin-sandbox.sh`). The operator approved extending the rule. An adapter that renders no user-level file (Claude Code, whose user surfaces are mounts) never answers "nothing rendered", so its checks keep running. A deleted file among rendered ones still FAILs.
+
 **Decision.** `harness_doctor.skip_reason(adapter, toolkit)` returns a reason when the
 binary is absent, or, at schema 4 and later, when no user-level file of the adapter exists.
 `render_currency` and `_row_check` both use it.

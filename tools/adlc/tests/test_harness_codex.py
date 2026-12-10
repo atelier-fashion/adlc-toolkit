@@ -818,8 +818,10 @@ def test_doctor_rows(sandbox):
     for row in ("render-currency:codex", "codex-rules", "codex-routing"):
         assert "[SKIP] %s" % row in absent.stdout, absent.stdout
     path = stub_binary(sandbox)
-    assert "[SKIP] codex-rules — delegation is not installed" in \
-        _doctor(checks, project, path).stdout
+    # Installed, nothing rendered: every row SKIPs, never FAILs (BUG-320).
+    fresh = _doctor(checks, project, path).stdout
+    for row in ("render-currency:codex", "codex-rules", "codex-routing"):
+        assert "[SKIP] %s — nothing rendered for codex" % row in fresh, fresh
     assert run_cli(["harness", "install", "--harness", "codex"], project, path).returncode == 0
     target = os.path.join(os.environ["HOME"], ".codex", "agents", "reflector.toml")
     os.remove(target)

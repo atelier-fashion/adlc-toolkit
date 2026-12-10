@@ -843,6 +843,8 @@ def test_doctor_rows_and_currency(tmp_path, sandbox):
     assert harness_doctor.row_outcomes(viafix(), TOOLKIT, str(proj)) == [], \
         "a fact row is never judged, so an absent path cannot fail render-currency"
     # A fact row on a machine with nothing mounted reports, and render-currency passes.
+    # The fixture renders no user-level file, so BUG-320's nothing-rendered SKIP never
+    # answers for it and the check runs.
     out = run_cli(["harness", "doctor", "--harness", "viafix", "--adapter-path", VIAFIX_YML],
                   proj, path=path).stdout
     assert "[PASS] render-currency:viafix" in out, out
@@ -1084,6 +1086,9 @@ def test_a_printed_render_with_no_broad_spelling_keeps_the_plain_remedy(tmp_path
 def test_failing_currency_still_reports_deny_under_allow(tmp_path, sandbox):
     proj = git_repo(tmp_path / "proj")
     path = fake_bin(tmp_path / "bin", "copilot") + ":" + SYSTEM_PATH
+    # A render, then one copy gone: a FAIL, not BUG-320's nothing-rendered SKIP.
+    assert run_cli(["agents", "render", "--harness", "copilot"], proj).returncode == 0
+    os.unlink(os.path.join(os.environ["HOME"], ".copilot", "agents", "reflector.agent.md"))
     out = run_cli(["doctor", "--checks", "render-currency:copilot"], proj, path=path).stdout
     assert "[FAIL] render-currency:copilot" in out and "deny_under_allow: prefix=pass" in out
 
@@ -1178,13 +1183,12 @@ def test_absent_model_family_reads_unknown(tmp_path):
 def test_model_family_needs_no_schema_bump(tmp_path, name):
     """The version gate: the key is read at every known version, and no fifth version
     exists. A bump would move claude, codex and copilot across the schema-3 render
-    rule and the schema-4 doctor SKIP; each adapter keeps its version and its doctor answer."""
+    rule; each adapter keeps its version. The doctor's nothing-rendered SKIP no longer
+    depends on the version (BUG-320)."""
     assert ha.KNOWN_SCHEMA_VERSIONS == (1, 2, 3, 4)
     adapter = ha.load_adapter(shipped(name), toolkit=TOOLKIT)
     family, version = MODEL_FAMILIES[name]
     assert (adapter["schema_version"], adapter["model_family"]) == (version, family)
-    if version < 4:
-        assert harness_doctor.nothing_rendered(adapter, TOOLKIT) is False
     path = variant(tmp_path, shipped(name), [("schema_version: %d" % version,
                                               "schema_version: 5")])
     with pytest.raises(ha.AdapterError) as exc:

@@ -898,9 +898,10 @@ harness that runs a hook where its config file sits; `hook_output_envelope`, the
 `--context-key`'s output, one `%s`, for a harness that wants context nested; a `rendered`
 `skills` surface, one file naming the directory that holds the skills; and
 `capabilities.fence_unmatchable`, for a harness where no rule matches a partial-sourcing
-fence, which renders no rule and prints no remedy. At schema 4 and later, `render-currency`
-and `doctor_rows` SKIP when none of the adapter's user-level files exists, so an installed
-harness nobody rendered for is not a defect. A format can also set `agent_tools_list`, which
+fence, which renders no rule and prints no remedy. At every schema (BUG-320; schema 4 only
+before it), `render-currency` and `doctor_rows` SKIP when none of the adapter's user-level
+files exists, so an installed harness nobody rendered for is not a defect. An adapter that
+renders no user-level file, Claude Code's (its user surfaces are mounts), is always checked. A format can also set `agent_tools_list`, which
 spells `tools:` as a YAML list and writes every mapped tool for an agent with no `tools:`
 line, and `agent_header`, which marks a rendered agent and refuses a target without the mark.
 

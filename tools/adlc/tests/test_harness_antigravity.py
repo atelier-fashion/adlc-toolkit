@@ -639,10 +639,36 @@ def test_rows_need_only_the_adapter(sandbox, tmp_path):
     assert harness_doctor.row_outcomes(data, TOOLKIT) == []
 
 
-def test_older_adapters_keep_their_doctor_behaviour(sandbox):
-    """ADR-10 is schema 4 only: an unrendered Codex still reads what it read."""
-    data = ha.load_adapter(os.path.join(TOOLKIT, "harness", "codex.yml"), toolkit=TOOLKIT)
+def _stub_binary(tmp_path, name, version):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    tool = bin_dir / name
+    tool.write_text("#!/bin/sh\necho %s\n" % shlex.quote(version))
+    tool.chmod(0o755)
+    return "%s:%s" % (bin_dir, SYSTEM_PATH)
+
+
+@pytest.mark.parametrize("name,version", [("codex", "codex-cli 0.166.0"),
+                                          ("copilot", "GitHub Copilot CLI 1.0.120")])
+def test_bug320_an_installed_harness_nobody_rendered_for_skips(sandbox, name, version):
+    """BUG-320: ADR-10's SKIP holds at every schema. A machine with `codex` or `copilot`
+    on PATH and nothing rendered for it reads SKIP, not FAIL (a fresh plugin install);
+    once a render happened, a deleted copy still FAILs."""
+    data = ha.load_adapter(os.path.join(TOOLKIT, "harness", "%s.yml" % name), toolkit=TOOLKIT)
+    assert data["schema_version"] < 4
+    assert harness_doctor.nothing_rendered(data, TOOLKIT) is True
+    path = _stub_binary(sandbox, name, version)
+    check = "render-currency:%s" % name
+    fresh = run_cli(["doctor", "--checks", check], sandbox, path)
+    assert "[SKIP] %s" % check in fresh.stdout, fresh.stdout
+    assert "nothing rendered for %s" % name in fresh.stdout
+    rendered = run_cli(["agents", "render", "--harness", name], sandbox, path)
+    assert rendered.returncode == 0, rendered.stdout + rendered.stderr
     assert harness_doctor.nothing_rendered(data, TOOLKIT) is False
+    first = agents_render.plan_copies(data, TOOLKIT, {"classes": {}, "overrides": {}})[0][0][1]
+    os.remove(first)
+    bad = run_cli(["doctor", "--checks", check], sandbox, path)
+    assert "[FAIL] %s" % check in bad.stdout, bad.stdout
 
 
 def _tree(root):

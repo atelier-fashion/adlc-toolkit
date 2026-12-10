@@ -992,6 +992,14 @@ is cut per `RELEASING.md`.
 
 ### Fixed
 
+- **`adlc doctor` no longer FAILs a Codex or Copilot nobody set up (BUG-320).** With `codex` or
+  `copilot` on `PATH` and nothing rendered for it, as on a fresh plugin install,
+  `render-currency:codex` and `render-currency:copilot` read FAIL, naming every agent copy
+  missing. REQ-658 ADR-10's "nothing rendered" SKIP applied only to schema 4 adapters
+  (Antigravity); it now holds at every schema. An adapter that renders no user-level file
+  (Claude Code) is still always checked, and a deleted file among rendered ones still FAILs.
+  Found by the 6.0.0 release gate `tools/adlc/tests/e2e/plugin-sandbox.sh`.
+
 - **The id allocator tells an unwritable lock from a held one (BUG-316).**
   `adlc_alloc_id`'s `mkdir` lock loop threw away `mkdir`'s error, so a home it could not
   write (Codex's workspace-write sandbox keeps `~/.claude` outside the writable area)

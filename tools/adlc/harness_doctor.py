@@ -47,12 +47,12 @@ def binary_present(adapter):
 
 
 def nothing_rendered(adapter, toolkit):
-    """At schema 4 and later, whether no user-level file of this adapter exists: a harness
-    installed for other reasons is not a defect here (REQ-658 ADR-10). One file left means
-    a render happened, so a deleted file still FAILs. Earlier adapters never answer yes."""
+    """Whether no user-level file of this adapter exists: a harness installed for other
+    reasons is not a defect here (REQ-658 ADR-10, at every schema since BUG-320). One file
+    left means a render happened, so a deleted file still FAILs. An adapter whose render
+    writes no user-level file (Claude Code's user surfaces are mounts) never answers yes:
+    nothing on disk tells a render apart, so its checks keep running."""
     import agents_render
-    if adapter["schema_version"] < 4:
-        return False
     plans, _printed = hr.plan_surfaces(adapter, "user", toolkit, toolkit,
                                        surfaces=("permissions", "hooks", ha.SKILLS_SURFACE))
     paths = [p.path for p in plans]
@@ -61,7 +61,7 @@ def nothing_rendered(adapter, toolkit):
         copies, _notices = agents_render.plan_copies(adapter, toolkit, {"classes": {},
                                                                         "overrides": {}})
         paths += [path for _name, path, _text in copies]
-    return not any(os.path.exists(path) for path in paths)
+    return bool(paths) and not any(os.path.exists(path) for path in paths)
 
 
 def skip_reason(adapter, toolkit):
