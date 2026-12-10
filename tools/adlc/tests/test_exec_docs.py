@@ -978,7 +978,7 @@ def test_copilot_stage_docs_carry_the_new_surface():
                  "`denial_continues`", "`version_lookup`"):
         assert word in context, word
     log = read("CHANGELOG.md")
-    lo = log.index("## [Unreleased]")
+    lo = log.index("## [6.0.0]")
     unreleased = _flat(log[lo:log.index("\n## [", lo + 1)])
     assert unreleased.count("**The `/sprint` exec engine on Copilot CLI (REQ-662, stage 2).**") \
         == 1
@@ -1511,7 +1511,7 @@ def test_antigravity_stage_docs_carry_the_new_surface():
                  "`ANTIGRAVITY_CSRF_TOKEN`"):
         assert word in note, word
     log = read("CHANGELOG.md")
-    lo = log.index("## [Unreleased]")
+    lo = log.index("## [6.0.0]")
     unreleased = _flat(log[lo:log.index("\n## [", lo + 1)])
     assert unreleased.count(
         "**The `/sprint` exec engine on Antigravity CLI (REQ-662, stage 3).**") == 1
@@ -1717,7 +1717,7 @@ def test_req719_every_named_document_carries_its_change():
     assert not missing, missing
 
     log = read("CHANGELOG.md")
-    lo = log.index("## [Unreleased]")
+    lo = log.index("## [6.0.0]")
     unreleased = _flat(log[lo:log.index("\n## [", lo + 1)])
     assert unreleased.count("(REQ-719).**") == 1
     for word in ("`abort` drops a `blocked` run", "`rejected`", "`aborted`",
@@ -2018,7 +2018,7 @@ def test_req720_documents_and_amendments():
     assert not missing, missing
 
     log = read("CHANGELOG.md")
-    lo = log.index("## [Unreleased]")
+    lo = log.index("## [6.0.0]")
     hi = log.index("\n## [", lo + 1)
     unreleased = log[lo:hi]
     added = unreleased[unreleased.index("### Added\n\n") + len("### Added\n\n"):]
@@ -2166,7 +2166,7 @@ def test_req721_the_documents_state_the_readers_limit():
 
     # CHANGELOG.md: one entry, the last bullet of the unreleased `### Changed` list.
     log = read("CHANGELOG.md")
-    lo = log.index("## [Unreleased]")
+    lo = log.index("## [6.0.0]")
     unreleased = log[lo:log.index("\n## [", lo + 1)]
     assert unreleased.count("(REQ-721).**") == 1
     changed = unreleased[unreleased.index("\n### Changed\n"):unreleased.index("\n### Fixed\n")]

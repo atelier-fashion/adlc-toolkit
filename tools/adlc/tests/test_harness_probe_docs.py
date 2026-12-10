@@ -58,7 +58,7 @@ def test_readme_and_changelog_carry_probe_text():
     assert "| `harness probe` |" in readme
     assert "last_probe" in readme
     changelog = _read("CHANGELOG.md")
-    unreleased = changelog.split("## [Unreleased]")[1].split("\n## [")[0]
+    unreleased = changelog.split("## [6.0.0]")[1].split("\n## [")[0]
     assert "`adlc harness probe` (REQ-664)" in unreleased
 
 
@@ -266,7 +266,7 @@ def test_req725_docs_and_amendments():
         assert item in integrity, item
     # REQ-739 retired cursor, and with it the run-level recorder hook its launches shared.
     assert "transcript-recorder" not in integrity and "cursor" not in integrity
-    assert "(REQ-725)" in _read("CHANGELOG.md").split("\n## [")[1]
+    assert "(REQ-725)" in _read("CHANGELOG.md").split("## [6.0.0]")[1].split("\n## [")[0]
     req664 = _read(".adlc", "specs", "REQ-664-harness-capability-probes", "requirement.md")
     amendments = req664.split("\n## Amendments\n")[1].split("\n## ")[0]
     hits = [line for line in req664.splitlines() if "allow not required" in line]

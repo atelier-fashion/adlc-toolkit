@@ -53,3 +53,7 @@ Regression tests are off for this project. The gate needs model and GitHub acces
 ## Files Changed
 
 - `tools/adlc/tests/e2e/plugin-sandbox.sh`: `lite_pipeline` handles a `pr-ready` stop, and the lesson check reads any remote ref
+
+## Deployment
+
+Merged in #426 as `9cd8273`. Not yet confirmed live: the 6.0.0 release run FAILed `lite_pipeline` earlier, on a reused repo (BUG-324), before `/adlc:proceed` ran. It stays open until a gate run reaches the `pr-ready` path.
