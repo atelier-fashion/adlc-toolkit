@@ -59,6 +59,13 @@ _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 #: the operator's --harness-flag tokens, the isolation tokens, the --add-dir pair and the
 #: renderer's allow and deny pairs.
 ADDITIONS = ("operator", "isolation", "add_dir", "allow", "deny")
+#: The render forms whose tiers the engine spells itself, rule by rule through ``shell_rule``
+#: (REQ-662 ADR-22): ``flags`` puts them on the argv after ``allow_flag`` and ``deny_flag``,
+#: and ``settings`` writes them to the engine's settings document only, which the argv names
+#: through ``config_isolation``. Under ``file`` they travel in :meth:`ExecAdapter.rule_files`.
+TIER_RENDERS = ("flags", "settings")
+#: The most of a harness's own ``output.status`` value a parse failure quotes (REQ-662 ADR-23).
+STATUS_TEXT_MAX = 80
 
 
 #: Programs whose first argument names a subcommand: their command base is two tokens.
@@ -578,6 +585,13 @@ class ExecAdapter(object):
         return bool(self.block.get("resume"))
 
     @property
+    def close_out(self):
+        """``resume`` or ``launch`` (REQ-662 ADR-32): how the close-out session starts. On
+        ``launch`` it is a fresh launch in the close-out copy, needing no session id and no
+        ``resume`` template."""
+        return ha.close_out(self.adapter)
+
+    @property
     def can_add_dir(self):
         """Whether the adapter declares an ``add_dir_flag``: a second writable directory beside
         the working copy. Without one a session writes its working copy alone, so the
@@ -601,7 +615,25 @@ class ExecAdapter(object):
         return (self.block.get("shell_timeout_s") or {}).get("delegate") == "supported"
 
     def spell(self, argv, exact=False, deny=False):
+        """``argv`` as one rule: ``shell_rule``, or ``shell_rule_exact`` for an exact entry and
+        for a spelling holding ``*`` (a token ending in ``*`` is its own wildcard, and a deny's
+        glob ends in one, BUG-269).
+
+        A block with no ``shell_rule_exact`` has no exact form (REQ-662 ADR-22, BR-4): its
+        harness reads every rule as a word prefix. There an exact spelling, or one holding
+        ``*``, is :class:`ExecRefused` naming the entry, never spelled as a prefix and never a
+        ``KeyError``. The loader refuses such a block's glob ``engine_deny`` entries and exact
+        extras; this refuses whatever else would reach the render. A render's exact routine
+        entry never asks for it: at ``exec`` it is already a prefix, reported ``widened``."""
         text = " ".join(argv)
+        glob = text.endswith("*") or (deny and "*" in text)
+        if (exact or glob) and not self.block.get("shell_rule_exact"):
+            raise ExecRefused(
+                "%s entry `%s` needs the exact form (%s), and this harness has no exact form: "
+                "harness %s declares no shell_rule_exact, and a prefix rule would not say what "
+                "the entry says, so nothing is launched (REQ-662 ADR-22, BR-4)"
+                % ("deny" if deny else "allow", text,
+                   "it holds `*`" if glob else "an exact entry", self.name))
         if text.endswith("*"):
             # A token that ends in `*` is its own wildcard; `:*` after it would not parse.
             return self.block["shell_rule_exact"] % text
@@ -742,7 +774,8 @@ class ExecAdapter(object):
 
     def tiers(self, branch, config_extra=(), write_roots=(), read_roots=(), result=None,
               launcher=None):
-        """``(allow, deny)``: the argv elements of the tiers that travel as flags (BR-8, ADR-6).
+        """``(allow, deny)``: the rules of the tiers the engine spells itself (BR-8, ADR-6),
+        each tier on a :data:`TIER_RENDERS` form.
 
         The file tools reach only ``write_roots`` (read and write) and ``read_roots`` (read):
         every repo's working copy and ToolkitRoot at a launch (BUG-265). A fence runs through
@@ -751,15 +784,18 @@ class ExecAdapter(object):
         REQ-664 result file, read from ToolkitRoot: only a valid ``deny_under_allow`` pass in
         it restores a wrapper allow (REQ-662 ADR-3).
 
-        A tier the adapter renders to a file travels in :meth:`rule_files`' text, never as a
-        flag: on ``allow_render: file`` the allow list is empty, and the deny list is empty
-        unless ``deny_render`` is ``flags``. Every extra allow is still vetted.
+        Under ``flags`` the tiers travel as flag pairs, and under ``settings`` in the engine's
+        settings document only (:meth:`settings_document`, REQ-662 ADR-22): the same rules
+        either way, and :meth:`launch_argv` adds a flag pair for ``flags`` alone. A tier the
+        adapter renders to a file travels in :meth:`rule_files`' text instead: on
+        ``allow_render: file`` the allow list is empty, and the deny list is empty unless
+        ``deny_render`` is ``flags``. Every extra allow is still vetted.
         """
         entries, _findings = self._render(result)
         extras = self._extras(branch, config_extra, entries)
         runner = self._runner(entries, launcher)
         allow, deny = [], []
-        if self.block.get("allow_render") == "flags":
+        if self.block.get("allow_render") in TIER_RENDERS:
             allow = list(self.block.get("allow_tools", []))
             allow += self.file_rules(write_roots, read_roots)
             if runner:
@@ -767,7 +803,7 @@ class ExecAdapter(object):
             allow += [self.spell(entry["spelling"], entry.get("exact", False))
                       for entry in entries if entry["kind"] == "allow"]
             allow += [self.spell(argv, exact=exact) for argv, exact in extras]
-        if self.can_deny and self.block.get("deny_render") == "flags":
+        if self.can_deny and self.block.get("deny_render") in TIER_RENDERS:
             deny = [self.spell(entry["spelling"], deny=True)
                     for entry in entries if entry["kind"] == "deny"]
         return list(dict.fromkeys(allow)), list(dict.fromkeys(deny))
@@ -873,7 +909,9 @@ class ExecAdapter(object):
         order: ``operator`` (--harness-flag tokens, each flag in ``operator_flags``),
         ``isolation`` (true adds ``config_isolation``), ``add_dir`` (a path after
         ``add_dir_flag``), and ``allow`` and ``deny`` (the renderer's rules after ``allow_flag``
-        and ``deny_flag``, each only where that tier renders as flags)."""
+        and ``deny_flag``, each only where that tier renders as flags). Under ``settings`` the
+        rules are in the settings document alone, so the argv holds no rule token and any one
+        appended differs from this (REQ-662 ADR-22)."""
         unknown = sorted(set(pairs) - set(ADDITIONS))
         if unknown:
             raise ExecRefused("closed world: %s is not an addition a launch makes (%s)"
@@ -921,9 +959,10 @@ class ExecAdapter(object):
                                               re.M) for flag in wanted)
 
     def settings_document(self, allow, deny):
-        """The orchestrator-written settings file: both tiers, and no hooks (BR-25)."""
+        """The orchestrator-written settings file: the block's ``settings_values`` first
+        (REQ-662 ADR-32), then both tiers, and no hooks (BR-25)."""
         keys = self.block.get("settings_keys", {})
-        doc = {}
+        doc = ha.settings_values(self.adapter)
         for name, values in (("allow", allow), ("deny", deny)):
             path = keys.get(name)
             if not path:
@@ -933,6 +972,16 @@ class ExecAdapter(object):
                 node = node.setdefault(part, {})
             node[path[-1]] = list(values)
         return doc
+
+    def pinned_env(self, environ):
+        """``environ`` with the adapter's ``env_set`` values over it, for a call the engine makes
+        to the binary outside a launch (its ``--help``), so that call cannot start what the
+        values pin off, such as a self-update after the version was verified (REQ-662 ADR-23).
+        A value naming an engine variable is not set, as in :meth:`child_env`."""
+        env = dict(environ)
+        env.update({k: v for k, v in (self.block.get("env_set") or {}).items()
+                    if not ha.engine_env(k)})
+        return env
 
     def child_env(self, environ, req, scoped_token, gh_config_dir, shared):
         """Exactly the adapter's list, plus what the orchestrator sets (BR-22): the adapter's
@@ -991,18 +1040,28 @@ class ExecAdapter(object):
         a denial, ``{message, command}`` (:func:`_collect_denials`), wherever it stands in the
         stream. ``sandboxed`` counts the records whose ``toolTelemetry`` says the call ran in
         the harness's sandbox (:func:`_sandbox_count`, REQ-662 ADR-14): read only where
-        ``output.sandboxed`` points, the harness's own tool record, when the block declares it."""
+        ``output.sandboxed`` points, the harness's own tool record, when the block declares it.
+
+        Under ``format: json`` an ``output.status`` (``{key, ok}``, REQ-662 ADR-23) is the
+        harness's own word on the turn: a result object whose value at ``key`` is anything but
+        ``ok``, or absent, is a parse failure (:func:`_status_problem`), ``is_error`` is true,
+        and ``harness_error`` is still its ``error_message``. So exit ``0`` is ``ok`` only with
+        that status and a non-empty final message. A block without it reads as before."""
         spec = self.output
         out = {"present": False, "session_id": None, "is_error": None, "num_turns": None,
                "text": "", "cost": None, "denials": [], "error": None, "harness_error": None,
                "sandboxed": 0}
         failed_turn = False
+        bad_status = False
         text = text or ""
         if spec["format"] == "json":
             doc = _json_result(text)
             error = None if doc is not None else "stdout holds no JSON result object"
             out["present"] = doc is not None
             records = [doc] if doc is not None else []
+            if doc is not None and spec.get("status"):
+                error = _status_problem(doc, spec["status"])
+                bad_status = error is not None
 
             def field(key, first=False, text=False):
                 return _at(doc, spec.get(key)) if doc is not None else None
@@ -1025,6 +1084,8 @@ class ExecAdapter(object):
         out["is_error"] = field("is_error")
         if spec.get("failed_event") and error is None:
             out["is_error"] = True if failed_turn else (out["is_error"] or False)
+        if spec["format"] == "json" and spec.get("status") and out["present"]:
+            out["is_error"] = True if bad_status else (out["is_error"] or False)
         said = field("error_message")
         if spec.get("failed_event") and not failed_turn:
             said = None  # an earlier turn's failure says nothing about the last turn's end
@@ -1285,6 +1346,25 @@ def _at(doc, path):
             return None
         node = node.get(part)
     return node
+
+
+def _status_problem(doc, spec):
+    """The parse failure of the result object ``doc`` under ``output.status`` ``spec``
+    (``{key, ok}``, REQ-662 ADR-23), or None when its value at ``key`` is the string ``ok``.
+
+    Anything else is the harness saying the turn did not succeed, whatever the exit code:
+    ``"the harness reported status <value>, not <ok>"``, the value its printable characters
+    only, cut to :data:`STATUS_TEXT_MAX` (it is the harness's data, never an instruction,
+    BR-17), a value that is not a string as JSON, and an absent or null one as ``(none)``."""
+    value = _at(doc, spec["key"])
+    if isinstance(value, str) and value == spec["ok"]:
+        return None
+    if value is None:
+        shown = "(none)"
+    else:
+        raw = value if isinstance(value, str) else json.dumps(value, sort_keys=True)
+        shown = "".join(c for c in raw if c.isprintable())[:STATUS_TEXT_MAX] or "(empty)"
+    return "the harness reported status %s, not %s" % (shown, spec["ok"])
 
 
 #: Where a tool record says its call ran in the harness's sandbox (REQ-662 ADR-14): a

@@ -209,12 +209,13 @@ def test_check_fails_when_any_adapter_golden_is_stale(tmp_path):
     out = check()
     assert out.returncode == 1 and "%s is stale" % fake in out.stderr, out.stderr
     fc.write_goldens(root)
-    # antigravity's stage has not run (REQ-662 Amendments), so it is not exec-capable.
-    orphan = os.path.join(root, "harness", "antigravity", fc.GOLDEN_NAME)
+    # No adapter ships for gemini, so it is not exec-capable (antigravity is, since REQ-662
+    # stage 3).
+    orphan = os.path.join(root, "harness", "gemini", fc.GOLDEN_NAME)
     os.makedirs(os.path.dirname(orphan), exist_ok=True)
     shutil.copy(os.path.join(root, fake), orphan)
     assert fc.stale_goldens(root) == ["%s names no exec-capable adapter" %
-                                      fc.golden_path("antigravity")]
+                                      fc.golden_path("gemini")]
     assert check().returncode == 1
 
 

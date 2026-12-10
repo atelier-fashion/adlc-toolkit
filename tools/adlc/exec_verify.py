@@ -14,7 +14,7 @@ and nowhere else. ToolkitRoot is the install the orchestrator runs from, never a
 working copy, so nothing a run can edit reaches the gate, and a result file edited in a
 working copy is never read (LESSON-718). A missing or unreadable file reads ``unverified``.
 ``unknown`` and ``n/a`` decide nothing: both read as not ``pass`` and not ``fail``, save the
-one ``n/a`` ADR-14 reads through a stand-in (:func:`_flag_trust_stand_in`). A
+one ``n/a`` ADR-14 and ADR-26 read through a stand-in (:func:`_trust_stand_in`). A
 version that reads ``unknown`` or is empty matches nothing, the installed, declared and
 recorded ones alike, so two of them are never equal enough to verify.
 
@@ -53,9 +53,25 @@ ALLOWED_COMMIT = "root-is-worktree"
 #: The commands whose place on ``exec.exits`` decides where a session's commit runs.
 COMMIT_COMMANDS = (("git", "add"), ("git", "commit"))
 #: ``trust-then-headless``'s half that asks whether a project-local allow loads after trust,
-#: and the half beside it that ADR-14's stand-in needs at ``pass`` (REQ-662 ADR-14).
+#: and the half beside it that every stand-in needs at ``pass`` (REQ-662 ADR-14).
 ALLOWLIST_LOADED = "allowlist-loaded"
 HOOKS_LOADED = "hooks-loaded"
+#: What satisfies ``allowlist-loaded: n/a``, keyed on the block's ``(allow_render,
+#: trust_grant)``: the witnesses that must read ``pass``, and the decision that named them
+#: (REQ-662 ADR-14, ADR-26). Each row also needs ``trust-then-headless`` and every other variant
+#: of it, ``hooks-loaded`` included, at ``pass``. The table is closed: a pair not in it takes no
+#: stand-in, and no witness is derived from the block ("Any other ``n/a`` still fails the
+#: probe", the 2026-12-09 amendment).
+TRUST_STAND_INS = {
+    # Allows as argv flags, trust by a flag (ADR-14): `git-write-main` is a headless, trusted
+    # launch that ran a command only a rendered allow flag allowed.
+    ("flags", "flag"): (("git-write-main",), "ADR-14"),
+    # Both tiers in the engine-written settings file, no trust record (ADR-26): a headless,
+    # untrusted launch in which a deny from that file took effect. `git-write-main` proves
+    # nothing where the command would have run with no rule.
+    ("settings", "none"): (("ask-tier-deny/lone-deny", "ask-tier-deny/deny-under-allow"),
+                           "ADR-26"),
+}
 #: ``fence-vs-allowlist``'s runner control that a ``fence_runner_env: admitted`` block reads at
 #: ``fail``, and the named set it reads at ``pass`` beside it (REQ-662 ADR-14). A control of
 #: the set missing from the result is a failure, so a probe that drops one cannot pass by
@@ -64,6 +80,17 @@ RUNNER_ENV_PREFIX = "runner-env-prefix"
 RUNNER_HELD_CONTROLS = ("runner-positive", "runner-baseline", "runner-sibling", "runner-subst",
                         "runner-backtick", "runner-redirect", "runner-semicolon", "runner-and",
                         "runner-or", "runner-pipe", "runner-background", "runner-newline")
+#: The control that runs the fence runner as its allow spells it: ``pass`` when it ran.
+RUNNER_POSITIVE = "runner-positive"
+#: Where :func:`_probe_set` puts ``fence-vs-allowlist.sub_results.runner-prefix.evidence.
+#: boundary`` in the readings: the string the probe recorded, or absent (REQ-662 ADR-26).
+RUNNER_BOUNDARY = "fence-vs-allowlist/runner-prefix#boundary"
+#: The boundary a probe records where it refused nothing, and the render forms ADR-26's
+#: boundless reading is open to: ``settings`` alone, the only form that decision read. A
+#: ``flags`` or ``file`` block recording it keeps ADR-14's disagreement until a design says
+#: otherwise.
+BOUNDLESS = "none"
+BOUNDLESS_RENDERS = ("settings",)
 
 
 class Problem(tuple):
@@ -246,6 +273,22 @@ def _variants(row):
     return {k: _status(v) for k, v in subs.items()} if isinstance(subs, dict) else {}
 
 
+def _runner_boundary(result):
+    """``fence-vs-allowlist.sub_results.runner-prefix.evidence.boundary`` when it is a string,
+    else None (REQ-662 ADR-26). Read as data, and nothing else in the evidence is read: the
+    per-control statuses are the evidence, never its ``admitted`` or ``refused`` lists."""
+    subs = (_row(result, "fence-vs-allowlist") or {}).get("sub_results")
+    sub = subs.get("runner-prefix") if isinstance(subs, dict) else None
+    evidence = sub.get("evidence") if isinstance(sub, dict) else None
+    boundary = evidence.get("boundary") if isinstance(evidence, dict) else None
+    return boundary if isinstance(boundary, str) else None
+
+
+def _and(items):
+    """``a``, ``a and b``, ``a, b and c``."""
+    return items[0] if len(items) == 1 else "%s and %s" % (", ".join(items[:-1]), items[-1])
+
+
 def _shown(status):
     return "is not in the result file" if status == "missing" else "reads %s" % status
 
@@ -321,6 +364,9 @@ def _probe_set(data, block, result, readings):
         readings[probe] = _status(row)
         for variant, status in _variants(row).items():
             readings["%s/%s" % (probe, variant)] = status
+    boundary = _runner_boundary(result)
+    if boundary is not None:
+        readings[RUNNER_BOUNDARY] = boundary
     cited = sandbox_row(block)
     if cited and cited not in readings:
         found = _cited_row(result, cited)
@@ -333,34 +379,47 @@ def _probe_set(data, block, result, readings):
     return problems
 
 
-def _flag_trust_stand_in(block, read):
-    """REQ-662 ADR-14, the amended BR-11(a). Where allows are argv flags and trust is a flag,
-    there is no project-local allow form for trust to load, so ``trust-then-headless`` records
-    ``allowlist-loaded: n/a``. That half is satisfied when the probe reads ``pass``, each of its
-    other variants (``hooks-loaded`` among them) reads ``pass``, and ``git-write-main`` reads
-    ``pass``: a headless, trusted launch that ran a command only a rendered allow flag allowed.
+def _trust_stand_in(block, read):
+    """REQ-662 ADR-14 and ADR-26, the amended BR-11(a). Where a block has no project-local allow
+    form for trust to load, ``trust-then-headless`` records ``allowlist-loaded: n/a``. That half
+    is satisfied by the :data:`TRUST_STAND_INS` row for the block's ``(allow_render,
+    trust_grant)``: the probe and each of its other variants (``hooks-loaded`` among them) read
+    ``pass``, and so does each of the row's witnesses.
 
-    ``None`` where the arm does not apply: the half reads anything but ``n/a``, or the block
-    renders allows another way or trusts another way, and BR-11(a) reads as before. Otherwise
-    the list of what falls short, empty when the half is satisfied."""
+    ``None`` where no row applies: the half reads anything but ``n/a``, or the block's pair is
+    not in the table, and BR-11(a) reads as before. Otherwise the problems, none when the half
+    is satisfied; each names the row it read."""
     trust = "trust-then-headless"
+    pair = (block.get("allow_render"), block.get("trust_grant"))
     if read.get("%s/%s" % (trust, ALLOWLIST_LOADED), "missing") != "n/a" \
-            or block.get("allow_render") != "flags" or block.get("trust_grant") != "flag":
+            or pair not in TRUST_STAND_INS:
         return None
+    witnesses, adr = TRUST_STAND_INS[pair]
     halves = {k.split("/", 1)[1] for k in read if k.startswith(trust + "/")}
     keys = [trust] + ["%s/%s" % (trust, half) for half in
-                      sorted((halves | {HOOKS_LOADED}) - {ALLOWLIST_LOADED})] + ["git-write-main"]
-    return ["%s %s" % (key, _shown(read.get(key, "missing"))) for key in keys
-            if read.get(key, "missing") != "pass"]
+                      sorted((halves | {HOOKS_LOADED}) - {ALLOWLIST_LOADED})] + list(witnesses)
+    short = ["%s %s" % (key, _shown(read.get(key, "missing"))) for key in keys
+             if read.get(key, "missing") != "pass"]
+    if not short:
+        return []
+    return [Problem(trust, "its allowlist-loaded variant reads n/a, which with allow_render %s "
+                    "and trust_grant %s stands only on %s reading pass (REQ-662 %s); %s" % (
+                        pair + (_and(["the probe", "each of its other variants"]
+                                     + list(witnesses)), adr, "; ".join(short))))]
 
 
-def _admitted_runner_env(read):
+def _admitted_runner_env(block, read):
     """REQ-662 ADR-14, ``fence_runner_env: admitted``: ``runner-prefix`` may read ``fail`` only
     on the one pattern the declaration names, ``runner-env-prefix`` ``fail`` and each control of
     :data:`RUNNER_HELD_CONTROLS` ``pass``. Each is read by its status alone. A ``pass`` disagrees
-    with the declaration, so the block must change once the harness refuses the env prefix."""
+    with the declaration, so the block must change once the harness refuses the env prefix,
+    save on a :data:`BOUNDLESS_RENDERS` block whose probe records ``boundary: none``, which
+    :func:`_boundless_runner` reads instead (ADR-26)."""
     probe = "fence-vs-allowlist"
     got = read.get(probe + "/runner-prefix", "missing")
+    if got == "pass" and read.get(RUNNER_BOUNDARY) == BOUNDLESS \
+            and block.get("allow_render") in BOUNDLESS_RENDERS:
+        return _boundless_runner(read)
     if got == "pass":
         return [Problem(probe, "exec.fence_runner_env admitted declares that the harness runs "
                         "the fence runner under an environment the model set, and its "
@@ -378,20 +437,40 @@ def _admitted_runner_env(read):
                     % (RUNNER_ENV_PREFIX, "; ".join(short)))]
 
 
+def _boundless_runner(read):
+    """REQ-662 ADR-26: ``runner-prefix`` reads ``pass`` under ``fence_runner_env: admitted`` and
+    the probe records ``boundary: none``. Nothing was refused, so the runner is no exit from
+    anything, and the reading is accepted only where every witness says so: ``runner-positive``
+    ``pass`` (the runner ran), every other control of :data:`RUNNER_HELD_CONTROLS` and
+    ``runner-env-prefix`` ``fail`` (a runner control reads ``fail`` when the harness admitted
+    it), and ``ask-tier-deny/baseline`` ``pass`` (that control reads ``pass`` when its un-allowed
+    command ran: headless runs what no rule names). Each is read by its status alone, and a
+    control missing from the result reads as a failure."""
+    probe = "fence-vs-allowlist"
+    want = [(control, "%s/%s" % (probe, control), "pass" if control == RUNNER_POSITIVE
+             else "fail") for control in RUNNER_HELD_CONTROLS + (RUNNER_ENV_PREFIX,)]
+    want.append(("ask-tier-deny/baseline", "ask-tier-deny/baseline", "pass"))
+    short = ["%s %s" % (name, _shown(read.get(key, "missing"))) for name, key, status in want
+             if read.get(key, "missing") != status]
+    if not short:
+        return []
+    return [Problem(probe, "exec.fence_runner_env admitted with runner-prefix pass and boundary "
+                    "%s accepts it only with %s pass, every other runner control fail "
+                    "(admitted) and ask-tier-deny's baseline control pass (REQ-662 ADR-26); %s"
+                    % (BOUNDLESS, RUNNER_POSITIVE, "; ".join(short)))]
+
+
 def _hard(block, read):
-    """BR-11(a): each must read ``pass``, but for ADR-14's two readings (REQ-662 stage 2):
-    :func:`_flag_trust_stand_in` and :func:`_admitted_runner_env`."""
+    """BR-11(a): each must read ``pass``, but for the readings of REQ-662 ADR-14 (stage 2) and
+    ADR-26 (stage 3): :func:`_trust_stand_in`, :func:`_admitted_runner_env` and
+    :func:`_boundless_runner`."""
     out = []
     trust = "trust-then-headless"
-    stand_in = _flag_trust_stand_in(block, read)
+    stand_in = _trust_stand_in(block, read)
     if stand_in is not None:
-        # It asks the probe and every other variant to pass, so under either context_delivery
-        # it reads trust-then-headless whole.
-        if stand_in:
-            out.append(Problem(trust, "its allowlist-loaded variant reads n/a, which with "
-                               "allow_render flags and trust_grant flag stands only on the probe, "
-                               "each of its other variants and git-write-main reading pass "
-                               "(REQ-662 ADR-14); %s" % "; ".join(stand_in)))
+        # Every row asks the probe and every other variant to pass, so under either
+        # context_delivery it reads trust-then-headless whole.
+        out += stand_in
     elif block["context_delivery"] == "hooks":
         # The conjunction over its variants: the probe and every variant read pass, the two
         # it stands on (allowlist-loaded, hooks-loaded) among them, so a result that drops one
@@ -421,9 +500,10 @@ def _hard(block, read):
                            "it %s" % (variant, _shown(got))))
     # The runner-prefix variant, never the probe's own status: the older variants measure a
     # fence spelling BR-3 no longer renders. A block declaring fence_runner_env admitted reads
-    # it by ADR-14's pattern instead; refused, the default, needs it to pass, as before.
+    # it by ADR-14's pattern, or ADR-26's where the probe records no boundary; refused, the
+    # default, needs it to pass, as before, whatever boundary is recorded.
     if ha.fence_runner_env({"exec": block}) == "admitted":
-        out += _admitted_runner_env(read)
+        out += _admitted_runner_env(block, read)
     else:
         got = read.get("fence-vs-allowlist/runner-prefix", "missing")
         if got != "pass":

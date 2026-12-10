@@ -1,0 +1,132 @@
+# Test-only adapter (REQ-662 TASK-350): a full exec schema 2 block of the `settings` render
+# form (architecture ADR-22), shaped like `agy`'s. Both tiers travel only in the engine's
+# run-dir settings document, which the argv names through `config_isolation`'s `{settings}`;
+# no flag pair carries a rule. There is no `shell_rule_exact`: the harness reads every rule as
+# a word prefix, so it has no exact form. The output is one JSON object whose `status` is the
+# harness's own word on the turn (ADR-23). Its name is not one `adlc harness detect` knows, so
+# it loads only through an explicit path. Every value is synthetic.
+#
+# Its binary is `claude` so that the exec fake (`fake_harness/exec_harness.py`) speaks its
+# claude profile, which reads any argv. The fake's `agy` profile (TASK-352) checks the real
+# flags; tests that need it use an `agy`-shaped copy of this block. A launch test swaps in the
+# output the claude profile prints; the unit tests read this one.
+name: fake-exec-settings
+schema_version: 1
+binary: claude
+paths:
+  permissions:
+    project: .fake-exec-settings/permissions.json
+    mode: rendered
+  hooks:
+    project: .fake-exec-settings/hooks.json
+    mode: rendered
+formats:
+  permissions: rules-json
+  hooks: claude-settings-json
+tool_map:
+  Read: read_file
+  Grep: grep
+  Glob: glob
+  Bash: run_command
+tier_map:
+  opus: fake-large-1
+  sonnet: fake-mid-1
+  haiku: unverified
+deny_tier_render:
+  project: deny
+# The exec render's losses on the template, declared as `agy`'s block declares its own: with
+# no exact form, each `match: exact` routine entry is spelled as a prefix (ADR-22).
+accepted_fidelity:
+  fence.partial-source: {exec: inexpressible}
+  "git.read:git branch": {exec: inexpressible}
+  "git.write:git push": {exec: inexpressible}
+  "git.write:git worktree": {exec: inexpressible}
+  "git.config.identity:git config user.email": {exec: "widened:git config user.email"}
+  "git.config.identity:git config user.name": {exec: "widened:git config user.name"}
+  "npm.ci:npm ci": {exec: "widened:npm ci"}
+  "shell.pwd:pwd": {exec: "widened:pwd"}
+trust:
+  mechanism: none
+  detail: the fake loads its project files with no trust record
+sandbox_can_reach_common_gitdir: true
+hook_events:
+  session-start: SessionStart
+  session-compact: unsupported
+  subagent-start: unsupported
+hook_timeout_unit: s
+hook_payload:
+  session_id: conversationId
+  cwd: unsupported
+  transcript_path: unsupported
+capabilities:
+  deny: "yes"
+  subagent_start_hook: "no"
+  compact_rehook: "no"
+  agent_tool_restriction: enforced
+  allowlist_granularity: prefix
+  committable_allowlist: "no"
+exec:
+  exec_schema_version: 2
+  harness_version: "fake-exec-settings 1.0.0"
+  # Recorded, so a launch needs no probe result file: the render form is what is under test.
+  verification: recorded
+  status: verified
+  working_copy: {strategy: worktree}
+  trust_grant: none
+  prompt_delivery: stdin
+  prompt_flag: [-p]
+  prompt_variant: without-prompt-flag
+  launch: [--output-format, json]
+  # `--resume` is `agy`'s alias of `--conversation`, and the spelling the fake resumes on.
+  resume: [--output-format, json, --resume, "{session_id}"]
+  operator_flags: [--model]
+  context_delivery: prompt
+  allow_render: settings
+  deny_render: settings
+  user_policy_file: none
+  shell_rule: "command(%s)"
+  settings_keys: {allow: [permissions, allow], deny: [permissions, deny]}
+  config_isolation: [--settings, "{settings}"]
+  config_isolation_help: [--settings]
+  fence_runner: tools/adlc/fence-run
+  engine_deny:
+    - [az, repos, pr]
+    - [git, push, --force-with-lease]
+    - [git, worktree, remove]
+    - [git, worktree, prune]
+    - [rm, -r]
+    - [rm, -fr]
+    - [adlc, sprint-exec, approve]
+    - [adlc, sprint-exec, reject]
+    - [adlc, sprint-exec, answer]
+    - [adlc, sprint-exec, abort]
+    - [adlc, sprint-exec, reissue]
+    - [adlc, sprint-exec, resume]
+    - [adlc, sprint-exec, run]
+  forbidden_flags:
+    - --dangerously-skip-permissions
+    - --allow-dangerously-skip-permissions
+    - --permission-mode bypassPermissions
+    - --yolo
+    - --force
+    - --allow-all
+    - --mode
+    - --sandbox
+  exit_codes: {"0": ok, "1": error, "2": error}
+  output:
+    format: json
+    source: stdout
+    session_id: conversation_id
+    final_message: response
+    num_turns: num_turns
+    error_message: error
+    status: {key: status, ok: SUCCESS}
+  env_passthrough: [HOME, PATH, ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_TELEMETRY_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK, ADLC_FORGE_MOCK_STORE, ADLC_FORGE_MOCK_SCENARIO, ADLC_FORGE_MOCK_PROVIDER, SSH_AUTH_SOCK, GIT_SSH_COMMAND, TMPDIR, LANG, TERM]
+  config_surfaces: [.fake-exec-settings/]
+  bypass_config_keys:
+    "$HOME/.fake-exec-settings/settings.json": [sandboxMode, agentMode, hooks]
+  bypass_config_dirs:
+    "$HOME/.fake-exec-settings/config": {match: ["hooks.json"], depth: 0}
+  rules_reload: unknown
+  shell_timeout_s: {value: 125, verified: true, delegate: supported}
+  matcher: none

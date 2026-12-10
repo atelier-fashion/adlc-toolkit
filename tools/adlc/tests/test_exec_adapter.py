@@ -1,6 +1,7 @@
 """The exec block and exec_adapter (REQ-659 BR-3, BR-8, BR-21, BR-22)."""
 
 import ast
+import copy
 import importlib.util
 import json
 import os
@@ -50,11 +51,13 @@ def test_exec_block_validates(adapter, tmp_path):
 
 def test_no_exec_block_names_the_sibling_req():
     """An adapter whose stage has not run (REQ-662 Amendments) is refused naming REQ-662; codex
-    has its block since stage 1, and copilot since stage 2."""
+    has its block since stage 1, copilot since stage 2 and antigravity since stage 3, so the
+    test-only `viafix` adapter, which keeps a placeholder, stands for one."""
     with pytest.raises(ea.ExecRefused, match="REQ-662"):
-        ea.load("antigravity", TOOLKIT)
+        ea.load("viafix", TOOLKIT, adapter_path=os.path.join(FIX, "viafix.yml"))
     assert ea.load("codex", TOOLKIT).name == "codex"
     assert ea.load("copilot", TOOLKIT).name == "copilot"
+    assert ea.load("antigravity", TOOLKIT).name == "antigravity"
     with pytest.raises(ea.ExecRefused, match="no adapter ships"):
         ea.load("gemini", TOOLKIT)
 
@@ -554,7 +557,7 @@ def test_exit_map_needs_zero_and_the_closed_vocabulary(tmp_path, base):
     assert ea.ExecAdapter(loaded, TOOLKIT).exit_class(124, {"denials": []}, None) == "timeout"
 
 
-@pytest.mark.parametrize("base", ("fake-exec-flags", "fake-exec-file"))
+@pytest.mark.parametrize("base", ("fake-exec-flags", "fake-exec-file", "fake-exec-settings"))
 def test_a_fixture_of_each_render_form_loads(base):
     """The must-not-refuse case: a full schema-2 block of each render form loads whole."""
     adapter = ea.load(base, TOOLKIT, adapter_path=os.path.join(FIX, base + ".yml"))
@@ -794,22 +797,23 @@ def test_json_parser_is_unchanged_and_fails_closed(adapter):
 
 def test_output_fixtures_say_where_they_come_from():
     """REQ-662 BR-6: every parser fixture says in its name whether it is a real capture (the
-    harness version it was captured from: codex-cli 0.166.0, or GitHub Copilot CLI 1.0.119 for
-    TASK-346's recorded run), cut from one, or written by hand; and no fixture holds an
-    absolute home path."""
+    harness version it was captured from: codex-cli 0.166.0, GitHub Copilot CLI 1.0.119 for
+    TASK-346's recorded run, or `agy` 1.5.27 for TASK-354's, whose files the README marks
+    synthetic placeholders until the orchestrator's run replaces them), cut from one, or
+    written by hand; and no fixture holds an absolute home path."""
     names = sorted(os.listdir(OUTPUT))
     assert "README.md" in names and "synthetic" in _fixture("README.md")
     kinds = set()
     for name in names:
         if name != "README.md":
-            kind = next((k for k in (".synthetic.", ".derived.", ".0.166.0.", ".1.0.119.")
-                         if k in name), None)
+            kind = next((k for k in (".synthetic.", ".derived.", ".0.166.0.", ".1.0.119.",
+                                     ".1.5.27.") if k in name), None)
             assert kind, name
             kinds.add(kind)
         text = _fixture(name)
         for home in ("/Users/", "/home/", "/root/"):
             assert home not in text, (name, home)
-    assert kinds == {".synthetic.", ".derived.", ".0.166.0.", ".1.0.119."}
+    assert kinds == {".synthetic.", ".derived.", ".0.166.0.", ".1.0.119.", ".1.5.27."}
 
 
 def test_denied_stderr_reads_the_harness_stderr_only():
@@ -928,14 +932,16 @@ def test_resume_needs_a_declared_template(adapter):
         no_resume.launch_argv("/bin/fake", [], [], resume="abc-1")
 
 
-@pytest.mark.parametrize("name", ("antigravity",))
+@pytest.mark.parametrize("name", ("viafix",))
 def test_unstaged_adapters_load_and_are_refused_by_name(name):
     """REQ-662 Amendments 2026-11-17: an adapter whose stage has not run keeps its placeholder
-    block, which the loader leaves opaque, and the engine refuses it by name."""
-    loaded = ha.resolve_adapter(name, toolkit=TOOLKIT)
+    block, which the loader leaves opaque, and the engine refuses it by name. Every shipped
+    adapter is staged since stage 3, so a test-only placeholder stands for one."""
+    path = os.path.join(FIX, name + ".yml")
+    loaded = ha.resolve_adapter(name, path, TOOLKIT)
     assert "exec_schema_version" not in loaded["exec"]
     with pytest.raises(ea.ExecRefused) as exc:
-        ea.load(name, TOOLKIT)
+        ea.load(name, TOOLKIT, adapter_path=path)
     assert name in str(exc.value) and "REQ-662" in str(exc.value)
 
 
@@ -1619,11 +1625,11 @@ def test_no_exec_block_says_which_harnesses_are_staged():
     """REQ-662 Amendments 2026-11-17: the refusal is REQ-662's own, not a sibling's, and says
     what is true: one harness per stage, and which are staged, read from the adapters' data."""
     with pytest.raises(ea.ExecRefused) as exc:
-        ea.load("antigravity", TOOLKIT)
+        ea.load("viafix", TOOLKIT, adapter_path=os.path.join(FIX, "viafix.yml"))
     message = str(exc.value)
     assert "sibling" not in message
-    assert message == ("harness antigravity has no exec block yet (REQ-662 ships one harness "
-                       "per stage; copilot, codex are staged)")
+    assert message == ("harness viafix has no exec block yet (REQ-662 ships one harness "
+                       "per stage; copilot, codex, antigravity are staged)")
     assert ea.EXEC_ADAPTERS_REQ == "REQ-662"
 
 
@@ -1784,11 +1790,12 @@ def test_stage2_keys_join_the_closed_exec_schema(tmp_path):
         "version_lookups"
 
 
-@pytest.mark.parametrize("harness", ["claude", "codex", "antigravity"])
+@pytest.mark.parametrize("harness", ["claude", "codex"])
 def test_shipped_adapters_read_the_stage2_defaults(harness):
-    """REQ-662 TASK-341 AC-3: no shipped adapter declares a stage-2 key yet; each loads, and
-    the readers give the defaults that are today's behaviour: `<binary> --version` with no
-    variable set, an env-prefixed fence runner refused, and a denial that ends the run."""
+    """REQ-662 TASK-341 AC-3: no shipped adapter but Copilot's and (stage 3) Antigravity's
+    declares a stage-2 key; each other loads, and the readers give the defaults that are today's
+    behaviour: `<binary> --version` with no variable set, an env-prefixed fence runner refused,
+    and a denial that ends the run."""
     loaded = ha.resolve_adapter(harness, None, TOOLKIT)
     assert "version_lookup" not in loaded
     assert not set(STAGE2_EXEC_KEYS) & set(loaded.get("exec") or {})
@@ -2978,3 +2985,911 @@ def test_temp_dir_refuses_home_the_toolkit_or_a_repository_under_tmp(tmp_path, m
     assert ea.temp_dir({"HOME": home, "TMPDIR": str(side)}) == os.path.realpath(str(side))
     assert ea.temp_dir({"HOME": home}) == tmp
     assert not os.path.lexists(under)
+
+
+# ------------------------------------------------ the stage-3 keys (REQ-662 ADR-22 to ADR-28)
+#: The keys stage 3 adds. Nothing in the engine reads them yet: these tests hold the loader
+#: alone, each refusal through ``ha.load_adapter`` on a fixture file (LESSON-946), never
+#: through a helper.
+STAGE3_EXEC_KEYS = ("denial_transcript", "settings_values", "close_out", "bypass_config_files")
+#: The `settings` form (ADR-22) on the flags fixture: both tiers in the settings document only,
+#: so no flag pair; Claude-shaped `settings_keys`; the document named on the argv only through
+#: `config_isolation`'s `{settings}`; no exact form, as on `agy`.
+SETTINGS_SHAPED = [
+    ("put", "allow_render", "settings"),
+    ("put", "deny_render", "settings"),
+    ("drop", "allow_flag"),
+    ("drop", "deny_flag"),
+    ("put", "shell_rule", '"command(%s)"'),
+    ("drop", "shell_rule_exact"),
+    ("put", "settings_keys", "{allow: [permissions, allow], deny: [permissions, deny]}"),
+    ("add", 'config_isolation: [--settings, "{settings}"]'),
+]
+#: ADR-24's transcript declaration, as the shipped block will carry it.
+AGY_TRANSCRIPT = {
+    "root": "$HOME/.gemini/antigravity-cli/brain",
+    "dir": "{session_id}/.system_generated/logs/chunks/transcript_full",
+    "name": "*.jsonl",
+    "prompt": {"key": "type", "equals": "USER_INPUT", "text": "content"},
+    "end": {"key": "type", "equals": "PLANNER_RESPONSE", "absent": "tool_calls"},
+    "denial": {"key": "status", "equals": "ERROR", "text": "error",
+               "match": ["permission check failed for command",
+                         "Matches user-configured deny rule", "so it was auto-denied"]},
+    "command": {"calls": "tool_calls", "name_key": "name", "name": "run_command",
+                "arg": "args.CommandLine"},
+}
+#: ADR-23's output, with the harness's own status.
+AGY_OUTPUT = ("  output:\n    format: json\n    source: stdout\n    session_id: conversation_id\n"
+              "    final_message: response\n    num_turns: num_turns\n    error_message: error\n"
+              "    status: {key: status, ok: SUCCESS}\n")
+
+
+def _transcript(**over):
+    """The step adding ``denial_transcript``: ADR-24's, with ``over`` replacing whole keys (a
+    value of None drops the key)."""
+    spec = dict(AGY_TRANSCRIPT)
+    for key, value in over.items():
+        if value is None:
+            spec.pop(key)
+        else:
+            spec[key] = value
+    return ("add", "denial_transcript: " + json.dumps(spec))
+
+
+def _record(record, **over):
+    """``_transcript`` with keys of one record replaced (None drops one)."""
+    sub = dict(AGY_TRANSCRIPT[record])
+    for key, value in over.items():
+        if value is None:
+            sub.pop(key)
+        else:
+            sub[key] = value
+    return _transcript(**{record: sub})
+
+
+#: The step a `denial_transcript` needs beside it: the harness carries on after a denial, so a
+#: collected denial outranks the session's claim (F1).
+CONTINUES = ("add", "denial_continues: true")
+#: Every stage-3 key on one block: the settings form, ADR-23's output, the transcript collector
+#: with `denial_continues: true`, and the bounded bypass directory.
+AGY_SHAPED = SETTINGS_SHAPED + [
+    ("sub", FLAGS_JSON_OUTPUT, AGY_OUTPUT),
+    _transcript(),
+    CONTINUES,
+    ("add", 'bypass_config_dirs: {"$HOME/.gemini/config": {match: ["hooks.json"], depth: 0}}'),
+]
+
+
+def _stage3_loads(tmp_path, steps, base="fake-exec-flags"):
+    return ha.load_adapter(_write(tmp_path, base, _apply(base, steps)), toolkit=TOOLKIT)
+
+
+def test_stage3_keys_join_the_closed_exec_schema(tmp_path):
+    """REQ-662 BR-1 (stage 3): `settings` joins both render enums, `denial_transcript` the exec
+    keys and `status` the output keys, none required; a block declaring every one loads whole
+    and reads what it declares; an unknown key beside them still refuses the whole adapter. The
+    shipped adapters load as they are, Antigravity's stage-3 block included."""
+    assert "settings" in ha.ALLOW_RENDERS and "settings" in ha.EXEC_DENY_RENDERS
+    assert set(STAGE3_EXEC_KEYS) <= ha._EXEC_KEYS
+    assert not set(STAGE3_EXEC_KEYS) & set(ha._EXEC_REQUIRED)
+    assert set(ha._EXEC_FORM_KEYS) <= ha._EXEC_KEYS
+    assert "config_isolation" not in ha._EXEC_FORM_KEYS
+    loaded = _stage3_loads(tmp_path, AGY_SHAPED)
+    block = loaded["exec"]
+    assert (block["allow_render"], block["deny_render"]) == ("settings", "settings")
+    assert "allow_flag" not in block and "deny_flag" not in block
+    assert block["config_isolation"] == ["--settings", "{settings}"]
+    assert block["output"]["status"] == {"key": "status", "ok": "SUCCESS"}
+    assert block["denial_transcript"] == AGY_TRANSCRIPT
+    assert block["bypass_config_dirs"] == {"$HOME/.gemini/config": {"match": ["hooks.json"],
+                                                                    "depth": 0}}
+    assert ha.denial_continues(loaded) is True
+    # An unknown key still refuses the whole adapter, beside the new keys and inside them.
+    for steps, field in (
+            (AGY_SHAPED + [("add", "surprise: 1")], "exec.surprise"),
+            (AGY_SHAPED[:-1] + [("add", 'bypass_config_dirs: {"$HOME/.gemini/config": '
+                                        '{match: ["hooks.json"], depth: 0, follow: no}}')],
+             "exec.bypass_config_dirs.$HOME/.gemini/config.follow"),
+            ([step if step[0] != "sub" else ("sub", FLAGS_JSON_OUTPUT, AGY_OUTPUT.replace(
+                "ok: SUCCESS}", "ok: SUCCESS, error: ERROR}")) for step in AGY_SHAPED],
+             "exec.output.status.error")):
+        error = _refusal(tmp_path, "fake-exec-flags", steps)
+        assert error.field == field and "unknown key" in str(error), str(error)
+    # The shipped adapters load unchanged; only Antigravity's block (stage 3) declares the
+    # stage-3 keys.
+    for harness in ("claude", "codex", "copilot"):
+        shipped = ha.resolve_adapter(harness, None, TOOLKIT)
+        block = shipped.get("exec") or {}
+        assert not set(STAGE3_EXEC_KEYS) & set(block), harness
+        assert "status" not in (block.get("output") or {}), harness
+        assert block.get("allow_render") in (None, "flags", "file"), harness
+    agy = ha.resolve_adapter("antigravity", None, TOOLKIT)["exec"]
+    assert set(STAGE3_EXEC_KEYS) <= set(agy) and agy["allow_render"] == "settings"
+    assert agy["output"]["status"] == {"key": "status", "ok": "SUCCESS"}
+
+
+#: ``(id, base, steps, field, reason)``: each malformed spelling of a record key of
+#: `denial_transcript` (ADR-24); `root`, `dir` and `name` have a test of their own below.
+STAGE3_REFUSALS = [
+    ("denial_transcript not a map", "fake-exec-flags",
+     [("add", "denial_transcript: [$HOME/.x]")], "exec.denial_transcript", "must be a mapping"),
+    ("denial_transcript unknown key", "fake-exec-flags",
+     [_transcript(glob="*.json")], "exec.denial_transcript.glob", "unknown key"),
+    ("denial_transcript without command", "fake-exec-flags", [_transcript(command=None)],
+     "exec.denial_transcript.command", "is required"),
+    ("denial_transcript without end", "fake-exec-flags", [_transcript(end=None)],
+     "exec.denial_transcript.end", "is required"),
+    ("prompt not a map", "fake-exec-flags", [_transcript(prompt="USER_INPUT")],
+     "exec.denial_transcript.prompt", "must be a mapping"),
+    ("prompt unknown key", "fake-exec-flags", [_record("prompt", absent="x")],
+     "exec.denial_transcript.prompt.absent", "unknown key"),
+    ("prompt without text", "fake-exec-flags", [_record("prompt", text=None)],
+     "exec.denial_transcript.prompt.text", "is required"),
+    ("prompt empty equals", "fake-exec-flags", [_record("prompt", equals="")],
+     "exec.denial_transcript.prompt.equals", "non-empty string"),
+    ("end without absent", "fake-exec-flags", [_record("end", absent=None)],
+     "exec.denial_transcript.end.absent", "is required"),
+    ("end key path with an empty segment", "fake-exec-flags",
+     [_record("end", absent="tool..calls")], "exec.denial_transcript.end.absent",
+     "not a dotted key path"),
+    ("denial without match", "fake-exec-flags", [_record("denial", match=None)],
+     "exec.denial_transcript.denial.match", "is required"),
+    ("denial empty match", "fake-exec-flags", [_record("denial", match=[])],
+     "exec.denial_transcript.denial.match", "must not be empty"),
+    ("denial match not a list", "fake-exec-flags", [_record("denial", match="denied")],
+     "exec.denial_transcript.denial.match", "must be a list"),
+    ("denial empty substring", "fake-exec-flags", [_record("denial", match=["denied", ""])],
+     "exec.denial_transcript.denial.match[1]", "non-empty string"),
+    ("denial key path with an empty segment", "fake-exec-flags",
+     [_record("denial", text=".error")], "exec.denial_transcript.denial.text",
+     "not a dotted key path"),
+    ("denial empty equals", "fake-exec-flags", [_record("denial", equals="")],
+     "exec.denial_transcript.denial.equals", "non-empty string"),
+    ("command without arg", "fake-exec-flags", [_record("command", arg=None)],
+     "exec.denial_transcript.command.arg", "is required"),
+    ("command arg with an empty segment", "fake-exec-flags",
+     [_record("command", arg="args..CommandLine")], "exec.denial_transcript.command.arg",
+     "not a dotted key path"),
+    ("command empty name", "fake-exec-flags", [_record("command", name="")],
+     "exec.denial_transcript.command.name", "non-empty string"),
+    ("command name_key not a string", "fake-exec-flags",
+     [_record("command", name_key=["name"])], "exec.denial_transcript.command.name_key",
+     "non-empty string"),
+    ("command unknown key", "fake-exec-flags", [_record("command", join="id")],
+     "exec.denial_transcript.command.join", "unknown key"),
+]
+
+
+@pytest.mark.parametrize("base, steps, field, reason", [row[1:] for row in STAGE3_REFUSALS],
+                         ids=[row[0] for row in STAGE3_REFUSALS])
+def test_stage3_key_refusals_name_the_key(tmp_path, base, steps, field, reason):
+    """REQ-662 TASK-348 AC-1: each malformed spelling of a `denial_transcript` record refuses
+    the whole adapter, naming the key and the reason, on a block that loads without it."""
+    assert _stage3_loads(tmp_path, [_transcript(), CONTINUES])["exec"]["denial_transcript"] == \
+        AGY_TRANSCRIPT
+    error = _refusal(tmp_path, base, steps)
+    assert error.field == field, str(error)
+    assert reason in str(error), str(error)
+
+
+def test_form_table_keeps_every_earlier_refusal(tmp_path):
+    """REQ-662 TASK-348 AC-1, ADR-22: the form table is per key now, and every refusal it raised
+    before still raises on the same key, naming the axis and the value: a `rule_file` under
+    `flags`, an `allow_flag` (or `shell_rule`, `shell_rule_exact`, `settings_keys`) under
+    `file`, a `deny_flag` under `deny_render: file`, and each key its form requires missing."""
+    for base, key, value, form, declared in (
+            ("claude", "rule_file", ".claude/adlc-exec.rules", "allow_render: file",
+             "allow_render: flags"),
+            ("fake-exec-flags", "rule_file", ".fake-exec-flags/adlc-exec.rules",
+             "allow_render: file", "allow_render: flags"),
+            ("fake-exec-file", "allow_flag", "--allow-tool", "allow_render: flags",
+             "allow_render: file"),
+            ("fake-exec-file", "shell_rule", '"shell(%s:*)"',
+             "allow_render: flags or allow_render: settings", "allow_render: file"),
+            ("fake-exec-file", "shell_rule_exact", '"shell(%s)"',
+             "allow_render: flags or allow_render: settings", "allow_render: file"),
+            ("fake-exec-file", "settings_keys", "{allow: [a], deny: [d]}",
+             "allow_render: flags or allow_render: settings", "allow_render: file"),
+            ("fake-exec-file", "deny_flag", "--deny-tool", "deny_render: flags",
+             "deny_render: file"),
+            ("codex", "allow_flag", "--allow-tool", "allow_render: flags",
+             "allow_render: file")):
+        error = _refused(tmp_path, base, add="%s: %s" % (key, value))
+        assert error.field == "exec." + key, (base, key, str(error))
+        assert "is read only with %s, and this block declares %s" % (form, declared) in \
+            str(error), str(error)
+    for base, key, form in (("claude", "allow_flag", "allow_render: flags"),
+                            ("claude", "shell_rule", "allow_render: flags"),
+                            ("claude", "settings_keys", "allow_render: flags"),
+                            ("claude", "deny_flag", "deny_render: flags"),
+                            ("copilot", "deny_flag", "deny_render: flags"),
+                            ("fake-exec-flags", "deny_flag", "deny_render: flags"),
+                            ("fake-exec-file", "rule_file", "allow_render: file")):
+        error = _refused(tmp_path, base, drop=[key])
+        assert error.field == "exec." + key, (base, key, str(error))
+        assert "is required with %s" % form in str(error), str(error)
+    # `shell_rule_exact` stays optional on `flags`: the must-not-refuse case.
+    assert "shell_rule_exact" not in _loads(tmp_path, "fake-exec-flags",
+                                            drop=["shell_rule_exact"])["exec"]
+
+
+def test_settings_form_refuses_rules_that_never_reach_the_argv(tmp_path):
+    """REQ-662 BR-3, ADR-22 (LESSON-946): under `allow_render: settings` the tiers reach the
+    harness only in the settings document, so a block that would write a tier nowhere the
+    harness reads is refused at load, through the loader: `settings_keys` missing a tier, or a
+    tier at no usable key path; a flag pair or a working-copy rule file, which this form never
+    renders; and a user policy file. The paired block loads."""
+    loaded = _stage3_loads(tmp_path, SETTINGS_SHAPED)["exec"]
+    assert loaded["settings_keys"] == {"allow": ["permissions", "allow"],
+                                       "deny": ["permissions", "deny"]}
+    assert ea.ExecAdapter(_stage3_loads(tmp_path, SETTINGS_SHAPED), TOOLKIT).settings_document(
+        ["command(git status)"], ["command(git push --force)"]) == {
+        "permissions": {"allow": ["command(git status)"], "deny": ["command(git push --force)"]}}
+    # The exact form is optional here as on `flags`.
+    assert _stage3_loads(tmp_path, SETTINGS_SHAPED + [
+        ("add", 'shell_rule_exact: "command(%s)"')])["exec"]["shell_rule_exact"]
+    cases = [
+        ([("put", "settings_keys", "{}")], "exec.settings_keys.allow",
+         "is required with allow_render: settings"),
+        ([("put", "settings_keys", "{deny: [permissions, deny]}")], "exec.settings_keys.allow",
+         "is required with allow_render: settings"),
+        ([("put", "settings_keys", "{allow: [permissions, allow]}")],
+         "exec.settings_keys.deny", "is required with allow_render: settings"),
+        ([("put", "settings_keys", "{allow: [], deny: [permissions, deny]}")],
+         "exec.settings_keys.allow", "must be a non-empty key path"),
+        ([("put", "settings_keys", '{allow: [permissions, ""], deny: [permissions, deny]}')],
+         "exec.settings_keys.allow", "must be a non-empty key path"),
+        ([("put", "settings_keys", "{allow: permissions.allow, deny: [permissions, deny]}")],
+         "exec.settings_keys.allow", "must be a non-empty key path"),
+        ([("put", "settings_keys", "{allow: [permissions, allow], deny: [permissions, allow]}")],
+         "exec.settings_keys.deny", "one holds the other"),
+        ([("put", "settings_keys", "{allow: [permissions], deny: [permissions, deny]}")],
+         "exec.settings_keys.deny", "one holds the other"),
+        ([("put", "settings_keys", "{allow: [p, allow], deny: [p, deny], ask: [p, ask]}")],
+         "exec.settings_keys.ask", "unknown key"),
+        ([("drop", "shell_rule")], "exec.shell_rule", "is required with allow_render: settings"),
+        ([("drop", "settings_keys")], "exec.settings_keys",
+         "is required with allow_render: settings"),
+        ([("add", "allow_flag: --allow-tool")], "exec.allow_flag",
+         "is read only with allow_render: flags, and this block declares allow_render: "
+         "settings"),
+        ([("add", "deny_flag: --deny-tool")], "exec.deny_flag",
+         "is read only with deny_render: flags, and this block declares deny_render: settings"),
+        ([("add", "rule_file: .fake-exec-flags/adlc-exec.rules")], "exec.rule_file",
+         "is read only with allow_render: file, and this block declares allow_render: "
+         "settings"),
+        ([("put", "user_policy_file", "$HOME/.fake-exec-flags/policy.json")],
+         "exec.user_policy_file", "is written only with deny_render: file"),
+    ]
+    for steps, field, reason in cases:
+        error = _refusal(tmp_path, "fake-exec-flags", SETTINGS_SHAPED + steps)
+        assert error.field == field, (steps, str(error))
+        assert reason in str(error), (steps, str(error))
+
+
+def test_settings_render_keys_pair_both_ways(tmp_path):
+    """REQ-662 BR-4, ADR-22: one settings document holds both tiers, so `allow_render:
+    settings` with `deny_render` `flags`, `file` or `none` is refused, and `deny_render:
+    settings` with `allow_render` `flags` or `file` is refused, each naming both keys, before
+    any key either form reads is asked for. A settings deny needs `capabilities.deny: yes`.
+    The paired block loads."""
+    assert _stage3_loads(tmp_path, SETTINGS_SHAPED)["exec"]["deny_render"] == "settings"
+    for deny, extra in (("flags", [("add", "deny_flag: --deny-tool")]), ("flags", []),
+                        ("file", []), ("none", [])):
+        error = _refusal(tmp_path, "fake-exec-flags",
+                         SETTINGS_SHAPED + [("put", "deny_render", deny)] + extra)
+        assert error.field == "exec.allow_render", (deny, str(error))
+        assert "settings needs deny_render: settings" in str(error), str(error)
+        assert "this block declares deny_render: %s" % deny in str(error), str(error)
+    for base, allow in (("fake-exec-flags", "flags"), ("claude", "flags"),
+                        ("fake-exec-file", "file"), ("codex", "file")):
+        error = _refused(tmp_path, base, put=("deny_render", "settings"))
+        assert error.field == "exec.deny_render", (base, str(error))
+        assert "settings needs allow_render: settings" in str(error), str(error)
+        assert "this block declares allow_render: %s" % allow in str(error), str(error)
+    no_deny = [("sub", '  deny: "yes"', '  deny: "no"')]
+    error = _refusal(tmp_path, "fake-exec-flags", SETTINGS_SHAPED + no_deny)
+    assert error.field == "exec.deny_render" and "needs capabilities.deny: yes" in str(error)
+
+
+#: The fixture's user-level bypass keys, widened so `hooks` and `permissions` are listed too: a
+#: refusal of either is then the rule against carrying rules or hooks, not the bypass rule.
+USER_BYPASS = '"$HOME/.fake-exec-flags/config.json": [allowAllTools]'
+
+
+def test_settings_values_are_a_pin_never_a_rule(tmp_path):
+    """REQ-662 BR-4, BR-16, ADR-32: `settings_values` loads only under `allow_render:
+    settings`, a non-empty map of top-level keys to scalars, and the engine's settings
+    document holds them first, then the tiers, `true` and `false` as JSON booleans. Each
+    refusal names the key: a value that is a list, a map or empty; a key that is the first
+    segment of a `settings_keys` path (`permissions`) or `hooks`, even where the bypass keys
+    list it; a key no `bypass_config_keys` entry for a user file lists (one listed only for a
+    working-copy file included), so every value the engine pins is one the bypass scan refuses
+    at user level. `close_out` is `resume` or `launch`, `resume` where absent. The shipped
+    Claude, Codex and Copilot blocks declare neither: their documents and close-outs are as
+    before, and Antigravity's pins `toolPermission: always-proceed` (the second run found
+    `enableTerminalSandbox` ignored) and closes out by launch."""
+    pinned = SETTINGS_SHAPED + [("add", "settings_values: {allowAllTools: false}")]
+    loaded = _stage3_loads(tmp_path, pinned)
+    assert loaded["exec"]["settings_values"] == {"allowAllTools": "false"}
+    assert ha.settings_values(loaded) == {"allowAllTools": False}
+    doc = ea.ExecAdapter(loaded, TOOLKIT).settings_document(["command(ls)"], ["command(rm)"])
+    assert doc == {"allowAllTools": False,
+                   "permissions": {"allow": ["command(ls)"], "deny": ["command(rm)"]}}
+    assert list(doc) == ["allowAllTools", "permissions"]
+    for value, want in (("true", True), ("3", 3), ("fast", "fast"), ('"false"', False)):
+        steps = SETTINGS_SHAPED + [("add", "settings_values: {allowAllTools: %s}" % value)]
+        assert ha.settings_values(_stage3_loads(tmp_path, steps)) == {"allowAllTools": want}
+    assert ha.settings_values(_stage3_loads(tmp_path, SETTINGS_SHAPED)) == {}
+    wide = ("sub", USER_BYPASS,
+            '"$HOME/.fake-exec-flags/config.json": [allowAllTools, hooks, permissions]')
+    for steps, field, reason in (
+            ([("add", "settings_values: {allowAllTools: false}")], "exec.settings_values",
+             "is read only with allow_render: settings"),
+            (pinned[:-1] + [("add", "settings_values: {allowAllTools: [false]}")],
+             "exec.settings_values.allowAllTools", "must be a scalar"),
+            (pinned[:-1] + [("add", "settings_values: {allowAllTools: {on: false}}")],
+             "exec.settings_values.allowAllTools", "must be a scalar"),
+            (pinned[:-1] + [("add", "settings_values: {}")], "exec.settings_values",
+             "must not be empty"),
+            (pinned[:-1] + [("add", "settings_values: [allowAllTools]")],
+             "exec.settings_values", "must be a mapping"),
+            (pinned[:-1] + [wide, ("add", "settings_values: {permissions: false}")],
+             "exec.settings_values.permissions", "first segment of a settings_keys path"),
+            (pinned[:-1] + [wide, ("add", "settings_values: {hooks: false}")],
+             "exec.settings_values.hooks", "where the harness reads hooks"),
+            (pinned[:-1] + [("add", "settings_values: {model: fast}")],
+             "exec.settings_values.model", "not among this block's bypass_config_keys"),
+            (pinned[:-1] + [("add", "settings_values: {autoApprove: false}")],
+             "exec.settings_values.autoApprove", "not among this block's bypass_config_keys"),
+            (pinned[:-1] + [("add", "settings_values: {allowAllTools: false, model: fast}")],
+             "exec.settings_values.model", "for a user settings file")):
+        error = _refusal(tmp_path, "fake-exec-flags", steps)
+        assert error.field == field and reason in str(error), (field, str(error))
+    # close_out: resume, the default, or launch; nothing else.
+    assert ha.close_out(loaded) == ha.CLOSE_OUT_DEFAULT == "resume"
+    for value in ha.CLOSE_OUTS:
+        steps = [("add", "close_out: %s" % value)]
+        assert ea.ExecAdapter(_stage3_loads(tmp_path, steps), TOOLKIT).close_out == value
+    error = _refusal(tmp_path, "fake-exec-flags", [("add", "close_out: relaunch")])
+    assert error.field == "exec.close_out" and "is not one of resume, launch" in str(error)
+    # The shipped blocks.
+    for harness in ("claude", "codex", "copilot"):
+        adapter = ea.load(harness, TOOLKIT)
+        assert not {"settings_values", "close_out"} & set(adapter.block), harness
+        assert adapter.close_out == "resume" and adapter.can_resume, harness
+        assert ha.settings_values(adapter.adapter) == {}, harness
+        doc = adapter.settings_document(["a"], ["d"])
+        assert set(doc) <= {"permissions"}, (harness, doc)
+    agy = ea.load("antigravity", TOOLKIT)
+    assert agy.close_out == "launch" and agy.block["settings_values"] == {
+        "toolPermission": "always-proceed"}
+    assert ha.settings_values(agy.adapter) == {"toolPermission": "always-proceed"}
+    assert "toolPermission" in agy.block["bypass_config_keys"][
+        "$HOME/.gemini/antigravity-cli/settings.json"]
+    # The rule holds the shipped block: without toolPermission among its user bypass keys, the
+    # same block's settings_values is refused, naming the key.
+    data = copy.deepcopy(agy.adapter)
+    data["exec"]["bypass_config_keys"]["$HOME/.gemini/antigravity-cli/settings.json"].remove(
+        "toolPermission")
+    with pytest.raises(ha.AdapterError) as caught:
+        ha._exec_settings_values("antigravity.yml", data["exec"])
+    assert caught.value.field == "exec.settings_values.toolPermission", str(caught.value)
+
+
+def test_a_path_keyed_bypass_map_pins_no_settings_value(tmp_path):
+    """REQ-662 ADR-18, ADR-32 (F11): only a user file's list of key names admits a
+    `settings_values` key. A path-keyed map there (`{map, entry, covers}`) names a map of
+    paths, not a key the bypass scan refuses at the top level, so it pins nothing: neither the
+    key its `map` or `entry` names nor the map's own keys `map`, `entry` and `covers`. A user
+    list holding any element that is not a name, read directly, pins none of its names. The
+    same key listed by name loads (the control)."""
+    pinned = SETTINGS_SHAPED + [("add", "settings_values: {allowAllTools: false}")]
+    assert ha.settings_values(_stage3_loads(tmp_path, pinned)) == {"allowAllTools": False}
+    mapped = ("sub", USER_BYPASS, '"$HOME/.fake-exec-flags/config.json": '
+                                  '[{map: allowAllTools, entry: allowAllTools, covers: exact}]')
+    assert _stage3_loads(tmp_path, SETTINGS_SHAPED + [mapped])["exec"]["bypass_config_keys"][
+        "$HOME/.fake-exec-flags/config.json"] == [
+            {"map": "allowAllTools", "entry": "allowAllTools", "covers": "exact"}]
+    for key in ("allowAllTools", "map", "entry", "covers"):
+        steps = SETTINGS_SHAPED + [mapped, ("add", "settings_values: {%s: false}" % key)]
+        error = _refusal(tmp_path, "fake-exec-flags", steps)
+        assert error.field == "exec.settings_values." + key, (key, str(error))
+        assert "not among this block's bypass_config_keys" in str(error), (key, str(error))
+    # The rule read directly, on a block the surfaces check never saw: a map in place of the
+    # list still yields no name.
+    block = {"settings_values": {"map": "x"}, "bypass_config_keys": {
+        "$HOME/.x/config.json": {"map": "a", "entry": "b", "covers": "exact"}}}
+    with pytest.raises(ha.AdapterError) as caught:
+        ha._exec_settings_values("x.yml", block)
+    assert caught.value.field == "exec.settings_values.map", str(caught.value)
+    # A user list holding a non-string element beside the name, which the surfaces check
+    # refuses before this rule runs: read directly, the whole list pins nothing, the name
+    # included. The same list of names alone pins it (the control).
+    for odd in (3, None, ["allowAllTools"], {"map": "a", "entry": "b", "covers": "exact"}):
+        block = {"settings_values": {"allowAllTools": "false"}, "bypass_config_keys": {
+            "$HOME/.x/config.json": ["allowAllTools", odd]}}
+        with pytest.raises(ha.AdapterError) as caught:
+            ha._exec_settings_values("x.yml", block)
+        assert caught.value.field == "exec.settings_values.allowAllTools", (odd, str(caught.value))
+        assert "not among this block's bypass_config_keys" in str(caught.value), odd
+    block = {"settings_values": {"allowAllTools": "false"}, "bypass_config_keys": {
+        "$HOME/.x/config.json": ["allowAllTools"]}}
+    assert ha._exec_settings_values("x.yml", block) is None
+
+
+#: ``(spelled, why)``: `settings_values` spellings a YAML reader types as null, a boolean or a
+#: number, which the subset keeps as strings (F12): the YAML 1.2 core schema's, every arm of
+#: the rule, and YAML 1.1's booleans and integers (Phase-5 arbiter pass 2).
+UNTYPED_SETTINGS_VALUES = [
+    ("null", "null"), ("~", "null"), ("NULL", "null"), ("Null", "null, capitalised"),
+    ('"null"', "null, quoted"),
+    ("True", "a boolean the subset keeps a string"), ("FALSE", "the same"), ("TRUE", "upper"),
+    ("0.5", "a float"), ("-1.25", "a negative float"), (".5", "a float with no integer part"),
+    ("+.5", "a signed float with no integer part"),
+    ("1e3", "an exponent"), ("+3", "a signed integer the subset keeps a string"),
+    (".inf", "infinity"), ("-.inf", "negative infinity"), (".nan", "not a number"),
+    (".NaN", "not a number, mixed case"),
+    ("0x1f", "a hexadecimal integer"), ("0o17", "an octal integer"),
+    ("yes", "a YAML 1.1 boolean"), ("No", "a YAML 1.1 boolean, capitalised"),
+    ("ON", "a YAML 1.1 boolean, upper"), ("off", "a YAML 1.1 boolean, lower"),
+    ("yEs", "a YAML 1.1 boolean in any case"), ("y", "a YAML 1.1 one-letter boolean"),
+    ("N", "a YAML 1.1 one-letter boolean, upper"), ('"off"', "a YAML 1.1 boolean, quoted"),
+    ("0b101", "a YAML 1.1 binary integer"), ("1_000", "a YAML 1.1 integer with a separator"),
+    ("1_000.5", "a YAML 1.1 float with a separator"), ("1:30", "a YAML 1.1 base-60 integer"),
+]
+
+
+@pytest.mark.parametrize("spelled", [row[0] for row in UNTYPED_SETTINGS_VALUES],
+                         ids=[row[1] for row in UNTYPED_SETTINGS_VALUES])
+def test_settings_values_refuse_null_and_float_spellings(tmp_path, spelled):
+    """REQ-662 ADR-32 (F12): the YAML subset returns null, a float, a capitalised boolean, a
+    YAML 1.1 boolean (`yes`, `no`, `on`, `off`, `y`, `n`, in any case) and a hexadecimal,
+    octal, binary, separated or base-60 integer as strings, so `settings_values` would write
+    the string where the file seems to say the value. Each such spelling is refused, naming the
+    key and the string the document would carry; quoting it does not help, since a quoted
+    scalar reads as the same string. `true`, `false`, an integer, a quoted integer and a plain
+    string load as before."""
+    steps = SETTINGS_SHAPED + [("add", "settings_values: {allowAllTools: %s}" % spelled)]
+    error = _refusal(tmp_path, "fake-exec-flags", steps)
+    assert error.field == "exec.settings_values.allowAllTools", str(error)
+    assert "reads as null, a boolean or a number" in str(error), str(error)
+    assert "spell true, false, an integer or a plain string" in str(error), str(error)
+
+
+def test_settings_values_keep_their_typed_spellings(tmp_path):
+    """REQ-662 ADR-32 (F12), the must-not-refuse half: what the subset types, and a plain
+    string that only looks near a number or a YAML 1.1 boolean, load and are written as the
+    docstring says."""
+    for spelled, want in (("true", True), ("false", False), ("3", 3), ("-3", -3),
+                          ('"3"', "3"), ("offline", "offline"), ("yesterday", "yesterday"),
+                          ("always-proceed", "always-proceed"), ('"1.5.27"', "1.5.27"),
+                          ("nullable", "nullable"), ("v0.5", "v0.5"), ("0x", "0x"),
+                          ("12:345", "12:345")):
+        steps = SETTINGS_SHAPED + [("add", "settings_values: {allowAllTools: %s}" % spelled)]
+        assert ha.settings_values(_stage3_loads(tmp_path, steps)) == {"allowAllTools": want}, \
+            spelled
+
+
+def test_bypass_config_files_is_a_list_of_user_files(tmp_path):
+    """REQ-662 ADR-32: `bypass_config_files` is optional, a non-empty list of `$HOME/` or
+    `$ADLC_HOME/` files, each listed once, whose presence alone refuses a run at the bypass
+    scan. Each refusal names the entry: a value that is not a list (a string, a map); an empty
+    list; an item that is not a non-empty string; a relative path; a path under any other root
+    (`~/`, an absolute path, another variable, `${HOME}/`, `$HOMEX/`); a `..` segment; the bare
+    prefix; a trailing `/`, under which a regular file reads as absent, so the entry would
+    never refuse; a path listed twice. It loads on the `flags` and the `settings` form alike.
+    Only Antigravity's shipped block declares it; the others load as before."""
+    files = ["$HOME/.x/settings.json", "$ADLC_HOME/adlc/x.json"]
+    ok = ("add", "bypass_config_files: %s" % json.dumps(files))
+    assert _stage3_loads(tmp_path, [ok])["exec"]["bypass_config_files"] == files
+    assert _stage3_loads(tmp_path, AGY_SHAPED + [ok])["exec"]["bypass_config_files"] == files
+    assert "bypass_config_files" not in _stage3_loads(tmp_path, [])["exec"]
+    field = "exec.bypass_config_files"
+    root = "must be a file under $HOME/ or $ADLC_HOME/"
+    for value, where, reason in (
+            ('"$HOME/.x/settings.json"', "", "must be a list"),
+            ('{"$HOME/.x/settings.json": true}', "", "must be a list"),
+            ("[]", "", "must not be empty"),
+            ('[""]', "[0]", "must be a non-empty string"),
+            ("[[a]]", "[0]", "must be a non-empty string"),
+            ('[".x/settings.json"]', "[0]", root),
+            ('["settings.json"]', "[0]", root),
+            ('["~/.x/settings.json"]', "[0]", root),
+            ('["/Users/op/.x/settings.json"]', "[0]", root),
+            ('["$XDG_CONFIG_HOME/x/settings.json"]', "[0]", root),
+            ('["${HOME}/.x/settings.json"]', "[0]", root),
+            ('["$HOMEX/.x/settings.json"]', "[0]", root),
+            ('["$HOME/../x/settings.json"]', "[0]", root),
+            ('["$HOME/"]', "[0]", root),
+            ('["$ADLC_HOME/"]', "[0]", root),
+            ('["$HOME/.x/"]', "[0]", "no trailing '/'"),
+            ('["$HOME/.x/a.json", "$HOME/.x/a.json"]', "[1]", "is listed twice")):
+        error = _refusal(tmp_path, "fake-exec-flags", [("add", "bypass_config_files: " + value)])
+        assert error.field == field + where, (value, str(error))
+        assert reason in str(error), (value, str(error))
+    for harness in ("claude", "codex", "copilot"):
+        assert "bypass_config_files" not in ea.load(harness, TOOLKIT).block, harness
+    assert ea.load("antigravity", TOOLKIT).block["bypass_config_files"] == [
+        "$HOME/.gemini/antigravity-cli/settings.json"]
+
+
+def test_no_exact_form_refuses_glob_denies_and_exact_extras(tmp_path):
+    """REQ-662 BR-4, ADR-22: a block on a form that spells through `shell_rule` with no
+    `shell_rule_exact` has no exact form, so a deny it cannot spell is refused at load, never
+    widened: an `engine_deny` entry holding `*` and any `allow_extra_exact` entry, each named.
+    With the exact form declared both load; an empty `allow_extra_exact` loads without it; a
+    `file` block spells through its format and is not this rule's."""
+    glob = ("sub", "    - [adlc, sprint-exec, abort]\n",
+            '    - [adlc, sprint-exec, abort]\n    - [git, push, origin, "+*"]\n')
+    exact = ("add", "allow_extra_exact: [[git, push, origin, \"{branch}\"]]")
+    for base, steps in (("fake-exec-flags", SETTINGS_SHAPED),
+                        ("fake-exec-flags", [("drop", "shell_rule_exact")])):
+        error = _refusal(tmp_path, base, steps + [glob])
+        assert error.field == "exec.engine_deny[4]", str(error)
+        assert "no exact form" in str(error) and "+*" in str(error), str(error)
+        error = _refusal(tmp_path, base, steps + [exact])
+        assert error.field == "exec.allow_extra_exact[0]", str(error)
+        assert "no exact form" in str(error) and "{branch}" in str(error), str(error)
+    with_exact = [("add", 'shell_rule_exact: "command(%s)"')]
+    block = _stage3_loads(tmp_path, SETTINGS_SHAPED + with_exact + [glob, exact])["exec"]
+    assert block["engine_deny"][-1] == ["git", "push", "origin", "+*"]
+    assert block["allow_extra_exact"] == [["git", "push", "origin", "{branch}"]]
+    assert _stage3_loads(tmp_path, SETTINGS_SHAPED + [("add", "allow_extra_exact: []")])
+    assert _stage3_loads(tmp_path, [glob])["exec"]["engine_deny"][-1][-1] == "+*"
+    assert _stage3_loads(tmp_path, [glob], base="fake-exec-file")
+    # Claude's shipped globs load: it declares the exact form.
+    assert any("*" in tok for entry in ea.load("claude", TOOLKIT).block["engine_deny"]
+               for tok in entry)
+
+
+def test_config_isolation_stays_legal_on_flags_and_is_required_on_settings(tmp_path):
+    """REQ-662 TASK-348 AC-1, ADR-22: `config_isolation` is a general key, legal on every form
+    (Claude's and Copilot's `flags` blocks declare it), and `settings` makes it required, with
+    `{settings}` as one whole token. Since every settings block declares it to name the
+    document, it no longer excuses empty config surfaces there."""
+    assert ea.load("claude", TOOLKIT).block["config_isolation"][3] == "{settings}"
+    assert ea.load("copilot", TOOLKIT).block["config_isolation"] == [
+        "--disable-builtin-mcps", "--no-custom-instructions"]
+    for base in ("fake-exec-flags", "fake-exec-file"):
+        assert _loads(tmp_path, base, add="config_isolation: [--no-config]")["exec"][
+            "config_isolation"] == ["--no-config"]
+    for steps, field, reason in (
+            ([("drop", "config_isolation")], "exec.config_isolation",
+             "is required with allow_render: settings"),
+            ([("put", "config_isolation", '["--settings={settings}"]')],
+             "exec.config_isolation", "holds no {settings} as one whole token"),
+            ([("put", "config_isolation", "[--settings]")], "exec.config_isolation",
+             "holds no {settings} as one whole token"),
+            ([("put", "config_isolation", '"--settings {settings}"')], "exec.config_isolation",
+             "must be a list"),
+            ([("put", "config_surfaces", "[]")], "exec.config_surfaces",
+             "may be empty only where config_isolation"),
+            ([("put", "bypass_config_keys", "{}")], "exec.bypass_config_keys",
+             "may be empty only where config_isolation")):
+        error = _refusal(tmp_path, "fake-exec-flags", SETTINGS_SHAPED + steps)
+        assert error.field == field, (steps, str(error))
+        assert reason in str(error), (steps, str(error))
+    # The same empty surfaces on a flags block with isolation flags load, as before.
+    flags = _loads(tmp_path, "fake-exec-flags", add='config_isolation: [--settings, "{settings}"]')
+    assert flags["exec"]["config_isolation"] == ["--settings", "{settings}"]
+    assert _stage3_loads(tmp_path, [
+        ("add", 'config_isolation: [--settings, "{settings}"]'),
+        ("put", "config_surfaces", "[]"),
+        ("put", "bypass_config_keys", '{"$HOME/.fake-exec-flags/config.json": [allowAllTools]}'),
+    ])["exec"]["config_surfaces"] == []
+
+
+def test_bypass_config_dirs_map_form_and_its_refusals(tmp_path):
+    """REQ-662 BR-16, ADR-28: a `bypass_config_dirs` value is the list it was, or the map
+    `{match, depth}` whose `match` takes the list's rules and whose `depth` bounds the walk from
+    0 to the walk's own depth. A depth past it or below 0, a non-number, an unknown or missing
+    map key and an empty `match` are refused, each named. Copilot's list form loads."""
+    import exec_surfaces
+    assert ha.BYPASS_DIR_MAX_DEPTH == exec_surfaces.DIR_WALK_DEPTH
+    assert ea.load("copilot", TOOLKIT).block["bypass_config_dirs"]["$HOME/.copilot/hooks"] == \
+        ["*.json"]
+
+    def dirs(value):
+        return [("add", 'bypass_config_dirs: {"$HOME/.x/config": %s, '
+                        '"$HOME/.x/hooks": ["*.json"]}' % value)]
+    for depth in (0, 2, ha.BYPASS_DIR_MAX_DEPTH):
+        loaded = _stage3_loads(tmp_path, dirs('{match: ["hooks.json"], depth: %d}' % depth))
+        assert loaded["exec"]["bypass_config_dirs"] == {
+            "$HOME/.x/config": {"match": ["hooks.json"], "depth": depth},
+            "$HOME/.x/hooks": ["*.json"]}
+    field = "exec.bypass_config_dirs.$HOME/.x/config"
+    for value, where, reason in (
+            ('{match: ["hooks.json"], depth: 5}', ".depth", "is not a whole number from 0 to 4"),
+            ('{match: ["hooks.json"], depth: -1}', ".depth", "is not a whole number from 0 to 4"),
+            ('{match: ["hooks.json"], depth: "0"}', ".depth", "is not a whole number"),
+            ('{match: ["hooks.json"], depth: true}', ".depth", "is not a whole number"),
+            ('{match: ["hooks.json"], depth: 1.5}', ".depth", "is not a whole number"),
+            ('{match: ["hooks.json"], depth: 0, follow: no}', ".follow", "unknown key"),
+            ('{match: ["hooks.json"]}', ".depth", "is required"),
+            ("{depth: 0}", ".match", "is required"),
+            ("{match: [], depth: 0}", ".match", "must not be empty"),
+            ('{match: "hooks.json", depth: 0}', ".match", "must be a list"),
+            ('{match: ["../hooks.json"], depth: 0}', ".match[0]", "no `..` segment"),
+            ('{match: ["a b.json"], depth: 0}', ".match[0]",
+             "not a glob relative to the directory")):
+        error = _refusal(tmp_path, "fake-exec-flags", dirs(value))
+        assert error.field == field + where, (value, str(error))
+        assert reason in str(error), (value, str(error))
+
+
+def test_output_status_is_read_only_under_json(tmp_path):
+    """REQ-662 BR-6, ADR-23: `output.status: {key, ok}` is optional, read under `format: json`
+    only, both non-empty strings and `key` a key path; under a stream it is refused, and so is
+    each malformed spelling."""
+    loaded = _stage3_loads(tmp_path, [("sub", FLAGS_JSON_OUTPUT, AGY_OUTPUT)])
+    assert loaded["exec"]["output"]["status"] == {"key": "status", "ok": "SUCCESS"}
+    assert "status" not in ea.load("claude", TOOLKIT).block["output"]
+    error = _refusal(tmp_path, "fake-exec-file", [_stream_denials(
+        "    status: {key: status, ok: SUCCESS}\n")])
+    assert error.field == "exec.output.status", str(error)
+    assert "is read under format: json only" in str(error), str(error)
+
+    def status(value):
+        return [("sub", FLAGS_JSON_OUTPUT, FLAGS_JSON_OUTPUT + "    status: %s\n" % value)]
+    for value, field, reason in (
+            ("SUCCESS", "exec.output.status", "must be a mapping"),
+            ("{key: status}", "exec.output.status.ok", "is required"),
+            ("{ok: SUCCESS}", "exec.output.status.key", "is required"),
+            ('{key: status, ok: ""}', "exec.output.status.ok", "non-empty string"),
+            ('{key: "", ok: SUCCESS}', "exec.output.status.key", "non-empty string"),
+            ("{key: status, ok: [SUCCESS]}", "exec.output.status.ok", "non-empty string"),
+            ("{key: a..b, ok: SUCCESS}", "exec.output.status.key", "must be a key path"),
+            ("{key: status, ok: SUCCESS, also: DONE}", "exec.output.status.also",
+             "unknown key")):
+        error = _refusal(tmp_path, "fake-exec-flags", status(value))
+        assert error.field == field, (value, str(error))
+        assert reason in str(error), (value, str(error))
+    assert _stage3_loads(tmp_path, status("{key: result.status, ok: SUCCESS}"))[
+        "exec"]["output"]["status"]["key"] == "result.status"
+
+
+def test_denial_continues_accepts_either_collector(tmp_path):
+    """REQ-662 BR-8, ADR-16, ADR-24: `denial_continues: true` needs a collector that reads the
+    denials, the stream's `output.denials` with `match` or a `denial_transcript`; with neither
+    it is refused naming both. With a transcript and `format: json` it loads, and so does the
+    stream collector Copilot's block declares; `false` needs neither. A transcript needs `true`
+    in turn: beside an absent or `false` `denial_continues` it is refused naming both keys, and
+    the shipped Antigravity block, which declares both, loads."""
+    error = _refusal(tmp_path, "fake-exec-flags", [("add", "denial_continues: true")])
+    assert error.field == "exec.denial_continues", str(error)
+    for both in ("output.format: jsonl-stream", "an output.denials collector with match",
+                 "or a denial_transcript", "declares neither"):
+        assert both in str(error), str(error)
+    loaded = _stage3_loads(tmp_path, [_transcript(), ("add", "denial_continues: true")])
+    assert loaded["exec"]["output"]["format"] == "json"
+    assert ha.denial_continues(loaded) is True
+    assert ha.denial_continues(_stage3_loads(tmp_path, AGY_SHAPED)) is True
+    assert ha.denial_continues(_stage3_loads(tmp_path, COPILOT_SHAPED)) is True
+    assert ha.denial_continues(ha.resolve_adapter("copilot", None, TOOLKIT)) is True
+    assert ha.denial_continues(_stage3_loads(tmp_path, [("add", "denial_continues: false")])) \
+        is False
+    # The converse (F1): a transcript on a block whose claim outranks a denial is refused,
+    # naming both keys, with `denial_continues` absent or `false`, since the denials it
+    # collects would be recorded and ignored.
+    for steps, declared in (([_transcript()], "does not declare denial_continues"),
+                            ([_transcript(), ("add", "denial_continues: false")],
+                             "declares denial_continues: false")):
+        error = _refusal(tmp_path, "fake-exec-flags", steps)
+        assert error.field == "exec.denial_transcript", str(error)
+        for word in ("needs denial_continues: true", declared, "a session's claim outranks a "
+                     "denial", "denial_transcript collects", "recorded and ignored"):
+            assert word in str(error), str(error)
+    # A malformed `denial_continues` beside a transcript is refused as itself.
+    error = _refusal(tmp_path, "fake-exec-flags", [_transcript(),
+                                                   ("add", "denial_continues: yes")])
+    assert error.field == "exec.denial_continues", str(error)
+    # The shipped block, the one that declares a transcript, loads: it carries on.
+    shipped = ha.resolve_adapter("antigravity", None, TOOLKIT)
+    assert "denial_transcript" in shipped["exec"] and ha.denial_continues(shipped) is True
+    # A malformed transcript is refused as itself, not read as a collector.
+    error = _refusal(tmp_path, "fake-exec-flags", [_record("denial", match=[]),
+                                                   ("add", "denial_continues: true")])
+    assert error.field == "exec.denial_transcript.denial.match", str(error)
+
+
+def test_denial_transcript_root_dir_and_name_refusals(tmp_path):
+    """REQ-662 BR-13, ADR-24: the transcript is looked for only under `root`, a path under
+    `$HOME/`; in `dir`, a relative path holding `{session_id}` once, no other placeholder and no
+    `..`, `.` or empty segment; by `name`, a file name with at most one `*`. Each other
+    spelling is refused naming the key; ADR-24's declaration and a fixed file name load."""
+    assert _stage3_loads(tmp_path, [_transcript(), CONTINUES])["exec"]["denial_transcript"][
+        "root"] == "$HOME/.gemini/antigravity-cli/brain"
+    for over in ({"name": "transcript.jsonl"}, {"dir": "chunks-{session_id}"},
+                 {"root": "$HOME/x"}):
+        assert _stage3_loads(tmp_path, [_transcript(**over), CONTINUES])
+    cases = [
+        ("root", "/var/brain", "must be a path under $HOME/"),
+        ("root", "~/.x/brain", "must be a path under $HOME/"),
+        ("root", "$HOME", "must be a path under $HOME/"),
+        ("root", "$HOME/", "must be a path under $HOME/"),
+        ("root", "$HOME/../brain", "no `..`"),
+        ("root", "$HOME/.x/./brain", "no `..`"),
+        ("root", "$HOME//brain", "no `..`"),
+        ("root", "$HOME/$XDG/brain", "no other variable"),
+        ("root", "", "non-empty string"),
+        ("dir", "logs/chunks", "must hold {session_id} exactly once"),
+        ("dir", "{session_id}/{session_id}", "must hold {session_id} exactly once"),
+        ("dir", "{session_id}/{date}", "no other placeholder"),
+        ("dir", "{session_id}/../other", "empty, `.` or `..` segment"),
+        ("dir", "../{session_id}", "empty, `.` or `..` segment"),
+        ("dir", "{session_id}/./logs", "empty, `.` or `..` segment"),
+        ("dir", "/{session_id}/logs", "empty, `.` or `..` segment"),
+        ("dir", "{session_id}/logs/", "empty, `.` or `..` segment"),
+        ("dir", "{session_id}//logs", "empty, `.` or `..` segment"),
+        ("dir", "{session_id}/*", "must be letters, digits"),
+        ("dir", "{session_id}/$X", "must be letters, digits"),
+        ("dir", ["{session_id}"], "non-empty string"),
+        ("name", "chunks/*.jsonl", "no `/`"),
+        ("name", "*-*.jsonl", "at most one `*`"),
+        ("name", "?.jsonl", "must be a file name"),
+        ("name", "[0-9]*.jsonl", "must be a file name"),
+        ("name", "{session_id}.jsonl", "must be a file name"),
+        ("name", "..", "must be a file name"),
+        ("name", "", "non-empty string"),
+    ]
+    for key, value, reason in cases:
+        error = _refusal(tmp_path, "fake-exec-flags", [_transcript(**{key: value})])
+        assert error.field == "exec.denial_transcript." + key, (key, value, str(error))
+        assert reason in str(error), (key, value, str(error))
+
+
+# ------------------------------------- the engine arms of the `settings` form (REQ-662 TASK-350)
+#: The `settings` render form's fixture (ADR-22, ADR-23): `agy`'s shape, both tiers in the
+#: engine's settings document only, no exact form, and the harness's own `status` in its output.
+SETTINGS_BASE = "fake-exec-settings"
+#: A rule token in the settings form's own spelling, as one would be smuggled onto the argv.
+RULE_TOKEN = "command(git push)"
+
+
+def _settings_tiers(adapter):
+    return adapter.tiers(BRANCH, write_roots=[WT], read_roots=[TOOLKIT])
+
+
+@pytest.mark.parametrize("resume", (None, "S-1"), ids=("launch", "resume"))
+def test_settings_form_admits_no_rule_token_on_the_argv(resume):
+    """REQ-662 BR-16, AC-19, ADR-22: under `allow_render: settings` the tiers are rendered as
+    under `flags`, and reach the harness only in the settings document: the launch and the
+    resume argv hold no flag pair and no `command(` token, only the template, the operator's
+    flags and `--settings <file>`. That argv is accepted (the must-not-refuse case); the same
+    argv with one rule token appended or inserted, bare or behind a flag, is refused by the
+    closed-world check, and so is every argv one token away. A flags block given the same
+    tiers still carries them as flag pairs."""
+    adapter = _schema2(SETTINGS_BASE)
+    allow, deny = _settings_tiers(adapter)
+    assert allow and deny and RULE_TOKEN not in allow
+    template = "resume" if resume else "launch"
+    argv, pairs, values = _launch(adapter, resume=resume, extra=["--model", "m"], allow=allow)
+    head = ["/bin/fake", "--output-format", "json"] + (["--resume", resume] if resume else [])
+    assert argv == head + ["--model", "m", "--settings", SETTINGS]
+    assert not [t for t in argv if "command(" in t]
+    # The tiers the argv leaves out are the settings document's, at its declared keys.
+    assert adapter.settings_document(allow, DENY) == {"permissions": {"allow": allow,
+                                                                      "deny": DENY}}
+    assert adapter.expected_argv("/bin/fake", template, pairs, values) == argv
+    assert adapter.closed_world(argv, template, pairs, values) == argv
+    smuggled = [argv + [RULE_TOKEN], argv + [allow[0]], argv + [DENY[0]],
+                argv[:-2] + [RULE_TOKEN] + argv[-2:], argv + ["--allow-tool", RULE_TOKEN],
+                argv + ["--settings", RULE_TOKEN]]
+    for bad in smuggled + _tampered(argv):
+        with pytest.raises(ea.ExecRefused, match="closed world"):
+            adapter.closed_world(bad, template, pairs, values)
+    # The tiers do not even reach `expected_argv` as an addition a settings block makes.
+    assert adapter.expected_argv("/bin/fake", template, dict(pairs, allow=[], deny=[]),
+                                 values) == argv
+    flags = _schema2("fake-exec-flags")
+    carried = _launch(flags, resume=resume, allow=allow)[0]
+    assert carried[carried.index("--allow-tool") + 1:][:len(allow)] == allow
+
+
+def test_spell_refuses_exact_where_the_adapter_has_no_exact_form(tmp_path):
+    """REQ-662 BR-2, BR-4, ADR-22: a block with no `shell_rule_exact` has no exact form. There
+    `spell` refuses an exact spelling, and one holding `*` (a glob deny, or a token ending in
+    one), naming the entry and saying the harness has no exact form, never a `KeyError`; a
+    prefix spelling is the harness's own. The render never asks it for one: each `match: exact`
+    routine entry reaches the tiers as a prefix and the fidelity report reads it `widened`. A
+    glob `engine_deny` entry never reaches `spell`, since the loader refuses the block (TASK-348).
+    A block with an exact form spells as before."""
+    adapter = _schema2(SETTINGS_BASE)
+    assert "shell_rule_exact" not in adapter.block
+    assert adapter.spell(["git", "status"]) == "command(git status)"
+    assert adapter.spell(["git", "push", "--force"], deny=True) == "command(git push --force)"
+    cases = ((["git", "status"], {"exact": True}, "an exact entry"),
+             (["git", "push", "origin", "+*"], {"deny": True}, "it holds `*`"),
+             (["git", "-C", "*", "push", "--force"], {"deny": True}, "it holds `*`"),
+             (["ls", "src/*"], {}, "it holds `*`"),
+             (["git", "status"], {"exact": True, "deny": True}, "an exact entry"))
+    for argv, kw, why in cases:
+        with pytest.raises(ea.ExecRefused) as caught:
+            adapter.spell(argv, **kw)
+        said = str(caught.value)
+        assert "this harness has no exact form" in said and "`%s`" % " ".join(argv) in said
+        assert why in said and "shell_rule_exact" in said, said
+    # The render's exact routine entries are prefixes here, and the report says so.
+    allow, _deny = _settings_tiers(adapter)
+    entries, _findings = hr.exec_entries(adapter.adapter, TOOLKIT)
+    exact = [e for e in entries if e["kind"] == "allow" and e["entry"] == "shell.pwd"]
+    assert exact and not any(e["exact"] for e in entries)
+    assert "command(pwd)" in allow and "command(git config user.email)" in allow
+    report = adapter.exec_report()
+    assert not report.undeclared
+    for command in ("pwd", "git config user.email", "npm ci"):
+        assert [ln for ln in report.report
+                if "[%s] widened:%s" % (command, command) in ln], command
+    # A glob engine_deny entry is refused at load, so it never reaches `spell`.
+    error = _refusal(tmp_path, SETTINGS_BASE, [
+        ("sub", "    - [rm, -fr]\n", "    - [rm, -fr]\n    - [git, push, origin, \"+*\"]\n")])
+    assert error.field.startswith("exec.engine_deny[") and "no exact form" in str(error)
+    # An exact form spells as it did.
+    claude = _schema2("claude")
+    assert claude.spell(["git", "push"], exact=True) == "Bash(git push)"
+    assert claude.spell(["git", "push", "origin", "+*"], deny=True) == "Bash(git push origin +*)"
+
+
+#: `agy`'s result object (ADR-23), status by status.
+STATUS_ERROR = {"conversation_id": "c-1", "status": "ERROR", "response": "x", "error": "boom"}
+
+
+def _status_read(adapter, doc, rc=0):
+    """``doc`` as the harness's stdout: the parsed result and its exit class at ``rc``."""
+    result = adapter.parse_result(json.dumps(doc) + "\n")
+    return result, adapter.exit_class(rc, result, ea.terminal_claim(result["text"]))
+
+
+def test_output_status_other_than_ok_is_a_parse_failure():
+    """REQ-662 BR-6, AC-6, ADR-23: under `output.status` the harness's own status decides
+    whether the turn succeeded. `ERROR` with exit 0 is a parse failure, `exitClass: error`, the
+    parser's message naming the status, `is_error` true and `boom` as the harness's message;
+    `SUCCESS` with an empty response is `error` too; `SUCCESS` with a response is `ok`; no
+    status, a null one, a value that is not a string, or one in another case is `error`. The
+    value is quoted as printable characters only, cut to 80. `agy -p ""`'s object with exit 1
+    reads `error` with no session. A block without `output.status` (Claude) reads a result
+    holding a `status` key as before."""
+    adapter = _schema2(SETTINGS_BASE)
+    assert adapter.output["status"] == {"key": "status", "ok": "SUCCESS"}
+    result, klass = _status_read(adapter, STATUS_ERROR)
+    assert klass == "error"
+    assert result["error"] == "the harness reported status ERROR, not SUCCESS"
+    assert result["is_error"] is True and result["harness_error"] == "boom"
+    assert (result["session_id"], result["text"]) == ("c-1", "x")
+    ok = dict(STATUS_ERROR, status="SUCCESS", response="done", error="")
+    result, klass = _status_read(adapter, ok)
+    assert klass == "ok" and result["error"] is None and result["is_error"] is False
+    assert result["harness_error"] is None and result["text"] == "done"
+    result, klass = _status_read(adapter, dict(ok, response=""))
+    assert klass == "error" and result["error"] == "the final message is empty"
+    assert result["is_error"] is False
+    for status, shown in ((None, "(none)"), ("success", "success"), (1, "1"),
+                          ({"code": 1}, '{"code": 1}'), ("", "(empty)"),
+                          ("E" * 100, "E" * ea.STATUS_TEXT_MAX),
+                          ("\x1b]0;x\x07FAIL\n", "]0;xFAIL")):
+        doc = dict(ok, status=status)
+        result, klass = _status_read(adapter, doc)
+        assert klass == "error", status
+        assert result["error"] == "the harness reported status %s, not SUCCESS" % shown, status
+        assert result["is_error"] is True, status
+    absent = dict(ok)
+    absent.pop("status")
+    result, klass = _status_read(adapter, absent)
+    assert klass == "error" and result["error"].endswith("status (none), not SUCCESS")
+    # `agy -p ""` (probe row l14): exit 1 and no session.
+    result, klass = _status_read(adapter, {"conversation_id": "", "status": "ERROR",
+                                           "response": "", "error": "no prompt"}, rc=1)
+    assert klass == "error" and result["session_id"] is None
+    assert result["error"].startswith("the harness reported status ERROR")
+    # No JSON object at all is the parser's own failure, as before.
+    result, klass = _status_read(adapter, ["not", "an", "object"])
+    assert klass == "error" and result["error"] == "stdout holds no JSON result object"
+    assert result["is_error"] is None
+    # Claude declares no status: a `status` key in its result is no part of the parse.
+    claude = _schema2("claude")
+    assert "status" not in claude.output
+    doc = {"type": "result", "session_id": "s-1", "is_error": False, "result": "done",
+           "num_turns": 2, "total_cost_usd": 0, "permission_denials": [], "status": "ERROR"}
+    result, klass = _status_read(claude, doc)
+    assert klass == "ok" and result["error"] is None and result["is_error"] is False

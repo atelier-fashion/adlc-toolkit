@@ -72,22 +72,23 @@ JSON
 adlc() { python3 "$ROOT/tools/adlc/adlc.py" "$@"; }
 
 cd "$REPO" || exit 1
-# antigravity: an adapter with no exec block yet. Codex has one since REQ-662 stage 1 and
-# Copilot since stage 2, and with a real binary on PATH this line would launch it. So the
-# sandbox's own bin, ahead of PATH, holds a stub named for the adapter's binary that fails
-# loudly if anything runs it: when a later stage gives antigravity a block, this case refuses
-# for that reason, not by launching whatever `agy` the machine has.
-UNSTAGED=antigravity
-UNSTAGED_BIN=$(sed -n 's/^binary: *//p' "$ROOT/harness/$UNSTAGED.yml")
-case "$UNSTAGED_BIN" in
-  '' | */*) fail "harness/$UNSTAGED.yml names no plain binary ('$UNSTAGED_BIN')" ;;
-esac
+# gemini: a harness `adlc harness detect` knows that no adapter ships for. Every shipped
+# adapter has an exec block since REQ-662 stage 3 (Antigravity), so the engine's refusal of an
+# adapter with none is tested on a test-only adapter in test_exec_adapter.py; here a plain
+# shell is refused before anything launches. With a real binary on PATH a wrong refusal would
+# launch it, so the sandbox's own bin, ahead of PATH, holds a stub named for the harness's
+# binary that fails loudly if anything runs it.
+UNSTAGED=gemini
+UNSTAGED_BIN=gemini
+if [ -e "$ROOT/harness/$UNSTAGED.yml" ]; then
+  fail "harness/$UNSTAGED.yml ships now: pick another harness no adapter ships for"
+fi
 printf '#!/bin/sh\necho "exec-engine.test.sh: the %s stub ran: an adapter launched" >&2\n: > "%s"\nexit 97\n' \
   "$UNSTAGED_BIN" "$SBX/unstaged-ran" > "$SBX/bin/$UNSTAGED_BIN"
 chmod +x "$SBX/bin/$UNSTAGED_BIN"
 adlc sprint-exec run --harness "$UNSTAGED" --shared-credentials REQ-901 > "$SBX/refused.out" 2>&1
-check "a harness with no exec block is refused" "2" "$?"
-contains "the refusal names REQ-662" "REQ-662" "$(cat "$SBX/refused.out")"
+check "a harness no adapter ships for is refused" "2" "$?"
+contains "the refusal says no adapter ships" "no adapter ships for $UNSTAGED" "$(cat "$SBX/refused.out")"
 if [ -e "$SBX/unstaged-ran" ]; then
   fail "the $UNSTAGED_BIN stub ran: the case launched a harness"
 else

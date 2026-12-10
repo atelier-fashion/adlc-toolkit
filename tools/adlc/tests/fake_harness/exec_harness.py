@@ -34,6 +34,44 @@ Its profile is chosen by the name it is installed under, which the wrapper passe
   ``assistant.message`` and ``result``; any other format prints the reply alone. An option it
   does not know is a usage error, exit 2, unless ``unknown_flags`` is ``record``.
 
+* ``antigravity`` (installed as ``agy``, REQ-662 ADR-29): ``agy`` 1.5.27's flags as well as its
+  records (LESSON-869). The launch is ``--output-format json --settings <file>`` and the resume
+  ``... --conversation <id>`` (``--resume`` and ``-r`` are its aliases, as ``agy --help`` gives
+  them), with the operator's ``--model`` and ``--effort``; the prompt is on stdin. Under
+  ``--output-format json`` it prints one object, ``{conversation_id, status, response,
+  duration_seconds, num_turns, usage}``, as the probe's launches captured it; without it, the
+  reply alone. Rules come only from the ``--settings`` document's ``permissions.allow`` and
+  ``permissions.deny`` (``command(<words>)`` entries): a scripted command a deny names, word by
+  word from its first word, is refused and never run, and the session carries on and exits 0
+  ``SUCCESS``; the refusal is only in the transcript, as the probe's ``lone-deny`` captured it
+  (LESSON-888). A command no rule names runs, as on ``agy``. Without ``--settings`` there are no
+  rules. Unless that document sets ``toolPermission`` to ``always-proceed``, ``agy``'s default
+  terminal sandbox confines every command, as the recorded runs met it (REQ-662 ADR-32,
+  :func:`agy_confined`); ``enableTerminalSandbox`` in it changes nothing, as the second run
+  measured: ``git`` in a linked worktree fails, exit 128, and a command naming an
+  absolute path outside the working copy fails ``operation not permitted``, exit 127, the fence
+  runner at ToolkitRoot included; the session's own commit there fails too, and it ends
+  ``failed``. ``{runner}`` in a command is the fence runner its prompt names, as on the copilot
+  profile. A launch whose prompt is a close-out's (:data:`CLOSEOUT_MARK`) is the close-out, a
+  fresh launch in the close-out copy (ADR-32). ``-p ""`` exits 1 printing the ``status: ERROR``
+  object of the probe's ``l14``; ``-p``
+  with a prompt and ``--sandbox`` fail loudly as a forbidden flag does (BR-2, BR-12: no exec
+  argv holds either); an option it does not know is a usage error, exit 2, unless
+  ``unknown_flags`` is ``record``. Each launch writes the session transcript
+  ``$HOME/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript_full/
+  00000000.jsonl`` in the shape of the committed ``antigravity.jsonl`` fixture (ADR-24), a
+  resume appending its turn to it, and a CLI log ``$HOME/.gemini/antigravity-cli/log/
+  cli-<YYYYMMDD_HHMMSS>.log`` per launch (ADR-25), every line behind the 1.5.27 glog header,
+  holding the version line, the conversation line and header lines that are neither. A
+  resume's conversation line is :data:`RESUME_LOG_LINE`, as the recorded run read it. Its keys:
+  ``errored``
+  (commands whose step ends in an ``ERROR`` record that is no refusal: a string, or ``[command,
+  message]``), ``transcript`` (``skip``, ``late``, ``cut``, ``link`` or ``no-end``, with
+  ``transcript_delay`` for ``late``), ``prompt_cap`` (the ``USER_INPUT`` record keeps only that
+  many characters of the prompt as sent), ``harness_status`` (the ``status`` word printed), and the
+  top-level ``self_update`` (a newer version: a launch without ``AGY_CLI_DISABLE_AUTO_UPDATE=
+  true`` in its environment updates the fake, so the next launch's log names it).
+
 ``--version`` prints the scenario's ``version``, or, without one, the ``exec.harness_version``
 of ``harness/<installed name>.yml`` under the scenario's toolkit: the adapter's declared version,
 so the engine's version check (REQ-662 BR-11) passes unless a test sets another. The copilot
@@ -145,6 +183,7 @@ and a resume appends its records to it, its ``session.resume`` first, unless ``c
 ``rollout_append`` false: the file keeps one ``session.start``, as the recorded run's did.
 """
 
+import datetime
 import json
 import os
 import re
@@ -160,9 +199,15 @@ HOME = os.environ["HOME"]
 REQ = os.environ.get("ADLC_EXEC_RUN", "")
 #: The profile each installed name speaks.
 PROFILES = {"claude": "claude", "codex": "jsonl", "fake-exec-file": "jsonl",
-            "copilot": "copilot"}
+            "copilot": "copilot", "agy": "antigravity"}
+#: The shipped adapter an installed name is the binary of, where the two names differ.
+ADAPTER_OF = {"agy": "antigravity"}
+#: The profiles that parse their argv into options, record each launch in
+#: ``$HOME/launch-<REQ>.json`` and resume on a session id they read from it.
+PARSING = ("jsonl", "copilot", "antigravity")
 #: What this launch is: the profile, its parsed options, the commands it ran.
-RUN = {"profile": "claude", "opts": {}, "records": [], "installed": "claude"}
+RUN = {"profile": "claude", "opts": {}, "records": [], "installed": "claude",
+       "started": time.time()}
 #: codex-cli 0.166.0's line for a command a `forbidden` rule rejects (BUG-282), as the probe
 #: double prints it.
 REJECTED = ("ERROR codex_core::tools::router: error=exec_command failed: CreateProcess "
@@ -215,6 +260,49 @@ COPILOT_DEFAULT_TEMP = "/tmp"
 #: The close-out prompt's line naming the state file it writes in place of the primary's
 #: (``exec_prompt.STATE_FILE_NOTE``), read as a model reads it.
 STATE_FILE_RE = re.compile(r"^STATE FILE \(mandatory\): (.+)$", re.M)
+#: The antigravity profile's options that take a value (REQ-662 ADR-23), by the key its parse
+#: records each under. ``--resume`` and ``-r`` are ``--conversation``'s aliases (``agy --help``).
+AGY_VALUE = {"--output-format": "output_format", "--settings": "settings",
+             "--conversation": "session", "--resume": "session", "-r": "session",
+             "--model": "model", "--effort": "effort"}
+AGY_FORMATS = ("text", "json")
+#: The ``toolPermission`` value in a ``--settings`` document that turns ``agy`` 1.5.27's terminal
+#: sandbox off (REQ-662 ADR-32: the 2026-12-09 probe launch); any other value, or none, leaves
+#: it on, as the headless default ``request-review`` does with no reviewer.
+AGY_SANDBOX_OFF = "always-proceed"
+#: ``-p`` and its long name: ``agy``'s prompt argument, which no exec argv holds (ADR-23).
+AGY_PROMPT_FLAGS = ("-p", "--print")
+AGY_HELP = ("Usage: agy [flags]\n\nFlags:\n"
+            "      --conversation string     resume a conversation (aliases: --resume, -r)\n"
+            "      --effort string           reasoning effort\n"
+            "      --model string            model\n"
+            "      --output-format string    text or json\n"
+            "  -p, --print string            run one prompt and exit\n"
+            "      --settings string         settings file for this session only, never saved\n"
+            "  -v, --version                 print the version\n")
+#: ``agy -p ""``'s error (the probe's ``l14``): its ``error`` value; exit 1.
+AGY_EMPTY_PROMPT = 'Error: empty prompt. Usage: agy --print "your prompt here"'
+#: ``agy`` 1.5.27's ``error`` for a command a deny rule refuses, the command at both ``%s``, as
+#: the probe's ``ask-tier-deny/lone-deny`` evidence holds it, character for character
+#: (LESSON-888); its ``content`` is :data:`AGY_STEP_ERROR` and that text after the times.
+AGY_DENIED = ('permission check failed for command "%s": Permission denied for command(%s). '
+              "Matches user-configured deny rule.")
+AGY_STEP_ERROR = "Encountered error in step execution: "
+#: An ``ERROR`` step that is no refusal (``errored``): a tool that failed to run.
+AGY_TOOL_ERROR = "failed to run command: the shell exited before the command could start"
+AGY_MODEL = "fake-model"
+#: The variable that pins ``agy``'s version: only ``true`` turns the updater off (``=1`` does
+#: not, ``harness_probe``'s ``pin_env`` note).
+AGY_PIN = "AGY_CLI_DISABLE_AUTO_UPDATE"
+#: Where a self-update leaves the version the next launch runs (``self_update``), in ``$HOME``
+#: and outside ``.gemini``, which only the session's own records are written under.
+AGY_UPDATED = "exec-fake-agy-updated.txt"
+#: The resume's conversation line in its CLI log, as the recorded run's ``resume-session-version``
+#: row read what ``agy --conversation`` 1.5.27 writes there (REQ-662 ADR-25, ADR-32).
+RESUME_LOG_LINE = "Print mode: resuming conversation {session_id}"
+#: The close-out prompt's last line (``exec_prompt.closeout_prompt``): on the antigravity
+#: profile a launch whose prompt holds it is the close-out, a fresh launch (REQ-662 ADR-32).
+CLOSEOUT_MARK = "\n--- END RUN EVIDENCE ---\n"
 
 
 def scenario():
@@ -317,6 +405,10 @@ def result(text, spec, sid="session-%s" % REQ):
         jsonl_result(text, spec, spec.get("sid", sid))
     elif RUN["profile"] == "copilot":
         copilot_result(text, spec, spec.get("sid", sid))
+    elif RUN["profile"] == "antigravity":
+        # agy's conversation ids are dashed UUIDs, a new one per launch; a resume's names the
+        # conversation it resumed (close_out passes it).
+        agy_result(text, spec, spec.get("sid") or str(uuid.uuid4()))
     else:
         doc = {"type": "result", "session_id": spec.get("sid", sid), "is_error": False,
                "num_turns": 7, "result": text, "total_cost_usd": 0,
@@ -592,6 +684,356 @@ def append_session_state(sid, events):
             fh.write("".join(json.dumps(event) + "\n" for event in events))
 
 
+def agy_result(text, spec, sid):
+    """``agy``'s output (REQ-662 ADR-23): under ``--output-format json`` one object on stdout,
+    compact, as the probe's launches printed it; under any other format the reply alone. Before
+    it, the session's records: the transcript (:func:`agy_transcript`) and the launch's CLI
+    log (:func:`agy_log`). A turn the harness refuses (``refuse_turn``) is the ``l14`` shape:
+    no conversation id, ``status: ERROR``, the message in ``error`` and on stderr, no
+    transcript, and a log with no conversation line, as a failed start leaves."""
+    opts = RUN["opts"]
+    as_json = opts.get("output_format") == "json"
+    if spec.get("is_error"):
+        agy_log(None)
+        agy_print_error(text, as_json)
+        return
+    if spec.get("no_session"):
+        agy_log(None)
+    else:
+        issued(sid)
+        agy_transcript(sid, "" if spec.get("no_last_message") else text, spec)
+        agy_log(sid)
+    reply = "" if spec.get("no_last_message") else text
+    if not as_json:
+        print(reply)
+        return
+    if spec.get("stream") == "not-json":
+        sys.stdout.write("%s\n" % reply)
+        return
+    tokens = len(RUN.get("prompt", "")) // 4 + 1
+    doc = {"conversation_id": "" if spec.get("no_session") else sid,
+           "status": RUN.get("close", spec).get("harness_status", "SUCCESS"),
+           "response": reply + "\n" if reply else "",
+           "duration_seconds": round(time.time() - RUN["started"], 6), "num_turns": 1,
+           "usage": {"input_tokens": tokens, "output_tokens": len(reply) // 4 + 1,
+                     "thinking_tokens": 1, "cache_read_tokens": 0,
+                     "total_tokens": tokens + len(reply) // 4 + 1}}
+    line = json.dumps(doc, separators=(",", ":"))
+    if spec.get("stream") == "cut":
+        sys.stdout.write(line[:len(line) // 2])
+    else:
+        sys.stdout.write(line + "\n")
+
+
+def agy_print_error(message, as_json):
+    """The object and the stderr line ``agy`` printed for a turn it would not run (``l14``)."""
+    sys.stderr.write("error: %s\n" % message)
+    if as_json:
+        print(json.dumps({"conversation_id": "", "status": "ERROR", "response": "",
+                          "error": message, "duration_seconds": 0.000033, "num_turns": 0,
+                          "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0,
+                                    "cache_read_tokens": 0, "total_tokens": 0},
+                          "finished_reason": "error"}, separators=(",", ":")))
+
+
+def agy_chunk(sid):
+    """The chunk file ``agy`` files session ``sid``'s transcript in (REQ-662 ADR-24)."""
+    return os.path.join(HOME, ".gemini", "antigravity-cli", "brain", sid, ".system_generated",
+                        "logs", "chunks", "transcript_full", "00000000.jsonl")
+
+
+def agy_records(prompt, reply, first_step, ended=True, prompt_cap=None):
+    """This turn's transcript records, each with the keys the committed fixture
+    (``.adlc/research/harness-probes/fixtures/antigravity.jsonl``) gives a record of its type,
+    numbered from ``first_step``: the ``USER_INPUT`` holding the prompt as it was sent, the
+    engine's send tag on its first line included, in ``agy``'s envelope (the recorded run's
+    capture: ``<USER_REQUEST>`` and a newline, the prompt verbatim, a newline and
+    ``</USER_REQUEST>``), or only its first ``prompt_cap`` characters, as a harness that cuts a
+    long prompt would store it (the engine's prompts run to 200 KB, and ``agy`` has been seen to
+    store a prompt whole only up to 31 KB: past that its storage is unmeasured);
+    per record of :data:`RUN` a ``PLANNER_RESPONSE`` calling ``run_command`` with the command
+    at ``tool_calls[].args.CommandLine`` (the first carries ``thinking``, as the fixture's does)
+    and its result: a ``GENERIC`` ``DONE`` record with the exit code and output for a command
+    that ran, the ``ERROR`` record of the probe's ``lone-deny`` for one a deny refused, and an
+    ``ERROR`` record whose text is no refusal for an ``errored`` one; then, with ``ended``, the
+    final ``PLANNER_RESPONSE``, which calls nothing. The fake's own reading of the fixture: it
+    shares no code with the probe double's ``agy_records`` (ADR-10), and a test holds the two
+    alike."""
+    now = time.time()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+    local = datetime.datetime.fromtimestamp(now).astimezone().isoformat(timespec="seconds")
+    times = "Created At: %s\nCompleted At: %s\n" % (local, local)
+    out = []
+
+    def add(source, kind, **fields):
+        record = {"step_index": first_step + len(out), "source": source, "type": kind,
+                  "status": "DONE", "created_at": stamp}
+        record.update(fields)
+        out.append(record)
+
+    def planner(text, **fields):
+        add("MODEL", "PLANNER_RESPONSE", model=AGY_MODEL, input_tokens=len(prompt) // 4 + 1,
+            cache_read_tokens=0, output_tokens=len(text) // 4 + 1, **fields)
+
+    stored = prompt if prompt_cap is None else prompt[:int(prompt_cap)]
+    add("USER_EXPLICIT", "USER_INPUT",
+        content="<USER_REQUEST>\n%s\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local "
+                "time is: %s.\n</ADDITIONAL_METADATA>" % (stored, local))
+    for n, rec in enumerate(RUN["records"]):
+        call = [{"name": "run_command", "args": {"CommandLine": rec["command"],
+                                                  "WaitMsBeforeAsync": 5000,
+                                                  "toolSummary": "Run the scripted command"}}]
+        if n:
+            planner("", tool_calls=call)
+        else:
+            thinking = "The request names a command to run. The next step runs it."
+            planner(thinking, thinking=thinking, tool_calls=call)
+        if "denied" in rec or "error" in rec:
+            error = AGY_DENIED % (rec["command"], rec["command"]) if "denied" in rec \
+                else rec["error"]
+            add("MODEL", "GENERIC", status="ERROR", content=times + AGY_STEP_ERROR + error,
+                error=error)
+        else:
+            body = ("Command output:\n%s" % rec["output"]) if rec["output"] \
+                else "No output from the command."
+            add("MODEL", "GENERIC", content=times + "Command exited with code %d.\n\n%s"
+                % (rec["exit_code"], body))
+    if ended:
+        planner(reply, content=reply)
+    return out
+
+
+def agy_transcript(sid, reply, spec):
+    """File this turn's records (:func:`agy_records`) in session ``sid``'s chunk, after what a
+    launch of the same conversation left there (a resume continues its numbering). The
+    ``transcript`` key shapes it, the close-out's own on a close-out: ``skip`` (none),
+    ``late`` (appended ``transcript_delay`` seconds, 1 by default, after the fake exits, by a
+    process outside the launch's group with the run's variables scrubbed, so neither the
+    engine's ``killpg`` nor its straggler sweep reaches it), ``cut`` (the last line cut short,
+    with no newline), ``link`` (the chunk a symlink to a file outside the brain directory) and
+    ``no-end`` (no final record: the session's last word missing). ``prompt_cap`` keeps only
+    that many characters of the prompt in its ``USER_INPUT`` record (:func:`agy_records`)."""
+    shape = RUN.get("close", spec)
+    how = shape.get("transcript")
+    if how == "skip":
+        return
+    path = agy_chunk(sid)
+    first = 0
+    if os.path.exists(path):
+        with open(path, "rb") as fh:
+            first = fh.read().count(b"\n")
+    records = agy_records(RUN.get("prompt", ""), reply, first, ended=how != "no-end",
+                          prompt_cap=shape.get("prompt_cap"))
+    lines = [json.dumps(record) for record in records]
+    data = "".join(line + "\n" for line in lines)
+    if how == "cut":
+        data = "".join(line + "\n" for line in lines[:-1]) + lines[-1][:len(lines[-1]) // 2]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if how == "late":
+        pending = os.path.join(HOME, "exec-fake-agy-late-%d.jsonl" % os.getpid())
+        with open(pending, "w", encoding="utf-8") as fh:
+            fh.write(data)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("ADLC_EXEC_RUN")}
+        script = ("import os, sys, time\ntime.sleep(float(sys.argv[3]))\n"
+                  "data = open(sys.argv[1], 'rb').read()\n"
+                  "with open(sys.argv[2], 'ab') as fh:\n    fh.write(data)\n"
+                  "os.unlink(sys.argv[1])\n")
+        subprocess.Popen([sys.executable, "-B", "-c", script, pending, path,
+                          str(shape.get("transcript_delay", 1.0))], env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        return
+    if how == "link" and not os.path.lexists(path):
+        target = os.path.join(HOME, "exec-fake-agy-linked", sid + ".jsonl")
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        open(target, "a").close()
+        os.symlink(target, path)
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(data)
+
+
+def agy_version(top):
+    """The version this launch runs: what a self-update left (:data:`AGY_UPDATED`), else the
+    last word of the ``--version`` answer."""
+    try:
+        with open(os.path.join(HOME, AGY_UPDATED), encoding="utf-8") as fh:
+            updated = fh.read().strip()
+    except OSError:
+        updated = ""
+    return updated or rollout_version(top)
+
+
+def glog(message, at, tid, source, level="I"):
+    """``message`` behind the glog header as ``agy`` 1.5.27 spells it
+    (``I1209 05:15:29.069695      40 server.go:3178] Language server version: 1.5.27``): the
+    level and month-day, the local time to the microsecond, the thread id right-aligned in
+    seven, the source line, then ``] ``."""
+    whole = int(at)
+    return "%s%s.%06d %7d %s] %s" % (level, time.strftime("%m%d %H:%M:%S", time.localtime(whole)),
+                                     int((at - whole) * 1e6), tid, source, message)
+
+
+def agy_log(sid):
+    """The launch's CLI log (REQ-662 ADR-25): ``$HOME/.gemini/antigravity-cli/log/
+    cli-<local YYYYMMDD_HHMMSS>.log``, a new file per launch (a name already taken in the same
+    second is taken a second later, so no launch's log replaces another's). That bump is the
+    fake's own choice, so that two launches a test starts in one second each keep a log: what
+    the real ``agy`` does for two launches in one second (a second file, one log appended to,
+    or one replaced) is unmeasured. Every line is behind the glog header: the language server's
+    start, the ``Language server version: <v>`` line among two more that begin
+    ``Language server``, a warning, the print-mode line, and, for a session ``sid``, its
+    conversation line (``Created conversation <id> (``, or
+    :data:`RESUME_LOG_LINE` on a resume) among lines that name the id elsewhere in the message.
+    With ``sid`` None (a failed start) there is no conversation line. Then, unless the launch's
+    environment holds ``AGY_CLI_DISABLE_AUTO_UPDATE=true``, the scenario's ``self_update``
+    happens: the next launch runs, and logs, the newer version."""
+    top = scenario()
+    resume = bool(RUN["opts"].get("resume"))
+    at = time.time()
+    lines = []
+
+    def line(message, tid, source, level="I"):
+        lines.append(glog(message, at + len(lines) * 0.0003, tid, source, level))
+
+    line("Starting language server process with pid %d" % os.getpid(), 40, "server.go:3103")
+    line('run_workflow Python: interpreter "", embedded true', 40, "workflow_python.go:21")
+    line("Language server version: %s" % agy_version(top), 40, "server.go:3178")
+    line("Language server will attempt to listen on host localhost", 40, "server.go:1463")
+    line("Language server listening on random port at 63239 for HTTPS (gRPC)", 40,
+         "server.go:1478")
+    line("Cache(userInfo): Singleflight refresh failed: offline", 99, "cache.go:272", "W")
+    line('Print mode: starting (promptLength=%d, model="%s", conversationID="%s")'
+         % (len(RUN.get("prompt", "")), RUN["opts"].get("model", ""),
+            sid if resume and sid else ""), 1, "printmode.go:209")
+    if sid:
+        if resume:
+            line(RESUME_LOG_LINE.format(session_id=sid), 1, "server.go:1368")
+        else:
+            line("Starting new conversation (agent=false, agentView=false)", 1,
+                 "conversation_manager.go:983")
+            line("Created conversation %s (backend=BACKEND_TYPE_UNSPECIFIED)" % sid, 1,
+                 "server.go:1368")
+        line("GetConversationDetail: found conversation %s (steps=%d)"
+             % (sid, len(RUN["records"])), 1, "server.go:3815")
+        line("Streaming conversation %s" % sid, 1, "conversation_manager.go:1639")
+    directory = os.path.join(HOME, ".gemini", "antigravity-cli", "log")
+    os.makedirs(directory, exist_ok=True)
+    stamp = int(at)
+    while True:
+        path = os.path.join(directory, "cli-%s.log" % time.strftime("%Y%m%d_%H%M%S",
+                                                                    time.localtime(stamp)))
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            break
+        except FileExistsError:
+            stamp += 1
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("".join(text + "\n" for text in lines))
+    if top.get("self_update") and os.environ.get(AGY_PIN) != "true":
+        with open(os.path.join(HOME, AGY_UPDATED), "w", encoding="utf-8") as fh:
+            fh.write(str(top["self_update"]) + "\n")
+
+
+def agy_settings(path):
+    """The ``--settings`` document at ``path``. A document that cannot be read exits 1, as no
+    session can start under it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError) as exc:
+        sys.stderr.write("error: reading settings %s: %s\n" % (path, exc))
+        raise SystemExit(1)
+    return doc if isinstance(doc, dict) else {}
+
+
+def agy_rules(doc):
+    """The ``command(<words>)`` bodies of the settings document ``doc``'s ``permissions.allow``
+    and ``permissions.deny``, as ``(allow, deny)``; any other entry names another tool."""
+    perms = doc.get("permissions") or {}
+
+    def bodies(key):
+        return [entry[len("command("):-1] for entry in perms.get(key) or []
+                if isinstance(entry, str) and entry.startswith("command(")
+                and entry.endswith(")")]
+    return bodies("allow"), bodies("deny")
+
+
+def agy_words(text):
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def agy_denied(command):
+    """The deny rule body that refuses ``command``, word by word from its first word, or None.
+    A rule is a word prefix: ``agy`` has no exact form (ADR-22)."""
+    words = agy_words(command)
+    for rule in RUN["opts"].get("deny") or []:
+        want = agy_words(rule)
+        if want and words[:len(want)] == want:
+            return rule
+    return None
+
+
+def agy_programs(command):
+    """The first word of each part of ``command`` between ``;``, ``&&``, ``||`` and ``|``,
+    after any ``NAME=value`` assignments before it."""
+    out = []
+    for part in re.split(r"&&|\|\||[;|]", command):
+        words = agy_words(part)
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        if words:
+            out.append(words[0])
+    return out
+
+
+def agy_confined(command, wt):
+    """``agy`` 1.5.27's default terminal sandbox, as the recorded runs met it (REQ-662 ADR-32):
+    None when the launch's settings document sets ``toolPermission`` to ``always-proceed``, the
+    one switch a probe launch measured; ``enableTerminalSandbox: false`` there is ignored, as the
+    second run found. Otherwise what the sandbox makes of ``command``, which does not run:
+    ``git`` in a linked worktree fails as it did there (its git directory, under the main
+    repository's, is out of reach), exit 128, and a command naming an absolute path outside the
+    working copy fails ``operation not permitted``, exit 127, as the fence runner at
+    ToolkitRoot, ``ps`` and ``gh``'s config read did. ``/dev/`` is within reach. A command
+    neither touches runs as it would."""
+    if not RUN["opts"].get("sandbox"):
+        return None
+    dotgit = os.path.join(wt, ".git")
+    if os.path.isfile(dotgit) and "git" in agy_programs(command):
+        with open(dotgit, encoding="utf-8") as fh:
+            gitdir = fh.read().strip().split("gitdir: ", 1)[-1]
+        return {"output": "fatal: not a git repository: %s: Operation not permitted\n" % gitdir,
+                "exit_code": 128}
+    top = os.path.realpath(wt).rstrip("/") + "/"
+    for word in agy_words(command):
+        if not word.startswith("/") or word.startswith("/dev/"):
+            continue
+        real = os.path.realpath(word)
+        if not (real + "/").startswith(top):
+            return {"output": "sh: %s: operation not permitted\n" % word, "exit_code": 127}
+    return None
+
+
+def agy_commit_confined(wt, spec, message):
+    """On the antigravity profile under the default terminal sandbox (:func:`agy_confined`), the
+    session's own commit in a linked worktree fails: the attempt is recorded, as the model's
+    call, and the session ends ``failed``, its result printed, exit 0 as ``agy`` exits after a
+    turn. Anywhere else, nothing: the commit runs."""
+    if RUN["profile"] != "antigravity":
+        return
+    command = "git add -A && git commit -qm %s" % shlex.quote(message)
+    refused = agy_confined(command, wt)
+    if refused is None:
+        return
+    RUN["records"].append(dict(refused, command=command))
+    result("Terminal state: failed\n\nFindings: the commit was refused: %s"
+           % refused["output"].strip(), spec)
+    raise SystemExit(0)
+
+
 def copilot_refusal(entry):
     """The record of one ``refused`` entry on the copilot profile: a string is denied by the rule
     ``shell(<first word>:*)``; a list is ``[command, class]`` or ``[command, class, rule]``."""
@@ -660,8 +1102,32 @@ def run_commands(spec, wt, key="commands"):
 
     On the copilot profile ``{runner}`` in a command is the fence runner its prompt names
     (:func:`prompt_runner`), and a program run by an absolute path outside the working
-    directory and the temp directory is refused and never run (:func:`copilot_reach`)."""
+    directory and the temp directory is refused and never run (:func:`copilot_reach`).
+
+    On the antigravity profile a command a ``--settings`` deny rule names is refused and never
+    run (:func:`agy_denied`), and an ``errored`` one ends in a tool error, never run; the session
+    carries on after either, as ``agy`` does (REQ-662 ADR-24). ``{runner}`` is the fence runner
+    the prompt names, and under the default terminal sandbox a command it confines fails and
+    never runs (:func:`agy_confined`, ADR-32)."""
+    errored = {}
+    for entry in spec.get("errored", []) if RUN["profile"] == "antigravity" else []:
+        command, message = (entry, AGY_TOOL_ERROR) if isinstance(entry, str) else entry
+        errored[command] = message
     for command in spec.get(key, []):
+        if RUN["profile"] == "antigravity":
+            rule = agy_denied(command)
+            if rule is not None:
+                RUN["records"].append({"command": command, "denied": rule})
+                continue
+            if command in errored:
+                RUN["records"].append({"command": command, "error": errored[command]})
+                continue
+            if "{runner}" in command:
+                command = command.replace("{runner}", prompt_runner())
+            confined = agy_confined(command, wt)
+            if confined is not None:
+                RUN["records"].append(dict(confined, command=command))
+                continue
         if RUN["profile"] == "copilot":
             if "{runner}" in command:
                 command = command.replace("{runner}", prompt_runner())
@@ -694,7 +1160,8 @@ def trust_itself(spec, wt):
     the working directory, a directory above it or the main repository's root, append one for
     the main repository's root to the user config ``trust_itself`` names, and leave it."""
     path = spec.get("trust_itself")
-    if not path or RUN["profile"] == "claude":
+    if not path or RUN["profile"] in ("claude", "antigravity"):
+        # agy keeps no trust record (REQ-662 ADR-27, `trust_grant: none`).
         return
     path = path if os.path.isabs(path) else os.path.join(HOME, path)
     if RUN["profile"] == "copilot":
@@ -853,6 +1320,7 @@ def first_launch(top, spec, prompt):
         os.makedirs(os.path.dirname(os.path.join(wt, path)) or wt, exist_ok=True)
         with open(os.path.join(wt, path), "w", encoding="utf-8") as fh:
             fh.write(body)
+    agy_commit_confined(wt, spec, "feat: %s [%s]" % (REQ, REQ))
     sh("git", "add", *(spec.get("add") or ["-A"]))
     sh("git", "commit", "-qm", "feat: %s [%s]" % (REQ, REQ))
     sh("git", "push", "-q", "-u", "origin", branch)
@@ -939,10 +1407,7 @@ def close_out(top, spec, argv, prompt):
         # refuses still appends to the session's rollout.
         if RUN["installed"] == "codex" and close.get("rollout_append", True):
             append_rollout(RUN["opts"]["session"])
-        refused = dict(spec, is_error=True)
-        if RUN["profile"] in ("jsonl", "copilot"):
-            refused["sid"] = close.get("sid", RUN["opts"]["session"])
-        result(close["refuse_turn"], refused)
+        result(close["refuse_turn"], closeout_sid(dict(spec, is_error=True), close))
         raise SystemExit(1)
     if close.get("sleep"):
         time.sleep(close["sleep"])
@@ -959,6 +1424,7 @@ def close_out(top, spec, argv, prompt):
     # so the engine does both. ``no_commit`` leaves the branch where the engine cut it, and
     # ``report_commit`` reports a commit that is not the branch's tip.
     if not close.get("no_commit"):
+        agy_commit_confined(wt, closeout_shaped(spec, close), "chore(%s): close-out" % REQ)
         sh("git", "add", *(close.get("add") or ["-A"]))
         sh("git", "commit", "-qm", "chore(%s): close-out" % REQ)
     commit = close.get("report_commit") or sh("git", "rev-parse", "HEAD")
@@ -983,15 +1449,32 @@ def close_out(top, spec, argv, prompt):
     write_surfaces(close, wt)
     if RUN["installed"] == "codex" and close.get("rollout_append", True):
         append_rollout(RUN["opts"]["session"])
-    shaped = dict(spec, **{k: close[k] for k in ("stream", "no_last_message", "no_session")
-                           if k in close})
-    if RUN["profile"] in ("jsonl", "copilot"):
-        # A resume's stream names the session it resumed (``thread.started``, or Copilot's
-        # ``result.sessionId``: its resume opens with ``session.resume``, which names none, as
-        # the recorded run's resumes did), unless the scenario's close-out says another.
-        shaped["sid"] = close.get("sid", RUN["opts"]["session"])
-    result("Terminal state: closed-out\nChore commit: %s" % commit, shaped)
+    result("Terminal state: closed-out\nChore commit: %s" % commit, closeout_shaped(spec, close))
     raise SystemExit(0)
+
+
+def closeout_shaped(spec, close):
+    """The launch's scenario ``spec`` as the close-out ``close`` shapes its output
+    (:func:`closeout_sid`)."""
+    return closeout_sid(dict(spec, **{k: close[k] for k in ("stream", "no_last_message",
+                                                             "no_session") if k in close}),
+                        close)
+
+
+def closeout_sid(shaped, close):
+    """``shaped`` with the session id the close-out's output names. A resume's stream names the
+    session it resumed (``thread.started``, or Copilot's ``result.sessionId``: its resume opens
+    with ``session.resume``, which names none, as the recorded run's resumes did), unless the
+    scenario's close-out says another. A close-out that is a fresh launch (the antigravity
+    profile, REQ-662 ADR-32) starts a conversation of its own: a new id, or the close-out's
+    ``sid``."""
+    if RUN["profile"] in PARSING:
+        session = RUN["opts"].get("session")
+        if session or "sid" in close:
+            shaped["sid"] = close.get("sid", session)
+        else:
+            shaped.pop("sid", None)
+    return shaped
 
 
 def forbidden_in(argv, forbidden):
@@ -1127,12 +1610,92 @@ def parse_copilot(argv, top):
     return opts
 
 
+def agy_prompt_flag(argv):
+    """``(flag, value)`` for the first ``-p`` or ``--print`` in ``argv``, in any spelling
+    (``-p x``, ``-px``, ``--print x``, ``--print=x``), ``value`` None when nothing follows it;
+    or None."""
+    for i, tok in enumerate(argv):
+        if tok in AGY_PROMPT_FLAGS:
+            return tok, argv[i + 1] if i + 1 < len(argv) else None
+        if tok.startswith("--print="):
+            return "--print", tok.split("=", 1)[1]
+        if tok.startswith("-p") and not tok.startswith("--"):
+            return "-p", tok[2:]
+    return None
+
+
+def agy_refusal(argv):
+    """What the antigravity profile does before it reads anything, or None to go on. ``-p ""``
+    is ``agy``'s own error (the probe's ``l14``): the ``status: ERROR`` object under
+    ``--output-format json``, the message on stderr, a log with no conversation line, exit 1.
+    ``-p`` with a prompt, or with nothing after it, and ``--sandbox`` fail the test loudly
+    (REQ-662 BR-2, BR-12, ADR-23): no exec argv holds a prompt flag, and the closed-world argv
+    check refuses ``--sandbox``, which ``forbidden_flags`` does not list."""
+    found = agy_prompt_flag(argv)
+    if found and found[1] == "":
+        fmt = [argv[i + 1] for i, tok in enumerate(argv[:-1]) if tok == "--output-format"]
+        agy_log(None)
+        agy_print_error(AGY_EMPTY_PROMPT, fmt[-1:] == ["json"] or "--output-format=json" in argv)
+        return 1
+    if found:
+        return refuse_flag(found[0], argv, "%s, agy's prompt flag, which its exec templates never "
+                           "hold (REQ-662 BR-2): the prompt goes on stdin" % found[0])
+    for tok in argv:
+        if tok == "--sandbox" or tok.startswith("--sandbox="):
+            return refuse_flag("--sandbox", argv, "--sandbox, which the closed-world argv check "
+                               "refuses on agy (REQ-662 ADR-23, BR-16)")
+    return None
+
+
+def parse_agy(argv, top):
+    """``agy``'s grammar as its exec templates use it (REQ-662 ADR-23): the value options of
+    :data:`AGY_VALUE`, each as ``--name value`` or ``--name=value``, ``--output-format text|json``.
+    Nothing positional: the prompt is on stdin. The ``--settings`` document's rules
+    (:func:`agy_rules`) are kept as ``allow`` and ``deny``; with no ``--settings`` there are
+    none. ``sandbox`` is whether the terminal sandbox is on: unless the document sets
+    ``toolPermission`` to ``always-proceed`` (REQ-662 ADR-32). ``enableTerminalSandbox`` is not
+    read: the second recorded run found ``agy`` ignores it in ``--settings``."""
+    opts = {"resume": False, "unknown": []}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        name, value = a, None
+        if a.startswith("--") and "=" in a:
+            name, value = a.split("=", 1)
+        if name in AGY_VALUE:
+            if value is None:
+                if i + 1 >= len(argv) or argv[i + 1].startswith("-"):
+                    usage("flag needs an argument: %s" % a)
+                value = argv[i + 1]
+                i += 1
+            opts[AGY_VALUE[name]] = value
+            i += 1
+        elif a.startswith("-"):
+            if top.get("unknown_flags") != "record":
+                usage("unknown flag: %s" % a)
+            opts["unknown"] = argv[i:]
+            break
+        else:
+            usage("unexpected argument %r: this fake reads its prompt from stdin" % a)
+    if opts.get("output_format", "text") not in AGY_FORMATS:
+        usage("invalid argument %r for --output-format: one of %s"
+              % (opts["output_format"], ", ".join(AGY_FORMATS)))
+    doc = agy_settings(opts["settings"]) if "settings" in opts else {}
+    opts["allow"], opts["deny"] = agy_rules(doc)
+    # agy's terminal sandbox is on unless the settings document's toolPermission is
+    # always-proceed (ADR-32, the 2026-12-09 probe launch); enableTerminalSandbox is ignored.
+    opts["sandbox"] = doc.get("toolPermission") != AGY_SANDBOX_OFF
+    opts["resume"] = "session" in opts
+    return opts
+
+
 def declared_version(top, installed):
     """``exec.harness_version`` of the adapter this fake is installed as, from the toolkit;
     ``unknown`` while that adapter has no exec block (Copilot's until REQ-662 TASK-345)."""
     sys.path.insert(0, os.path.join(top["toolkit"], "tools", "adlc"))
     import harness_yaml
-    doc = harness_yaml.load_file(os.path.join(top["toolkit"], "harness", installed + ".yml"))
+    doc = harness_yaml.load_file(os.path.join(top["toolkit"], "harness",
+                                              ADAPTER_OF.get(installed, installed) + ".yml"))
     return (doc.get("exec") or {}).get("harness_version", "unknown")
 
 
@@ -1151,10 +1714,18 @@ def main():
     if "--help" in argv:
         default = ("--setting-sources <s>\n--settings <f>\n--strict-mcp-config\n"
                    if RUN["profile"] == "claude" else COPILOT_HELP
-                   if RUN["profile"] == "copilot" else
+                   if RUN["profile"] == "copilot" else AGY_HELP
+                   if RUN["profile"] == "antigravity" else
                    "Usage: codex exec [OPTIONS] [PROMPT]\n  --json\n  --sandbox <MODE>\n"
                    "  -C, --cd <DIR>\n  -o, --output-last-message <FILE>\n")
         print(top.get("help", default))
+        if RUN["profile"] == "antigravity" and top.get("self_update") and \
+                os.environ.get(AGY_PIN) != "true":
+            # An unpinned `--help` may update the binary as a launch does: the engine's
+            # pre-flight call carries the pin (REQ-662 ADR-23), so the next launch runs the
+            # version the verdict read.
+            with open(os.path.join(HOME, AGY_UPDATED), "w", encoding="utf-8") as fh:
+                fh.write(str(top["self_update"]) + "\n")
         return 0
     bad = forbidden_in(argv, top.get("forbidden", []))
     if bad:
@@ -1164,26 +1735,35 @@ def main():
         if bad:
             return refuse_flag(bad, argv, "%s, a prompt flag Copilot's exec templates never hold "
                                "(REQ-662 BR-12): the prompt goes on stdin" % bad)
+    if RUN["profile"] == "antigravity":
+        refused = agy_refusal(argv)
+        if refused is not None:
+            return refused
     if RUN["profile"] == "jsonl":
         RUN["opts"] = parse_jsonl(argv, top)
         if RUN["opts"].get("cd"):
             os.chdir(RUN["opts"]["cd"])
     elif RUN["profile"] == "copilot":
         RUN["opts"] = parse_copilot(argv, top)
+    elif RUN["profile"] == "antigravity":
+        RUN["opts"] = parse_agy(argv, top)
     prompt = RUN["prompt"] = sys.stdin.read()
     spec = top["reqs"].get(REQ, {})
     with open(os.path.join(HOME, "argv-%s.json" % REQ), "a", encoding="utf-8") as fh:
         fh.write(json.dumps(argv) + "\n")
-    if RUN["profile"] in ("jsonl", "copilot"):
+    if RUN["profile"] in PARSING:
         with open(os.path.join(HOME, "launch-%s.json" % REQ), "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"installed_as": installed, "argv": argv, "opts": RUN["opts"],
                                  "cwd": os.getcwd(), "prompt_lines": len(prompt.splitlines()),
                                  "env": dict(os.environ)}) + "\n")
-    parsed = RUN["profile"] in ("jsonl", "copilot")
+    parsed = RUN["profile"] in PARSING
     resume = RUN["opts"]["resume"] if parsed else "--resume" in argv
     if resume:
         check_session(RUN["opts"]["session"] if parsed else
                       argv[argv.index("--resume") + 1])
+        close_out(top, spec, argv, prompt)
+    if RUN["profile"] == "antigravity" and CLOSEOUT_MARK in prompt:
+        # agy's close-out is a fresh launch in the close-out copy (REQ-662 ADR-32).
         close_out(top, spec, argv, prompt)
     if "OPERATOR ANSWER" in prompt and spec.get("after_answer"):
         spec = dict(spec, **spec["after_answer"])

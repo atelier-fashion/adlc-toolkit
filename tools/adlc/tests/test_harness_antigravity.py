@@ -270,13 +270,17 @@ def test_no_fence_rule_is_rendered_and_no_remedy_promises_one():
 
 
 def test_a_dangerous_flag_appears_only_where_it_is_refused():
-    """AC-6: no code or adapter names it but REQ-659's refusal table, in the loader. The
-    tests name it to ban it from every launch."""
+    """AC-6: no code or adapter names it but REQ-659's refusal table, in the loader, and the
+    exec block's `forbidden_flags` (REQ-662 stage 3), which the loader requires to hold that
+    table. The tests name it to ban it from every launch."""
     grep = subprocess.run(["grep", "-rn", "dangerously-skip-permissions",
                            os.path.join(TOOLKIT, "tools", "adlc"), ADAPTER],
                           capture_output=True, text=True)
+    refused = adapter()["exec"]["forbidden_flags"]
     assert [ln for ln in grep.stdout.splitlines()
-            if "/tests/" not in ln and "/harness_adapter.py:" not in ln] == []
+            if "/tests/" not in ln and "/harness_adapter.py:" not in ln
+            and not (ln.startswith(ADAPTER + ":")
+                     and ln.split(":", 2)[2].strip()[2:] in refused)] == []
 
 
 def test_rm_fixture_is_omitted(tmp_path):

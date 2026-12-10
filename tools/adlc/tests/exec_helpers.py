@@ -141,11 +141,11 @@ class Sandbox(object):
 
     ``harness`` names the adapter, read from ``adapter_path`` when given (a test-only adapter
     loads only by path); the fake is installed under that adapter's ``binary`` name, which
-    chooses its profile (``fake_harness/exec_harness.py``: ``claude``, ``codex`` or
-    ``copilot``, or a fixture's name one of those maps). The engine is launched with
-    ``--harness <harness>`` unless a test passes another. The sandbox PATH resolves the
-    adapter's binary to the fake and no shipped harness's binary to anything else, so the
-    suite never reaches a real harness (:func:`offline_path`)."""
+    chooses its profile (``fake_harness/exec_harness.py``: ``claude``, ``codex``, ``copilot``
+    or ``agy``, the antigravity profile, or a fixture's name one of those maps). The engine is
+    launched with ``--harness <harness>`` unless a test passes another. The sandbox PATH
+    resolves the adapter's binary to the fake and no shipped harness's binary to anything else,
+    so the suite never reaches a real harness (:func:`offline_path`)."""
 
     def __init__(self, tmp_path, reqs=("REQ-901",), config="", deployable="false", lane="full",
                  component="adlc/x", mock_scenario=None, harness="claude", adapter_path=None,
@@ -300,8 +300,9 @@ class Sandbox(object):
             (self.home / name).read_text() for name in hits]
 
     def launches(self, req="REQ-901"):
-        """What the jsonl fake recorded of each launch: argv, parsed options, the working
-        directory, the prompt's line count and the environment."""
+        """What the fake recorded of each launch on a profile that parses its argv (``codex``,
+        ``copilot``, ``agy``): argv, parsed options, the working directory, the prompt's line
+        count and the environment."""
         path = self.home / ("launch-%s.json" % req)
         return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
 
@@ -310,6 +311,13 @@ class Sandbox(object):
         in order: either profile records it."""
         path = self.home / ("argv-%s.json" % req)
         return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
+
+    def sessions(self, req="REQ-901"):
+        """Each session id the fake printed for ``req``, in order, the launch's first: the one a
+        resume must carry (BR-7). ``session-<REQ>`` unless a scenario sets ``sid``, except on
+        the ``agy`` profile, which prints a new UUID per launch, as `agy` does (ADR-29)."""
+        path = self.home / ("sessions-%s.txt" % req)
+        return path.read_text().splitlines() if path.exists() else []
 
     def adapter(self):
         """The ``ExecAdapter`` the engine launches this sandbox's harness with."""
@@ -699,8 +707,9 @@ def trust_sandbox(tmp_path, monkeypatch, **kw):
 
 # ---- the shipped adapters end to end (REQ-662 TASK-267) ---------------------------------------
 #: The exec-capable adapters the approval protocol runs over: each shipped one whose stage has
-#: run (REQ-662 Amendments, 2026-11-17; Copilot's stage 2, 2026-12-08).
-EXEC_ADAPTERS = ("claude", "codex", "copilot")
+#: run (REQ-662 Amendments, 2026-11-17; Copilot's stage 2, 2026-12-08; Antigravity's stage 3,
+#: 2026-12-09, run as `agy` by the fake's antigravity profile, ADR-29).
+EXEC_ADAPTERS = ("claude", "codex", "copilot", "antigravity")
 #: An operator's own rule file in a user policy folder, beside the toolkit's: no run changes it.
 OPERATOR_RULES = 'prefix_rule(pattern = ["make", "lint"], decision = "allow")\n'
 
@@ -802,3 +811,164 @@ def popen_fails(monkeypatch, binary, when):
             raise FileNotFoundError(2, "No such file or directory", binary)
         return real(argv, *args, **kw)
     monkeypatch.setattr(subprocess, "Popen", popen)
+
+
+# ---- REQ-662 ADR-24: a session transcript in the shape `agy` 1.5.27 writes --------------------
+_REPO = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+#: The transcript `agy` 1.5.27 wrote for one probe launch (REQ-725), committed as captured, and
+#: the probe result whose `ask-tier-deny/lone-deny` evidence holds the `ERROR` record a deny
+#: left in a transcript (2026-12-09). Every record a test builds is one of these, re-filled
+#: (LESSON-869): no key is invented.
+AGY_TRANSCRIPT_FIXTURE = os.path.join(_REPO, ".adlc", "research", "harness-probes", "fixtures",
+                                      "antigravity.jsonl")
+AGY_PROBE_RESULT = os.path.join(_REPO, ".adlc", "research", "harness-probes", "antigravity.json")
+#: ADR-24's declaration, as the Antigravity block spells it.
+DENIAL_TRANSCRIPT = {
+    "root": "$HOME/.gemini/antigravity-cli/brain",
+    "dir": "{session_id}/.system_generated/logs/chunks/transcript_full",
+    "name": "*.jsonl",
+    "prompt": {"key": "type", "equals": "USER_INPUT", "text": "content"},
+    "end": {"key": "type", "equals": "PLANNER_RESPONSE", "absent": "tool_calls"},
+    "denial": {"key": "status", "equals": "ERROR", "text": "error",
+               "match": ["permission check failed for command",
+                         "Matches user-configured deny rule", "so it was auto-denied"]},
+    "command": {"calls": "tool_calls", "name_key": "name", "name": "run_command",
+                "arg": "args.CommandLine"},
+}
+#: An `ERROR` step that is no refusal: a tool that failed to run. Its text matches no `match`.
+TOOL_ERROR = "failed to run command: the shell exited before the command could start"
+
+
+def agy_fixture_records():
+    """The committed transcript's records, in order: the prompt, two calls with their results,
+    and the final reply."""
+    with open(AGY_TRANSCRIPT_FIXTURE, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
+def agy_fixture_prompt():
+    """The prompt the committed transcript's launch was sent, as its `USER_INPUT` record holds
+    it inside `agy`'s own envelope."""
+    content = agy_fixture_records()[0]["content"]
+    return content.split("<USER_REQUEST>\n", 1)[1].split("\n</USER_REQUEST>", 1)[0]
+
+
+def agy_deny_record(command):
+    """The `ERROR` record `agy` 1.5.27 left for a deny-tier command (the probe's `lone-deny`),
+    naming ``command`` where it named the probe's."""
+    with open(AGY_PROBE_RESULT, encoding="utf-8") as fh:
+        evidence = json.load(fh)["probes"]["ask-tier-deny"]["sub_results"]["lone-deny"][
+            "evidence"]["transcript"]
+    text = evidence["following"].replace(evidence["command"], "@@COMMAND@@")
+    record = json.loads(text)
+    for key in ("content", "error"):
+        record[key] = record[key].replace("@@COMMAND@@", command)
+    return record
+
+
+def agy_turn(prompt, steps=(), end=True, first_step=0):
+    """One turn's records in the committed transcript's shape: the `USER_INPUT` record with
+    ``prompt`` in `agy`'s envelope, then per step a `PLANNER_RESPONSE` calling `run_command`
+    and the step's result, then, with ``end``, the final `PLANNER_RESPONSE`, which calls
+    nothing. A step is ``(kind, command)``: ``ok`` (`DONE`, exit 0), ``fail`` (`DONE`, exit 1:
+    a command that failed is no refusal), ``deny`` (the probe's `ERROR` record) or ``error``
+    (an `ERROR` record whose text matches nothing). ``first_step`` numbers the first record."""
+    fixture = agy_fixture_records()
+    user, call, done, final = fixture[0], fixture[1], fixture[2], fixture[5]
+    head, tail = user["content"].split("<USER_REQUEST>\n", 1)
+    tail = tail[tail.index("\n</USER_REQUEST>"):]
+    records = [dict(user, content=head + "<USER_REQUEST>\n" + prompt + tail)]
+    for kind, command in steps:
+        asked = json.loads(json.dumps(call))
+        asked["tool_calls"][0]["args"]["CommandLine"] = command
+        records.append(asked)
+        if kind == "ok":
+            records.append(dict(done))
+        elif kind == "fail":
+            records.append(dict(done, content=done["content"].replace(
+                "Command exited with code 0.", "Command exited with code 1.")))
+        elif kind == "deny":
+            records.append(agy_deny_record(command))
+        elif kind == "error":
+            denied = agy_deny_record(command)
+            records.append(dict(denied, error=TOOL_ERROR,
+                                content=denied["content"].replace(denied["error"], TOOL_ERROR)))
+        else:
+            raise ValueError("no such step %r" % kind)
+    if end:
+        records.append(dict(final))
+    for index, record in enumerate(records):
+        record["step_index"] = first_step + index
+    return records
+
+
+def agy_transcript_dir(home, session_id):
+    """Where `agy` files the session's transcript chunks under ``home`` (ADR-24's ``root`` and
+    ``dir``)."""
+    return os.path.join(str(home), ".gemini", "antigravity-cli", "brain", session_id,
+                        ".system_generated", "logs", "chunks", "transcript_full")
+
+
+def write_transcript(home, session_id, records, name="00000000.jsonl", append=False):
+    """``records`` as the session's chunk ``name``, one JSON object per line, each ended by a
+    newline; appended to what is there with ``append``. Returns the chunk's path."""
+    directory = agy_transcript_dir(home, session_id)
+    os.makedirs(directory, exist_ok=True)
+    path = os.path.join(directory, name)
+    with open(path, "a" if append else "w", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(record) + "\n" for record in records))
+    return path
+
+
+def transcript_at_exit(monkeypatch, home, launch=None, closeout=None):
+    """Stand in for a harness that records its session in a transcript (REQ-662 ADR-24): once
+    the engine has reaped a launch's harness, ``launch(prompt)`` returns the records the session
+    wrote, given the prompt the engine sent it (its send tag on its first line), and they are
+    appended to the chunk file of the session id the launch's own stdout named (its
+    ``session_id``, or ``conversation_id`` as `agy` prints it); ``closeout(prompt)`` does the
+    same for the close-out, a resume or a fresh launch, after what the harness itself wrote
+    there. A script that returns None, or none given, writes nothing: a transcript the harness
+    never wrote. The engine then reads it at that exit, as it would `agy`'s."""
+    reap = se.Orchestrator.reap
+
+    def reaped(self, run, pid):
+        left = reap(self, run, pid)
+        closing = bool(run.exec.get("closeOutLive"))
+        script = closeout if closing else launch
+        if script is not None:
+            stem = "close-out.json" if closing else run.exec["logPath"]
+            prompt_name = "close-out-prompt.txt" if closing else run.exec["promptPath"]
+            doc = json.loads(read_text(run.file(stem)).splitlines()[0])
+            session = doc.get("session_id") or doc.get("conversation_id")
+            records = script(read_text(run.file(prompt_name)))
+            if records is not None:
+                write_transcript(home, session, records, append=True)
+        return left
+    monkeypatch.setattr(se.Orchestrator, "reap", reaped)
+
+
+#: The `settings`-form fixture adapter (TASK-350), `agy`-shaped, and the output it declares.
+SETTINGS_FIXTURE = os.path.join(HERE, "fixtures", "harness", "fake-exec-settings.yml")
+_SETTINGS_OUTPUT = ("    session_id: conversation_id\n    final_message: response\n"
+                    "    num_turns: num_turns\n    error_message: error\n"
+                    "    status: {key: status, ok: SUCCESS}\n")
+#: The exec fake's claude profile's object in its place, its `type` read as the status.
+_FAKE_OUTPUT = ("    session_id: session_id\n    final_message: result\n    is_error: is_error\n"
+                "    num_turns: num_turns\n    status: {key: type, ok: result}\n")
+
+
+def transcript_sandbox(tmp_path, monkeypatch, **kw):
+    """A Sandbox on the `settings`-form fixture with ADR-24's ``denial_transcript`` and
+    ``denial_continues: true`` added to its block: a harness that carries on after a denial
+    and records it only in its session transcript (`agy`'s shape). The fake answers as
+    `claude`, so its output is the claude profile's (TASK-352 gives it `agy`'s); the transcript
+    comes from :func:`transcript_at_exit`. Loaded through the loader in the engine's place."""
+    text = read_text(SETTINGS_FIXTURE)
+    assert text.count(_SETTINGS_OUTPUT) == 1 and text.endswith("  matcher: none\n")
+    text = text.replace(_SETTINGS_OUTPUT, _FAKE_OUTPUT)
+    text += "  denial_continues: true\n  denial_transcript: %s\n" % json.dumps(DENIAL_TRANSCRIPT)
+    path = tmp_path / "adapter" / "fake-exec-settings.yml"
+    path.parent.mkdir()
+    path.write_text(text, encoding="utf-8")
+    use_adapter(monkeypatch, str(path))
+    return Sandbox(tmp_path, harness="fake-exec-settings", adapter_path=str(path), **kw)

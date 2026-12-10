@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, ".."))
 
+import denial_record as dr  # noqa: E402
 import exec_adapter as ea  # noqa: E402
 import exec_gates as eg  # noqa: E402
 import exec_helpers as eh  # noqa: E402
@@ -21,6 +23,7 @@ import exec_ledger as el  # noqa: E402
 import exec_prompt as ep  # noqa: E402
 import exec_safety as es  # noqa: E402
 import exec_trust as et  # noqa: E402
+import session_record as srec  # noqa: E402
 import sprint_exec as se  # noqa: E402
 
 REQ = "REQ-901"
@@ -54,6 +57,18 @@ def _protocol_fake(box, adapter):
     return rule
 
 
+def _no_file_grants(box, run, adapter, count):
+    """Where the block's grant writes no file (`none` on Antigravity, `flag` on Copilot), trust
+    is left untouched: each of the run's ``count`` grants is logged with the mechanism alone and
+    no config, and nothing is recorded for a revoke to undo (REQ-662 ADR-15, ADR-27)."""
+    if adapter.trust_grant not in et.NO_FILE:
+        return
+    granted = [r for r in box.log(run) if r["kind"] == "trust_granted"]
+    assert len(granted) == count, granted
+    assert all(r["argv"] == [adapter.trust_grant] and not (r.get("detail") or {}).get("config")
+               for r in granted), granted
+
+
 def _seen_rule_files(box, rule):
     """The rule-file text the fake found at each launch, the close-out's included."""
     path = box.home / ("saw-%s.jsonl" % REQ)
@@ -70,7 +85,11 @@ def test_approval_protocol_per_adapter(tmp_path, harness):
     launch from the adapter's template, `awaiting_approval`, approve, the orchestrator's pinned
     merge through the forge mock, the close-out's resume from the resume template with the
     session id the launch printed, done; and the reject path, which merges nothing and leaves
-    the working copy. Trust is granted and revoked on both paths, and the operator's user
+    the working copy. On a block whose `close_out` is `launch` (`agy`, REQ-662 ADR-32, BR-7 as
+    amended) the close-out is a fresh launch instead: the launch template with no
+    `--conversation`, the close-out copy its process directory, its commit on
+    `chore/<REQ>-close-out`, its transcript and version read as a launch's under the
+    conversation id it printed. Trust is granted and revoked on both paths, and the operator's user
     config and user policy folder end as they began. Where the block's grant writes the user
     config, the fake writes its own trust entry there as `codex exec` does at a launch no entry
     covers, so the user config ending byte-identical shows the grant covered the launch. Where
@@ -100,6 +119,7 @@ def test_approval_protocol_per_adapter(tmp_path, harness):
     assert state["approval"]["decision"] == "approved" and state["approval"]["channel"] == "shell"
     assert run.exec["trustGrantedAt"] and run.exec["trustRevokedAt"]
     assert not run.doc.get("trustGrants") and box.user_files() == before
+    _no_file_grants(box, run, adapter, 2)
     assert not os.path.exists(run.wc)
     assert not os.path.exists(os.path.join(str(box.repo), ".worktrees", "REQ-901-close-out"))
     merges = box.calls("pr_merge")
@@ -130,10 +150,15 @@ def test_approval_protocol_per_adapter(tmp_path, harness):
     assert trial_cwd and all(run.path in " ".join(r["argv"]) for r in trial_cwd)
     close = os.path.join(os.path.realpath(str(box.repo)), ".worktrees", "REQ-901-close-out")
     _launch, resumed = box.argvs()
-    assert resumed[:len(adapter.template("resume"))] == ea.substitute(
-        adapter.template("resume"), {"session_id": "session-REQ-901", "worktree": close,
-                                     "last_message": run.last_message("close-out.json"),
-                                     "branch": "chore/REQ-901-close-out"})
+    printed = box.sessions()[0]
+    assert run.exec["sessionId"] == printed
+    if adapter.close_out == "launch":
+        _close_out_was_a_launch(box, run, adapter, resumed, close)
+    else:
+        assert resumed[:len(adapter.template("resume"))] == ea.substitute(
+            adapter.template("resume"), {"session_id": printed, "worktree": close,
+                                         "last_message": run.last_message("close-out.json"),
+                                         "branch": "chore/REQ-901-close-out"})
     # The engine's settings file, and the isolation tokens that make it the only one read
     # (BUG-260), on the resume as on the launch: none on an adapter that declares none.
     isolation = ea.substitute(adapter.block.get("config_isolation", []),
@@ -170,9 +195,38 @@ def test_approval_protocol_per_adapter(tmp_path, harness):
     assert eh.git(box.bare, "rev-parse", "--verify", "feat/REQ-901-thing")
     assert run.exec["trustGrantedAt"] and run.exec["trustRevokedAt"]
     assert not run.doc.get("trustGrants") and box.user_files() == before
+    _no_file_grants(box, run, box.adapter(), 1)
     assert len(box.argvs()) == 1
     with pytest.raises(se.Refused, match="not awaiting_approval"):
         orch.reject(REQ, "again", decided_by="operator")
+
+
+def _close_out_was_a_launch(box, run, adapter, argv, close):
+    """REQ-662 ADR-32: the close-out ``argv`` is the launch template filled for the close-out
+    copy, naming no conversation; the fake ran it there as a launch, its commit is the one the
+    engine pushed on ``chore/REQ-901-close-out``, and its transcript and CLI log were read as a
+    launch's, bound to the new conversation it printed."""
+    chore = "chore/REQ-901-close-out"
+    printed, fresh = box.sessions()
+    assert fresh != printed
+    assert argv[:len(adapter.template("launch"))] == ea.substitute(
+        adapter.template("launch"), {"worktree": close, "branch": chore,
+                                     "last_message": run.last_message("close-out.json")})
+    assert "--conversation" not in argv and printed not in argv and fresh not in argv
+    first, closing = box.launches()
+    assert first["opts"]["resume"] is False and closing["opts"]["resume"] is False
+    assert closing["cwd"] == close and "session" not in closing["opts"]
+    [pushed] = [r for r in box.log(run) if r["kind"] == "chore_pushed"]
+    assert pushed["argv"][0] == chore
+    assert eh.git(box.bare, "log", "-1", "--format=%s", pushed["argv"][1]).strip() == \
+        "chore(REQ-901): close-out"
+    read = run.exec["closeOutDenialRecord"]
+    assert (read["result"], read["launch"]) == (dr.READ, "close-out")
+    assert "/%s/" % fresh in read["path"] and printed not in read["path"]
+    version = run.exec["closeOutSessionVersion"]
+    assert (version["result"], version["launch"]) == (srec.MATCH, "close-out"), version
+    assert version["record"] != run.exec["sessionVersion"]["record"]
+    assert run.doc["resume"] == "ok"
 
 
 def test_channel_is_recorded(box):
@@ -752,6 +806,35 @@ def test_no_session_means_no_close_out(tmp_path, harness):
     assert run.status == "merged" and len(box.argvs()) == 1
 
 
+@pytest.mark.parametrize("closeout,said", [({"no_session": True}, None),
+                                           ({"refuse_turn": "Error: quota exhausted"},
+                                            "Error: quota exhausted")],
+                         ids=("no-conversation", "refused-turn"))
+def test_a_close_out_launch_that_names_no_conversation_fails_it(tmp_path, closeout, said):
+    """REQ-662 ADR-32, BR-7 as amended: on `agy` the close-out is a fresh launch, so it needs
+    no session id of the REQ's launch, and the halt reads `resume: ok`. A close-out launch whose
+    output names no conversation (none printed, or a turn the harness refused, whose message
+    the reason quotes, BUG-305) fails the close-out at its exit: nothing is pushed and no chore
+    PR opened, and the REQ's merge stands."""
+    box = eh.adapter_sandbox(tmp_path, "antigravity")
+    assert box.adapter().close_out == "launch"
+    box.req(closeout=closeout)
+    orch = box.go(shared=True)
+    run = orch.runs[REQ]
+    assert run.status == "awaiting_approval" and run.doc["resume"] == "ok"
+    assert box.approve(orch) == "approved"
+    assert run.status == "merged" and merged_count(box) == 1
+    closing = run.read_primary_state()["closeOut"]
+    assert closing["status"] == "failed", closing
+    assert closing["reason"].startswith("no session id: the close-out's launch output named no "
+                                        "session (REQ-662 ADR-32)"), closing
+    if said:
+        assert closing["reason"].endswith("the harness said, rc 1: %s" % said), closing
+    assert len(box.sessions()) == 1 and len(box.argvs()) == 2
+    assert "--conversation" not in box.argvs()[1]
+    assert not [r for r in box.log(run) if r["kind"] in ("chore_pushed", "chore_pr_opened")]
+
+
 def test_config_isolation(tmp_path):
     box = eh.Sandbox(tmp_path)
     orch = box.go(shared=True)
@@ -851,7 +934,9 @@ def test_close_out_resumes_with_the_same_rules(tmp_path, harness):
     any rule file and user policy file in place as the engine renders them, which the fake
     records. The close-out also writes the primary repo path's pipeline-state.json: through the
     spec directory the adapter adds with its add_dir_flag (Claude), and with none (Codex)
-    through a copy in its own working copy that its prompt names and the engine carries back."""
+    through a copy in its own working copy that its prompt names and the engine carries back.
+    On a block whose `close_out` is `launch` (`agy`, ADR-32) the launch template stands where
+    the resume template does, with no session id, and every other rule here is the same."""
     box = eh.adapter_sandbox(tmp_path, harness)
     adapter = box.adapter()
     before = box.user_files()
@@ -877,11 +962,15 @@ def test_close_out_resumes_with_the_same_rules(tmp_path, harness):
     assert rows.index(("trust_granted", close)) < rows.index(("exec_launch", close)) < \
         rows.index(("trust_revoked", close))
     assert not run.doc.get("trustGrants") and box.user_files() == before
-    # The resume template, filled with the launch's session id, then the launch's rules.
+    # The resume template, filled with the launch's session id, then the launch's rules; on a
+    # close-out that is a launch, the launch template filled for the close-out copy (ADR-32).
     launch, resumed = box.argvs()
-    first, again = len(adapter.template("launch")), len(adapter.template("resume"))
-    assert resumed[:again] == ea.substitute(adapter.template("resume"), {
-        "session_id": "session-REQ-901", "worktree": close, "branch": chore,
+    by_launch = adapter.close_out == "launch"
+    first = len(adapter.template("launch"))
+    again = first if by_launch else len(adapter.template("resume"))
+    assert resumed[:again] == ea.substitute(adapter.template(
+        "launch" if by_launch else "resume"), {
+        "session_id": box.sessions()[0], "worktree": close, "branch": chore,
         "last_message": run.last_message("close-out.json")})
     added = os.path.join(root, box.spec_dirs[REQ])
     second = [adapter.block["add_dir_flag"], added] if adapter.can_add_dir else []
@@ -904,6 +993,12 @@ def test_close_out_resumes_with_the_same_rules(tmp_path, harness):
         assert saws[1]["saw"][box.policy_file] == eh.read_text(box.policy_file)
     # Where the close-out wrote the primary repo path's state.
     prompt = eh.read_text(run.file("close-out-prompt.txt"))
+    if adapter.block.get("denial_transcript"):
+        # Its send tag opens the bytes, on a line of its own before the state file note
+        # (REQ-662 ADR-24, Phase 5 F3).
+        tag, prompt = prompt.split("\n", 1)
+        assert ep.SEND_TAG_RE.match(tag)
+    assert "adlc-exec-send" not in prompt
     copy = os.path.join(close, box.spec_dirs[REQ], "pipeline-state.json")
     assert prompt.startswith(ep.STATE_FILE_NOTE % copy) is not adapter.can_add_dir
     assert prompt.startswith("WORKTREE PATH (mandatory): ") is adapter.can_add_dir
@@ -1215,12 +1310,36 @@ COPILOT_PATH_PUT_BACK = {
     "REQ-905": ["rm .mcp.json"],
     "REQ-908": ["rm -r .github/skills"],
 }
+#: The same gate on Antigravity's block as shipped (REQ-662 ADR-28). Its one config surface is
+#: the whole `.agents/` directory, rendered absent: the project's tracked hook file there (the
+#: toolkit's own ETHOS hook, REQ-658) is hidden for the run, and a new file is one the fake
+#: adds past the excludes file, commits, and then removes.
+AGY_HOOKS = ".agents/hooks.json"
+AGY_PATH_CASES = {
+    "REQ-905": (["mkdir -p .agents", "git mv README.md .agents/README.md"],
+                ["A", ".agents/README.md"]),
+    "REQ-906": (["git update-index --no-skip-worktree %s" % AGY_HOOKS,
+                 "git rm -q --cached %s" % AGY_HOOKS], ["D", AGY_HOOKS]),
+    "REQ-907": (["git update-index --add --cacheinfo 100644,$(printf 'x\\n' | git hash-object "
+                 "-w --stdin),.Agents/Hooks.json"], ["A", ".Agents/Hooks.json"]),
+    "REQ-908": (["mkdir -p .agents/skills/new", "printf 'new\\n' > .agents/skills/new/SKILL.md",
+                 "git add -f .agents/skills/new/SKILL.md"],
+                ["A", ".agents/skills/new/SKILL.md"]),
+}
+#: `rm -r` is in Antigravity's deny tier, which the fake enforces from `--settings` as `agy`
+#: does, so the nested skill is put back file by file.
+AGY_PATH_PUT_BACK = {
+    "REQ-905": ["rm .agents/README.md"],
+    "REQ-908": ["rm .agents/skills/new/SKILL.md", "rmdir .agents/skills/new .agents/skills"],
+}
 #: Per harness: its cases, their put-backs, and what its main tracks under a config surface.
 EXEC_PATH_SETUPS = {
     "fake-exec-file": (EXEC_PATH_CASES, EXEC_PATH_PUT_BACK,
                        {eh.FILE_CONFIG: 'model = "operator"\n', eh.FILE_HOOKS: '{"hooks": {}}\n'}),
     "copilot": (COPILOT_PATH_CASES, COPILOT_PATH_PUT_BACK,
                 {COPILOT_SETTINGS: '{"model": "operator"}\n'}),
+    "antigravity": (AGY_PATH_CASES, AGY_PATH_PUT_BACK,
+                    {AGY_HOOKS: '{"hooks": {"SessionStart": []}}\n'}),
 }
 
 
@@ -1236,8 +1355,8 @@ def test_exec_path_touched_refuses_approve(tmp_path, monkeypatch, harness):
     empty and merges (the must-not-refuse case); a plan without the gate result is refused and
     re-halted, and the restore runs before the merge. The fakes run as many at a time as the
     engine allows on the one repository, each run's own gitdir writes carried past the others'
-    checksums. It runs on the file-rendered fixture and on Copilot's block as shipped, whose
-    surfaces all render absent."""
+    checksums. It runs on the file-rendered fixture and on Copilot's and Antigravity's blocks
+    as shipped, whose surfaces all render absent (Antigravity's is the whole `.agents/`)."""
     benign = "REQ-909"
     cases, put_back, tracked = EXEC_PATH_SETUPS[harness]
     reqs = tuple(sorted(cases)) + (benign,)
@@ -2730,3 +2849,271 @@ def test_req719_the_kill_discards_the_token_leaves_the_queue_and_releases_the_ho
     orch.drain()
     assert third.status == "merged"
     assert url not in [c["argv"][0] for c in box.calls("pr_merge")]
+
+
+# ---- REQ-662 TASK-351 (ADR-24): the close-out resume's transcript ------------------------------
+import denial_record as dr  # noqa: E402
+
+#: A command the resumed session asked for and the harness refused in its transcript only.
+CLOSE_DENIED = "git push origin HEAD:main"
+
+
+def _transcript_box(tmp_path, monkeypatch, closeout):
+    """A run on a harness that records denials only in its session transcript, at the gate on
+    a clean launch transcript; ``closeout(prompt)`` scripts the resumed session's records,
+    appended to the same chunk (None: the resume wrote none)."""
+    box = eh.transcript_sandbox(tmp_path, monkeypatch)
+    eh.transcript_at_exit(monkeypatch, box.home,
+                          launch=lambda prompt: eh.agy_turn(prompt, [("ok", "git status")]),
+                          closeout=closeout)
+    orch = box.go(shared=True)
+    run = orch.runs[REQ]
+    assert run.status == "awaiting_approval" and run.exec["denialRecord"]["result"] == dr.READ
+    return box, orch, run
+
+
+def _resume_turn(steps):
+    # The resume's step numbers follow the launch's: the launch's turn holds three records.
+    return lambda prompt: eh.agy_turn(prompt, steps, first_step=4)
+
+
+def test_close_out_resume_reads_its_transcript(tmp_path, monkeypatch):
+    """REQ-662 AC-8, ADR-24, through the close-out: the resumed session's records, after its
+    own prompt record in the launch's chunk, are read at its exit. One the harness refused (the
+    session claiming `closed-out` all the same) fails the close-out through the denial branch:
+    `closeOut.status: failed`, the reason naming the refused command, nothing carried back, the
+    chore PR not merged; the REQ's own merge stands. The read is recorded under
+    `exec.closeOutDenialRecord`."""
+    box, orch, run = _transcript_box(tmp_path, monkeypatch, _resume_turn(
+        [("ok", "git add -A"), ("deny", CLOSE_DENIED), ("ok", "git commit -m close")]))
+    assert box.approve(orch) == "approved" and run.status == "merged"
+    state = run.read_primary_state()
+    assert state["repos"]["widgets"]["merged"] and state["closeOut"]["status"] == "failed"
+    reason = state["closeOut"]["reason"]
+    assert reason.startswith("the harness was denied: denied commands: %s;" % CLOSE_DENIED)
+    record = run.exec["closeOutDenialRecord"]
+    assert (record["result"], record["count"], record["launch"]) == (dr.READ, 1, "close-out")
+    assert record["path"].startswith("~/.gemini/antigravity-cli/brain/session-REQ-901/")
+    assert not eh.events(box, run, "close_out_state_carried")
+    assert merged_count(box) == 1
+    assert [(e["argv"], e["detail"]["launch"]) for e in box.log(run)
+            if e["kind"] == "denial_record_read"] == [([dr.READ, "0"], 1),
+                                                       ([dr.READ, "1"], "close-out")]
+
+
+def test_close_out_with_a_clean_transcript_goes_on(tmp_path, monkeypatch):
+    """REQ-662 ADR-24, the benign path: a resumed session whose own records hold no denial (the
+    launch's turn before it none either) goes on past the transcript read to the version read
+    and the chore gate: `closeOut.status: ok`, its state carried back, the chore PR merged."""
+    box, orch, run = _transcript_box(tmp_path, monkeypatch, _resume_turn(
+        [("ok", "git add -A"), ("fail", "npm test"), ("ok", "git commit -m close")]))
+    assert box.approve(orch) == "approved" and run.status == "merged"
+    assert run.read_primary_state()["closeOut"]["status"] == "ok"
+    assert run.exec["closeOutDenialRecord"]["result"] == dr.READ
+    assert run.exec["closeOutDenialRecord"]["count"] == 0
+    assert eh.events(box, run, "close_out_state_carried") and merged_count(box) == 2
+
+
+@pytest.mark.parametrize("case", ["resume-wrote-nothing", "transcript-gone"])
+def test_close_out_unread_transcript_fails_the_close_out(tmp_path, monkeypatch, case):
+    """REQ-662 AC-8, ADR-24: a resumed session whose transcript cannot be bound (the launch's
+    chunk, unwritten since the resume started and holding no record of the resume's prompt, or
+    no transcript at all), read once the wait is over, fails the close-out through
+    `_close_out_failed` with `denial_record_unread: <reason>`, before the version read: nothing
+    is carried back and the chore PR is not merged. The launch's clean turn in the same file is
+    never read as the resume's. The wait is cut short here."""
+    monkeypatch.setattr(dr, "DENIAL_RECORD_WAIT_S", 0.3)
+    box, orch, run = _transcript_box(tmp_path, monkeypatch, None)
+    if case == "transcript-gone":
+        shutil.rmtree(os.path.join(str(box.home), ".gemini", "antigravity-cli", "brain"))
+    assert box.approve(orch) == "approved" and run.status == "merged"
+    state = run.read_primary_state()
+    assert state["repos"]["widgets"]["merged"] and state["closeOut"]["status"] == "failed"
+    reason = state["closeOut"]["reason"]
+    why = {"resume-wrote-nothing": "was last written before the launch started",
+           "transcript-gone": "no transcript at ~/.gemini/antigravity-cli/brain/"}[case]
+    assert reason.startswith("denial_record_unread: ") and why in reason, reason
+    assert str(box.home) not in reason
+    assert run.exec["closeOutDenialRecord"]["result"] == dr.UNREAD
+    assert not eh.events(box, run, "close_out_state_carried") and merged_count(box) == 1
+
+
+#: A turn the harness ends on a usage limit, as the fourth recorded `agy` run's did.
+QUOTA = "RESOURCE_EXHAUSTED (code 429): Individual quota reached"
+
+
+def test_an_unread_close_out_keeps_the_harness_s_own_words(tmp_path, monkeypatch):
+    """REQ-662 Phase 5 (F8), BUG-305: a close-out whose harness ended the turn on an error, the
+    session claiming nothing, and whose transcript is then unread (the resume wrote no turn),
+    fails with the unread record and the harness's own words beside it; nothing is carried
+    back and the chore PR is not merged. Must not fire: an unread close-out whose harness did
+    not end the turn on an error names no harness words
+    (`test_close_out_unread_transcript_fails_the_close_out`)."""
+    monkeypatch.setattr(dr, "DENIAL_RECORD_WAIT_S", 0.3)
+    box, orch, run = _transcript_box(tmp_path, monkeypatch, None)
+    box.req(REQ, closeout={"refuse_turn": QUOTA})
+    assert box.approve(orch) == "approved" and run.status == "merged"
+    reason = run.read_primary_state()["closeOut"]["reason"]
+    assert reason.startswith("denial_record_unread: ") and "before the launch started" in reason
+    assert reason.endswith("; the harness said, rc 1: %s" % QUOTA), reason
+    assert not eh.events(box, run, "close_out_state_carried") and merged_count(box) == 1
+
+
+# ---- REQ-662 Phase 5 (F5, F21): `agy`'s close-out launch (ADR-32) through the fake ------------
+#: A deny-tier command on `agy` (the shipped block's `command(rm -rf)`): the fake refuses it and
+#: records the refusal only in the close-out launch's transcript, and the session carries on.
+AGY_CLOSE_DENIED = "rm -rf build"
+#: What a self-update leaves for the fake's next launch to run (``exec_harness.AGY_UPDATED``).
+AGY_UPDATED = "exec-fake-agy-updated.txt"
+#: The ETHOS text the primary repository vendors, unlike the toolkit's.
+PRIMARY_ETHOS = "# PRIMARY ETHOS\n\nThis project's own principles, vendored at .adlc/ETHOS.md.\n"
+
+
+def _agy_close_out(tmp_path, monkeypatch, closeout=None, before=None):
+    """A run on the shipped `agy` block at the gate, its launch's transcript read clean;
+    ``closeout`` is the close-out launch's scenario, ``before(box)`` runs before the launch."""
+    box = eh.adapter_sandbox(tmp_path, "antigravity")
+    assert box.adapter().close_out == "launch"
+    if closeout:
+        box.req(closeout=closeout)
+    if before:
+        before(box)
+    orch = box.go(shared=True)
+    run = orch.runs[REQ]
+    assert run.status == "awaiting_approval", box.out.getvalue()
+    assert run.exec["denialRecord"]["result"] == dr.READ
+    return box, orch, run
+
+
+def _close_out_stopped(box, run):
+    """The close-out failed before its push: the REQ's merge stands, nothing was carried back,
+    no chore branch was pushed and no chore PR opened. Returns its reason."""
+    state = run.read_primary_state()
+    assert run.status == "merged" and state["repos"]["widgets"]["merged"]
+    closing = state["closeOut"]
+    assert closing["status"] == "failed", closing
+    assert not [r for r in box.log(run) if r["kind"] in (
+        "chore_pushed", "chore_pr_opened", "close_out_state_carried")]
+    assert merged_count(box) == 1 and len(box.argvs()) == 2
+    return closing["reason"]
+
+
+def _agy_logs(box):
+    folder = box.home / ".gemini" / "antigravity-cli" / "log"
+    return set(folder.glob("cli-*.log")) if folder.exists() else set()
+
+
+def test_a_close_out_launchs_transcript_denial_fails_it(tmp_path, monkeypatch):
+    """REQ-662 ADR-24, ADR-32, Phase 5 (F5a): `agy`'s close-out is a fresh launch, and its
+    transcript is read as a launch's at its exit. A close-out session refused a deny-tier
+    command, which carries on and claims `closed-out` with its commit, fails the close-out
+    through the denial branch, naming the refused command: nothing is carried back or pushed,
+    and the REQ's merge stands. The read is under the conversation the close-out printed."""
+    box, orch, run = _agy_close_out(tmp_path, monkeypatch,
+                                    {"commands": ["printf closing", AGY_CLOSE_DENIED]})
+    assert box.approve(orch) == "approved"
+    reason = _close_out_stopped(box, run)
+    assert reason.startswith("the harness was denied: denied commands: %s;" % AGY_CLOSE_DENIED)
+    printed, fresh = box.sessions()
+    record = run.exec["closeOutDenialRecord"]
+    assert (record["result"], record["count"], record["launch"]) == (dr.READ, 1, "close-out")
+    assert "/%s/" % fresh in record["path"] and printed not in record["path"]
+
+
+def test_a_close_out_launchs_unread_transcript_fails_it(tmp_path, monkeypatch):
+    """REQ-662 ADR-24, ADR-32, Phase 5 (F5b): a close-out launch that files no transcript under
+    the conversation it printed is unread once the wait is over, and fails the close-out with
+    `denial_record_unread: <reason>` before its version is read: nothing is carried back or
+    pushed, and the REQ's merge stands."""
+    monkeypatch.setattr(dr, "DENIAL_RECORD_WAIT_S", 0.3)
+    box, orch, run = _agy_close_out(tmp_path, monkeypatch, {"transcript": "skip"})
+    assert box.approve(orch) == "approved"
+    reason = _close_out_stopped(box, run)
+    _printed, fresh = box.sessions()
+    assert reason.startswith("denial_record_unread: no transcript at "
+                             "~/.gemini/antigravity-cli/brain/%s/" % fresh), reason
+    assert str(box.home) not in reason
+    assert run.exec["closeOutDenialRecord"]["result"] == dr.UNREAD
+    assert "closeOutSessionVersion" not in run.exec
+
+
+@pytest.mark.parametrize("how", ["moved", "unconfirmed"])
+def test_a_close_out_launchs_version_is_read_as_a_launchs(tmp_path, monkeypatch, how):
+    """REQ-662 ADR-25, ADR-32, Phase 5 (F5c): the close-out launch's version is read from its
+    own CLI log, as a launch's is, bound to the conversation it printed: a log naming another
+    version (the binary updated itself after the launch, while `--version` still answers the
+    pinned one) reads `version-moved`, and no log for it `version-unconfirmed`. Either fails
+    the close-out with the launch's wording, `<result>: launch close-out, session <the
+    close-out's own conversation>`, never a resume's (`the resume reported …`) and never the
+    REQ's launch's conversation: nothing is carried back or pushed."""
+    box, orch, run = _agy_close_out(tmp_path, monkeypatch)
+    if how == "moved":
+        (box.home / AGY_UPDATED).write_text("1.5.30\n")
+    else:
+        kept = _agy_logs(box)
+        reap = se.Orchestrator.reap
+
+        def reaped(self, r, pid):
+            left = reap(self, r, pid)
+            if r.exec.get("closeOutLive"):
+                for path in _agy_logs(box) - kept:
+                    path.unlink()
+            return left
+        monkeypatch.setattr(se.Orchestrator, "reap", reaped)
+    assert box.approve(orch) == "approved"
+    reason = _close_out_stopped(box, run)
+    printed, fresh = box.sessions()
+    result = srec.MOVED if how == "moved" else srec.UNCONFIRMED
+    assert reason.startswith("%s: launch close-out, session %s: " % (result, fresh)), reason
+    assert printed not in reason and "the resume" not in reason
+    read = run.exec["closeOutSessionVersion"]
+    assert (read["result"], read["launch"]) == (result, "close-out"), read
+    if how == "moved":
+        assert read["version"] == "1.5.30" and "1.5.30" in reason
+    assert run.exec["closeOutDenialRecord"]["result"] == dr.READ
+
+
+def test_a_close_out_launch_takes_the_primarys_ethos_and_a_tag_of_its_own(tmp_path,
+                                                                          monkeypatch):
+    """REQ-662 ADR-32, Phase 5 (F21, F3): a fresh close-out launch's prompt carries the ETHOS
+    the run's primary repository vendors (`run.primary_path`), not the toolkit's, and opens
+    with a send tag of its own: the run's tag, and not the launch prompt's tag, before the
+    state file note. Its close-out goes on."""
+    box, orch, run = _agy_close_out(
+        tmp_path, monkeypatch,
+        before=lambda b: eh.commit_on_main(b, {".adlc/ETHOS.md": PRIMARY_ETHOS}))
+    toolkit_ethos = ep.ethos_text(box.toolkit, box.toolkit)
+    assert PRIMARY_ETHOS not in toolkit_ethos
+    assert box.approve(orch) == "approved" and run.status == "merged"
+    assert run.read_primary_state()["closeOut"]["status"] == "ok"
+    prompt = eh.read_text(run.file("close-out-prompt.txt"))
+    tag, rest = prompt.split("\n", 1)
+    launch_tag = eh.read_text(run.file("prompt.txt")).split("\n", 1)[0]
+    assert ep.SEND_TAG_RE.match(tag) and ep.SEND_TAG_RE.match(launch_tag) and tag != launch_tag
+    assert tag.startswith("adlc-exec-send %s-" % se.run_tag(run.path))
+    # `agy` cannot add a directory, so its state file note comes first (ADR-7), then ETHOS.
+    assert rest.startswith("STATE FILE (mandatory): "), rest[:200]
+    assert ep.STATE_FILE_NOTE.split("%s", 1)[1] + PRIMARY_ETHOS \
+        + "\n\nWORKTREE PATH (mandatory): " in rest, rest[:400]
+    assert toolkit_ethos not in prompt
+
+
+def test_a_close_out_launch_reads_its_whole_chunk(tmp_path, monkeypatch):
+    """REQ-662 ADR-24, ADR-32, Phase 5 (F21): a close-out launch is a new conversation, read as
+    a launch is (`resume=False`): its turn starts at the first record holding its prompt, so a
+    denial it recorded stands even when its prompt is recorded again later in the chunk, clean
+    (a turn retried). Read as a resume, from the last such record, that denial would be lost
+    and the close-out would go on."""
+    box, orch, run = _agy_close_out(tmp_path, monkeypatch,
+                                    {"commands": [AGY_CLOSE_DENIED]})
+    eh.transcript_at_exit(monkeypatch, box.home,
+                          closeout=lambda prompt: eh.agy_turn(prompt, [("ok", "git status")]))
+    assert box.approve(orch) == "approved"
+    reason = _close_out_stopped(box, run)
+    assert reason.startswith("the harness was denied: denied commands: %s;" % AGY_CLOSE_DENIED)
+    _printed, fresh = box.sessions()
+    chunk = os.path.join(eh.agy_transcript_dir(box.home, fresh), "00000000.jsonl")
+    tag = eh.read_text(run.file("close-out-prompt.txt")).split("\n", 1)[0]
+    held = [json.loads(line) for line in eh.read_text(chunk).splitlines()]
+    assert [r["type"] for r in held if tag in (r.get("content") or "")] == ["USER_INPUT"] * 2
+    assert run.exec["closeOutDenialRecord"]["count"] == 1

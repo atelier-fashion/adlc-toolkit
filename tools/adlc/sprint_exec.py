@@ -35,6 +35,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import denial_record as dr  # noqa: E402
 import exec_adapter as ea  # noqa: E402
 import exec_gates as eg  # noqa: E402
 import exec_ledger as el  # noqa: E402
@@ -959,9 +960,11 @@ class Orchestrator(object):
         # that, the operator's and the project's own allowlists would widen the tiers. An
         # adapter with no isolation flags is isolated by its config surfaces instead, which the
         # engine renders whole before every launch and resume (REQ-662 ADR-4).
+        # With the adapter's pinned values, so the call cannot update the binary the verdict
+        # just read (REQ-662 ADR-23).
         help_out = subprocess.run([batch.binary, "--help"], stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, universal_newlines=True,
-                                  env=self.environ).stdout
+                                  env=adapter.pinned_env(self.environ)).stdout
         if adapter.block.get("config_isolation") and not adapter.isolation_available(help_out):
             raise Refused("%s --help does not list the config-isolation flags %s, so a launch "
                           "would read settings files the engine does not control (BUG-260)"
@@ -1286,7 +1289,9 @@ class Orchestrator(object):
 
     def _pipeline_prompt(self, run, adapter, answer=None):
         """``run``'s pipeline prompt for its next launch, under the sandbox commit mode its
-        record holds now (REQ-726 ADR-8). A refusal is said and raised as :class:`Refused`."""
+        record holds now (REQ-726 ADR-8), opened by a send tag of its own where the adapter
+        reads its transcript (:meth:`_send_tag`). A refusal is said and raised as
+        :class:`Refused`."""
         try:
             return ep.pipeline_prompt(self.toolkit, self.primary, run.req, run.doc["branch"],
                                       self.primary, run.wc, answer=answer, adapter=adapter,
@@ -1294,10 +1299,22 @@ class Orchestrator(object):
                                       state=run.primary_state_path(),
                                       commit_mode=_commit_mode(run), fetched=self._fetched(run),
                                       integration_branches=run.doc.get("integrationBranches"),
-                                      runner=run.doc.get("runnerLauncher"))
+                                      runner=run.doc.get("runnerLauncher"),
+                                      tag=self._send_tag(run, adapter))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             raise Refused(str(exc))
+
+    @staticmethod
+    def _send_tag(run, adapter):
+        """REQ-662 ADR-24: on a block declaring ``denial_transcript``, the line a prompt sent
+        to the harness opens with (:func:`exec_prompt.send_tag`): the run's tag and a nonce
+        drawn for that one prompt, so a launch, a relaunch and a close-out each open with their
+        own, and ``denial_record`` binds the session's turn by it. None on every other block,
+        whose prompt bytes are unchanged."""
+        if not adapter.block.get("denial_transcript"):
+            return None
+        return ep.send_tag(run_tag(run.path))
 
     def _prompt_basis(self, run):
         """What a pipeline prompt built now says that only the launch decides: the sandbox
@@ -1651,7 +1668,8 @@ class Orchestrator(object):
     def _bypass_check(self, adapter, roots, where, run=None, commit_roots=None):
         """BR-16: a ``bypass_config_keys`` key set to anything but the toolkit's own value, in
         the user config or the config of a working copy in ``roots``, refuses the launch or
-        the resume, and so does a config that cannot be read with certainty. With a ``run``,
+        the resume, and so does a config that cannot be read with certainty, and so does a
+        ``bypass_config_files`` path that is present (REQ-662 ADR-32). With a ``run``,
         its log names the refusal as ``adapter_refused``. ``commit_roots`` maps a working copy
         to the commit roots the engine last rendered into its config, the one value of the
         writable-roots key the scan accepts there (REQ-726 BR-7). A path-keyed map (REQ-662
@@ -2809,6 +2827,12 @@ class Orchestrator(object):
         # The harness's own stderr, never the model's message, is where a refusal line is
         # looked for (REQ-662 ADR-6).
         stderr = self._read_text(run.file(stem.replace(".json", ".stderr.log"))) or ""
+        # A harness that records a denial only in its session transcript: its denials join the
+        # result here, before the line events, the exit class and the stream checks read them
+        # (REQ-662 ADR-24).
+        unread = self._denial_record(run, result, run.exec.get("promptPath"),
+                                     self._launch_started(run), "denialRecord",
+                                     run.doc["launches"], run.wc)
         # Recorded before any branch below decides the terminal, which they never change
         # (REQ-726 ADR-7, BR-21).
         self._line_events(run, stem, result, stderr)
@@ -2839,6 +2863,15 @@ class Orchestrator(object):
             run.doc.setdefault("notes", []).append(parsed)
             notes = state.get("notes") if isinstance(state.get("notes"), list) else []
             state = dict(state, notes=notes + [parsed])
+        if unread:
+            # A transcript the engine cannot bind or read is a denial it cannot rule out
+            # (REQ-662 ADR-24): noted whatever ends the run, and it blocks the run below.
+            run.doc.setdefault("notes", []).append(unread)
+        # Unless no session ran: a launch whose output names no session and already reads
+        # `error` is judged by that error, and its unread record is a note only (ADR-24). Such
+        # a run never reaches the gate, so one whose state would halt it there is blocked.
+        unread_blocks = bool(unread) and not (klass == "error" and not result["session_id"]
+                                              and state.get("status") != "awaiting_approval")
         # The object store first: a violation there stops the box, and every exit check after
         # it then reads the stopped tree, as after a changed common gitdir (REQ-726 Phase 5).
         hits = self._object_store_hits(run)
@@ -2879,6 +2912,13 @@ class Orchestrator(object):
             self._terminal(run, "failed", "other", state, note=moved)
         elif hits or surface_hits:
             self._block(run, state, "%s: %s" % (PROTOCOL, "; ".join(hits + surface_hits)))
+        elif unread_blocks:
+            # The session's transcript could not be bound to this launch or read whole, so a
+            # denial it recorded cannot be ruled out: the run is blocked, never halted at the
+            # gate and never `ok`; an `answer` relaunches it (REQ-662 ADR-24, BR-6). A turn the
+            # harness itself ended on an error, with no claim, keeps its own words beside the
+            # unread record, so a usage limit reads as one (BUG-305).
+            self._block(run, state, self._unread_reason(unread, result, rc, claim))
         elif adapter.exit_denied(rc):
             # Before the halt: the harness itself exited with a code its exit_codes map to
             # denied, so the run is blocked whatever the model wrote to state, never a completed
@@ -2964,6 +3004,61 @@ class Orchestrator(object):
                                   "version": read["version"], "checked": checked,
                                   "result": read["result"], "reason": read["reason"]})
         return read
+
+    def _denial_record(self, run, result, prompt_name, started, key, launch, cwd,
+                       resume=False):
+        """REQ-662 ADR-24: on a block declaring ``denial_transcript``, the denials the
+        session's transcript records for this launch, read after the harness is reaped and
+        bound to it by the session id its own output named (``result``), the prompt the engine
+        sent it (``prompt_name`` in the run directory) and its start ``started``; for a
+        ``resume``, only the records after the resume's own prompt. They are appended to
+        ``result["denials"]``, so the exit class and the stream checks read them as they read a
+        stream collector's. The read is recorded under ``run.exec[key]``, its path
+        ``~``-relative, with one ``denial_record_read`` line in the engine's log.
+
+        Returns ``"denial_record_unread: <reason>"`` when the transcript could not be bound or
+        read, which the caller treats as a denial it cannot rule out, and None otherwise. A
+        block without ``denial_transcript`` reads nothing and records nothing."""
+        spec = self.adapter(run).block.get("denial_transcript")
+        if not spec:
+            return None
+        prompt = None
+        if prompt_name:
+            try:
+                # The bytes the harness was given on its standard input, decoded as written.
+                with open(run.file(prompt_name), "rb") as fh:
+                    prompt = fh.read().decode("utf-8", "replace")
+            except OSError:
+                prompt = None
+        try:
+            read = dr.read(spec, result["session_id"], prompt, started,
+                           self.environ.get("HOME"), resume=resume,
+                           wait=dr.DENIAL_RECORD_WAIT_S)
+        except Exception as exc:  # noqa: BLE001 — a transcript that cannot be read is unread
+            read = {"result": dr.UNREAD, "denials": [], "path": None, "count": 0,
+                    "reason": "the transcript could not be read: %s" % type(exc).__name__}
+        if read["denials"]:
+            result["denials"] = list(result.get("denials") or []) + read["denials"]
+        run.exec[key] = {"result": read["result"], "path": read["path"],
+                         "reason": read["reason"], "count": read["count"], "launch": launch}
+        run.save()
+        self.box(run).log("denial_record_read", [read["result"], str(read["count"])], cwd, None,
+                          detail={"req": run.req, "launch": launch,
+                                  "sessionId": result["session_id"], "result": read["result"],
+                                  "count": read["count"], "path": read["path"],
+                                  "reason": read["reason"]})
+        if read["result"] == dr.READ:
+            return None
+        return "denial_record_unread: %s" % read["reason"]
+
+    def _unread_reason(self, unread, result, rc, claim):
+        """``unread`` (``denial_record_unread: <reason>``), followed by the harness's own words
+        (:meth:`_harness_said`) where it ended the turn on an error and the session claimed
+        nothing: an unread transcript must not hide the usage limit or the expired login that
+        may be why it is unread (BUG-305, REQ-662 Phase 5)."""
+        if result["is_error"] is True and claim is None:
+            return "%s; the harness said, rc %s: %s" % (unread, rc, self._harness_said(result))
+        return unread
 
     @staticmethod
     def _distrusted(run):
@@ -3321,8 +3416,11 @@ class Orchestrator(object):
         self._exec_path_events(run, plan)
         run.status = "awaiting_approval"
         # Said at the halt, before approval is asked for: a run with no session id, or on a
-        # harness with no resume template, cannot go on past the merge (REQ-662 BR-7).
-        resumable = run.exec["sessionId"] and self.adapter(run).can_resume
+        # harness with no resume template, cannot go on past the merge (REQ-662 BR-7). A
+        # close-out that is a fresh launch needs neither (ADR-32).
+        adapter = self.adapter(run)
+        resumable = adapter.close_out == "launch" or (run.exec["sessionId"]
+                                                      and adapter.can_resume)
         run.doc["resume"] = "ok" if resumable else "impossible"
         self._carry(run, state)
         self.announce(run, self.mint(run))
@@ -4296,18 +4394,23 @@ class Orchestrator(object):
         return None
 
     def close_out(self, run, plan):
-        """The one place a session resumes: lesson drafting is model work (BR-14, BR-25)."""
+        """The one place a session resumes: lesson drafting is model work (BR-14, BR-25). On
+        an adapter whose ``close_out`` is ``launch`` (REQ-662 ADR-32) the close-out session is
+        a fresh launch in the close-out copy instead, from the ``launch`` template, with the
+        same render, write roots and state-file carry; it needs no session id, and its
+        transcript and version are read as a launch's."""
         box = self.box(run)
         adapter = self.adapter(run)
+        by_launch = adapter.close_out == "launch"
         refused = self._unread_merge(plan)
         if refused:
             self._close_out_failed(run, "failed", refused)
             return
-        sid = run.exec.get("sessionId")
-        if not sid:
+        sid = None if by_launch else run.exec.get("sessionId")
+        if not by_launch and not sid:
             self._close_out_failed(run, "failed", "no session id")
             return
-        if not adapter.can_resume:
+        if not by_launch and not adapter.can_resume:
             self._close_out_failed(run, "failed", "resume is impossible: harness %s declares "
                                    "no resume" % adapter.name)
             return
@@ -4336,10 +4439,10 @@ class Orchestrator(object):
             return
         run.doc["closeOutWorkingCopy"] = path
         # The close-out working copy gets its own render and checks, for the resume's branch
-        # (REQ-662 BR-4, BR-7, BR-15, BR-16).
+        # (REQ-662 BR-4, BR-7, BR-15, BR-16), or the close-out launch's (ADR-32).
         try:
             mode = _commit_mode(run)
-            self.prepare_surfaces(run, [path], branch, "resume")
+            self.prepare_surfaces(run, [path], branch, "launch" if by_launch else "resume")
             self._regate(run, mode, "close-out")
         except Refused as exc:
             self._close_out_failed(run, "failed", str(exc))
@@ -4370,7 +4473,9 @@ class Orchestrator(object):
                                       self._evidence(run, plan), deploy,
                                       adapter=self.adapter(run), state_file=carried,
                                       commit_mode=_commit_mode(run),
-                                      runner=run.doc.get("runnerLauncher"))
+                                      runner=run.doc.get("runnerLauncher"),
+                                      primary=run.primary_path,
+                                      tag=self._send_tag(run, self.adapter(run)))
         except (ep.PromptBuildError, ep.PromptRefused) as exc:
             self._prompt_refused(run.req, exc)
             self._close_out_failed(run, "failed", str(exc))
@@ -4413,10 +4518,16 @@ class Orchestrator(object):
         self.reap(run, proc.pid)
         result = self._read_result(run, "close-out.json")
         stderr = self._read_text(run.file("close-out.stderr.log")) or ""
-        # Recorded before any branch below decides how the close-out ends (REQ-726 ADR-7).
-        self._line_events(run, "close-out.json", result, stderr)
         run.exec["closeOutLive"] = False
         run.save()
+        # The resumed session's transcript, from the resume's own prompt on, read as the
+        # launch's is: its denials join the result before the line events and the stream
+        # checks (REQ-662 ADR-24). A close-out launch's is a launch's, whole (ADR-32).
+        unread = self._denial_record(run, result, "close-out-prompt.txt", started,
+                                     "closeOutDenialRecord", "close-out", path,
+                                     resume=not by_launch)
+        # Recorded before any branch below decides how the close-out ends (REQ-726 ADR-7).
+        self._line_events(run, "close-out.json", result, stderr)
         surface_hits = self.verify_surfaces(run, [path], "exit")
         surface_hits += self._object_store_hits(run, halt=False)
         # The resumed session's stream is read as the launch's is (REQ-662 ADR-14, ADR-16).
@@ -4439,15 +4550,39 @@ class Orchestrator(object):
             self._close_out_failed(run, "failed",
                                    self._denied_reason(result, adapter.refusal_line(stderr)))
             return
+        if by_launch and not result["session_id"]:
+            # A close-out launch whose output names no session fails at its exit, as a resume
+            # that loses its id does: nothing it did can be bound to a record (ADR-32). A turn
+            # the harness ended on an error names none, so its own words go with it (BUG-305).
+            said = "; the harness said, rc %s: %s" % (rc, self._harness_said(result)) \
+                if result["is_error"] is True else ""
+            self._close_out_failed(run, "failed", "no session id: the close-out's launch "
+                                   "output named no session (REQ-662 ADR-32)%s" % said)
+            return
+        if unread:
+            # A resumed session whose transcript cannot be bound or read may have been denied:
+            # nothing it wrote is carried back or merged, as after a denial (ADR-24). The
+            # harness's own words go with it where it ended the turn on an error (BUG-305).
+            self._close_out_failed(run, "failed", self._unread_reason(
+                unread, result, rc, ea.terminal_claim(result["text"])))
+            return
         # A resume records no version of its own, so the session's record holds it to the
         # version that created it, and the record must show this resume appended to it (REQ-738
         # BR-8). A mismatch fails the close-out before anything it wrote is carried or pushed.
         # The file is the one the session was filed under on its first launch's date, so that
         # launch's start is searched too; the close-out's start is the floor its write must
-        # clear. The resume's own output must name the session it resumed.
-        read = self._session_version(run, sid, started, "closeOutSessionVersion", "close-out",
-                                     created=self._launch_started(run), resume=True,
-                                     reported=result["session_id"])
+        # clear. The resume's own output must name the session it resumed. A `log-lines`
+        # record ignores `created`: a resume writes its own log, so only a log written since
+        # the close-out started satisfies it (REQ-662 ADR-25).
+        # A close-out launch records its own session, read as a launch's is (ADR-32).
+        if by_launch:
+            sid = result["session_id"]
+            read = self._session_version(run, sid, started, "closeOutSessionVersion",
+                                         "close-out")
+        else:
+            read = self._session_version(run, sid, started, "closeOutSessionVersion",
+                                         "close-out", created=self._launch_started(run),
+                                         resume=True, reported=result["session_id"])
         if read is not None and read["result"] != srec.MATCH:
             self._close_out_failed(run, "failed", self._version_note(read, "close-out", sid))
             return
@@ -4458,11 +4593,12 @@ class Orchestrator(object):
         match = re.match(r"^Chore commit: ([0-9a-f]{40})\s*$", lines[1]) if len(lines) > 1 \
             else None
         if rc != 0 or claim != "closed-out" or match is None:
-            why = "the resumed session ended %s, rc %s" % (claim, rc)
+            session = "the close-out's launched session" if by_launch else "the resumed session"
+            why = "%s ended %s, rc %s" % (session, claim, rc)
             if result["is_error"] is True and claim is None:
                 # The harness's own words, so the operator learns why (BUG-305).
-                why = "the harness ended the resumed session with an error, rc %s: %s" \
-                    % (rc, self._harness_said(result))
+                why = "the harness ended %s with an error, rc %s: %s" \
+                    % (session, rc, self._harness_said(result))
             self._close_out_failed(run, "failed", why)
             return
         if result["error"]:

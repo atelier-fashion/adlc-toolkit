@@ -118,8 +118,11 @@ def test_gate_text():
 
 
 def test_allowlists_have_no_stale_entry():
+    # The close-out's table is read over the resumed prompt and the fresh launch's (REQ-662
+    # ADR-32), which alone carries the ETHOS line.
+    fresh = closeout(adapter=ea.load("antigravity", TOOLKIT)).decode("utf-8")
     for text, table in ((pipeline().decode("utf-8"), ep.PIPELINE_ALLOW),
-                        (closeout().decode("utf-8"), ep.CLOSEOUT_ALLOW)):
+                        (closeout().decode("utf-8") + "\n" + fresh, ep.CLOSEOUT_ALLOW)):
         lines = text.split("\n")
         for token, regexes in table.items():
             for rx in regexes:
@@ -197,7 +200,8 @@ def test_closeout_state_file_note_is_the_only_difference():
     note naming the state file it writes in place of the primary repo path's, and is otherwise
     the same bytes; with no state file, as on Claude, the prompt is as it was. The note passes
     the close-out scan. It holds under every sandbox commit mode (REQ-726 ADR-8)."""
-    for adapter in (None, ea.load("claude", TOOLKIT), ea.load("codex", TOOLKIT)):
+    for adapter in (None, ea.load("claude", TOOLKIT), ea.load("codex", TOOLKIT),
+                    ea.load("antigravity", TOOLKIT)):
         for mode in MODES:
             plain = closeout(adapter=adapter, commit_mode=mode)
             assert ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out", "/abs/repo/co",
@@ -209,9 +213,116 @@ def test_closeout_state_file_note_is_the_only_difference():
                                        commit_mode=mode)
             assert noted == (ep.STATE_FILE_NOTE % state).encode("utf-8") + plain
             assert noted.decode("utf-8").startswith("STATE FILE (mandatory): %s\n\n" % state)
-            assert plain.decode("utf-8").startswith("WORKTREE PATH (mandatory): /abs/repo/co\n")
+            head = "WORKTREE PATH (mandatory): /abs/repo/co\n"
+            if adapter is not None and adapter.close_out == "launch":
+                # A fresh close-out launch opens with the ETHOS text (REQ-662 ADR-32).
+                head = ep.ethos_text(TOOLKIT, TOOLKIT) + "\n\n" + head
+            assert plain.decode("utf-8").startswith(head)
             assert "STATE FILE" not in plain.decode("utf-8")
     assert not ep.scan(ep.STATE_FILE_NOTE % state, "close-out")
+
+
+def test_a_close_out_by_launch_tells_a_fresh_session_what_a_resume_knows():
+    """REQ-662 ADR-32: on an adapter whose close-out is a fresh launch (`agy`) the session has
+    seen nothing of the run. Its prompt opens with the ETHOS text, says the session is new and
+    never that it resumes, and carries the pipeline prompt's exec notes from the `git -C` line
+    on (the runner and agent notes, the refused-line note and the git note for its commit
+    mode), each once. It passes the close-out scan. A resumed close-out (Codex, Copilot,
+    Claude) keeps its bytes: the resume line, and no ETHOS text."""
+    agy = ea.load("antigravity", TOOLKIT)
+    assert agy.close_out == "launch"
+    ethos = ep.ethos_text(TOOLKIT, TOOLKIT)
+    for mode in MODES:
+        text = closeout(adapter=agy, commit_mode=mode).decode("utf-8")
+        assert text.startswith(ethos + "\n\nWORKTREE PATH (mandatory): /abs/repo/co\n\n"
+                               "This is a new session, started only for this REQ's close-out")
+        assert "resuming" not in text and "earlier in this session" not in text
+        # The notes a fresh launch carries are the shared tail, the bytes the pipeline notes
+        # hold from their third line on (Phase 5 F9: built from the tail, not cut from it).
+        notes = ep._SHARED_NOTES + ep.git_note(mode)
+        assert notes == ep.exec_notes(mode).split("\n", 2)[2]
+        assert notes.splitlines()[0].startswith("`git -C` is not on your allowlist")
+        runner = ep._runner(TOOLKIT, None)
+        assert notes.replace("{runner}", runner) in text
+        assert text.count(ep.REFUSED_LINE_NOTE) == 1
+        assert text.count(ep.git_note(mode)) == 1
+        assert "The argument to this pipeline" not in text
+        assert not ep.scan(text, "close-out")
+    for name in ("claude", "codex", "copilot"):
+        adapter = ea.load(name, TOOLKIT)
+        assert adapter.close_out == "resume"
+        text = closeout(adapter=adapter).decode("utf-8")
+        assert text.startswith("WORKTREE PATH (mandatory): /abs/repo/co\n\nYou are resuming "
+                               "this REQ's own session.")
+        assert ethos not in text
+
+
+def test_the_exec_notes_are_the_pipeline_head_and_the_shared_tail():
+    """REQ-662 Phase 5 (F9): the pipeline prompt's exec notes are its two lines of its own (the
+    argument and the inlined companions) and the tail every session of a run reads, then the
+    git note for the commit mode; the tail holds neither pipeline line. A resumed and a fresh
+    close-out share one head: each holds its sentences once, and only what the session is
+    (resumed or new) and the resumed session's runner reminder differ."""
+    assert ep._PIPELINE_NOTES.count("\n") == 2
+    assert ep._PIPELINE_NOTES.startswith("The argument to this pipeline is {req}")
+    for mode in MODES:
+        assert ep.exec_notes(mode) == ep._PIPELINE_NOTES + ep._SHARED_NOTES + ep.git_note(mode)
+    assert ep._SHARED_NOTES.endswith(ep.REFUSED_LINE_NOTE)
+    assert "The argument to this pipeline" not in ep._SHARED_NOTES
+    assert "inlined in this prompt" not in ep._SHARED_NOTES
+    shared = ("Run the close-out mode below for %s (the argument carries `--close-out`), in that "
+              "worktree, on branch `chore/REQ-901-close-out`, which the orchestrator created from "
+              "the integration branch. It is unattended: no operator is present. You never "
+              "merge." % REQ)
+    runner = ep.CLOSEOUT_RESUMED_RUNNER % ep._runner(TOOLKIT, None)
+    for adapter, opener, after in ((ea.load("antigravity", TOOLKIT), ep.CLOSEOUT_FRESH, ""),
+                                   (ea.load("codex", TOOLKIT), ep.CLOSEOUT_RESUMED, runner)):
+        text = closeout(adapter=adapter).decode("utf-8")
+        assert text.count(shared) == 1
+        assert "WORKTREE PATH (mandatory): /abs/repo/co\n\n%s %s%s\n\n" % (
+            opener, shared, after) in text
+    assert ep.CLOSEOUT_FRESH not in closeout().decode("utf-8")
+
+
+#: A run's tag (``sprint_exec.run_tag``), for the send tags below. Made up, 32 hex digits,
+#: never a recorded run's.
+RUN_TAG = "0123456789abcdef" * 2
+
+
+def test_a_send_tag_opens_the_prompt_only_when_given():
+    """REQ-662 ADR-24, Phase 5 (F3): `send_tag` is the run's tag and a 16-digit nonce drawn
+    for each prompt, so two prompts of one run never share a first line. Given one, the
+    pipeline prompt and the close-out (a state file note or not) are that line, a newline,
+    then the very bytes built without it; the tagged bytes pass the scan. Without one, as on
+    every adapter but one declaring `denial_transcript`, the bytes hold no tag. A tag of any
+    other shape, or a run tag that is not 32 hex digits, stops the build."""
+    tags = {ep.send_tag(RUN_TAG) for _ in range(20)}
+    assert len(tags) == 20 and all(ep.SEND_TAG_RE.match(t) for t in tags)
+    assert all(t.startswith("adlc-exec-send %s-" % RUN_TAG) for t in tags)
+    tag = sorted(tags)[0]
+    state = "/abs/repo/co/.adlc/specs/REQ-901-thing/pipeline-state.json"
+    for adapter in (None, ea.load("claude", TOOLKIT), ea.load("antigravity", TOOLKIT)):
+        for mode in MODES:
+            plain = pipeline(adapter=adapter, commit_mode=mode)
+            assert "adlc-exec-send" not in plain.decode("utf-8")
+            tagged = ep.pipeline_prompt(TOOLKIT, TOOLKIT, REQ, BRANCH, "/abs/repo", WT,
+                                        adapter=adapter, commit_mode=mode, tag=tag)
+            assert tagged == (tag + "\n").encode("utf-8") + plain
+            for state_file in (None, state):
+                plain = ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out",
+                                           "/abs/repo/co", "EVIDENCE", "", adapter=adapter,
+                                           state_file=state_file, commit_mode=mode)
+                tagged = ep.closeout_prompt(TOOLKIT, REQ, "chore/REQ-901-close-out",
+                                            "/abs/repo/co", "EVIDENCE", "", adapter=adapter,
+                                            state_file=state_file, commit_mode=mode, tag=tag)
+                assert tagged == (tag + "\n").encode("utf-8") + plain
+                assert not ep.scan(tagged.decode("utf-8"), "close-out")
+    for bad in (tag + "\nmore", "adlc-exec-send nope", tag.upper(), "", " " + tag):
+        with pytest.raises(ep.PromptBuildError):
+            ep.pipeline_prompt(TOOLKIT, TOOLKIT, REQ, BRANCH, "/abs/repo", WT, tag=bad)
+    for bad in (RUN_TAG.upper(), RUN_TAG[:-1], RUN_TAG + "\n", None, "x" * 32):
+        with pytest.raises(ep.PromptBuildError):
+            ep.send_tag(bad)
 
 
 def test_closeout_refuses_the_deploy_command(install):
@@ -307,10 +418,10 @@ def test_notes_send_skills_and_agents_through_the_runner():
 def test_claude_prompt_is_unchanged_by_its_adapter(install):
     """ADR-9: on `claude` the push fence stays `direct`, with no note. Where `claude` is the one
     exec-capable adapter, passing the run's adapter changes no byte of either prompt. In the
-    real tree codex and copilot are exec-capable too, so the no-adapter merge routes through the
-    runner (ADR-8) and the engine always passes the run's adapter."""
+    real tree codex, copilot and antigravity are exec-capable too, so the no-adapter merge
+    routes through the runner (ADR-8) and the engine always passes the run's adapter."""
     root = str(install)
-    for other in ("codex", "copilot"):
+    for other in ("codex", "copilot", "antigravity"):
         for name in ("harness/%s.yml" % other, fc.golden_path(other)):
             os.remove(os.path.join(root, name))
     assert [a.name for a in fc.exec_adapters(root)] == ["claude"]
