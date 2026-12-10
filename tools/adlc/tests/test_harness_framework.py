@@ -731,13 +731,19 @@ def test_doctor_rows(tmp_path, sandbox):
     run = lambda: run_cli(["harness", "doctor", "--harness", "fake", "--adapter-path", path],  # noqa
                           proj, path=bindir + ":" + SYSTEM_PATH)
     out = run().stdout
+    # Installed, nothing rendered: the rows SKIP, never FAIL (BUG-320).
+    for rid in ("cfg", "mark", "agents"):
+        assert "[SKIP] row %s — nothing rendered for fake" % rid in out, out
+    # Its agents rendered at user level: the rows are judged now.
+    assert run_cli(["agents", "render", "--harness", "fake", "--adapter-path", path],
+                   proj).returncode == 0
+    out = run().stdout
     for rid, remedy in (("cfg", "touch ~/.fake/cfg"), ("mark", "echo adlc-on >> ~/.fake/cfg"),
                         ("agents", "adlc harness render --harness fake")):
-        assert "[FAIL] row %s" % rid in out and remedy in out
-    os.makedirs(os.path.join(home, ".fake"))
-    open(os.path.join(home, ".fake", "cfg"), "w").write("adlc-on\n")
+        assert "[FAIL] row %s" % rid in out and remedy in out, out
     assert run_cli(["harness", "render", "--harness", "fake", "--adapter-path", path,
                     "--surface", "hooks"], proj).returncode == 0
+    open(os.path.join(home, ".fake", "cfg"), "w").write("adlc-on\n")
     out = run().stdout
     for rid in ("cfg", "mark", "agents"):
         assert "[PASS] row %s" % rid in out, out
