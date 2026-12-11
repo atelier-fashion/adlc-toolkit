@@ -85,7 +85,19 @@
       "Bash(rm -f:*)",
       "Bash(./deploy.sh:*)",
       "Bash(terraform apply:*)",
-      "Bash(terraform destroy:*)"
+      "Bash(terraform destroy:*)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git push * --force)",
+      "Bash(git push * --force *)",
+      "Bash(git push * -f)",
+      "Bash(git push * -f *)",
+      "Bash(git push * +*)",
+      "Bash(git push --force-with-lease* main)",
+      "Bash(git push --force-with-lease* main *)",
+      "Bash(git push * main --force-with-lease*)",
+      "Bash(git push --force-with-lease* *:main)",
+      "Bash(git push --force-with-lease* */main)"
     ]
   },
   "hooks": {

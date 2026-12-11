@@ -74,6 +74,8 @@ def is_plain_path(path):
 RUNNER_ENTRY = "exec.fence_runner"
 EXTRA_ENTRY = "exec.allow_extra"
 ENGINE_DENY_ENTRY = "exec.engine_deny"
+#: The id a ``project_deny`` rule carries in findings (BUG-326).
+PROJECT_DENY_ENTRY = "project_deny"
 #: The exec-scope verdict of a routine command that has no allow on a harness whose sandbox
 #: contains whatever no rule matches, because it is neither the fence runner nor an exit: it
 #: runs inside the sandbox (REQ-726 ADR-4, BR-8). Declared by one rule for such a harness
@@ -485,7 +487,22 @@ def deny_commands(adapter, perms, scope):
         for c in (adapter.get("exec") or {}).get("engine_deny", []) or []:
             if isinstance(c, list) and c:
                 out.append((ENGINE_DENY_ENTRY, tuple(str(t) for t in c), "prefix"))
+    if scope == "project":
+        # BUG-326: spellings the format can express beyond the template, each in its exact
+        # form, where a `*` is the harness's glob.
+        for c in adapter.get("project_deny", []) or []:
+            out.append((PROJECT_DENY_ENTRY, tuple(str(t) for t in c), "exact"))
     return out
+
+
+def glob_matches(spelling, command):
+    """Whether an exact-form rule ``spelling`` matches ``command`` when its ``*`` is a glob over
+    any characters, spaces included, as Claude reads one (BUG-269, BUG-326)."""
+    text = " ".join(spelling)
+    if "*" not in text:
+        return text == " ".join(command)
+    pattern = ".*".join(re.escape(part) for part in text.split("*"))
+    return re.fullmatch(pattern, " ".join(command), re.S) is not None
 
 
 #: Whether ``adapter``'s harness runs a command no rule matches inside a sandbox, so an allow
@@ -670,7 +687,11 @@ def render_permissions(adapter, perms, scope, result=None, exits=()):
             ext = tuple(dcmd) + SAMPLE_TAIL
             hit = [a for a in allows if allow_matches(a.spelling, a.exact, gran, ext,
                                                       renders_exact)]
-            if hit:
+            # BUG-326: a rendered exact or glob deny that catches the extended spelling closes
+            # the residual for this command.
+            caught = renders_exact and any(r.exact and glob_matches(r.spelling, ext)
+                                           for r in rules if r.kind != "allow")
+            if hit and not caught:
                 findings.append(Finding(name, e["id"], _cmd(dcmd), "residual:exact-deny", scope,
                                         "routine `%s` matches `%s`; the exact deny protects "
                                         "only its own spelling" % (_cmd(hit[0].spelling),

@@ -392,7 +392,7 @@ _TOP_KEYS = {
     "accepted_fidelity", "deny_tier_render", "default_mode_map", "exec", "trust",
     "sandbox_can_reach_common_gitdir", "hook_events", "hook_timeout_unit",
     "hook_payload", "doctor_rows", "capabilities", "hook_output", "fidelity_notes",
-    "hook_cwd", "hook_output_envelope", "model_family", "version_lookup",
+    "hook_cwd", "hook_output_envelope", "model_family", "version_lookup", "project_deny",
 }
 _REQUIRED_TOP = ("name", "schema_version", "binary", "paths", "formats", "tool_map",
                  "tier_map", "deny_tier_render", "trust", "hook_events", "hook_payload",
@@ -2082,6 +2082,23 @@ def _version_lookup(src, value):
 # --------------------------------------------------------------------------
 # The loader
 # --------------------------------------------------------------------------
+def _project_deny(src, data):
+    """``project_deny``: deny-tier spellings the adapter adds at ``project`` scope, beyond
+    ``templates/permissions.yml`` (BUG-326). Each renders in the format's exact form, so a
+    ``*`` in it is the harness's own glob: a format with no exact form cannot spell one and
+    is refused, never silently widened (BUG-269: a glob rule ending in ``:*`` matches
+    nothing)."""
+    fmt = (data.get("formats") or {}).get("permissions")
+    if not FORMATS.get(fmt, {}).get("renders_exact"):
+        raise AdapterError(src, "project_deny", "the permissions format %r has no exact form, "
+                           "so a project deny cannot be spelled (BUG-326)" % (fmt,))
+    items = _need_list(src, "project_deny", data["project_deny"])
+    if not items:
+        raise AdapterError(src, "project_deny", "must not be empty")
+    for i, item in enumerate(items):
+        _token_list(src, "project_deny[%d]" % i, item)
+
+
 def load_adapter(path, toolkit=None, agents_dir=None, table=None):
     """Load and validate the adapter at ``path``; :class:`AdapterError` on any defect."""
     src = path
@@ -2091,6 +2108,8 @@ def load_adapter(path, toolkit=None, agents_dir=None, table=None):
         raise AdapterError(src, "yaml", str(exc))
     _need_map(src, "(top level)", data)
     _unknown(src, "", data, _TOP_KEYS)
+    if "project_deny" in data:
+        _project_deny(src, data)
     for key in _REQUIRED_TOP:
         if key not in data:
             raise AdapterError(src, key, "required key is missing")

@@ -35,6 +35,10 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ## [Unreleased]
 
+### Fixed
+
+- **BUG-326:** Claude Code now asks before every common force-push spelling. 6.0.0 asked only for `git push --force` and `git push -f` exactly, so `git push -f origin main`, `git push origin main --force`, `git push origin +<branch>` and `git push --force-with-lease origin main` ran under the routine `git push` allow. The Claude adapter's new `project_deny` adds glob asks, measured on claude 2.1.345. `--force-with-lease` on a feature branch stays routine. Re-run `/init` (or `adlc harness render --harness claude --surface permissions --force`) to pick up the new `.claude/settings.json`.
+
 ## [6.0.0] — 2026-12-10
 
 Plugin: `adlc@adlc-toolkit` 6.0.0 (`claude plugin update adlc@adlc-toolkit`).
