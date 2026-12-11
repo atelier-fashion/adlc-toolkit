@@ -1,7 +1,7 @@
 ---
 id: BUG-327
 title: "The lite fix pass edits a blocked path to fix a Nit, and the lane check escalates a correct change"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-11
 updated: 2026-12-11
@@ -10,8 +10,8 @@ domain: "adlc"
 stack: ["markdown"]
 concerns: ["process"]
 tags: [lite-lane, escalation, blocked-path, lite-reviewer, conventions, follow-up-6.0.1]
-introduced_by: []
-attribution: pending
+introduced_by: [REQ-652]
+attribution: derived
 regression_tests: []
 regression_waiver: ""
 ---
@@ -39,7 +39,7 @@ None of these describes the failure. The run's own LESSON-951 ("A lite-review fi
 
 LESSON-951 suggested this remedy: keep context-doc edits out of the lite fix pass and file them as a follow-up.
 
-Attribution: `git blame` of Phase 5 step 5 names two candidates, REQ-648 and REQ-652; the operator chooses.
+Attribution: `git blame` of Phase 5 step 5 named two candidates, REQ-648 and REQ-652; the operator chose REQ-652, which added the lite lane, its fix pass and the blocked paths.
 
 ## Resolution
 
@@ -53,3 +53,17 @@ Attribution: `git blame` of Phase 5 step 5 names two candidates, REQ-648 and REQ
 - `agents/lite-reviewer.md`
 - `tools/adlc/tests/test_bug327_lite_fix_blocked_path.py`
 - `CHANGELOG.md`
+
+## Deployment
+
+- PR: #428, merged as 0b42ff3 (2026-12-11).
+- The toolkit has no deploy targets; the fix ships to plugin users in the next release (6.0.1). Until then the marketplace serves it from `main` only to a fresh install, because the plugin cache is keyed by version.
+- Not re-run live: triggering it needs a lite run whose reviewer flags a context file. Verified by `test_bug327_lite_fix_blocked_path.py` and the lane-check suite.
+
+## Regression Test
+
+Regression tests: off for this project. The new test failed on `57aaf02` and passes with the fix.
+
+## Lessons
+
+- LESSON-955

@@ -1,7 +1,7 @@
 ---
 id: BUG-328
 title: "/adlc:init asks neither question: it takes README.md unconfirmed and decides the sibling-repos answer itself"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-11
 updated: 2026-12-11
@@ -51,3 +51,17 @@ Attribution: `git blame` of both lines reaches the toolkit's initial commit, `a2
 - `docs/quickstart.md`
 - `tools/adlc/tests/test_bug328_init_asks_its_questions.py`
 - `CHANGELOG.md`
+
+## Deployment
+
+- PR: #429, merged as ff32e3b (2026-12-11).
+- The toolkit has no deploy targets; the fix ships to plugin users in the next release (6.0.1). Until then the marketplace serves it from `main` only to a fresh install, because the plugin cache is keyed by version.
+- Re-tested on the Mac mini plugin route (current main reinstalled): headless `/adlc:init` ended turn 1 with both questions and no `.adlc/`, and wrote the setup, without `config.yml`, after the turn-2 answer.
+
+## Regression Test
+
+Regression tests: off for this project. The new test failed on `57aaf02` and passes with the fix.
+
+## Lessons
+
+- LESSON-956
