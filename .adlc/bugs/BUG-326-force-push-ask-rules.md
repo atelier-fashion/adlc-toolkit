@@ -1,7 +1,7 @@
 ---
 id: BUG-326
 title: "Claude's rendered asks miss common force-push spellings: `git push -f origin main` runs unasked"
-status: open
+status: resolved
 severity: high
 created: 2026-12-11
 updated: 2026-12-11
@@ -59,3 +59,17 @@ Not a cause: `match: exact` itself. Dropping it would render `Bash(git push --fo
 - `tools/adlc/tests/test_bug326_force_push_asks.py`
 - `tools/adlc/tests/e2e/claude-force-push-probe.sh`
 - `.adlc/research/harness-probes/bug-326-force-push-asks.md`
+
+## Deployment
+
+- PR: #430, merged as 48c3446 (2026-12-11).
+- The toolkit has no deploy targets; the fix ships to plugin users in the next release (6.0.1). Until then the marketplace serves it from `main` only to a fresh install, because the plugin cache is keyed by version.
+- Re-tested on the Mac mini plugin route (current main reinstalled): `/adlc:init` rendered `.claude/settings.json` with all 16 `git push` asks.
+
+## Regression Test
+
+Regression tests: off for this project. The new test failed on `57aaf02` and passes with the fix.
+
+## Lessons
+
+- LESSON-954
