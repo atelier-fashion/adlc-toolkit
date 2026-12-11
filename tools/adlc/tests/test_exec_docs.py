@@ -1793,11 +1793,12 @@ def test_req719_the_context_documents_name_every_direct_gh_pr_checks():
 #: updates its digest here, in the same commit.
 REQ719_UNCHANGED_RENDERS = {
     # BUG-313 added `adlc_forge_pr_merge` to the deny tier: the template, both Claude
-    # settings files and Codex's rule file moved.
+    # settings files and Codex's rule file moved. BUG-326 added the Claude adapter's
+    # project_deny force-push asks: both Claude settings files moved again.
     ".claude/settings.json":
-        "d1ca81bfbb27cf65e025107ac1fc14d78be684e0d0e601eeeb5540f6ddb7ce68",
+        "60f565b009c16fa7f6706248facaee543807df0e931965a04899b40deb487bf1",
     "harness/claude/rendered/settings.json":
-        "d1ca81bfbb27cf65e025107ac1fc14d78be684e0d0e601eeeb5540f6ddb7ce68",
+        "60f565b009c16fa7f6706248facaee543807df0e931965a04899b40deb487bf1",
     "harness/codex/rendered/adlc.rules":
         "acd2cbef84224570fe9f69ee9bfc86bfba62e39eb78e5f3c4da16f4269f0e19e",
     # REQ-722 TASK-284 added agents/cross-family-reviewer.md, one more manifest row;

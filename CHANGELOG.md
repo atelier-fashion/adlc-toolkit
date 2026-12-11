@@ -35,6 +35,30 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ## [Unreleased]
 
+## [6.0.1] — 2026-12-11
+
+Plugin: `adlc@adlc-toolkit` 6.0.1 (`claude plugin update adlc@adlc-toolkit`).
+
+A patch release with three fixes from a run on a clean plugin install on 2026-12-11.
+
+**Vendored files.** One agent changed: `agents/lite-reviewer.md`. `/template-drift` reports
+it `stale` in each consumer project until you re-run `/init` (`/adlc:init` on the plugin
+install). Re-running `/init` also re-renders `.claude/settings.json` with the new
+force-push asks (BUG-326).
+
+**Release gates.** Lint, every Python test file, the TOML tests under Python 3.11, the
+partial, workflow and Space tests, `space/build.mjs --check` and `install.sh --dry-run`
+passed. The two end-to-end gates were not run, and this release ships under the same
+recorded waiver as 6.0.0: the gate-harness bugs behind it, BUG-323, BUG-324 and BUG-325,
+are still open. BUG-326 and BUG-328 were re-checked live on a clean plugin install of
+`main`, on claude 2.1.345. Every force-push spelling in the BUG-326 probe asked, and
+`--force-with-lease` to a feature branch ran. `/adlc:init` stopped with both of its
+questions and wrote nothing under `.adlc/` until they were answered. BUG-327 is covered by
+its tests only.
+Two tests still pinned 6.0.0's Claude permissions render, and BUG-326 had not updated them:
+the `allowlist-fidelity` counts and REQ-719's settings digests. Both now hold the 6.0.1
+render.
+
 ### Fixed
 
 - **BUG-326:** Claude Code now asks before every common force-push spelling. 6.0.0 asked only for `git push --force` and `git push -f` exactly, so `git push -f origin main`, `git push origin main --force`, `git push origin +<branch>` and `git push --force-with-lease origin main` ran under the routine `git push` allow. The Claude adapter's new `project_deny` adds glob asks, measured on claude 2.1.345. `--force-with-lease` on a feature branch stays routine. Re-run `/init` (or `adlc harness render --harness claude --surface permissions --force`) to pick up the new `.claude/settings.json`.
