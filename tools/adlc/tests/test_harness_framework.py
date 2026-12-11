@@ -225,7 +225,15 @@ def test_permissions_two_tiers():
 
 
 #: Deny-tier rules added after the pin: BUG-313 named the forge adapter's merge.
-ADDED_SINCE_PIN = {"Bash(adlc_forge_pr_merge:*)"}
+#: BUG-326: the Claude adapter's project_deny globs, the force spellings the template misses.
+FORCE_PUSH_GLOBS = {
+    "Bash(git push --force *)", "Bash(git push -f *)", "Bash(git push * --force)",
+    "Bash(git push * --force *)", "Bash(git push * -f)", "Bash(git push * -f *)",
+    "Bash(git push * +*)", "Bash(git push --force-with-lease* main)",
+    "Bash(git push --force-with-lease* main *)", "Bash(git push * main --force-with-lease*)",
+    "Bash(git push --force-with-lease* *:main)", "Bash(git push --force-with-lease* */main)",
+}
+ADDED_SINCE_PIN = {"Bash(adlc_forge_pr_merge:*)"} | FORCE_PUSH_GLOBS
 
 
 def _pinned():
@@ -299,9 +307,8 @@ def test_fidelity_claude_clean():
     findings, failures = hr.fidelity(claude(), perms(), result)
     assert failures == []
     odd = sorted((f.entry, f.command, f.verdict) for f in findings if f.verdict != "exact")
-    assert odd == [("fence.partial-source", "if [ -f .adlc/partials/", "inexpressible"),
-                   ("git.push.force", "git push --force", "residual:exact-deny"),
-                   ("git.push.force", "git push -f", "residual:exact-deny")]
+    # BUG-326: the project_deny globs close the force-push residual on Claude.
+    assert odd == [("fence.partial-source", "if [ -f .adlc/partials/", "inexpressible")]
     assert all(f.verdict != "narrowed" for f in findings)
     exec_rules, exec_findings, _x = hr.render_permissions(claude(), perms(), "exec", result)
     fence = [f for f in exec_findings if f.entry == "fence.partial-source"]
@@ -415,11 +422,12 @@ def test_matcher_vectors(tmp_path):
     assert any("default_mode [default_mode] is inexpressible" in x for x in failures)
     rules, findings, extras = hr.render_permissions(claude(), perms(), "project")
     assert extras["default_mode"] == ("permissions.defaultMode", "acceptEdits")
-    # residual:exact-deny fails unless listed.
-    unlisted = load(variant(tmp_path, "claude", [
-        ("  git.push.force: residual:exact-deny\n", "")]))
+    # residual:exact-deny fails unless listed: without project_deny (BUG-326) the force-push
+    # residual returns, and claude.yml no longer accepts it.
+    unlisted = dict(claude())
+    unlisted.pop("project_deny")
     _f, failures = hr.fidelity(unlisted, perms())
-    assert any("residual:exact-deny" in x for x in failures)
+    assert any("git.push.force" in x and "residual:exact-deny" in x for x in failures)
     # env-prefix and shell-opener stay unverified for claude.
     assert not hr.restore_ok(claude(), "env-prefix", "project", None)
     assert not hr.restore_ok(claude(), "shell-opener", "project", None)
@@ -632,8 +640,10 @@ def test_drift_old_template_consumer(tmp_path, sandbox):
     rows = hr.drift(claude(), str(proj), TOOLKIT)
     assert [(r, c) for r, c, _d in rows] == [(".claude/settings.json", "stale")]
     # BUG-313: a settings file from before it lacks the forge adapter's merge in `ask`.
-    assert rows[0][2] == ["missing deny-tier rule (ask): Bash(adlc_forge_pr_merge:*)",
-                          "missing hooks block"]
+    # BUG-326: and the force-push globs, so a 6.0.0 render reads stale too.
+    assert rows[0][2] == (["missing deny-tier rule (ask): Bash(adlc_forge_pr_merge:*)"] +
+                          sorted("missing deny-tier rule (ask): " + r for r in FORCE_PUSH_GLOBS)
+                          + ["missing hooks block"])
     proc = run_cli(["harness", "drift", "--harness", "claude"], proj)
     assert proc.returncode == 1 and "missing hooks block" in proc.stdout
     # A customized copy that drops a deny-tier rule names it whatever else it is.

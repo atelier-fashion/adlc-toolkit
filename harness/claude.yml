@@ -69,9 +69,26 @@ accepted_fidelity:
   # --exec no rule matches a fence (REQ-682 probe rows 8, 9): fences run through the
   # fence runner `exec.fence_runner` names, and no fence rule is rendered.
   fence.partial-source: {project: inexpressible, exec: inexpressible}
-  # `git push:*` matches `git push --force origin feature`; today's template has the
-  # same exposure, grandfathered by Rule A (BR-9).
-  git.push.force: residual:exact-deny
+
+# Force-push spellings the template's exact asks miss (BUG-326), asked here because Claude can
+# spell them: each renders in the exact form, `Bash(<tokens>)`, where a `*` is Claude's glob
+# over any characters, spaces included, and the ask wins over the routine `Bash(git push:*)`.
+# Probed on claude 2.1.345 (.adlc/research/harness-probes/bug-326-force-push-asks.md): every
+# spelling below was refused, while `git push --force-with-lease origin <branch>` and a plain
+# push still ran. Matching stays spelling-level (the declared residuals).
+project_deny:
+  - [git, push, --force, "*"]
+  - [git, push, -f, "*"]
+  - [git, push, "*", --force]
+  - [git, push, "*", --force, "*"]
+  - [git, push, "*", -f]
+  - [git, push, "*", -f, "*"]
+  - [git, push, "*", "+*"]
+  - [git, push, "--force-with-lease*", main]
+  - [git, push, "--force-with-lease*", main, "*"]
+  - [git, push, "*", main, "--force-with-lease*"]
+  - [git, push, "--force-with-lease*", "*:main"]
+  - [git, push, "--force-with-lease*", "*/main"]
 
 # ASSUME-010 (invalidated by REQ-664's probe): Claude Code 2.1.258 ignores a
 # project's permissions.allow in an untrusted workspace. Declared, not exercised.
