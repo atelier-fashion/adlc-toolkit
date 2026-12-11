@@ -39,6 +39,7 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 - **BUG-326:** Claude Code now asks before every common force-push spelling. 6.0.0 asked only for `git push --force` and `git push -f` exactly, so `git push -f origin main`, `git push origin main --force`, `git push origin +<branch>` and `git push --force-with-lease origin main` ran under the routine `git push` allow. The Claude adapter's new `project_deny` adds glob asks, measured on claude 2.1.345. `--force-with-lease` on a feature branch stays routine. Re-run `/init` (or `adlc harness render --harness claude --surface permissions --force`) to pick up the new `.claude/settings.json`.
 - **BUG-327:** a lite REQ no longer escalates because its fix pass edited a blocked path. When the lite reviewer flagged that `.adlc/context/conventions.md` did not describe a new pattern, the fix pass edited it and the lane check escalated a correct change. Now a Minor or Nit finding whose only fix is in a blocked path becomes a `## Follow-ups` entry in the PR body, and a Critical or Major one escalates before any edit.
+- **BUG-328:** `/adlc:init` stops to ask its questions. On 6.0.0 it wrote `.adlc/` from `README.md` without showing what it read, and decided the sibling-repos question itself. Step 2 now ends in one message with the facts, where each came from, and the sibling-repos question, and writes nothing until you answer. `docs/quickstart.md` step 6 matches.
 
 ## [6.0.0] — 2026-12-10
 

@@ -99,10 +99,10 @@ in step 3, so choose yes. Until `/adlc:init` has written the project's allowlist
 Code also asks before it runs a command or writes a file. This is a throwaway project made
 for this page, so approve each one.
 
-`/adlc:init`'s instructions tell it to read `README.md`, take the project's name, what it
-does, its stack, its scope and its layout from there, and ask you to confirm them instead
-of asking for each one. Later in the same run, its instructions ask whether this repo
-shares features with other repos, which ADLC calls sibling repos.
+`/adlc:init` reads `README.md` and takes the project's name, what it does, its stack, its
+scope and its layout from there. It then stops and asks you, in one message, to confirm
+them and to say whether this repo shares features with other repos, which ADLC calls
+sibling repos.
 
 ### 6. Answer `/adlc:init`
 
@@ -113,11 +113,11 @@ When `/adlc:init` shows what it read from `README.md` and asks you to confirm it
 Yes, use what you read in README.md as it is. This repo has no sibling repos, so skip the cross-repo config. When you finish, commit what you wrote and push it to main.
 ```
 
-This one reply confirms the five facts and answers the sibling-repos question before it
-is asked. `/adlc:init` then creates `.adlc/`, with the project context, the templates and
-the knowledge directories, and writes `.claude/settings.json`, `AGENTS.md` and
-`CLAUDE.md`. It ends with a summary of what it made and of the ADLC workflow. If it asks
-the sibling-repos question again anyway, answer no.
+This one reply confirms the five facts and answers the sibling-repos question.
+`/adlc:init` then creates `.adlc/`, with the project context, the templates and the
+knowledge directories, and writes `.claude/settings.json`, `AGENTS.md` and `CLAUDE.md`.
+It ends with a summary of what it made and of the ADLC workflow. If it asks the
+sibling-repos question again anyway, answer no.
 
 The last sentence of the reply matters. `/adlc:proceed` starts its branch from `main` on
 GitHub, so the project setup has to be pushed there before step 8. `git status` should
@@ -197,15 +197,16 @@ The `quickstart-verified` line at the top of this page reads `none`: no run of t
 against a release is recorded. While it does:
 
 - The page gives no time for a run.
-- What `/adlc:init` asks comes from its instructions, not from a recorded run: that it asks
-  you once to confirm what it read in `README.md`, and that the reply in step 6 also
-  settles its sibling-repos question.
+- What `/adlc:init` asks comes from its instructions. On the one recorded run, on 6.0.0
+  (2026-12-11), it asked neither question: it used `README.md` as it read it and decided
+  there were no sibling repos itself (BUG-328). If it finishes without asking, check
+  `.adlc/context/project-overview.md`, then send the step 6 reply to get the setup
+  committed and pushed.
 - No recorded run shows that `claude "/adlc:init"` starts a session with `/adlc:init` as
   its first prompt. If the session opens without running it, type `/adlc:init` at the
   prompt.
 - No recorded run shows that the reply in step 6 gets the project setup committed and
   pushed. If `git status` shows setup files still uncommitted after step 6, run
   `git add -A && git commit -m "adlc init" && git push` before step 7.
-- No recorded run shows `/adlc:wrapup` writing its lesson or `NO_ENTRY:` line after the
-  merge on this route. The 6.0.0 release run stopped at the merge, which needs your
-  approval, and so never reached it.
+- `/adlc:wrapup` writing its lessons after the merge on this route is recorded once: on
+  the 2026-12-11 run on 6.0.0 its close-out PR added three lessons.

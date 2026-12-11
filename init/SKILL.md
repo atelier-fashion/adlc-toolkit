@@ -48,7 +48,9 @@ Ask the user for the following (skip any that are already known from existing fi
 4. **Project scope** — What's in scope vs out of scope
 5. **Key architectural patterns** — Layered? Microservices? Monolith?
 
-If a `CLAUDE.md`, `README.md`, or `package.json` exists, extract this info automatically and confirm with the user instead of asking.
+If a `CLAUDE.md`, `README.md`, or `package.json` exists, extract this info from it instead of asking for each fact.
+
+**Then stop and ask, in one message (BUG-328).** Show the five facts as you will write them and the file each came from, and in the same message ask Step 9's question: will this repo share features with other repos you also work on (sibling repos)? Wait for the user's answer before Step 3, and write nothing under `.adlc/` until it comes. Facts you extracted are a draft, not a confirmation, and a README that names no siblings is not a no. If the reply confirms the facts but says nothing about siblings, Step 9 asks again. In a non-interactive run, with no one in the session to answer, use what you read, take the sibling answer as no, and say both in the Step 10 summary.
 
 ### Step 3: Create Directory Structure
 ```
@@ -334,7 +336,7 @@ Advise the user: "`.claude/settings.json` was rendered with the default allowlis
 
 ### Step 9: Scaffold Cross-Repo Config (Optional)
 
-Ask the user: "Will this repo ever share features with other repos you also work on (e.g., an admin app + its API + an iOS app)? If yes, `/proceed` can coordinate REQs across them — this repo needs a `.adlc/config.yml` to list its siblings."
+Use the user's answer to the sibling question from Step 2. If they did not answer it there, ask it now and wait for the answer: "Will this repo ever share features with other repos you also work on (e.g., an admin app + its API + an iOS app)? If yes, `/proceed` can coordinate REQs across them — this repo needs a `.adlc/config.yml` to list its siblings." Never answer it yourself from the repo's contents (BUG-328).
 
 **Conceptual note** — explain if the user seems uncertain: "Primary" is per-REQ, not a fixed role. The current repo is primary for REQs that originate here (`/proceed` invoked from this repo). The siblings you list are other repos that might participate when a cross-repo REQ starts here. If you also originate REQs from one of those siblings, you'll run `/init` (`/adlc:init` on the plugin install) there too — each repo that hosts REQs gets its own `.adlc/` and its own `config.yml` listing the others as siblings (mirror images of each other).
 
