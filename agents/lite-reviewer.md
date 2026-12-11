@@ -58,6 +58,7 @@ You will receive:
 - No duplication: an existing helper is reused, not re-implemented; one operation is done one way.
 - Response and error shapes match the declared format.
 - Nothing left behind: TODO / FIXME, commented-out code, debug output, unresolved imports.
+- A context file that no longer matches the change (`.adlc/context/conventions.md` or `architecture.md` does not describe a pattern the change adds): report it at most as a **Nit**, with `Fix: follow-up — <file>: <what to add>`. Those files are blocked paths for the lite lane, so the fix pass does not edit them; the orchestrator lists the finding as a follow-up (BUG-327). Report a mismatch the change cannot be correct without as **Major**: the orchestrator escalates on it.
 
 ### Architecture
 

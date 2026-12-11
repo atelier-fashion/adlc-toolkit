@@ -191,6 +191,21 @@ none can be counted as a ghost-skip.
    [REQ-xxx]`, re-run the gates, and push. If a Critical finding was fixed, re-run the
    review once over the fixed diff. A non-empty `questions:` section (a question
    only the operator can answer) is legitimate halt #2, as for the reflector.
+
+   **The fix pass never edits a blocked path (BUG-327).** Before applying a fix,
+   check every file it would change against `blocked_paths` in
+   `partials/lane-check.md` and the project's `lanes.lite.blocked_paths`; the lane check
+   in step 6 escalates on any one of them, so a fix there turns a correct lite
+   change into a full-lane re-run. `.adlc/context/**` is one: a finding that
+   `conventions.md` or `architecture.md` does not describe a pattern the change
+   adds is the usual case. A finding whose fix lies only in a blocked path:
+   - **Minor or Nit:** leave it unfixed. List it in the PR body under
+     `## Follow-ups` with the file and what to change, and record it in R3 as
+     `fixed: false`. A later full-lane change, or a person, makes the edit.
+   - **Critical, Major, or an `unmet` or `partial` row:** the change cannot be
+     correct without the edit. Go through **Escalation** with trigger
+     `blocked-path` and the path as the detail now, before editing, instead of
+     editing and letting the lane check find it.
 6. **Lane check (BR-6, AC-16)**, on the diff as it stands after the fixes are
    committed and pushed: the tree must be clean (an untracked build artifact is
    an error, so commit or remove it) and `HEAD` must equal `origin/<branch>`.
