@@ -147,6 +147,40 @@ def load(dataset_dir):
     return records, revision
 
 
+def _ref_key(ref_id):
+    """``(prefix, number)``: how the export compares ids, whatever their zero padding."""
+    prefix, num = ref_id.split("-", 1)
+    return prefix, int(num)
+
+
+def _present(records):
+    """Each id that answers a citation, keyed as the export keys it (BR-8, ADR-4): a
+    task by its bare number, any other record but an architecture doc by its id.
+    The value is the record's own spelling of the id."""
+    present = {}
+    for r in records:
+        if r["kind"] == "task":
+            own = r["id"].split("/", 1)[-1]
+        elif r["kind"] != "architecture":
+            own = r["id"]
+        else:
+            continue
+        present.setdefault(_ref_key(own), own)
+    return present
+
+
+def indegree(records):
+    """How many records cite each id that resolves, under the cited record's own id,
+    so `LESSON-7` and `LESSON-007` count toward one lesson (BUG-330). A bare TASK id
+    is left out: it names a task number shared by many requirements (ADR-4)."""
+    present = _present(records)
+    return collections.Counter(present[_ref_key(ref["id"])] for r in records
+                               for ref in r["references"]
+                               if ref["status"] == "resolved"
+                               and _ref_key(ref["id"]) in present
+                               and not ref["id"].startswith("TASK-"))
+
+
 def _check_agreement(records, revision):
     """Raise ``MismatchError`` when the two files tell different stories."""
     counts = collections.Counter(r["kind"] for r in records)
@@ -154,20 +188,17 @@ def _check_agreement(records, revision):
         if counts[kind] != revision["records"][kind]:
             raise MismatchError("%s has %d %s records and %s says %d" % (
                 TRAIN, counts[kind], kind, REVISION, revision["records"][kind]))
-    # The export's rule (BR-8, ADR-4): a bare TASK id resolves when any task
-    # with that number is present; an architecture doc has no bare id.
-    present = set()
-    for r in records:
-        if r["kind"] == "task":
-            present.add(r["id"].split("/", 1)[-1])
-        elif r["kind"] != "architecture":
-            present.add(r["id"])
+    # The export's rule (BR-8, ADR-4): an id resolves when a record with the same
+    # prefix and number is present, whatever its zero padding (`LESSON-7` names
+    # LESSON-007, BUG-330); a bare TASK id resolves when any task with that number
+    # is present; an architecture doc has no bare id.
+    present = _present(records)
     for r in records:
         for ref in r["references"]:
-            if (ref["status"] == "resolved") != (ref["id"] in present):
+            found = _ref_key(ref["id"]) in present
+            if (ref["status"] == "resolved") != found:
                 raise MismatchError("%s cites %s as %s, but it is %sin %s" % (
-                    r["id"], ref["id"], ref["status"],
-                    "" if ref["id"] in present else "not ", TRAIN))
+                    r["id"], ref["id"], ref["status"], "" if found else "not ", TRAIN))
 
 
 # --- numbers -----------------------------------------------------------------------
@@ -234,11 +265,7 @@ def compute(dataset_dir):
     values["lessons_citing_req"] = sum(1 for r in by_kind["lesson"] if _cites(r, "REQ"))
     values["lessons_citing_bug"] = sum(1 for r in by_kind["lesson"] if _cites(r, "BUG"))
 
-    # In-degree: how many records cite each id that resolves. A bare TASK id is
-    # left out: it names a task number shared by many requirements (ADR-4).
-    indegree = collections.Counter(ref["id"] for ref in refs if ref["status"] == "resolved"
-                                   and not ref["id"].startswith("TASK-"))
-    ranked = sorted(indegree.items(), key=_rank_key)
+    ranked = sorted(indegree(records).items(), key=_rank_key)
     values["most_cited_id"] = ranked[0][0] if ranked else "none"
     values["most_cited_count"] = ranked[0][1] if ranked else 0
     values["top_cited_n"] = TOP_N

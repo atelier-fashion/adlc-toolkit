@@ -24,7 +24,7 @@ import pytest
 import denylist
 import export
 import publish
-from dataset_helpers import DATASET_DIR, TOOLKIT
+from dataset_helpers import DATASET_DIR, TOOLKIT, jsonl_records
 
 CLIENT_RE = re.compile(r"huggingface[_-]hub", re.IGNORECASE)
 REPO_ID = "some-owner/adlc-artifacts"
@@ -201,7 +201,7 @@ def _publish(sandbox, dl_path, dataset, repo_id=REPO_ID):
 
 def _rewrite_records(dataset, change):
     path = dataset / "data" / "train.jsonl"
-    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    records = jsonl_records(path.read_text(encoding="utf-8"))
     change(records)
     path.write_text("".join(export.dumps(r) + "\n" for r in records), encoding="utf-8")
 
