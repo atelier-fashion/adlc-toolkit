@@ -352,6 +352,44 @@ def test_files_disagree_exits_1(dataset, capsys):
     assert rc == article_numbers.EXIT_MISMATCH and "REQ-999" in err
 
 
+def test_bug330_unpadded_citation_agrees_with_the_export(sandbox, tmp_path, capsys):
+    """BUG-330: the export resolves a citation by prefix and number, whatever its zero
+    padding (``LESSON-2`` names LESSON-002), so the article's reader must too. It refused
+    the published 6.0.2 dataset over TASK-105's `LESSON-7`. The citation also counts once
+    toward its lesson, under the lesson's own id, never as a second id."""
+    _tree(sandbox)
+    sandbox.write(".adlc/bugs/BUG-006-b.md", "---\nid: BUG-006\ntitle: \"Unpadded\"\n"
+                  "status: resolved\n---\n\nSee `LESSON-2`, `TASK-2` and `LESSON-9`.\n")
+    sandbox.commit()
+    out = tmp_path / "out"
+    assert export.main(["--commit", "main", "--out", str(out), "--repo", sandbox.root]) \
+        == export.EXIT_OK
+    dataset = str(out / "dataset")
+    with open(os.path.join(dataset, "data", "train.jsonl"), encoding="utf-8") as fh:
+        bug = [json.loads(line) for line in fh.read().split("\n")
+               if line and json.loads(line)["id"] == "BUG-006"][0]
+    assert {"id": "LESSON-2", "status": "resolved"} in bug["references"]
+    assert {"id": "LESSON-9", "status": "dangling"} in bug["references"]
+
+    rc, printed, err = _main(capsys, dataset)
+    assert rc == article_numbers.EXIT_OK, err
+    assert "LESSON-2\n" not in printed and "=LESSON-2" not in printed
+    values = article_numbers.compute(dataset)
+    assert values["refs_dangling"] == 2  # REQ-999 and LESSON-9
+    # Counted under the lesson's own id: LESSON-002 now has three citers.
+    assert article_numbers.indegree(article_numbers.load(dataset)[0])["LESSON-002"] == 3
+
+
+def test_bug330_a_resolved_flag_that_lies_still_refuses(dataset, capsys):
+    """Benign path's twin: the reader still refuses a citation marked resolved that no
+    record answers, padded or not."""
+    train = os.path.join(dataset, "data", "train.jsonl")
+    _rewrite(train, lambda t: t.replace('{"id":"REQ-999","status":"dangling"}',
+                                        '{"id":"REQ-0999","status":"resolved"}'))
+    rc, _, err = _main(capsys, dataset)
+    assert rc == article_numbers.EXIT_MISMATCH and "REQ-0999" in err
+
+
 # --- at publish (AC-13) ------------------------------------------------------------
 
 def test_published_revision_reproduces_article(capsys):

@@ -4,6 +4,7 @@ A module of its own, not ``conftest``: the ``tools/*/tests`` directories carry
 no ``__init__.py``, so ``from conftest import`` would bind whichever conftest
 pytest loaded first.
 """
+import json
 import os
 import subprocess
 import sys
@@ -15,6 +16,13 @@ DATASET_DIR = os.path.dirname(HERE)
 TOOLKIT = os.path.dirname(os.path.dirname(DATASET_DIR))
 sys.path.insert(0, DATASET_DIR)
 sys.path.insert(0, os.path.join(TOOLKIT, "tools", "adlc"))
+
+
+def jsonl_records(text):
+    """The records of a JSON Lines text, split on ``\\n`` alone. ``str.splitlines``
+    also breaks at U+2028, U+2029 and other characters a record body may hold, and so
+    miscounts the records (BUG-330)."""
+    return [json.loads(line) for line in text.split("\n") if line]
 
 
 def toolkit_is_git_checkout():

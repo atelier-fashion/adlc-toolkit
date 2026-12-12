@@ -15,7 +15,7 @@ import classify
 import denylist
 import export
 import scrub
-from dataset_helpers import DATASET_DIR, TOOLKIT, needs_toolkit_git
+from dataset_helpers import DATASET_DIR, TOOLKIT, jsonl_records, needs_toolkit_git
 
 FIXTURE_DENYLIST = {
     "organization": "acme-org",
@@ -731,7 +731,7 @@ def test_local_export_loads_with_datasets(current, tmp_path):
     ds = datasets.load_dataset("json", data_files=str(root / "data" / "train.jsonl"),
                                split="train")
     assert tuple(sorted(ds.column_names)) == tuple(sorted(export.COLUMNS))
-    assert len(ds) == sum(1 for _ in files["data/train.jsonl"].splitlines())
+    assert len(ds) == len(jsonl_records(files["data/train.jsonl"]))
 
 
 # --- the DenyList comes from the commit (LESSON-718) ---------------------------------
@@ -761,3 +761,17 @@ def test_padded_and_unpadded_ids_are_one_id(sandbox, dl_path, tmp_path):
     assert _run(sandbox, dl_path, out) == export.EXIT_REFUSED
     assert any("duplicate id" in r and "REQ-001" in r and "REQ-1" in r
                for r in _report(out)["refusal"])
+
+
+def test_bug330_jsonl_records_counts_newlines_only():
+    """BUG-330: a record body may hold U+2028, U+2029 or another character that
+    ``str.splitlines`` treats as a line break, but JSON Lines separates records with
+    ``\\n`` alone. Four such characters in the 6.0.2 bodies made the load check expect
+    952 records where the file held 948."""
+
+    bodies = ["a b", "c d", "e\x1cf", "plain"]
+    text = "".join(export.dumps({"id": "R-%d" % n, "body": b}) + "\n"
+                   for n, b in enumerate(bodies))
+    assert len(text.splitlines()) > len(bodies)  # the trap this helper avoids
+    assert [r["body"] for r in jsonl_records(text)] == bodies
+    assert jsonl_records("") == []
