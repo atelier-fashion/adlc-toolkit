@@ -13,11 +13,12 @@
 
   var ENDPOINT = 'https://api.anthropic.com/v1/messages';
   var API_VERSION = '2023-06-01';
-  var TOOL_NAME = 'record_intake';
   var SEVERITIES = ['blocking', 'assumption'];
   var NOT_COVERED = 'Not covered by the source.';
   var REDACTED = '[REDACTED]';
   var MAX_ERROR_CHARS = 500;
+  var WORKSPACE_KEY = /not scoped to a workspace/i;
+  var WORKSPACE_HINT = 'Create a key inside a workspace in the Anthropic Console (Settings, Workspaces) and use that one.';
 
   // BR-10: five classes, matched positively. Anything not matched is `unclassified`,
   // never a more reassuring class (LESSON-581).
@@ -152,15 +153,17 @@
       'There is no one to ask, so nothing halts: write every blocking gap as an unchecked item under ## Open Questions,',
       'and every assumption gap as a stated assumption under ## Assumptions. Do not answer the gaps yourself.',
       '',
-      'Call the ' + TOOL_NAME + ' tool exactly once with the requirement markdown and the gap list.',
+      'Return the requirement markdown and the gap list as the JSON object the output format defines.',
     ].join('\n');
   }
 
-  function intakeTool(toolkit) {
+  // BUG-329: the result comes back as structured output (output_config.format), not
+  // through a forced tool call. claude-sonnet-5-5, like other current models, answers
+  // tool_choice { type: "tool" } or { type: "any" } with HTTP 400, so a forced call
+  // would tie the code to the model and break BR-9's config-only model change. Structured
+  // output needs additionalProperties: false on every object.
+  function resultSchema(toolkit) {
     return {
-    name: TOOL_NAME,
-    description: 'Record the draft requirement and its classified gap list.',
-    input_schema: {
       type: 'object',
       properties: {
         requirement_md: { type: 'string', description: 'The full requirement.md, frontmatter included.' },
@@ -175,11 +178,12 @@
               justification: { type: 'string', description: 'One sentence explaining the severity.' },
             },
             required: ['section', 'severity', 'question', 'justification'],
+            additionalProperties: false,
           },
         },
       },
       required: ['requirement_md', 'gaps'],
-    },
+      additionalProperties: false,
     };
   }
 
@@ -197,8 +201,7 @@
         max_tokens: config.max_tokens,
         system: systemPrompt(toolkit, today),
         messages: [{ role: 'user', content: segment(redactedSource, toolkit) }],
-        tools: [intakeTool(toolkit)],
-        tool_choice: { type: 'tool', name: TOOL_NAME },
+        output_config: { format: { type: 'json_schema', schema: resultSchema(toolkit) } },
       },
     };
   }
@@ -321,15 +324,23 @@
 
   // Model output is untrusted (BR-6): validate every field, drop malformed gaps.
   function parseResult(response, toolkit) {
+    // The structured output is the text block's JSON; thinking blocks come before it.
     var blocks = response && Array.isArray(response.content) ? response.content : [];
-    var call = null;
+    var text = null;
     for (var i = 0; i < blocks.length; i += 1) {
-      if (blocks[i] && blocks[i].type === 'tool_use' && blocks[i].name === TOOL_NAME) {
-        call = blocks[i];
+      if (blocks[i] && blocks[i].type === 'text' && typeof blocks[i].text === 'string') {
+        text = blocks[i].text;
         break;
       }
     }
-    if (!call || !call.input || !isText(call.input.requirement_md)) {
+    if (text === null) throw new Error('the response did not contain a requirement');
+    var input;
+    try {
+      input = JSON.parse(text);
+    } catch (e) {
+      throw new Error('the response was not valid JSON');
+    }
+    if (!input || !isText(input.requirement_md)) {
       throw new Error('the response did not contain a requirement');
     }
     // A gap names a template section (the System Model's Gap.section), and the tool
@@ -342,7 +353,7 @@
       }
       return section.replace(/\s+/g, ' ').trim();
     };
-    var gaps = (Array.isArray(call.input.gaps) ? call.input.gaps : [])
+    var gaps = (Array.isArray(input.gaps) ? input.gaps : [])
       .filter(function (gap) {
         return (
           gap &&
@@ -360,7 +371,7 @@
           justification: gap.justification.trim(),
         };
       });
-    var md = ensureSections(normalize(call.input.requirement_md), toolkit.requiredSections);
+    var md = ensureSections(normalize(input.requirement_md), toolkit.requiredSections);
     return { requirement_md: ensureOpenQuestions(md, gaps), gaps: gaps };
   }
 
@@ -372,6 +383,9 @@
     if (status === 429 || type === 'rate_limit_error') return 'rate_limited';
     if (status === 529 || type === 'overloaded_error') return 'overloaded';
     if (status === 400 && /credit balance/i.test(message)) return 'budget_refused';
+    // BUG-329: a key made outside any workspace is refused with a 400 that asks for a
+    // header the page cannot send. It is a key problem, matched on its own words.
+    if (status === 400 && WORKSPACE_KEY.test(message)) return 'invalid_key';
     return 'unclassified';
   }
 
@@ -434,8 +448,16 @@
     }
     if (!res.ok) {
       var cls = classifyError(res.status, body);
-      var detail = 'HTTP ' + res.status + (body && body.error && body.error.message ? ' — ' + body.error.message : '');
+      var message = body && body.error && typeof body.error.message === 'string' ? body.error.message : '';
+      // The workspace refusal's own advice (add a header) is not one a visitor can take.
+      var detail = 'HTTP ' + res.status + (cls === 'invalid_key' && res.status === 400 && WORKSPACE_KEY.test(message)
+        ? ' — the key is not in a workspace. ' + WORKSPACE_HINT
+        : message ? ' — ' + message : '');
       return failure(cls, detail, apiKey, toolkit);
+    }
+    // A refusal's output need not match the schema, so it is reported, never parsed.
+    if (body && body.stop_reason === 'refusal') {
+      return failure('unclassified', 'the model declined this request (stop_reason refusal)', apiKey, toolkit);
     }
     if (body && body.stop_reason === 'max_tokens') {
       return failure('unclassified', 'the response reached max_tokens before it finished', apiKey, toolkit);
