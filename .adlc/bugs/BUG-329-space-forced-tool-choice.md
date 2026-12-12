@@ -1,7 +1,7 @@
 ---
 id: BUG-329
 title: "The Hugging Face Space fails every live run: claude-sonnet-5-5 rejects its forced tool_choice"
-status: open
+status: resolved
 severity: high
 created: 2026-12-12
 updated: 2026-12-12
@@ -81,3 +81,13 @@ Four tests named `BUG-329: …` in `space/tests/intake.test.js` pin the request 
 - `space/tests/page.test.js` — three canned replies moved to structured output.
 - `.adlc/specs/REQ-670-hugging-face-space-spec-intake-demo/architecture.md` — ADR-4 marked superseded.
 - `CHANGELOG.md` — Unreleased: Fixed, BUG-329.
+
+## Deployment
+
+- Merged as #434 (`3cbfb53`) and released in 6.0.2 (#435, `55398b6`, tag `v6.0.2`).
+- Space `luelling/adlc-spec-intake` redeployed from `v6.0.2` as Space commit `ad1bf52`. Every served file matches the tag (`index.html` once Hugging Face's injected script and meta tags are removed), and the page shows `claude-sonnet-5-5` and toolkit version 6.0.2.
+- Live check (RELEASING.md "The Hugging Face Space" step 4), 2026-12-12, by the maintainer with a workspace-scoped key: the sample transcript returned a result, and the downloaded `requirement.md` holds every template section and a Provenance gap table with two blocking and six assumption gaps.
+
+## Lessons
+
+- LESSON-957 — a provider request tested only against canned replies can be one the configured model rejects.

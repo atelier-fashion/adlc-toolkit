@@ -23,6 +23,8 @@ claude plugin install adlc@adlc-toolkit
 
 Next, the [quickstart](docs/quickstart.md) takes you from install to a merged pull request in a sample project.
 
+To see `/spec` intake before installing anything, paste meeting notes into the [ADLC Spec Intake Space](https://huggingface.co/spaces/luelling/adlc-spec-intake) on Hugging Face. It runs in your browser under your own Anthropic API key and returns a draft requirement and the questions your notes leave open.
+
 ## Install
 
 This repo is both the marketplace (`adlc-toolkit`) and the plugin (`adlc`). Start a new Claude Code session after installing. On this route every skill is namespaced: type `/adlc:<skill>`, for example `/adlc:init`, `/adlc:spec` or `/adlc:proceed`. The toolkit's agents are registered as `adlc:<name>`. The skill table below uses the bare names; add the `adlc:` prefix on the plugin route.

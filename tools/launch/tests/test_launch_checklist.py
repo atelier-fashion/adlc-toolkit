@@ -69,6 +69,21 @@ def real_rows():
     return lc.parse(read_real())
 
 
+def before_launch(text):
+    """``text`` with every row back at ``pending`` and every address link back to ``none``.
+
+    The broken-copy cases each break one rule of a table that otherwise passes. Started
+    from the real table, they would drift as launch rows go live (the Space did on
+    2026-12-12): a case that sets an address on a row that is already live breaks nothing.
+    """
+    for row in lc.parse(text):
+        text = edit_row(text, row.id, "status", "pending")
+        target = lc.link_target(row.link)
+        if target is not None and lc.is_address(target):
+            text = edit_row(text, row.id, "link", "none")
+    return text
+
+
 def by_id(rows):
     return {row.id: row for row in rows}
 
@@ -396,7 +411,7 @@ BROKEN = [
 
 @pytest.mark.parametrize("name, breaker, rules", BROKEN, ids=[case[0] for case in BROKEN])
 def test_validator_fails_a_broken_copy(tmp_path, name, breaker, rules):
-    path = mirror(tmp_path, breaker(read_real()))
+    path = mirror(tmp_path, breaker(before_launch(read_real())))
     found = violations_of(path)
     assert sorted(v.rule for v in found) == sorted(rules), "\n".join(
         lc.format_violation(v) for v in found)
@@ -458,7 +473,7 @@ def test_cli_prints_each_row_and_the_count_on_the_real_file():
 
 
 def test_cli_exits_1_and_names_each_violation(tmp_path):
-    path = mirror(tmp_path, edit_row(read_real(), "space", "status", "shipped"))
+    path = mirror(tmp_path, edit_row(before_launch(read_real()), "space", "status", "shipped"))
     result = run_cli(path)
     assert result.returncode == 1
     assert "space: unknown-status" in result.stderr
