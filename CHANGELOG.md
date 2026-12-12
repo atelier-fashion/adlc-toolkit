@@ -35,6 +35,16 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ## [Unreleased]
 
+## [6.0.2] — 2026-12-12
+
+Plugin: `adlc@adlc-toolkit` 6.0.2 (`claude plugin update adlc@adlc-toolkit`).
+
+A patch release for the Hugging Face Space. Its first live check, on the v6.0.1 deploy, failed: every run with a key returned HTTP 400.
+
+**Vendored files.** None changed. The fix is in `space/`, which is not vendored and is not part of what a plugin or symlink install runs.
+
+**Release gates.** Lint, every Python test file, the TOML tests under Python 3.11, the partial, workflow and Space tests, `space/build.mjs --check` and `install.sh --dry-run` passed. The two end-to-end gates were not run, and this release ships under the same recorded waiver as 6.0.0 and 6.0.1: BUG-323, BUG-324 and BUG-325 are still open. The Space tests answer with canned replies, so the fix is confirmed against the real API only by the RELEASING.md live check after the Space is redeployed from this tag.
+
 ### Fixed
 
 - **BUG-329:** the Hugging Face Space's intake runs again. It forced a tool call with `tool_choice`, and `claude-sonnet-5-5`, the model in `space/config.json`, answers that with HTTP 400, so every run with a key failed before the model ran. The request now asks for structured output (`output_config.format` with a JSON schema), and the page reads the result from the reply's text block. A refusal is reported as one. A key made outside an Anthropic workspace is now reported as an invalid key, with the step that fixes it, instead of as an unclassified error that told the visitor to add a header.
