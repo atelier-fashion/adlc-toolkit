@@ -35,6 +35,10 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ## [Unreleased]
 
+### Fixed
+
+- **BUG-329:** the Hugging Face Space's intake runs again. It forced a tool call with `tool_choice`, and `claude-sonnet-5-5`, the model in `space/config.json`, answers that with HTTP 400, so every run with a key failed before the model ran. The request now asks for structured output (`output_config.format` with a JSON schema), and the page reads the result from the reply's text block. A refusal is reported as one. A key made outside an Anthropic workspace is now reported as an invalid key, with the step that fixes it, instead of as an unclassified error that told the visitor to add a header.
+
 ## [6.0.1] — 2026-12-11
 
 Plugin: `adlc@adlc-toolkit` 6.0.1 (`claude plugin update adlc@adlc-toolkit`).

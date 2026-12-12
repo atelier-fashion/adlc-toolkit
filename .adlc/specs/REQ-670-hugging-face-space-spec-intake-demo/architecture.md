@@ -109,6 +109,12 @@ at a tag makes the pinned version the tag's. `RELEASING.md` gains the steps.
 
 ### ADR-4: One forced tool call returns structured output
 
+> **Superseded by BUG-329 (2026-12-12).** `claude-sonnet-5-5` answers a forced
+> `tool_choice` with HTTP 400, so the request now uses structured output
+> (`output_config.format` with the same schema, every object closed with
+> `additionalProperties: false`) and `parseResult` reads the JSON text block. The
+> validation below is unchanged.
+
 The request declares one tool, `record_intake`, whose `input_schema` is
 `{ requirement_md: string, gaps: [{ section, severity: enum[blocking, assumption], question, justification }] }`,
 and sets `tool_choice: { type: "tool", name: "record_intake" }`. That gives

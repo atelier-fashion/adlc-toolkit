@@ -220,7 +220,7 @@ test('no key shows the sample and makes no call', async () => {
   const live = fakePage((url) =>
     url === 'config.json'
       ? { status: 200, body: config }
-      : { status: 200, body: { content: [{ type: 'tool_use', name: 'record_intake', input: { requirement_md: '## Description\n\nX.\n', gaps: [] } }] } },
+      : { status: 200, body: { content: [{ type: 'text', text: JSON.stringify({ requirement_md: '## Description\n\nX.\n', gaps: [] }) }] } },
   );
   app.mount(live.doc, live.win);
   await tick();
@@ -275,12 +275,11 @@ test('rendering uses text nodes, so markup in a result stays text', async () => 
           status: 200,
           body: {
             content: [{
-              type: 'tool_use',
-              name: 'record_intake',
-              input: {
+              type: 'text',
+              text: JSON.stringify({
                 requirement_md: `## Description\n\n${hostile}\n`,
                 gaps: [{ section: 'Business Rules', severity: 'blocking', question: `${hostile}?`, justification: hostile }],
-              },
+              }),
             }],
           },
         },
@@ -368,7 +367,7 @@ test('a live run shows its redaction count and downloads what it displays', asyn
   const md = toolkit.requiredSections.map((x) => `## ${x}\n\nLive ${x}.`).join('\n\n');
   const { els, doc, win, calls } = livePage(() => ({
     status: 200,
-    body: { content: [{ type: 'tool_use', name: 'record_intake', input: { requirement_md: md, gaps: [] } }] },
+    body: { content: [{ type: 'text', text: JSON.stringify({ requirement_md: md, gaps: [] }) }] },
   }));
   app.mount(doc, win);
   await tick();
