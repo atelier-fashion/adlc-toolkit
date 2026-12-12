@@ -95,6 +95,13 @@ def _row(text: str, row_id: str, status: str) -> str:
     return "".join(out)
 
 
+#: The real checklist with its three Hugging Face rows set back to `pending`, so the BR-11
+#: cases keep a row that is not live to fail on, however far the launch has gone (the
+#: Space went live on 2026-12-12, BUG-329's close-out).
+PRE_LAUNCH = _row(_row(_row(CHECKLIST, "space", "pending"), "dataset", "pending"),
+                  "article", "pending")
+
+
 #: The two launch-tools files the lint mirrors, by their whole repo-relative paths.
 LAUNCH_MODULES = {
     "quickstart_steps": "tools/launch/quickstart_steps.py",
@@ -207,8 +214,14 @@ def test_first_screen_rules_on_broken_copies(tmp_path, case):
 
 # --- BR-10: placeholders and skill names ------------------------------------------
 
+#: The real README without its Hugging Face links, the base every fixture README is built
+#: on, so a fixture's own link is the only one a BR-11 case reads, whichever rows are live.
+PRE_LAUNCH_README = "".join(line for line in README.splitlines(keepends=True)
+                            if not check.HF_LINK_RE.search(line))
+
+
 def _readme_line(line: str) -> str:
-    return _swap(README, "\n## Install\n\n", f"\n## Install\n\n{line}\n\n")
+    return _swap(PRE_LAUNCH_README, "\n## Install\n\n", f"\n## Install\n\n{line}\n\n")
 
 
 BROKEN_PAGES = {
@@ -385,16 +398,16 @@ def test_hugging_face_links_need_a_live_checklist_row(tmp_path, row):
     words = f"`{row}` row is"
     for status in ("pending", "ready", "done"):
         messages = _first_screen(tmp_path / status, readme=readme,
-                                 checklist=_row(CHECKLIST, row, status))
+                                 checklist=_row(PRE_LAUNCH, row, status))
         assert any(words in m and f"`{status}`" in m for m in messages), (status, messages)
     messages = _first_screen(tmp_path / "no-checklist", readme=readme, checklist=None)
     assert any(words in m and "missing" in m for m in messages), messages
     # Benign: the row is live, so the link may stand; another row's status is no help.
     assert _first_screen(tmp_path / "live", readme=readme,
-                         checklist=_row(CHECKLIST, row, "live")) == []
+                         checklist=_row(PRE_LAUNCH, row, "live")) == []
     other = next(r for r in HF_LINKS if r != row)
     messages = _first_screen(tmp_path / "other-live", readme=readme,
-                             checklist=_row(CHECKLIST, other, "live"))
+                             checklist=_row(PRE_LAUNCH, other, "live"))
     assert any(words in m for m in messages), messages
 
 
@@ -411,12 +424,12 @@ def test_real_readme_has_no_hugging_face_link_while_rows_are_pending(tmp_path):
     scan = check.scan_readme_first_screen(REPO_ROOT)
     assert check.NEWCOMER_CHECKLIST in scan.scanned and scan.findings == []
     # Benign: with the rows live, the same links pass; a short hf.co link is one too.
-    live = CHECKLIST
+    live = PRE_LAUNCH
     for row in HF_LINKS:
         live = _row(live, row, "live")
     readme = _readme_line(" ".join(HF_LINKS.values()))
     assert _first_screen(tmp_path / "live", readme=readme, checklist=live) == []
-    messages = _first_screen(tmp_path / "short", readme=_readme_line(
+    messages = _first_screen(tmp_path / "short", checklist=PRE_LAUNCH, readme=_readme_line(
         "See https://hf.co/spaces/example-org/adlc."))
     assert any("`space` row is" in m for m in messages), messages
 
@@ -439,10 +452,10 @@ def test_more_hugging_face_link_shapes_need_their_row(tmp_path, case):
     `hf.space` domain, never fire."""
     row, line = HF_SHAPES[case]
     readme = _readme_line(line)
-    messages = _first_screen(tmp_path / "pending", readme=readme)
+    messages = _first_screen(tmp_path / "pending", readme=readme, checklist=PRE_LAUNCH)
     assert any(f"`{row}` row is `pending`" in m for m in messages), messages
     assert _first_screen(tmp_path / "live", readme=readme,
-                         checklist=_row(CHECKLIST, row, "live")) == []
+                         checklist=_row(PRE_LAUNCH, row, "live")) == []
     benign = _readme_line("See https://huggingface.co/docs/hub/spaces-overview, "
                           "https://hf.co/example-org/model and the hf.space domain, or "
                           "https://example.hf.space.example.com.")
@@ -494,7 +507,7 @@ def test_checklist_reader_mirrors_the_launch_parser(tmp_path):
     assert lc.Row._fields[1 + check.CHECKLIST_ID_COLUMN] == "id"
     assert lc.Row._fields[1 + check.CHECKLIST_STATUS_COLUMN] == "status"
     for name, alter in ALTERED_CHECKLISTS.items():
-        text = alter(CHECKLIST)
+        text = alter(PRE_LAUNCH)
         ours, problem = check._checklist_table(text)
         try:
             rows = lc.parse(text)
@@ -508,14 +521,15 @@ def test_checklist_reader_mirrors_the_launch_parser(tmp_path):
         assert ours == theirs, name
         assert (problem is None) == bool(rows), (name, problem)
     whitespace = check._checklist_table(
-        ALTERED_CHECKLISTS["whitespace-backticks-and-an-escaped-pipe"](CHECKLIST))[0]
+        ALTERED_CHECKLISTS["whitespace-backticks-and-an-escaped-pipe"](PRE_LAUNCH))[0]
     assert whitespace["dataset"] == "live" and whitespace["space"] == "`ready`", whitespace
 
     # Through the check: an unreadable table is a finding on the checklist; the real one
     # is not (test_real_tree_passes_both_checks).
     for name in ("a-reordered-column", "a-row-of-seven-cells"):
         scan = check.scan_readme_first_screen(_tree(
-            tmp_path / name, checklist=ALTERED_CHECKLISTS[name](CHECKLIST)))
+            tmp_path / name, readme=PRE_LAUNCH_README,
+            checklist=ALTERED_CHECKLISTS[name](PRE_LAUNCH)))
         assert [f.file for f in scan.findings] == [check.NEWCOMER_CHECKLIST], scan.findings
         assert "cannot read the launch checklist's table" in scan.findings[0].message
 
