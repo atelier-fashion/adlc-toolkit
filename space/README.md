@@ -40,3 +40,7 @@ claude plugin install adlc@adlc-toolkit
 ```
 
 Then, in your repository, run `/adlc:spec --intake notes.md`.
+
+## See what a full run leaves behind
+
+The toolkit's own requirements, designs, tasks, lessons and bugs are published, scrubbed, as the [ADLC artifacts dataset](https://huggingface.co/datasets/luelling/adlc-artifacts).

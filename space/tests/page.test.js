@@ -177,10 +177,11 @@ test('card links only live targets', () => {
   assert.ok(card.includes('https://github.com/atelier-fashion/adlc-toolkit'));
   for (const cmd of toolkit.installCommands) assert.ok(card.includes(cmd), cmd);
   assert.ok(card.includes(`${toolkit.maxLines} lines`), 'the budget the card states is the built one');
-  // REQ-671's dataset is not live yet: no dataset link, not even a dead one (BR-13).
-  assert.doesNotMatch(card, /huggingface\.co\/datasets/);
+  // REQ-671's dataset went live on 2026-12-12 (docs/launch-checklist.md row `dataset`), so
+  // the card links it; it links nothing else that is not the toolkit (BR-13).
   const links = [...card.matchAll(/https?:\/\/[^\s)]+/g)].map((m) => m[0]);
-  assert.deepEqual([...new Set(links)], ['https://github.com/atelier-fashion/adlc-toolkit']);
+  assert.deepEqual([...new Set(links)], ['https://github.com/atelier-fashion/adlc-toolkit',
+    'https://huggingface.co/datasets/luelling/adlc-artifacts']);
 });
 
 // --- behavioral ----------------------------------------------------------------------

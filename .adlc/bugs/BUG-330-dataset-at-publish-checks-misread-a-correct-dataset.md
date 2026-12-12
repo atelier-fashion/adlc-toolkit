@@ -1,7 +1,7 @@
 ---
 id: BUG-330
 title: "Two dataset at-publish checks fail on a correct published dataset: article_numbers matches citations by text, a test counts records with splitlines"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-12
 updated: 2026-12-12
@@ -74,3 +74,12 @@ The export, the published files and `publish.py`, which splits on `\n`, were cor
 - `tools/dataset/tests/test_dataset_article.py`
 - `tools/dataset/tests/test_dataset_export.py`
 - `tools/dataset/tests/test_dataset_publish.py`
+
+## Deployment
+
+- Merged as #437 (`1c3719c`). The fix is in maintainer tooling only, so there is no deploy target; the published dataset did not change.
+- Re-run on 2026-12-12 against the cloned tag `v6.0.2-a9a778f445b4` with `ADLC_DATASET_PUBLISHED=1` and `datasets` installed: 462 passed. The one failure, `test_readme_records_urls_after_publish`, also needs the article's URL in the README and waits for the article. `article_numbers.py` prints every number for the published revision.
+
+## Lessons
+
+- LESSON-958 — a checker that re-derives its writer's rule diverges on the first real input the fixture lacks; read JSON Lines by splitting on `\n`.
