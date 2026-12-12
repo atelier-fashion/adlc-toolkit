@@ -19,7 +19,7 @@ supersedes: []
 
 ## What Happened
 
-`/proceed` Step 0 ran `git worktree add -b feat/REQ-xxx-<slug>` in every configured repo before it knew which repos the REQ would touch. It read the lane only at item 8. Two later sites pruned the siblings the REQ did not need, the lite setup and Phase 2's reconcile, and each ran `git worktree remove` alone. That command never deletes a branch. Phase 8's cleanup does run `branch -D` (BUG-252), but only in repos still marked touched, so a pruned sibling was out of its reach. atelier-fashion's REQ-737 left an empty branch in three siblings.
+`/proceed` Step 0 ran `git worktree add -b feat/REQ-xxx-<slug>` in every configured repo before it knew which repos the REQ would touch. It read the lane only at item 8. Two later sites pruned the siblings the REQ did not need, the lite setup and Phase 2's reconcile, and each ran `git worktree remove` alone. That command never deletes a branch. Phase 8's cleanup does run `branch -D` (BUG-252), but only in repos still marked touched, so a pruned sibling was out of its reach. `atelier-fashion`'s REQ-737 left an empty branch in three siblings.
 
 ## Lesson
 
