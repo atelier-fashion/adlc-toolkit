@@ -17,13 +17,15 @@ lane_forced: false
 
 ## Description
 
-A full-lane, 8-task `/proceed` run fires about 45–55 shell fences whose only job is a state write or a log line:
+A full-lane, 8-task `/proceed` run makes about 45–55 tool round trips whose only job is a state write or a log line:
 - R1–R5;
 - the Phase-5 skill-flag, gate and resolve fences;
 - about 20 lessons select and log-line fences;
 - the cross-family and arbiter record and check fences.
 
 Each opens with the 4-line `ADLC_TOOLKIT_ROOT` resolver and costs a model turn, so latency adds up to minutes. Under `/sprint --workflow`, the script has no filesystem, so each write is a separate `agent()` leaf on the session model.
+
+Only some of those fall at a phase or task boundary: the Gate Protocol read and update with `phaseHistory` at each of 9 transitions, R1, R4 and R5, and the per-task `currentTask`/`completedTasks` writes and lessons log-line. That is roughly 25–35 round trips on an 8-task run, to be measured with REQ-742. The rest are written at the moment of an event and stay as they are (BR-3).
 
 This REQ adds one CLI entry, `adlc phase`, which performs every record due at a boundary in one process. Examples: `adlc phase end 3 --validate-attempts 2` and `adlc phase task-done TASK-004`. The call still writes from code at the moment of the boundary, and the emitter still derives every field from state. Only the number of round trips changes.
 
@@ -39,9 +41,9 @@ This REQ adds one CLI entry, `adlc phase`, which performs every record due at a 
 
 ## Business Rules
 
-- [ ] BR-1: `adlc phase <verb>` performs, in one process and in a fixed order, every write that the current skill text makes at that boundary: the Gate Protocol check and update, `phaseHistory`, the R-record due there (R1–R5), and the lessons log-line. Each write's result is identical to what today's separate fence writes (informed by REQ-648).
+- [ ] BR-1: `adlc phase <verb>` performs, in one process and in a fixed order, every write that the current skill text makes at that boundary: the Gate Protocol check and update, `phaseHistory`, the `phase4` task writes, the boundary R-records (R1 at Step 0, R4 before `/wrapup`, R5 at a terminal), and the lessons log-line. Each write's result is identical to what today's separate fence writes (informed by REQ-648).
 - [ ] BR-2: A gate check that fails (wrong `currentPhase`, previous phase missing) stops the call before any other write and prints the Gate Protocol's STOP message.
-- [ ] BR-3: Records that must be written at the moment of an event stay where they are: the Phase-5 pre-pass `invoked`/`exit` marks, the arbiter's scope and record, and the cross-family record. Only records already written at a boundary are batched (informed by LESSON-012).
+- [ ] BR-3: Records that must be written at the moment of an event stay where they are: R2 (before each validate attempt), R3 (Phase 5 consolidation and fixes), the Phase-5 pre-pass `invoked`/`exit` marks, the arbiter's scope and record, the cross-family record, and REQ-740's adversary spec-attack records. Only records already written at a boundary are batched (informed by LESSON-012).
 - [ ] BR-4: The call keeps each record's failure semantics. Telemetry records never halt (REQ-648 BR-3), so a failed run-outcome write prints its `run-outcome:` line and the call continues to the next record. The gate check still halts.
 - [ ] BR-5: The toolkit root is resolved inside the CLI entry point, so a fence calling `adlc phase` needs no resolver preamble. The CLI is the installed toolkit's, never the tree's (informed by LESSON-718).
 - [ ] BR-6: Every value a later step needs is printed as `name=<value>` (informed by LESSON-924).
@@ -54,7 +56,7 @@ This REQ adds one CLI entry, `adlc phase`, which performs every record due at a 
 - [ ] For each boundary, a fixture run through `adlc phase` produces a state file and run-outcome log byte-identical (ignoring timestamps) to the same run through today's separate fences.
 - [ ] A gate violation makes `adlc phase start 5` exit non-zero with no write.
 - [ ] A failing run-outcome write inside `adlc phase end 3` prints the `run-outcome:` line, still advances the gate and exits 0.
-- [ ] The count of `ADLC_TOOLKIT_ROOT=` fences in `proceed/*.md` falls by at least 20, which a lint count confirms.
+- [ ] On a fixture 8-task full-lane run, every phase transition and every task completion is one `adlc phase` call, and no separate R1, R4, R5, Gate Protocol, `phase4` or task log-line write remains. A test counts the calls in the fixture's transcript.
 - [ ] Under the workflow engine, a REQ's I/O leaves fall to one per boundary, and each runs on the Haiku tier.
 - [ ] Repeating `adlc phase end 3` on a state that already records it changes nothing.
 

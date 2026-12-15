@@ -56,6 +56,8 @@ LESSON-616 already says to give agents targeted runs and to run the whole suite 
 - [ ] BR-7: When the base SHA moves during a run (REQ-747), the next diff builds or loads the baseline for the new SHA. It never compares against a stale one.
 - [ ] BR-8: Test IDs are each runner's own stable identifiers: pytest node IDs, `run.sh` check names, lint-skills `check:file` pairs, `node --test` test names. The map from runner to ID format lives in one place, and a runner it does not know falls back to a whole-suite pass/fail with no per-test baseline.
 - [ ] BR-9: A baseline build failure, such as an unfetched base or a broken suite at base, is reported as such and the full-suite run proceeds without a baseline. In that case every failure is reported, and none is called new or old.
+- [ ] BR-10: A baseline is built lazily and only for what is asked: a targeted run builds the baseline for its selected tests only, and the full suite at base is built only when the full-suite gate (BR-6) first needs it for that SHA. A base that moves mid-run (REQ-747) therefore costs at most one more full build, and only if the gate runs after the move.
+- [ ] BR-11: The full-suite gate sends the run back to Step C at most twice. A third gate failure is the existing "test failures" error handling (`proceed/SKILL.md` Error Handling): a question to the operator in a solo run, `blocked` under `/sprint`. It is not a new halt point.
 
 ## Acceptance Criteria
 
@@ -68,7 +70,7 @@ LESSON-616 already says to give agents targeted runs and to run the whole suite 
 
 ## External Dependencies
 
-- None. The tool wraps the runners the repo already uses.
+- None required. The tool wraps the runners the repo already uses. It composes with REQ-747, which moves the base mid-run (BR-7).
 
 ## Assumptions
 

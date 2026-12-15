@@ -43,7 +43,7 @@ The cross-family reviewer (REQ-722), the arbiter (REQ-723) and Step D are unchan
 | DiffDigest | coverageMap | { "BR-n" \| "AC-n": [path] } | from task `## Verification` blocks; empty map allowed for a REQ without obligations |
 | ReviewerSlice | agent, paths[], rationale | per dispatch | a minimum the reviewer starts from, never a limit on what it may read |
 | ConcernOwner | concern → agent | table in conventions.md | exactly one owner per concern |
-| PanelRecord | verify.panel | [{ agent, slicePaths, model }] | written to state at dispatch |
+| PanelRecord | verify.panel | see BR-8 | written to state at dispatch |
 
 ## Business Rules
 
@@ -54,7 +54,7 @@ The cross-family reviewer (REQ-722), the arbiter (REQ-723) and Step D are unchan
 - [ ] BR-5: The reflector produces a BR/AC table with each rule marked met, partial or unmet, citing the file, plus a list of what the change leaves out. `unmet` and `partial` rows are must-fix, as on the lite lane (informed by LESSON-330, REQ-652).
 - [ ] BR-6: The reflector still receives no delegate advisory block. Its independence is kept (`proceed/SKILL.md` Phase 5).
 - [ ] BR-7: The reflector moves to the Sonnet tier and security-auditor stays on Opus, both through `agents_render.py` shipped defaults. The arbiter and correctness-reviewer stay on Opus.
-- [ ] BR-8: The panel's dispatch (agent, slice, model) is recorded in `verify.panel` so a later reader can audit what each reviewer was given.
+- [ ] BR-8: The panel's dispatch is recorded so a later reader can audit what each reviewer was given, in `verify.panel` (shared with REQ-744/REQ-745, one schema): `[{ agent, status: "dispatched" | "skipped", rule, reason, slicePaths, model }]`, one entry per panel member per run. `rule` and `reason` are set only on a skip; `slicePaths` and `model` only on a dispatch. Whichever REQ lands first creates the key, and the other adds its fields without renaming any.
 - [ ] BR-9: The workflow engine (`/sprint --workflow`) and subagent-mode inline checklists use the same digest, slices and owners, so the engines stay in parity.
 - [ ] BR-10: Acceptance is empirical. Before the old checklists are removed, 3–5 recorded REQs are reviewed by both panels. The new panel may ship only if it misses no Critical or must-fix finding that the old panel raised and the arbiter upheld, and its Phase-5 panel tokens are at least 35% lower (measured by REQ-742).
 
@@ -63,9 +63,10 @@ The cross-family reviewer (REQ-722), the arbiter (REQ-723) and Step D are unchan
 - [ ] On a fixture diff, the digest lists every changed file, and removing one file from the digest's output fails its validation.
 - [ ] Each of the six dispatch prompts contains the digest, and each non-correctness prompt contains its slice.
 - [ ] The concern-owner table exists in conventions.md, and each agent file's checklist covers only its owned concerns, which a lint check confirms.
-- [ ] The reflector's output contains a BR/AC row for every numbered rule in the spec.
+- [ ] The reflector's output contains a BR/AC row for every numbered rule in the spec, in the same row format as `lite-reviewer`'s coverage table (REQ-652).
+- [ ] `verify.panel` written by this REQ validates against the shared schema in BR-8.
 - [ ] The side-by-side comparison report for at least 3 REQs is committed under the spec directory and meets BR-10's thresholds.
-- [ ] `agents_render.py --check` shows reflector at Sonnet and every other reviewer unchanged.
+- [ ] `adlc agents render --check` reports no drift after the shipped default for reflector becomes Sonnet, and every other reviewer's model is unchanged.
 
 ## External Dependencies
 

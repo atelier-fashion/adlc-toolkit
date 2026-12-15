@@ -58,7 +58,7 @@ This REQ does three things:
 - [ ] BR-6: Each task lists the contracts it uses, and `task_lint.py` blocks a task that names a contract missing from the section.
 - [ ] BR-7: `task-implementer` uses contract values exactly as written in Shared Contracts. A needed value that is not listed is reported back, never invented.
 - [ ] BR-8: After each Phase-4 tier, the orchestrator runs the tier check:
-  - a scan of the tier's diff for literals that look like a listed contract's kind but are not among its values;
+  - a scan of the tier's diff for spelling variants of a listed contract value (a case, separator or plural difference, such as `major` for `Major` or `blocked_reason` for `blocked-reason`), which blocks, plus a list of other suspect literals near a contract's producers and consumers, which is advisory;
   - the tier's targeted tests together (REQ-743 when present, else the repo's suite).
   A violation is fixed before the next tier starts.
 - [ ] BR-9: The workflow engine runs the same tier check after each serial task group, so the engines stay in parity.
@@ -71,7 +71,9 @@ This REQ does three things:
 - [ ] `/architect` on a fixture that initially fails lint fixes the task set and returns only after a clean run, which its transcript shows.
 - [ ] `architecture.md` for a fixture REQ with a shared severity scale contains a Shared Contracts entry with exact values, and both tasks cite it.
 - [ ] A tier whose code writes `"major"` where the contract says `"Major"` fails the tier check before the next tier starts.
-- [ ] Measured with REQ-742 across 5 or more REQs after release, the median `validateAttempts.phase3` is 1.
+- [ ] A fixture REQ whose task set has only the mechanical defects `task_lint.py` covers passes Phase 3 on its first `/validate` attempt once `/architect` has run the preflight.
+
+**Success measure (after release, not a merge gate):** across 5 or more REQs measured with REQ-742, the median `validateAttempts.phase3` is 1.
 
 ## External Dependencies
 

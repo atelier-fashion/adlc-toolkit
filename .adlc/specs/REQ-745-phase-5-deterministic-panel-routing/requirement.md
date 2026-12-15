@@ -33,7 +33,7 @@ This REQ adds a deterministic router: code that maps the changed paths to the re
 | Entity | Field | Type | Constraints |
 |--------|-------|------|-------------|
 | RouteRule | id, reviewer, skipWhen | data in the router | a closed, versioned rule list, each with a benign-path test |
-| PanelRoute | verify.panel[] | [{ agent, status: "dispatched" \| "skipped", rule, reason }] | one entry per panel member, every run |
+| PanelRoute | verify.panel[] | see BR-8 | one entry per panel member, every run |
 | RunOutcome | panelSkips | { agent: int } | derived from verify.panel |
 
 ## Business Rules
@@ -41,12 +41,12 @@ This REQ adds a deterministic router: code that maps the changed paths to the re
 - [ ] BR-1: The router is Python, reads the changed-file list (and REQ-744's digest when present), and returns the dispatch set. The model never decides a skip.
 - [ ] BR-2: correctness-reviewer and the reflector are always dispatched.
 - [ ] BR-3: A changed path that no rule classifies routes to every reviewer.
-- [ ] BR-4: security-auditor is skipped only when every changed path is prose with no shell fence, no executable, no config that grants access, and no file under `lanes.lite.blocked_paths`. Any `.sh`, `.py`, `.js`, fence edit, permissions or hooks template, or workflow file keeps it.
+- [ ] BR-4: security-auditor is skipped only when every changed path is prose with no shell fence, no executable, no file that grants or configures access (`templates/permissions.yml`, `templates/hooks.yml`, `harness/*.yml`, `.claude/settings*.json`, any CI or deploy config), and no file under `lanes.lite.blocked_paths`. Any `.sh`, `.py`, `.js`, fence edit, permissions or hooks template, or workflow file keeps it.
 - [ ] BR-5: test-auditor is skipped only when the diff contains no source a test could cover and no test file.
 - [ ] BR-6: architecture-reviewer is skipped only when one component is touched, no cross-repo path changes, and no public surface (CLI flag, state key, exported function, agent contract) is added or changed.
 - [ ] BR-7: quality-reviewer is skipped only when the diff is limited to generated or vendored files that the project marks as such.
-- [ ] BR-8: Every panel member gets a `verify.panel` entry each run. The PR body's Verify section lists skipped reviewers with their rule and reason, and `check-run-outcomes.sh` counts skips per reviewer across runs (informed by REQ-648).
-- [ ] BR-9: The router's code and rules are loaded from the installed toolkit, never from the tree under review, so a branch cannot route its own review away (informed by LESSON-718).
+- [ ] BR-8: Every panel member gets an entry each run in `verify.panel` (shared with REQ-744/REQ-745, one schema): `[{ agent, status: "dispatched" | "skipped", rule, reason, slicePaths, model }]`, one entry per panel member per run. `rule` and `reason` are set only on a skip; `slicePaths` and `model` only on a dispatch. Whichever REQ lands first creates the key, and the other adds its fields without renaming any. The PR body's Verify section lists skipped reviewers with their rule and reason, and `check-run-outcomes.sh` counts skips per reviewer across runs (informed by REQ-648).
+- [ ] BR-9: The router's code and rules are taken from somewhere the change cannot write: the installed toolkit, or, when the toolkit root is the tree under review (a symlink install or this repository), the router file as committed at `origin/<integrationBranch>`. A branch cannot route its own review away (informed by LESSON-718).
 - [ ] BR-10: Step D re-verify honours the original route: a reviewer skipped in Step A is dispatched in Step D if a Step C fix touched a path that would have routed to it.
 - [ ] BR-11: The lite lane, the cross-family reviewer and the arbiter are unaffected.
 
