@@ -1,7 +1,7 @@
 ---
 id: TASK-370
 title: "adlc-innovate.workflow.js: the parallel team fan-out with an isolation check and a team-result schema"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15
