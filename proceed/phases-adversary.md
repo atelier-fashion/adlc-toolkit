@@ -324,8 +324,11 @@ finding and continue.
      `fixed` goes to Step 7 when the spec changed, else to Step 8.
    - **Exit 1**: one `spec attack not settled: …` line per problem: the report at `HEAD`
      is not the one rendered from the record (render it again with item 3 and commit
-     it), or an open question has no item tagged `(adversary A<n>)` at `HEAD` (add it,
-     item 2, and commit). Nothing was recorded; run it again.
+     it), an open question has no item tagged `(adversary A<n>)` at `HEAD` (add it,
+     item 2, and commit), a tagged item carries text the redaction removes (copy it
+     from the report, item 2), or a finding is `fixed` while the spec at `HEAD` is the
+     attacked one (fix it in the spec, item 1, and commit). Nothing was recorded; run it
+     again.
    - **Exit 2**: the spec differs from `HEAD` (commit it), or the stage is not `judged`;
      the stderr line says which.
 
@@ -401,8 +404,10 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py" done --sta
 - **Exit 1**: one `spec attack finding <ref> …: <problem>` line per finding the record
   does not bind, and the stage is unchanged. Go back to the step the resume table names
   for the recorded stage, for exactly those findings.
-- **Exit 2**: no record, or the stage is not `fixed` or `answered`. With no record,
-  Phase 1 cannot end (BR-9): go to Step 1. Otherwise resume from the table.
+- **Exit 2**: no record, the stage is not `fixed` or `answered`, or the spec changed
+  and no `/validate` attempt past `revalidateFrom` is recorded (BR-6: go to Step 7).
+  With no record, Phase 1 cannot end (BR-9): go to Step 1. Otherwise resume from the
+  table.
 
 Then the binding check. This fence does not run on reading this file. It needs `done` to
 have exited 0.

@@ -213,7 +213,7 @@ _encode = A._encode
 #: The report's break scenarios and refutation attempts are prose a reviewer reads
 #: whole (BR-10): they keep sentence punctuation and up to this many characters.
 PROSE_LIMIT = 1500
-_PROSE_OUTSIDE = re.compile(r"[^A-Za-z0-9 .,:;/_()'?!%=+-]")
+_PROSE_OUTSIDE = re.compile(r"[^A-Za-z0-9 .,:;/_()'?%=+-]")
 
 
 def _prose(text, checker=None):
@@ -449,11 +449,16 @@ def _stored_findings(reply, checker):
     return findings
 
 
-_SPEC_RULE_RE = re.compile(r"\b(BR|AC)-([0-9]{1,4})\b")
+#: A rule the spec defines: a list item or heading that starts with its id
+#: (``- [ ] BR-3: …``, ``- **AC-2** …``, ``### BR-4``). A mention elsewhere, such as
+#: another REQ's ``REQ-652 BR-16``, defines nothing.
+_SPEC_RULE_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+(?:\[[ xX]\][ \t]+)?|#{2,6}[ \t]+)(?:~~)?\**(BR|AC)-([0-9]{1,4})\b",
+    re.MULTILINE)
 
 
 def spec_rules(text):
-    """Every ``BR-<n>`` and ``AC-<n>`` the spec names, in order of first mention."""
+    """Every ``BR-<n>`` and ``AC-<n>`` the spec defines, in order."""
     seen = []
     for match in _SPEC_RULE_RE.finditer(text):
         rule = "%s-%d" % (match.group(1), int(match.group(2)))
@@ -750,19 +755,33 @@ def _overturn(finding, verdict, why, evidence=()):
     finding["rejected"] = why
 
 
-def _cites_spec(evidence, spec):
-    """True when one evidence token cites a line of ``spec`` (BR-4: a refutation's
-    evidence cites lines it read in the spec)."""
+def _cited_path(entry):
+    """The path an evidence token cites: ``path:line`` or ``test:<path>::<name>``."""
+    if not isinstance(entry, str):
+        return None
+    if entry.startswith("test:") and "::" in entry:
+        path = entry[len("test:"):].split("::", 1)[0]
+    else:
+        cite = CF._PATH_CITE_RE.fullmatch(entry)
+        path = cite.group(1) if cite else None
+    while path and path.startswith("./"):
+        path = path[2:]
+    return path or None
+
+
+def _cites_spec(evidence, spec, spec_text):
+    """True when one evidence token cites the spec or a file the spec names (BR-4:
+    "lines it read in the spec or the files the spec names")."""
     for entry in evidence:
-        cite = CF._PATH_CITE_RE.fullmatch(entry) if isinstance(entry, str) else None
-        if cite and cite.group(1) == spec:
+        path = _cited_path(entry)
+        if path and (path == spec or path in spec_text):
             return True
     return False
 
 
-def judge_finding(finding, given, checker, spec=None):
+def judge_finding(finding, given, checker, spec=None, spec_text=""):
     """Apply the reply's verdicts for one proposed decline, in place. With ``spec``,
-    a refutation stands only when its evidence cites that spec (BR-4)."""
+    a refutation stands only when its evidence cites the spec or a file it names (BR-4)."""
     if not given:
         _overturn(finding, None, A.MISSING_REASON)
         return
@@ -774,8 +793,8 @@ def judge_finding(finding, given, checker, spec=None):
         _overturn(finding, kind, "the reply gave %d verdicts for this finding" % len(given), kept)
     elif kind == "refuted":
         ok, why = checker.verdict(first["evidence"])
-        if ok and spec is not None and not _cites_spec(kept, spec):
-            ok, why = False, "the refutation's evidence cites no line of %s" % spec
+        if ok and spec is not None and not _cites_spec(kept, spec, spec_text):
+            ok, why = False, "the refutation's evidence cites neither %s nor a file it names" % spec
         if ok:
             finding["verdict"] = "refuted"
             finding["evidence"] = kept
@@ -841,7 +860,8 @@ def cmd_judge(args):
                 for item in reply["verdicts"]:
                     by_ref.setdefault(item["ref"], []).append(item)
                 for finding in declines:
-                    judge_finding(finding, by_ref.get(finding["ref"], []), checker, record["spec"])
+                    judge_finding(finding, by_ref.get(finding["ref"], []), checker, record["spec"],
+                                  head.decode("utf-8", "replace"))
         record["stage"] = "judged"
         result["record"] = record
 

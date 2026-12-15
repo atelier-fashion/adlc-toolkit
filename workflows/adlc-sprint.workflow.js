@@ -2593,7 +2593,13 @@ function attackQuestions(findings, final) {
 // to the operator or put in a prompt carries no credential, and `settle`, which
 // refuses a tagged item the redaction would change, accepts it. (REQ-740 Phase 5)
 function attackRedact(text) {
-  return typeof text === 'string' ? text.replace(ARBITER_REDACT_RE, ARBITER_REDACTED) : '';
+  if (typeof text !== 'string') return '';
+  // One line (a blank line would split the spec item from its tag), bounded, and
+  // with no Markdown image or link opener, as spec_attack.py _prose keeps none.
+  const parts = text.replace(ARBITER_REDACT_RE, ARBITER_REDACTED).split(ARBITER_REDACTED)
+    .map((p) => p.replace(/[!`<>#*\[\]|]/g, ' '));
+  return parts.join(ARBITER_REDACTED).replace(/\s+/g, ' ').trim().slice(0, ATTACK_PROSE_LIMIT)
+    .replace(ARBITER_REDACT_RE, ARBITER_REDACTED);
 }
 
 // attackSpecPath(id, spec) — the spec's path relative to the worktree as `record`

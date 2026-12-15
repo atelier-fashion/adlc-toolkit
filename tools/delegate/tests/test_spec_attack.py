@@ -1197,15 +1197,24 @@ def test_record_lists_rules_the_coverage_left_out(capsys, ctx):
     text = (ctx["dir"] / "adversary-report.md").read_text(encoding="utf-8")
     assert "Rules the attack did not account for: BR-2\n" in text
     assert "Rules the attack did not account for: BR-2" in _main(capsys, "pr-section", "--state", ctx["state"])[1]
+    # Only rules the spec defines count: another REQ's ids, mentioned in prose, do not.
+    text = "- [ ] BR-1: x, as REQ-652 BR-16 does\n- **AC-2** y (BR-1)\n### BR-3\nsee AC-9\n"
+    assert S.spec_rules(text) == ["BR-1", "AC-2", "BR-3"]
 
 
-def test_a_refutation_must_cite_the_spec(capsys, ctx):
-    """BR-4: evidence that checks out but cites no line of the spec overturns the decline."""
+def test_a_refutation_must_cite_the_spec_or_a_file_it_names(capsys, ctx, tmp_path):
+    """BR-4: evidence that checks out but cites neither the spec nor a file the spec
+    names overturns the decline; a file the spec names is enough."""
     _record(capsys, ctx, _reply(_finding("critical")))
     _propose(capsys, ctx, [_p("A1", "declined", "covered")])
     _judge(capsys, ctx, {"verdicts": [_v("A1", "refuted", ["src/app.py:3"], severity="Critical")]})
     finding = _record_of(ctx)["findings"][0]
-    assert finding["disposition"] == "fixed" and "cites no line of %s" % SPEC_REL in finding["rejected"]
+    assert finding["disposition"] == "fixed"
+    assert "cites neither %s nor a file it names" % SPEC_REL in finding["rejected"]
+    assert S._cites_spec(["src/app.py:3"], SPEC_REL, "see src/app.py for the handler")
+    assert S._cites_spec(["./%s:7" % SPEC_REL], SPEC_REL, "")
+    assert S._cites_spec(["test:src/app.py::test_delete"], SPEC_REL, "src/app.py")
+    assert not S._cites_spec(["README.md:1"], SPEC_REL, "src/app.py")
 
 
 def test_pr_section_marks_an_answered_question(capsys, ctx):
