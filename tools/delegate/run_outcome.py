@@ -61,10 +61,12 @@ Subcommands::
         or a count, validated and never redacted (LESSON-744).
     record-lessons-written --state S (--ids LESSON-a,LESSON-b | --no-entry)
         Record ``/wrapup``'s ``### Lessons captured`` outcome.
-    record-phase --state S --phase N --name NAME
+    record-phase --state S (--phase N --name NAME | --start)
         Append one ``phaseHistory`` completion entry ``{phase, name,
         completedAt}``, stamped by this code (REQ-742 BR-9): the writer for an
         engine that has no Gate Protocol of its own (the workflow engine).
+        ``--start`` instead sets ``startedAt`` to now when the state has none, and
+        keeps one that is there (a resume): the start of Phase 0's interval.
     record-agent-usage --state S --entries FILE|- [--replace AGENT]
         Append ``agentUsage`` entries, each ``{phase, agent, tokens}`` in the
         input and stamped ``at`` here (REQ-742 BR-4). Any invalid entry refuses
@@ -1309,6 +1311,21 @@ def cmd_record_cross_family(args):
 
 
 def cmd_record_phase(args):
+    if args.start:
+        if args.phase is not None or args.name is not None:
+            raise UsageError("--start takes no --phase or --name")
+        result = {}
+
+        def start(data):
+            if _parse_iso(data.get("startedAt")) is None:
+                data["startedAt"] = _iso_now()
+            result["at"] = data["startedAt"]
+
+        _update(args.state, start)
+        print(f"startedAt: {result['at']}")
+        return 0
+    if args.phase is None or args.name is None:
+        raise UsageError("record-phase needs --phase and --name, or --start")
     phase = as_int(args.phase)
     if phase is None or phase not in PHASES:
         raise UsageError("--phase must be a phase number, 0 to 8")
@@ -1428,8 +1445,9 @@ def _parser():
     group.add_argument("--no-entry", action="store_true")
     ph = sub.add_parser("record-phase", add_help=False)
     ph.add_argument("--state", required=True)
-    ph.add_argument("--phase", required=True)
-    ph.add_argument("--name", required=True)
+    ph.add_argument("--phase")
+    ph.add_argument("--name")
+    ph.add_argument("--start", action="store_true")
     au = sub.add_parser("record-agent-usage", add_help=False)
     au.add_argument("--state", required=True)
     au.add_argument("--entries", required=True)

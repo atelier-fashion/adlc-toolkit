@@ -1950,3 +1950,18 @@ class TestAgentUsage:
         bad = subprocess.run(["sh", str(sh), "record-agent-usage", "--state", str(path), "--entries", "-"],
                              input="[1]", capture_output=True, text=True)
         assert bad.returncode == 0 and "state not updated" in bad.stderr
+
+
+def test_req742_record_phase_start_sets_started_at_once(tmp_path):
+    """record-phase --start sets startedAt when absent and keeps it on a resume; it takes no
+    --phase or --name."""
+    path = _write(tmp_path, {"req": "REQ-742"})
+    assert _run("record-phase", "--state", str(path), "--start").returncode == 0
+    first = json.loads(path.read_text())["startedAt"]
+    assert RO.ISO_Z_RE.match(first)
+    state = json.loads(path.read_text()); state["startedAt"] = "2026-01-01T00:00:00Z"
+    path.write_text(json.dumps(state))
+    assert _run("record-phase", "--state", str(path), "--start").returncode == 0
+    assert json.loads(path.read_text())["startedAt"] == "2026-01-01T00:00:00Z"
+    assert _run("record-phase", "--state", str(path), "--start", "--phase", "0").returncode == 2
+    assert _run("record-phase", "--state", str(path), "--phase", "0").returncode == 2

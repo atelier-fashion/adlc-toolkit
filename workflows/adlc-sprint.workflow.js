@@ -2616,6 +2616,76 @@ function attackSpecPath(id, spec) {
 // runtime `module` is undefined so this line is SKIPPED (a bare module.exports
 // would throw); under the test loader `module` is defined so the pure logic is
 // exported for node:test. (REQ-474)
+// ---------------------------------------------------------------------------
+// REQ-742 — per-phase leaves (BR-4, BR-9). Every agent() call made for a REQ goes
+// through reqLeaf() (below the PURE block), which records the leaf under the REQ's
+// current phase in a per-REQ tally; markPhase() flushes a phase's tally into
+// `agentUsage` and writes its `phaseHistory` entry, both through run_outcome.py.
+// The count is code, never the model's account (LESSON-012).
+// ---------------------------------------------------------------------------
+
+// run_outcome.py AGENT_NAME_RE, held equal by a test (LESSON-441).
+const USAGE_AGENT_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+// agentNameOf — pure JS: a leaf's label as an `agentUsage` agent name: the REQ id
+// prefix removed, lowercased, every other character a `-`, cut to 64. A label that
+// leaves nothing is `leaf`. The result always matches USAGE_AGENT_NAME_RE, so the
+// writer never refuses an entry the engine built (LESSON-744: validated by format,
+// never redacted).
+function agentNameOf(id, label) {
+  let name = String(label || '');
+  const prefix = `${id} `;
+  if (id && name.indexOf(prefix) === 0) name = name.slice(prefix.length);
+  name = name.toLowerCase().replace(/[^a-z0-9._-]/g, '-').replace(/^[^a-z0-9]+/, '').slice(0, 64);
+  return USAGE_AGENT_NAME_RE.test(name) ? name : 'leaf';
+}
+
+// leafTokens — pure JS: the usage figure the Workflow runtime returned WITH this
+// leaf's own result (BR-4). The runtime's agent() returns the agent's final text, or
+// its schema object, and no usage figure; its only counter, budget.spent(), is
+// shared by the main loop and every concurrent agent, so a delta of it is not one
+// leaf's usage and is never used (the REQ-742 spec attack, A3). There is therefore
+// nothing to read, and every leaf's tokens is null: never an estimate.
+function leafTokens(result) {
+  void result;
+  return null;
+}
+
+// startTally / tallyLeaf / takeTally — pure JS over a Map the caller owns:
+// REQ id -> { phase, leaves: [{agent, tokens}] }. tallyLeaf records nothing for a REQ
+// with no tally (a leaf outside any REQ's phases), and returns the record it pushed
+// so the caller can set its tokens once the leaf returns. takeTally returns the
+// phase's leaves and starts `next` with none.
+function startTally(tally, id, phase) {
+  tally.set(id, { phase, leaves: [] });
+}
+function tallyLeaf(tally, id, label) {
+  const rec = tally.get(id);
+  if (!rec) return null;
+  const entry = { agent: agentNameOf(id, label), tokens: null };
+  rec.leaves.push(entry);
+  return entry;
+}
+function takeTally(tally, id, next) {
+  const rec = tally.get(id);
+  if (!rec) return { phase: null, leaves: [] };
+  const taken = { phase: rec.phase, leaves: rec.leaves };
+  if (next === null || next === undefined) tally.delete(id);
+  else tally.set(id, { phase: next, leaves: [] });
+  return taken;
+}
+
+// usageEntries — pure JS: the `record-agent-usage` input for one phase's leaves,
+// one entry per leaf, in dispatch order (BR-4, AC-10).
+function usageEntries(phase, leaves) {
+  return (leaves || []).map((l) => ({ phase, agent: l.agent, tokens: l.tokens === undefined ? null : l.tokens }));
+}
+
+// The phases runReq marks, with the names /proceed's Gate Protocol gives them.
+// Phase 8's entry is the close-out's own (REQ-648), so it is not marked here.
+const PHASE_NAMES = Object.freeze(['Create Worktree', 'Validate Spec', 'Architect', 'Validate Architecture',
+  'Implement', 'Verify', 'Create PR', 'PR Cleanup and CI']);
+
 if (typeof module !== 'undefined') module.exports = {
   REPOS, VERDICT, TASKS, FINDINGS, CANDIDATES, PRS, TERMINAL, REVIEWER_DIMENSIONS, PANEL_DIMENSIONS,
   blocked, failed, terminalValue, ANSWER_TOKENS, answerFor,
@@ -2652,8 +2722,25 @@ if (typeof module !== 'undefined') module.exports = {
   ATTACK, DISPOSITIONS_PLAN, ATTACK_CONFIG, ATTACK_STEP, SPEC_VERDICTS,
   attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackRedact, attackSpecPath,
   adversaryHold,
+  // REQ-742 — per-phase leaves.
+  USAGE_AGENT_NAME_RE, PHASE_NAMES, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally, usageEntries,
 };
 // ==== END PURE ====
+
+// REQ-742 — the per-REQ leaf tally (startTally / tallyLeaf / takeTally, above). It is
+// declared before any REQ runs, and only reqLeaf(), markPhase() and the emit leaf touch it.
+const LEAF_TALLY = new Map();
+
+// reqLeaf(prompt, opts) — agent() for a REQ's leaves: records the leaf under the REQ's
+// current phase (opts.phase is the REQ id) and its tokens once it returns. Every
+// agent() call made for a REQ goes through here; the preflight, the unblock pass and
+// the post-terminal run-outcome leaf belong to no REQ phase and call agent() itself.
+async function reqLeaf(prompt, opts) {
+  const entry = tallyLeaf(LEAF_TALLY, opts && opts.phase, opts && opts.label);
+  const result = await agent(prompt, opts);
+  if (entry) entry.tokens = leafTokens(result);
+  return result;
+}
 
 // ---------------------------------------------------------------------------
 // Tunables — concurrency bound is the existing /sprint behavior (BR-12).
@@ -2991,6 +3078,7 @@ async function runReq(id) {
   // instances run concurrently in the pipeline, so a global `phase()` here would
   // race across REQs. (TASK-057 AC: opts.phase = id) (ADR-3)
   const P = { phase: id };
+  startTally(LEAF_TALLY, id, 0); // REQ-742: every leaf below counts in its phase
 
   // The user's reply to THIS REQ's prior halt, threaded in on resume via
   // resumeFromRunId (ADR-6 / BR-5). `args.answers` is `{}` on a first run, so
@@ -3025,7 +3113,7 @@ async function runReq(id) {
   // Idempotent: if the worktree already exists (resume), it reuses it rather
   // than recreating. (BR-2, ADR-4, REQ-263 absolute-path contract, BUG-060)
   // -------------------------------------------------------------------------
-  const REPO_STATE = await agent(phase0Prompt(id), {
+  const REPO_STATE = await reqLeaf(phase0Prompt(id), {
     ...P,
     label: `${id} phase0-worktree`,
     schema: REPOS,
@@ -3054,6 +3142,7 @@ async function runReq(id) {
   // a gate: an unavailable set is logged and the REQ carries on without lessons.
   const STEP0_LESSONS = await retrieveLessons(id, P, lessonsPrompt(id, worktree, repos, 'step0'), 'step0', LESSONS);
   log(`${id} ${lessonsLogLine('step0', STEP0_LESSONS)}`);
+  await markPhase(id, P, worktree, repos, 0); // REQ-742 BR-9
 
   // -------------------------------------------------------------------------
   // Phase 1 — validate the spec. `gate()` runs the ≤3 validate→fix loop and
@@ -3079,6 +3168,7 @@ async function runReq(id) {
   if (specGate.passed !== true) return specGate; // gate() returned a `blocked` terminal
   const attackHalt = await attackSpec(id, P, worktree, repos, ans, specGate.attempts);
   if (attackHalt) return attackHalt; // blocked: open questions, or a record that does not bind
+  await markPhase(id, P, worktree, repos, 1);
 
   // -------------------------------------------------------------------------
   // Phase 2 — explore trio (parallel) → architect/tasks agent. The three
@@ -3090,7 +3180,7 @@ async function runReq(id) {
   const exploreReports = (
     await parallel(
       explorers.map((a) => () =>
-        agent(explorePrompt(id, worktree, a), {
+        reqLeaf(explorePrompt(id, worktree, a), {
           ...P,
           label: `${id} explore-${a}`,
           agentType: agentTypeFor(a, AGENT_NS),
@@ -3099,7 +3189,7 @@ async function runReq(id) {
     )
   ).filter(Boolean);
 
-  const TASK_PLAN = await agent(architectPrompt(id, worktree, exploreReports, STEP0_LESSONS), {
+  const TASK_PLAN = await reqLeaf(architectPrompt(id, worktree, exploreReports, STEP0_LESSONS), {
     ...P,
     label: `${id} phase2-architect`,
     schema: TASKS,
@@ -3108,6 +3198,7 @@ async function runReq(id) {
   });
   const tasks = TASK_PLAN.tasks || [];
   if (EVIDENCE.has(id)) EVIDENCE.get(id).tasks = tasks; // BUG-249 evidence
+  await markPhase(id, P, worktree, repos, 2);
 
   // -------------------------------------------------------------------------
   // Phase 3 — validate the architecture + tasks. Same ≤3 gate as Phase 1.
@@ -3129,6 +3220,7 @@ async function runReq(id) {
     ans, // user guidance on resume (BR-5) — the gate reads only its `arch-validation` part (BUG-331)
   );
   if (archOk.passed !== true) return archOk; // gate() returned a `blocked` terminal
+  await markPhase(id, P, worktree, repos, 3);
 
   // -------------------------------------------------------------------------
   // Phase 4 (serial implement) + Phase 5 (review panel) — TASK-058. Phase 5 can
@@ -3142,11 +3234,13 @@ async function runReq(id) {
     await retrieveLessons(id, P, taskLessonsPrompt(id, worktree, repos, tasks), 'tasks', TASK_LESSONS));
   for (const t of orderByTier(tasks)) log(`${id} ${lessonsLogLine(`task ${t.id}`, TASK_LESSON_SETS[t.id])}`);
   await implement(id, P, worktree, tasks, TASK_LESSON_SETS); // Phase 4 — serial writer
+  await markPhase(id, P, worktree, repos, 4);
   // REQ-647 BR-6 (c) — the Phase-5 LessonSet, from the diff, before the fan-out.
   const PHASE5_LESSONS = await retrieveLessons(id, P, lessonsPrompt(id, worktree, repos, 'phase5'), 'phase5', LESSONS);
   log(`${id} ${lessonsLogLine('phase5', PHASE5_LESSONS)}`);
   const verifyResult = await verify(id, P, worktree, repos, ans, PHASE5_LESSONS); // Phase 5 — panel
   if (verifyResult !== true) return verifyResult;    // reflector-question halt
+  await markPhase(id, P, worktree, repos, 5);
   const PR_STATE = await openPRs(id, P, repos, worktree); // Phase 6 — open PR(s)
   // REQ-722 BR-8: a cross-family finding with no disposition stops the REQ here,
   // before CI or merge; the leaf opened nothing. Never a silent continue.
@@ -3179,7 +3273,9 @@ async function runReq(id) {
       detail: adversaryLines.join('\n'),
     });
   }
+  await markPhase(id, P, worktree, repos, 6);         // the holds passed: Phase 6 is done
   await cleanupAndWatchCI(id, P, PR_STATE);           // Phase 7 — sanity + CI
+  await markPhase(id, P, worktree, repos, 7);
   // Phase 8. `blockerCleared` (REQ-485 BR-8) is forwarded so a resumed held REQ
   // skips straight to re-running its now-passing trial-merge gate + merge; on a
   // first run it is undefined and Phase 8 behaves byte-identically (cache replay).
@@ -3228,7 +3324,7 @@ async function gate(id, P, worktree, spec, ans, attemptBase = 0) {
     // deterministic and record-validate (absolute + monotone) never double-counts
     // a replay. Absent `phase` (no caller sets one) → no record line.
     const attempt = spec.phase ? validateAttemptLines(worktree, spec.statePath, spec.phase, attemptBase + i) : '';
-    const verdict = await agent(spec.validatePrompt + attempt + guidance, {
+    const verdict = await reqLeaf(spec.validatePrompt + attempt + guidance, {
       ...P,
       label: `${spec.label} (attempt ${i}/${MAX_GATE_ITERATIONS})`,
       schema: VERDICT,
@@ -3251,7 +3347,7 @@ async function gate(id, P, worktree, spec, ans, attemptBase = 0) {
     // Dispatch a task-implementer fix agent, handing it the validator's reason
     // so the fix is targeted (plus the user's resume guidance, if any). The next
     // loop iteration re-validates.
-    await agent(spec.fixPrompt(verdict) + guidance, {
+    await reqLeaf(spec.fixPrompt(verdict) + guidance, {
       ...P,
       label: `${spec.fixLabel} (round ${i})`,
       agentType: agentTypeFor('task-implementer', AGENT_NS),
@@ -3301,7 +3397,7 @@ async function attackSpec(id, P, worktree, repos, ans, firstAttempts) {
   const say = (line) => log(`${id} Phase 1 adversary: ${line}`);
   const leaf = async (what, prompt, opts) => {
     try {
-      return await agent(prompt, { ...P, ...opts });
+      return await reqLeaf(prompt, { ...P, ...opts });
     } catch (e) {
       say(`the ${what} leaf threw — ${e && e.message ? e.message : String(e)}`);
       return null;
@@ -4021,7 +4117,16 @@ function lessonsPrompt(id, worktree, repos, setName) {
     `    --state-out "<${state} resolved; the worktree's copy when that spec directory does not exist>" \\`,
   ];
   if (setName === 'step0') {
-    lines.push('    --fresh --format json --with-text');
+    lines.push(
+      '    --fresh --format json --with-text',
+      '',
+      'Then, once that command has written the state file, stamp the start of this run (REQ-742',
+      'BR-9: the start of Phase 0\'s interval; it keeps a startedAt a resumed run already has).',
+      ...runOutcomeFenceLines(worktree),
+      '  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-phase --start \\',
+      runOutcomeStateLine(state),
+      'Its line is not part of your answer.',
+    );
   } else {
     lines.push(
       '    --base "origin/<integrationBranch>" --component "<c>" [--component "<c>" ...] \\',
@@ -4624,7 +4729,7 @@ async function implement(id, P, worktree, tasks, taskLessonSets) {
   // this state read is the authoritative skip signal. Returns [] on a fresh run,
   // so a first run skips nothing and is byte-identical (cache replays). The script
   // has no fs — the read is an agent leaf. (ADR-3)
-  const done = await agent(completedTasksPrompt(id, worktree), {
+  const done = await reqLeaf(completedTasksPrompt(id, worktree), {
     ...P,
     label: `${id} phase4-completed-read`,
     schema: COMPLETED_TASKS_SCHEMA,
@@ -4642,7 +4747,7 @@ async function implement(id, P, worktree, tasks, taskLessonSets) {
     // ONE writer: await each task-implementer before dispatching the next. Using
     // a serial for-loop (NOT parallel()) is what prevents git-index contention
     // in the shared worktree. task-implementer is the unchanged specialist.
-    const report = await agent(implementPrompt(id, worktree, task, (taskLessonSets || {})[task.id]), {
+    const report = await reqLeaf(implementPrompt(id, worktree, task, (taskLessonSets || {})[task.id]), {
       ...P,
       label: `${id} phase4-${task.id}`,
       agentType: agentTypeFor('task-implementer', AGENT_NS),
@@ -4660,7 +4765,7 @@ async function implement(id, P, worktree, tasks, taskLessonSets) {
     // Record this task as completed in pipeline-state.json.phase4 via an IO
     // agent (the script cannot touch the filesystem). Done per-task so a resume
     // after a mid-tier interruption replays only the unfinished tasks.
-    await agent(phase4StatePrompt(id, worktree, task), {
+    await reqLeaf(phase4StatePrompt(id, worktree, task), {
       ...P,
       label: `${id} phase4-state-${task.id}`,
       // Default subagent (no agentType) — a generic state-write IO worker.
@@ -4728,7 +4833,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
   // each touched repo's worktree diff (the script has no shell). Passed to the
   // architecture-reviewer so it can reason about cross-repo coupling; no barrier
   // beyond this single read. (AC: architecture-reviewer receives the manifest)
-  const MANIFEST = await agent(manifestPrompt(id, repos), {
+  const MANIFEST = await reqLeaf(manifestPrompt(id, repos), {
     ...P,
     label: `${id} phase5-manifest`,
     schema: TASKS, // reuse the lightweight {tasks:[{id,title,repo,...}]} shape as
@@ -4763,7 +4868,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
     const panelFindings = (
       await parallel(
         PANEL.map((m) => () =>
-          agent(reviewPrompt(
+          reqLeaf(reviewPrompt(
             id, repoWt, m, r.repo,
             m.dimension === 'architecture' ? MANIFEST : null,
             // Reviewers get their per-dimension slice; the reflector gets none
@@ -4852,7 +4957,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
     // Phase-5 site), so the answer to the reflector question — or to whatever the
     // user was asked — directs the fix. Empty on a first run (cache replays). (BR-5)
     const fixGuidance = reflectorReply ? ` — user guidance: ${reflectorReply}` : '';
-    await agent(fixFindingsPrompt(id, worktree, consolidated.blocking) + fixGuidance, {
+    await reqLeaf(fixFindingsPrompt(id, worktree, consolidated.blocking) + fixGuidance, {
       ...P,
       label: `${id} phase5-fix`,
       agentType: agentTypeFor('task-implementer', AGENT_NS),
@@ -4881,7 +4986,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
       if (members.length === 0) { reverified[repoId] = []; reran[repoId] = []; continue; }
       const results = await parallel(
         members.map((m) => () =>
-          agent(reviewPrompt(
+          reqLeaf(reviewPrompt(
             id, repoWt, m, repoId,
             m.dimension === 'architecture' ? MANIFEST : null,
             byDim[m.dimension], // reviewer-only re-check keeps its advisory slice (BR-9)
@@ -4927,7 +5032,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
     if (consolidated.blocks) {
       let report = null;
       try {
-        report = await agent(fixPassTwoPrompt(id, worktree, arbiterRefs(consolidated.blocking, pass2)), {
+        report = await reqLeaf(fixPassTwoPrompt(id, worktree, arbiterRefs(consolidated.blocking, pass2)), {
           ...P,
           label: `${id} phase5-fix-pass2`,
           schema: FIX_REPORT,
@@ -4978,7 +5083,7 @@ async function arbitrate(id, P, worktree, repos, n, consolidated, prevPass, less
   const threw = (what, e) => log(`${id} Phase 5 arbiter (pass ${n}): ${what} threw — ${e && e.message ? e.message : String(e)}`);
   let scoped = null;
   try {
-    scoped = await agent(arbiterScopePrompt(id, worktree, repos, n, entries, loops), {
+    scoped = await reqLeaf(arbiterScopePrompt(id, worktree, repos, n, entries, loops), {
       ...P,
       label: `${id} phase5-arbiter-scope-pass${n}`,
       schema: ARBITER_SCOPE,
@@ -4997,7 +5102,7 @@ async function arbitrate(id, P, worktree, repos, n, consolidated, prevPass, less
   } else {
     let value = null;
     try {
-      value = await agent(arbiterPrompt(id, worktree, repos, n, scope, arbiterChangedFiles(scoped, repos), lessonSet), {
+      value = await reqLeaf(arbiterPrompt(id, worktree, repos, n, scope, arbiterChangedFiles(scoped, repos), lessonSet), {
         ...P,
         label: `${id} phase5-arbiter-pass${n}`,
         schema: VERDICTS,
@@ -5009,7 +5114,7 @@ async function arbitrate(id, P, worktree, repos, n, consolidated, prevPass, less
     const reply = arbiterReply(value); // null → invalid-output, in both engines
     let evidence = null;
     try {
-      evidence = await agent(arbiterRecordPrompt(id, worktree, repos, n, reply, verdictCitations(scope, reply)), {
+      evidence = await reqLeaf(arbiterRecordPrompt(id, worktree, repos, n, reply, verdictCitations(scope, reply)), {
         ...P,
         label: `${id} phase5-arbiter-record-pass${n}`,
         schema: ARBITER_EVIDENCE,
@@ -5036,7 +5141,7 @@ async function retrieveLessons(id, P, prompt, label, schema) {
     ? { sets: [] }
     : { query: { components: [] }, lessons: [], retrievedAt: '', unavailable: why });
   try {
-    const value = await agent(prompt, {
+    const value = await reqLeaf(prompt, {
       ...P,
       label: `${id} lessons-${label}`,
       schema,
@@ -5080,7 +5185,7 @@ async function runPrePass(id, P, worktree, repos) {
     const base = `origin/${r.integrationBranch || '<integrationBranch-unresolved>'}`;
     // The pre-pass leaf returns CANDIDATES (schema-validated). It never throws;
     // a parallel/agent drop yields null, which we treat as "no candidates".
-    const CAND = await agent(prePassPrompt(id, r.repo, repoWt, base), {
+    const CAND = await reqLeaf(prePassPrompt(id, r.repo, repoWt, base), {
       ...P,
       label: `${id} phase5-prepass-${r.repo}`,
       schema: CANDIDATES,
@@ -5138,7 +5243,7 @@ async function runCrossFamily(id, P, worktree, repos) {
     const base = `origin/${r.integrationBranch || '<integrationBranch-unresolved>'}`;
     let value = null;
     try {
-      value = await agent(crossFamilyPrompt(id, r.repo, repoWt, base, worktree, state), {
+      value = await reqLeaf(crossFamilyPrompt(id, r.repo, repoWt, base, worktree, state), {
         ...P,
         label: `${id} phase5-cross-family-${r.repo}`,
         schema: CROSS_FAMILY,
@@ -5162,7 +5267,7 @@ async function runCrossFamily(id, P, worktree, repos) {
 // origin/<integrationBranch> (never a hardcoded main — BUG-060). Returns the PRS
 // schema object the later phases re-verify. (ADR-3, ADR-7, BR-2)
 async function openPRs(id, P, repos, worktree) {
-  const PR_STATE = await agent(openPRsPrompt(id, repos, worktree), {
+  const PR_STATE = await reqLeaf(openPRsPrompt(id, repos, worktree), {
     ...P,
     label: `${id} phase6-open-prs`,
     schema: PRS,
@@ -5178,7 +5283,7 @@ async function openPRs(id, P, repos, worktree) {
 // reviewer/specialist agent is involved. (ADR-3)
 async function cleanupAndWatchCI(id, P, PR_STATE) {
   const prs = (PR_STATE && PR_STATE.prs) || [];
-  await agent(cleanupAndWatchCIPrompt(id, prs), {
+  await reqLeaf(cleanupAndWatchCIPrompt(id, prs), {
     ...P,
     label: `${id} phase7-cleanup-ci`,
     // Default workflow subagent (no agentType) — a generic gh IO worker.
@@ -5234,7 +5339,7 @@ async function wrapupAndMerge(id, P, repos, PR_STATE, blockerCleared) {
 
   // Dispatch the self-merge IO agent (parent-path merge + immediate state write).
   // On a blocker-cleared resume the prompt also instructs the BR-11 blockers clear.
-  const mergeResult = await agent(mergePrompt(id, repo, pr, blockerCleared), {
+  const mergeResult = await reqLeaf(mergePrompt(id, repo, pr, blockerCleared), {
     ...P,
     label: `${id} phase8-merge`,
     schema: MERGE_RESULT_SCHEMA,
@@ -5272,7 +5377,7 @@ async function wrapupAndMerge(id, P, repos, PR_STATE, blockerCleared) {
 // `gh pr view` read — NOT from any merge agent's self-claim. (BR-6, ADR-7)
 async function verifyPrStates(id, P, prs) {
   if (!prs || prs.length === 0) return [];
-  const verified = await agent(verifyMergedPrompt(id, prs), {
+  const verified = await reqLeaf(verifyMergedPrompt(id, prs), {
     ...P,
     label: `${id} phase8-verify`,
     schema: PR_VERIFY_SCHEMA,
@@ -5359,7 +5464,7 @@ async function mergeCrossRepoReq(id, term) {
   const prs = (term && term.prs) || [];
   if (prs.length === 0) return term;
 
-  const mergeResult = await agent(crossRepoMergePrompt(id, prs), {
+  const mergeResult = await reqLeaf(crossRepoMergePrompt(id, prs), {
     ...P,
     label: `${id} merge-barrier`,
     schema: MERGE_RESULT_SCHEMA,
@@ -5483,7 +5588,7 @@ async function unblockOneReq(h) {
   const P = { phase: h.id };
   const attempts = typeof h.rebaseAttempts === 'number' ? h.rebaseAttempts : 0;
 
-  const rebase = await agent(rebasePrompt(h), {
+  const rebase = await reqLeaf(rebasePrompt(h), {
     ...P,
     label: `${h.id} unblock-rebase`,
     schema: REBASE_RESULT_SCHEMA,
@@ -5634,7 +5739,7 @@ async function closeOutOneReq(id, term) {
     return { ...term, closeOut: 'skipped', closeOutDetail: 'no Phase-0 repo records in memory for this REQ' };
   }
   try {
-    const result = await agent(closeOutPrompt(id, ev, term), {
+    const result = await reqLeaf(closeOutPrompt(id, ev, term), {
       ...P,
       label: `${id} phase8-close-out`,
       schema: CLOSE_OUT_RESULT_SCHEMA,
@@ -5781,7 +5886,7 @@ function verifyStatePrompt(id, worktree, repos, entries, loops) {
 
 async function recordVerify(id, P, worktree, repos, entries, loops, label) {
   try {
-    await agent(verifyStatePrompt(id, worktree, repos, entries, loops), {
+    await reqLeaf(verifyStatePrompt(id, worktree, repos, entries, loops), {
       ...P,
       label: `${id} phase5-record-verify-${label}`,
       // Default workflow subagent (no agentType) — a generic IO worker.
@@ -5816,7 +5921,7 @@ async function recordCrossFamilySkip(id, P, worktree, repos, repo, reason) {
     return;
   }
   try {
-    await agent(crossFamilyStatePrompt(id, worktree, repos, repo, reason), {
+    await reqLeaf(crossFamilyStatePrompt(id, worktree, repos, repo, reason), {
       ...P,
       label: `${id} phase5-record-cross-family-${repo}`,
       // Default workflow subagent (no agentType) — a generic IO worker.
@@ -5826,10 +5931,62 @@ async function recordCrossFamilySkip(id, P, worktree, repos, repo, reason) {
   }
 }
 
+// markPhasePrompt — REQ-742 BR-4, BR-9: one leaf at each phase transition writes the
+// closing phase's leaves to `agentUsage`, then its `phaseHistory` completion entry,
+// both stamped by run_outcome.py, because the script has no clock and no filesystem.
+// The entries hold only phase numbers, constrained agent names and nulls, so the
+// quoted here-doc carries nothing the shell reads.
+function markPhasePrompt(id, worktree, repos, phase, entries) {
+  const state = lessonsStatePath(id, worktree, repos);
+  const name = PHASE_NAMES[phase];
+  const lines = [
+    `Phase boundary for ${id} (REQ-742): Phase ${phase} (${name}) is complete. Record it in the`,
+    'primary-path pipeline-state.json. You are READ-ONLY apart from the state writes the',
+    'commands below make themselves; their outcome never changes anything else you do.',
+    '',
+    ...runOutcomeFenceLines(worktree),
+  ];
+  if (entries.length) {
+    lines.push(
+      '  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-agent-usage --entries - \\',
+      `${runOutcomeStateLine(state)} <<'ADLC_USAGE_JSON'`,
+      JSON.stringify(entries),
+      'ADLC_USAGE_JSON',
+    );
+  }
+  lines.push(
+    `  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-phase --phase ${phase} --name '${name}' \\`,
+    runOutcomeStateLine(state),
+    '',
+    'Run both commands in that one fence, in that order. Pass the JSON line VERBATIM: do not',
+    'add, drop, reword or reorder an entry.',
+  );
+  return lines.join('\n');
+}
+
+// markPhase — dispatch the boundary leaf for `phase` and start `phase + 1`. The leaf
+// counts itself in the phase it closes; its own tokens are null, because it writes
+// the entries before it returns. A leaf that throws is logged and never halts the REQ:
+// the record is telemetry (REQ-648 BR-3).
+async function markPhase(id, P, worktree, repos, phase) {
+  tallyLeaf(LEAF_TALLY, id, `${id} phase${phase}-mark`);
+  const taken = takeTally(LEAF_TALLY, id, phase + 1);
+  try {
+    await agent(markPhasePrompt(id, worktree, repos, phase, usageEntries(phase, taken.leaves)), {
+      ...P,
+      label: `${id} phase${phase}-mark`,
+      effort: 'low',
+      // Default workflow subagent (no agentType) — a generic IO worker.
+    });
+  } catch (e) {
+    log(`${id} run-outcome: phase ${phase} mark leaf threw — ${e && e.message ? e.message : String(e)}`);
+  }
+}
+
 // emitRunOutcomePrompt — the post-terminal emit leaf (REQ-648 BR-2, BR-5). The
 // fence runs from the repo root, because the close-out pass may already have
 // removed the feature worktree.
-function emitRunOutcomePrompt(id, term, repos) {
+function emitRunOutcomePrompt(id, term, repos, entries) {
   const primary = (repos || []).find((r) => r.primary) || (repos || [])[0] || {};
   const root = repoRootFromWorktree(primary.worktree, id);
   const dir = root || 'the root of the repository this workflow runs in (git rev-parse --show-toplevel)';
@@ -5837,10 +5994,17 @@ function emitRunOutcomePrompt(id, term, repos) {
   const ro = runOutcomeArgs(term); // not `args` — that is the runtime global
   return [
     `Run-outcome line for ${id} (REQ-648): append the one RunOutcome record for its`,
-    `terminal \`${ro.terminal}\`. You are READ-ONLY apart from the log append the`,
-    'command makes itself; change no file and no state.',
+    `terminal \`${ro.terminal}\`. You are READ-ONLY apart from the log append and the`,
+    'one state write the commands make themselves; change nothing else.',
     '',
     ...runOutcomeFenceLines(dir),
+    ...((entries && entries.length) ? [
+      '  # REQ-742 BR-4: the leaves dispatched after the last phase mark, first.',
+      '  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-agent-usage --entries - \\',
+      `${runOutcomeStateLine(state)} <<'ADLC_USAGE_JSON'`,
+      JSON.stringify(entries),
+      'ADLC_USAGE_JSON',
+    ] : []),
     `  "$DELEGATE_TOOLS"/emit-run-outcome.sh --terminal ${ro.terminal} --engine workflow \\`,
     `    --req ${id} --reason '${ro.reason}' \\`,
     runOutcomeStateLine(state),
@@ -5854,8 +6018,12 @@ async function emitRunOutcomes(results) {
   for (const t of results || []) {
     if (!t || !t.id) continue; // a crashed item emits nothing (BR-2)
     const ev = EVIDENCE.get(t.id);
+    // REQ-742: the tally left after the REQ's last mark (a halted phase's leaves, or
+    // phase 8's merge and close-out). The emit leaf itself belongs to no phase.
+    const rest = takeTally(LEAF_TALLY, t.id, null);
+    const entries = rest.phase === null ? [] : usageEntries(rest.phase, rest.leaves);
     try {
-      await agent(emitRunOutcomePrompt(t.id, t, (ev && ev.repos) || []), {
+      await agent(emitRunOutcomePrompt(t.id, t, (ev && ev.repos) || [], entries), {
         phase: t.id,
         label: `${t.id} run-outcome`,
         // Default workflow subagent (no agentType) — a generic IO worker.

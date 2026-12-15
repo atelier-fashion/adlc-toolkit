@@ -1,7 +1,7 @@
 ---
 id: TASK-378
 title: "Workflow engine: a phase-mark leaf per transition, and every REQ leaf tallied for agentUsage"
-status: draft
+status: complete
 parent: REQ-742
 created: 2026-12-15
 updated: 2026-12-15
@@ -16,13 +16,13 @@ per `agent()` leaf, with `tokens` the per-leaf figure the runtime returned or `n
 
 ## Files to Create/Modify
 
-- `workflows/adlc-sprint.workflow.js` — PURE helpers `tallyLeaf`, `takeTally`, `usageEntries`, `leafTokens`, `agentNameOf`; `leaf()` wrapper used by every REQ-scoped `agent()` call; `markPhase()` and its prompt; the emit leaf flushes the remaining tally
+- `workflows/adlc-sprint.workflow.js` — PURE helpers `tallyLeaf`, `takeTally`, `usageEntries`, `leafTokens`, `agentNameOf`; `reqLeaf()` wrapper used by every REQ-scoped `agent()` call; `markPhase()` and its prompt; the emit leaf flushes the remaining tally
 - `workflows/tests/helpers.test.js` — the cases below
 - `workflows/README.md` — one paragraph on the phase marks
 
 ## Acceptance Criteria
 
-- [ ] Every REQ-scoped `agent()` call goes through `leaf()`; a structural test fails on a new bare call outside the preflight and `leaf` itself
+- [ ] Every REQ-scoped `agent()` call goes through `reqLeaf()`; a structural test fails on a new bare call outside the preflight, the unblock scan, the marks, the emit leaf and `reqLeaf` itself
 - [ ] `usageEntries` gives one entry per tallied leaf, its `tokens` from `leafTokens` (null for a plain string or schema object)
 - [ ] `markPhase` prompts name `record-agent-usage` then `record-phase` with the phase number, and the run calls it after phases 0–7
 - [ ] The emit leaf's prompt flushes the tally left after the last mark

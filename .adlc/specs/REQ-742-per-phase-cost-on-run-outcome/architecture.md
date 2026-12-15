@@ -87,7 +87,7 @@ so a phase boundary is a leaf. `runReq` calls `markPhase(id, P, repos, n, name)`
 phases 0 to 7 complete (phase 8's entry is already written by the close-out, and a halt
 leaves its phase without one, BR-2). The leaf runs `record-agent-usage` for the phase's
 leaves and then `record-phase`, against the primary-path state (`lessonsStatePath`), with
-`effort: 'low'`. Every `agent()` call made for a REQ goes through `leaf(prompt, opts)`,
+`effort: 'low'`. Every `agent()` call made for a REQ goes through `reqLeaf(prompt, opts)`,
 which records the leaf's label under the REQ's current phase in a per-REQ tally (pure
 helpers `tallyLeaf`, `takeTally`, `usageEntries` in the PURE block), so the count is code,
 not the model's. The mark leaf counts itself in the phase it closes. `tokens` is
@@ -98,7 +98,9 @@ REQ-742 spec attack, A3). `leafTokens` therefore returns `null` for every result
 runtime returns today, and the line reads `tokens: "-"`. The leaves dispatched after a
 REQ's last mark (the in-flight phase of a halt, or phase 8's merge and close-out) are
 flushed by the run-outcome emit leaf, which runs `record-agent-usage` before it emits; the
-emit leaf itself belongs to no phase. Adding leaves changes the positional journal cache,
+emit leaf itself belongs to no phase. The engine wrote no `startedAt` before this REQ; the
+Step-0 lessons leaf, the state file's first writer, now stamps it with `record-phase --start`
+(kept when present), so Phase 0's workflow interval starts after the worktree is created. Adding leaves changes the positional journal cache,
 so a run started under the old script does not replay through this one; that is true of
 every change that adds a leaf.
 
