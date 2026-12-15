@@ -18,7 +18,9 @@ files.
 ## Files to Create/Modify
 
 - `proceed/phases-lite.md` — Step 0 item 5 runs `spec_attack.py skip --reason lite-lane`; escalation runs `spec_attack.py reset --reason lite-lane`; the lite PR body's one-line `## Adversary`. No mention of the arbiter
-- `proceed/phases-6-8-ship.md` — `## Adversary` before `## Cross-family review`, from `pr-section`; Phase 6 runs `spec_attack.py check` beside the arbiter's check
+- `proceed/phases-6-8-ship.md` — `## Adversary` before `## Cross-family review`, from `pr-section`
+- `proceed/phases-adversary.md` — a "Phase 6" section with the `spec_attack.py check` fence, as `phases-arbiter.md` holds the arbiter's
+- `proceed/SKILL.md` — the full-lane Phase-6 list that names `check-dispositions` and the arbiter's check names `spec_attack.py check`
 - `agents/pipeline-runner.md` — Phase 1 runs the adversary checklist inline; the arbiter is skipped as `subagent-mode`, so every proposed decline of a critical or major finding is fixed; open questions report `blocked` / `adversary-questions`
 - `templates/config-template.yml` — commented `adversary:` / `spec: true` under `proceed:`, after the pinned `ci` lines
 - `.gitignore` — `.adlc/specs/*/adversary-*.json`
@@ -52,4 +54,4 @@ files.
 
 - `test_arbiter_skill_text.py:356-371` forbids the arbiter in the lite companion, SKILL.md's Phase-5 lite note and the runner's lite paragraph; the runner's Phase-1 paragraph is a different section, so check the test's section bounds before writing it.
 - `_LITE_PAIRS` and `_SHIP_PAIRS` in `exec_prompt.py` anchor text in these files; insert beside them.
-- A new fence in Phase 6 renumbers `phases-6-8-ship.md#n`; TASK-364 regenerates the goldens.
+- The lite skip fence comes before the lane check, so the lane check becomes `phases-lite.md#3`; TASK-364 regenerates the goldens and updates the e2e live script's fence id.

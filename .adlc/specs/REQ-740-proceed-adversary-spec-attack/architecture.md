@@ -19,8 +19,10 @@ Phase 1 becomes:
    `proceed.adversary.spec` from `.adlc/config.yml` with its file tool. When it is
    `false`, one fence records `skipped` / `disabled-by-config` and Phase 1 ends as
    today.
-3. Otherwise the session dispatches the `adversary` agent with the spec lens, or runs
-   its checklist inline where it cannot dispatch (BR-13). It asks for the reply as one
+3. Otherwise the session first commits `requirement.md` if the `/validate` loop left
+   it changed: the arbiter reads evidence at `HEAD`, and `record` refuses a spec that
+   differs from `HEAD`. It then dispatches the `adversary` agent with the spec lens, or
+   runs its checklist inline where it cannot dispatch (BR-13). It asks for the reply as one
    JSON object carrying the agent's existing Finding schema, and writes that reply
    with its file tool to `<spec dir>/adversary-reply.json`, never through a heredoc
    (REQ-723 ADR-2). `spec_attack.py record` validates the reply, gives each finding a
@@ -34,8 +36,9 @@ Phase 1 becomes:
    arbiter cannot be dispatched, `spec_attack.py judge --skipped <reason>` turns every
    proposed decline into `fixed` (BR-4, REQ-723 rule).
 6. The session edits `requirement.md` for every finding that is to be fixed, and
-   writes each `open-question` into `## Open Questions` verbatim. `spec_attack.py
-   report` renders `adversary-report.md` from the record. The session commits the
+   writes each `open-question` into `## Open Questions` verbatim from the reply,
+   tagged with its ref (`(adversary A3)`). `spec_attack.py report` renders
+   `adversary-report.md` from the record. The session commits the
    spec and the report, and `spec_attack.py settle` records stage `fixed`.
 7. If any finding is an `open-question`, the run halts (BR-5). A solo run stops at
    halt #2 with the R5 token `adversary-questions`, and a runner or an exec run
@@ -44,8 +47,9 @@ Phase 1 becomes:
    answer`.
 8. If the spec changed, `/validate` runs again in a new loop of up to three
    attempts, R2-numbered on from `validateAttempts.phase1` (BR-6).
-9. `spec_attack.py check` must exit 0 before Phase 1 is marked complete. It also runs
-   in Phase 6, beside the arbiter's check.
+9. `spec_attack.py check` must exit 0 before Phase 1 is marked complete. On the full
+   lane it also runs in Phase 6, in the list of checks that already names
+   `check-dispositions` and the arbiter's check.
 
 The workflow engine does the same with leaves, recording through the same
 `spec_attack.py`, so the state either engine leaves behind has one shape.
@@ -59,7 +63,13 @@ pattern in `arbiter.py`), and reuses them rather than copying:
 - `EvidenceChecker`;
 - the arbiter's reply shape check, parameterised by ref pattern (below);
 - `read_state`, `write_state` and `_update`;
-- `cut` and the redaction chain.
+- `cut` and the redaction chain;
+- `cross_family.Tree`, for every read of the spec at `HEAD`.
+
+It imports no `subprocess`, as `test_arbiter.py` pins for `arbiter.py`: its only git
+reads are `Tree`'s `cat-file` and `ls-files`. It is the sixth by-path loader, so the
+comments that say "five by-path loaders, kept alike" (`run_outcome.py`,
+`_machine_config.py`, `arbiter.py`) say six.
 
 **Vocabularies.** These are closed tuples, mirrored in the workflow engine and held
 equal by a parity test:
@@ -83,9 +93,13 @@ invalid-output.
 - **`reset --reason lite-lane`.** This is the escalation path. It removes the record
   only when it is `skipped` / `lite-lane`, and is a no-op otherwise, so the attack runs
   on re-entry (BR-7).
-- **`record --input <file> --spec <requirement.md>`.**
+- **`record --input <file> --spec <requirement.md> --worktree <wt>`.**
+  - It refuses (exit 2) when the spec on disk differs from the spec at `HEAD`, because
+    the arbiter judges on `HEAD`. It stores the SHA-256 of the spec's bytes at `HEAD`
+    as `base`.
   - It checks the reply's closed shape: `verdict`, then `findings[]` of `{severity,
-    confidence, title, location, breakScenario, refutationAttempt}`, then `coverage`.
+    confidence, location, breakScenario, refutationAttempt}`, then `coverage`. The
+    agent's Finding schema has no title, so a finding is labelled by its location.
   - It gives refs `A1`… in reply order, cuts free text, and redacts it.
   - It writes `status: ran`, stage `attacked`, the verdict, the findings and the
     coverage. It prints one line per finding.
@@ -104,7 +118,7 @@ invalid-output.
 
   It records stage `proposed`.
 - **`scope`.** Prints the arbiter's spec-mode scope, `{"mode": "spec", "findings":
-  [{ref, file, severity, title, location, breakScenario, proposedDecline}]}`, for
+  [{ref, file, severity, location, breakScenario, proposedDecline}]}`, for
   every proposed `declined` finding that is `critical` or `major`. `file` is the
   spec's path. An empty scope records stage `judged` and prints `{"findings": []}`.
 - **`judge --worktree <wt> --input <file>` / `judge --skipped <reason>`.**
@@ -115,20 +129,28 @@ invalid-output.
   - `--skipped` (`subagent-mode`, `no-subagents`, `invalid-output`) turns every
     proposed decline into `fixed`.
   - Either way it records stage `judged`.
-- **`settle --spec <requirement.md> --report <path>`.** Confirms that `report` was
-  rendered and that the spec's `## Open Questions` holds each `open-question`
-  finding's break scenario verbatim. It records stage `fixed`, or `questions` when any
-  finding is an `open-question`, and records whether the spec changed (`specChanged`,
-  from `git diff --quiet` against the attack's base commit, which `record` stores).
+- **`settle --spec <requirement.md> --worktree <wt>`.** Confirms that `report` was
+  rendered beside the spec, and that the spec's `## Open Questions` at `HEAD` has an
+  item tagged `(adversary A<n>)` for each `open-question` finding. The recorded break
+  scenario has been cut and redacted, so it cannot be compared with the spec's text:
+  the tag is what the code checks, and the companion tells the session to copy the
+  break scenario from the reply verbatim. It records stage `fixed`, or `questions`
+  when any finding is an `open-question`, and `specChanged`: whether the SHA-256 of
+  the spec at `HEAD` differs from `base`.
 - **`answer`.** Records stage `answered` after the session has written the operator's
   answers into the spec.
-- **`done`.** Records stage `done`. It refuses unless `check` would pass.
-- **`check`.** The binding check (exit 0/1/2). It passes when:
-  - the record exists, or Phase 1 has not completed;
-  - every `critical` or `major` finding is `fixed`, `declined` with a `refuted`
-    verdict, or an `open-question` at stage `answered` or later;
-  - every `minor` finding has a disposition.
-- **`report --out <path>`.** Renders `adversary-report.md` from the record: the target,
+- **`done`.** Records stage `done`. It refuses unless a record exists and `check`
+  would pass. This, with the Gate Protocol rule below, is where BR-9's "always
+  recorded" is enforced.
+- **`check`.** The binding check (exit 0/1/2).
+  - An absent record passes, printing a "not recorded" line, so a REQ that finished
+    Phase 1 before this step existed can still ship.
+  - A skipped record passes.
+  - Otherwise it passes when every `critical` or `major` finding is `fixed`,
+    `declined` with a `refuted` verdict, or an `open-question` at stage `answered` or
+    later, and every `minor` finding has a disposition.
+- **`report --spec <requirement.md>`.** Writes `adversary-report.md` beside the spec,
+  so no exec placeholder is needed for its path. It renders the record: the target,
   the verdict, each finding with its break scenario, refutation attempt, disposition
   and note, and the coverage statement. The bytes are stable for one record, so a
   resume that re-renders it changes nothing.
@@ -143,7 +165,9 @@ printed, as `arbiter.py` does (REQ-723 BR-11).
 
 ### `tools/delegate/arbiter.py` (small change)
 
-`check_shape` takes the ref pattern as a parameter (default `REF_PATTERN`). Its
+`check_shape`, and `parse_reply` which calls it, take a compiled ref regex (default
+`_REF_RE`, the `F…` pattern). The "not F<number>" message names the expected prefix.
+The other `_REF_RE` users (`judge`, `check`, `_verdict_line`) stay Phase-5 only. Its
 behaviour for Phase 5 is otherwise unchanged. Nothing in Phase 1 reads or writes
 `arbiter.passes`, so Phase 5's two passes, `check`, `pr-section` and
 `arbiter_summary` see no Phase-1 data.
@@ -161,7 +185,9 @@ A new section, **Phase 1: spec findings**, says:
 
 Every phrase the tests pin stays byte for byte: the Phase-5 LessonSet line, "This file
 is never run inline.", `tools: Read, Grep, Glob`, and the finding-class block. The
-rendered agent goldens and the stored `agents.json` digest are refreshed.
+rendered `agents.json` goldens record only the `tools:` line, plus Codex's
+`restraint` while `RESTRAINT_SENTENCE` is in the file. A body-only edit therefore
+leaves them and their stored digest unchanged, and `render-parity` must still pass.
 
 `agents/adversary.md` and `adversary/SKILL.md` do not change (spec Out of Scope). The
 JSON shape is a serialisation of the agent's existing Finding schema, asked for in the
@@ -174,9 +200,9 @@ There is one new optional key, `specAttack`, and absent means "not recorded":
 ```
 specAttack: {
   status, skipReason?, stage?, base?, verdict?,
-  findings?: [{ref, severity, confidence, title, location, breakScenario,
+  findings?: [{ref, severity, confidence, location, breakScenario,
                refutationAttempt, disposition?, note?, proposed?, verdict?, evidence?, rejected?}],
-  coverage?, specChanged?, revalidateFrom?, report?, at
+  coverage?, specChanged?, revalidateFrom?, at
 }
 ```
 
@@ -188,7 +214,8 @@ Readers and writers that change:
 **Resume (BR-2, LESSON-719).** The progress record is `specAttack.stage`, never
 whether a reply file exists. `phases-state.md` Gate Protocol gains a rule: Phase 1
 ends only when `spec_attack.py check` exits 0 and the record is `skipped` or at stage
-`done`. A resumed Phase 1 starts from the stage after the one recorded:
+`done`. It is numbered after item 8, because items 7 and 8 are `exec_prompt` anchors
+whose text includes their numbers. A resumed Phase 1 starts from the stage after the one recorded:
 
 | Recorded stage | What a resume does |
 |---|---|
@@ -199,8 +226,8 @@ ends only when `spec_attack.py check` exits 0 and the record is `skipped` or at 
 | `questions` | halt again, or apply the answer |
 | `answered` or `fixed` | re-validate if the spec changed, then `done` |
 
-Phase 1's closing rule ("APPROVED → mark `approved`, append `1`") is replaced by this
-one, and both texts say so.
+Phase 1's closing rule is replaced by this one in both texts: "APPROVED → mark
+`approved`, advance." in `proceed/SKILL.md`, and item 2 of `phases-1-3-validation.md`.
 
 ### Telemetry (`run_outcome.py`, `emit-run-outcome.sh`, `check-run-outcomes.sh`)
 
@@ -217,11 +244,13 @@ one, and both texts say so.
 - It is absent when the state has no `specAttack` key, so a pre-REQ line is
   byte-identical.
 - `BLOCKED_REASONS` gains `adversary-questions`, and `normalize_blocked_reason`, R5,
-  `sprint_exec._halt_token` and the workflow's blocked tokens learn it.
+  `sprint_exec._halt_token`, the workflow's blocked tokens and the `blocked_reason`
+  list in `tools/delegate/README.md` learn it.
 - `emit-run-outcome.sh` needs no new pass-through: `spec_attack.py` is invoked
   directly, as `arbiter.py` is.
 - `check-run-outcomes.sh` prints an `Adversary:` block before `Cross-family:`, only
-  when some record has the object.
+  when some record has the object. Its reader skips an `"adversary":{` inside
+  `crossFamily.repos`, as the arbiter reader skips a repo named `arbiter`.
 - `validate_retries` is unchanged. Attempts 4 to 6 count as retries, which they are
   (the spec had to be validated again), and `revalidations` separates them.
 
@@ -235,27 +264,34 @@ one, and both texts say so.
 - **`proceed/SKILL.md`.** Phase 1 gets one pointer sentence ("Read
   `proceed/phases-adversary.md` and follow it before you continue."). Contract item 2
   gains "or the adversary's open questions in Phase 1" and stays item 2 of five. The
-  file is at 472 of its 500 lines, and this adds at most 4.
+  full-lane Phase-6 list that names `check-dispositions` and the arbiter's check
+  gains `spec_attack.py check`. The file is at 472 lines; the lint flags 500 or more,
+  and this adds at most 5.
 - **`proceed/phases-1-3-validation.md`.** Phase 1 item 2 now runs the companion before
   marking `approved`. Item 3's loop text says a second loop follows a changed spec. The
   `_VALIDATION_PAIRS` anchor in Phase 2 is untouched.
 - **`proceed/phases-state.md`.** Adds the `specAttack` schema and the resume rule.
 - **`proceed/phases-telemetry.md`.** R1's `--fresh` list and R5's token list gain the
   new entries, placed beside the anchored spans and never inside them. No fence is
-  added before R3.
+  added before R3. The pins on the `--fresh` wording
+  (`test_arbiter_skill_text.py:619` and `:623`) are updated with it.
 - **`proceed/phases-6-8-ship.md`.** The PR template gains `## Adversary` before `##
-  Cross-family review`, filled from `pr-section`. Phase 6 runs `spec_attack.py check`
-  beside the arbiter's.
+  Cross-family review`, filled from `pr-section`. The Phase-6 check fence itself lives
+  in `phases-adversary.md` "Phase 6", as the arbiter's lives in `phases-arbiter.md`.
 - **`proceed/phases-lite.md`.** Step 0 item 5 runs `spec_attack.py skip --reason
   lite-lane`. The escalation steps run `spec_attack.py reset --reason lite-lane`. The
   lite PR body gets the one-line section. None of this text names the arbiter, as a
-  test requires.
+  test requires. The new skip fence comes before the lane check, so the lane check
+  becomes `phases-lite.md#3`, and the e2e live script's `fid proceed/phases-lite.md#2:`
+  (`tools/adlc/tests/e2e/claude-exec-live.sh`) changes with it.
 - **`agents/pipeline-runner.md`.** Phase 1 runs the adversary checklist inline. The
   arbiter is skipped as `subagent-mode`, so every proposed decline of a `critical` or
   `major` finding is fixed. Open questions mean `blocked` / `adversary-questions`.
 - **`sprint/SKILL.md`.** The workflow engine's blocked causes gain the Phase-1
-  questions, and resume text says how to key the answer (ADR-6). The unattended
-  dispatch block that `exec_prompt` rewrites is untouched.
+  questions, and `cross-family-dispositions` and `arbiter-verdicts`, which the list
+  already misses. Every place that describes `args.answers` as one string per REQ
+  (the close-out retry sentence and the resume example) shows the keyed form
+  (ADR-6). The unattended dispatch block that `exec_prompt` rewrites is untouched.
 - **`templates/config-template.yml`.** A commented `#   adversary:` / `#     spec:
   true` entry goes after the pinned `proceed.ci` lines, not between them.
 - **`.gitignore` and `/init`'s gitignore lines** gain `.adlc/specs/*/adversary-*.json`.
@@ -272,7 +308,8 @@ one, and both texts say so.
   - `adversary-dispositions.json`;
   - `adversary-verdicts.json`.
 
-  Each is under the spec directory, matched like the arbiter's.
+  Each is under the spec directory, matched like the arbiter's. The report needs no
+  placeholder, because `report` and `settle` derive its path from `--spec`.
 - Every new fence uses existing placeholders otherwise, and none is a heredoc.
 - The four census goldens are regenerated.
 - `test_fence_census.py`'s "file no text names" example moves off
@@ -286,11 +323,18 @@ one, and both texts say so.
 - the schemas `ATTACK` (the adversary's reply) and `DISPOSITIONS_PLAN` (the
   proposals);
 - the pure helper `attackScope(record, plan)`;
-- `answerFor(ans, token)` (ADR-6).
+- `answerFor(ans, token)` (ADR-6);
+- `SPEC_VERDICTS`: the arbiter's verdicts schema built with `ATTACK_REF_PATTERN`.
+  Today `VERDICTS` and `arbiterReply` hard-code `ARBITER_REF_PATTERN` (`F…`), which
+  would reject every spec-mode reply and so turn every decline into a fix. The
+  schema becomes `verdictsSchema(refPattern)`, `VERDICTS` keeps the `F…` build, and
+  `arbiterReply` takes the pattern.
 
 **`gate()`** gains an `attemptBase` argument (default 0). It adds `attemptBase` to
 the loop counter in `validateAttemptLines`, so the second loop records attempts 4 to
-6 when the first used 3.
+6 when the first used 3. On a pass it returns `{ passed: true, attempts }` instead of
+`true`, because the loop counter is the only record of the count; the Phase-1 and
+Phase-3 callers test `passed`.
 
 **`runReq`, after `specOk === true`:**
 1. **Config leaf.** A small default leaf reads `proceed.adversary.spec` with its file
@@ -312,7 +356,9 @@ the loop counter in `validateAttemptLines`, so the second loop records attempts 
 
 **Elsewhere:**
 - `openPRsPrompt` renders `spec_attack.py pr-section` before the cross-family
-  section.
+  section. Its "both sections" text names three, and the pin on that text
+  (`helpers.test.js:1726`) changes with it. It runs `spec_attack.py check` beside its
+  `check-dispositions` and arbiter checks.
 - The run-outcome leaf needs nothing new, because `summary` is read by
   `run_outcome.py`.
 - `workflows/README.md` lists the step.
@@ -325,14 +371,14 @@ correct, because the skip exists only where Phase 1 is skipped.
 
 | Site | Runs Phase 1? | Change |
 |---|---|---|
-| `proceed/SKILL.md` Phase 1 | solo, and subagent mode | pointer to the companion, contract item 2 |
+| `proceed/SKILL.md` Phase 1 | solo, and subagent mode | pointer to the companion, contract item 2, the Phase-6 check list |
 | `proceed/phases-1-3-validation.md` | step list (delivered to exec) | item 2 runs the companion, second loop |
 | `proceed/phases-lite.md` | records Phase 1 skipped; escalation re-enters it | `skip lite-lane`, `reset`, PR line |
 | `agents/pipeline-runner.md` | legacy `/sprint` runner, inline | inline adversary, arbiter skipped, blocked token |
 | `workflows/adlc-sprint.workflow.js` `runReq` | its own Phase 1 | leaves above |
 | `tools/adlc/exec_prompt.py` | delivers the skill text to exec runs | `PIPELINE_SOURCES` |
 | `tools/adlc/fence_census.py` and four goldens | route exec fences | `EXEC_AGENTS`, `SCOPES`, regenerate |
-| `sprint/SKILL.md` | dispatches; surfaces `blocked` | causes list, keyed answer |
+| `sprint/SKILL.md` | dispatches; surfaces `blocked` | causes list, keyed answers |
 | `sprint/references/exec-engine.md` | `answer` relaunches a blocked run | one sentence: a Phase-1 question resumes the same way |
 | `proceed/phase-0-setup.md` | no; mentions the five-halt quota only | not applicable: the quota is unchanged |
 | `status/SKILL.md` | reads `currentPhase` only | not applicable: BR-2 keeps phase meaning |
@@ -349,7 +395,7 @@ must meet are one implementation.
 
 **ADR-2: The adversary's reply is JSON, asked for in the dispatch prompt.** The agent
 writes markdown today, and changing it is out of scope. The Finding schema (severity,
-confidence, break scenario, refutation attempt) is unchanged, and only its
+confidence, location, break scenario, refutation attempt) is unchanged, and only its
 serialisation is specified, in `phases-adversary.md` and in the workflow's `ATTACK`
 schema. The report a person reads is rendered by Python from the record, so its
 content is what was recorded, not a second free-form write.
@@ -366,7 +412,8 @@ is amended to name it.
 judge agent would duplicate its prompt and its evidence discipline. Recording in
 `arbiter.passes` would use up Phase 5's two passes and leak into its check and
 summary. Evidence is checked at `HEAD`, so the decline is judged on the committed spec,
-before the fix pass edits it.
+before the fix pass edits it; the spec is committed before `record` so that `HEAD`
+holds the text the adversary attacked.
 
 **ADR-5: `adversary` goes first among the optional run-outcome keys.**
 `check-run-outcomes.sh` reads the arbiter object as the last `"arbiter":{` with no `{`
@@ -375,19 +422,30 @@ line. An object appended after either breaks that reader silently. Placing `adve
 before `crossFamily`, with no `status` key, leaves both readers byte-for-byte correct,
 and the key-order tests are updated in the same task.
 
-**ADR-6: Workflow resume answers can be keyed by halt token.** Today `args.answers[id]`
-is one string that every halt-prone prompt of the REQ reads. A REQ resumed after a
-Phase-1 halt would therefore skip its Phase-5 reflector halt (`verify` halts only when
-`!ans`) and feed the Phase-1 answer to the Phase-5 fix. `answerFor(ans, token)` returns
-`ans[token]` when `ans` is an object, and `ans` itself when it is a string. A string
-keeps today's meaning exactly. The adversary site reads
-`answerFor(ans, 'adversary-questions')`, and the reflector site reads
-`answerFor(ans, 'reflector-questions')`. `/sprint` keys the reply under the token the
-REQ was blocked with. The same leak exists today for a `validation-exhausted` resume.
-It is pre-existing, and it is filed separately rather than fixed here, because it
-changes resume behaviour this REQ does not own.
+**ADR-6: Workflow resume answers can be keyed by halt token, at every read site.**
+Today `args.answers[id]` is one string, read once in `runReq` and used in six places:
+both `gate()` calls (Phase 1 and Phase 3), `verify`'s reflector halt, its
+`applyResumeAnswer`, the Phase-5 fix guidance, and the close-out guidance through
+`EVIDENCE`. A REQ resumed after a Phase-1 halt would therefore skip its Phase-5
+reflector halt (`verify` halts only when `!ans`) and feed the Phase-1 answer to the
+Phase-5 fix. `answerFor(ans, token)` returns `ans[token]` when `ans` is an object, and
+`ans` itself when it is a string. Every read site selects through it with its own
+key:
 
-**ADR-7: A config value other than `true` or `false` means on.** The default is on
+- `spec-validation` for both Phase-1 gates;
+- `arch-validation` for Phase 3;
+- `adversary-questions` for the attack;
+- `reflector-questions` for all three `verify` uses;
+- `close-out` for the close-out leaf.
+
+A site whose key is absent sees no answer, so its prompt is byte-identical and the
+journal replays it, and an object never reaches a template literal as
+`[object Object]`. Keying only the new site would have broken every other one the
+moment `/sprint` wrote an object. A string keeps today's meaning exactly, the
+existing leak included. `/sprint` writes keyed answers from now on, so that leak is
+left only to a hand-written string.
+
+**ADR-7: A config value other than `false` means on.** The default is on
 (BR-8). A typo turning the step off would be a silent skip, which BR-9 exists to
 prevent, so anything that is not the literal `false` runs the attack, and the session
 says so in one line.

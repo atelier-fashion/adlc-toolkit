@@ -25,7 +25,7 @@ text", the resume table, ADR-2, ADR-7, ADR-8), and wire it into Phase 1.
 
 ## Acceptance Criteria
 
-- [ ] `proceed/SKILL.md` stays within its 500-line budget, and names the companion with "Read `proceed/phases-adversary.md` and follow it before you continue."
+- [ ] `proceed/SKILL.md` stays under its 500-line budget (at most 5 added lines), and names the companion with "Read `proceed/phases-adversary.md` and follow it before you continue."
 - [ ] The companion carries ``Companion to `proceed/SKILL.md` ``
 - [ ] The contract still says "exactly **five**" and lists items 1 to 5. Item 2 names the Phase-1 open questions and the token `adversary-questions`
 - [ ] Each companion fence, run in order against a fixture, takes a recorded reply through to `done`; run from each recorded stage, it resumes at the next step without a second `record`
@@ -55,4 +55,7 @@ text", the resume table, ADR-2, ADR-7, ADR-8), and wire it into Phase 1.
 - Read `tools/adlc/exec_prompt.py`'s `_SKILL_PAIRS`, `_STATE_PAIRS`, `_TELEMETRY_PAIRS` and `_VALIDATION_PAIRS` before editing; insert beside anchored text, never inside it.
 - The tests that pin the contract: `tools/adlc/tests/test_phase7_text.py:468-515`, `tools/lint-skills/tests/test_lite_lane_contract.py:25-33`, `test_cross_family_skill_text.py:447-452`. Extend item 2's wording only.
 - Reply files are written with the file tool to `<spec dir>/adversary-reply.json`, `adversary-dispositions.json` and `adversary-verdicts.json`; never a heredoc (REQ-723 ADR-2).
+- The Gate Protocol rule is numbered after item 8 of `phases-state.md`: items 7 and 8 are `_STATE_PAIRS` anchors whose text includes their numbers.
+- `test_arbiter_skill_text.py:619` and `:623` pin the `--fresh` wording in `phases-state.md` and `phases-telemetry.md`; update them with the new key.
+- The companion commits `requirement.md` before `record` when the `/validate` loop left it changed, and tells the session to copy each open question's break scenario from the reply verbatim, tagged `(adversary A<n>)`.
 - Run the suites that read these files before committing: `grep -rl 'proceed/' partials/tests tools/*/tests` (LESSON-742).
