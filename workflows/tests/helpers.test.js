@@ -681,7 +681,7 @@ test('reflectorQuestions: falls back to detail then a placeholder when title is 
 // the condition the fix dispatch tests.
 function resumeDecision() {
   const v = engineFn('verify');
-  const replyLine = v.match(/\n\s*(const reply = answerFor\(ans, 'reflector-questions'\);)\n/);
+  const replyLine = v.match(/\n\s*(const reflectorReply = answerFor\(ans, 'reflector-questions'\);)\n/);
   const applyLine = v.match(/\n\s*(const applyResumeAnswer = [^;\n]+;)\n/);
   const cond = v.match(/\n\s*if \(([^)]*applyResumeAnswer[^)]*)\) \{\n/);
   assert.ok(replyLine && applyLine && cond, 'verify() still selects its reply, sets applyResumeAnswer and tests it');
@@ -2527,6 +2527,167 @@ test('markWorkflowFixed: a finding the first fix fixed is fixed, not unresolved,
   assert.notEqual(e.disposition, 'unresolved');
 });
 
+// --- BUG-331: a resume answer resumes only the halt it was given for ---------------
+
+// The whole engine, run as the Workflow runtime runs it: the module body as an async
+// function of the runtime globals, with a scripted `agent` that answers each leaf by
+// its label and keeps every dispatch. `parallel` yields null for a failed thunk, as the
+// runtime does. Nothing here has a shell or a file system, so a leaf the script does
+// not name returns null.
+const AsyncFunction = (async () => {}).constructor;
+const ENGINE_BODY = ENGINE_SRC.replace(/^export const meta/m, 'const meta');
+async function runEngine(args, answer) {
+  const calls = [];
+  const agent = async (prompt, opts) => {
+    calls.push({ prompt, label: opts.label });
+    return answer(opts.label, prompt);
+  };
+  const parallel = async (thunks) => Promise.all(thunks.map((t) => t().catch(() => null)));
+  const pipeline = async (items, fn) => Promise.all(items.map(fn));
+  const engine = new AsyncFunction('agent', 'parallel', 'pipeline', 'log', 'phase', 'args', 'budget', ENGINE_BODY);
+  const out = await engine(agent, parallel, pipeline, () => {}, () => {}, args, undefined);
+  return { results: out.results, calls, prompt: (re) => (calls.find((c) => re.test(c.label)) || {}).prompt };
+}
+const SPRINT_WT = '/root/.worktrees/REQ-9';
+const REFLECTOR_Q = 'Should an expired link show the reset form or the sign-in page?';
+// One REQ in one repo with no tasks. `spec` and `arch` decide each validate verdict
+// from its prompt; `reflectorAsks` makes the Phase-5 reflector raise a user question;
+// `merges` opens a PR and merges it, so the close-out pass runs.
+const SPRINT_PR = 'https://github.com/o/api/pull/7';
+function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = false, merges = false } = {}) {
+  return (label, prompt) => {
+    if (merges && / phase6-open-prs$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, number: 7 }], dispositionCheck: 'passed', arbiterCheck: 'passed', adversaryCheck: 'passed' };
+    if (merges && / phase8-merge$/.test(label)) return { merged: true };
+    if (merges && / phase8-verify$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, state: 'MERGED' }] };
+    if (merges && / phase8-close-out$/.test(label)) return { closeOut: 'ok' };
+    if (label === 'preflight-eligibility') return { reqs: [{ id: 'REQ-9', eligible: true, integrationBranch: 'main', touchedRepos: ['api'] }] };
+    if (/ phase0-worktree$/.test(label)) return { repos: [{ repo: 'api', worktree: SPRINT_WT, integrationBranch: 'main', primary: true, merged: false }] };
+    if (/ phase1-validate-spec /.test(label)) return spec(prompt) ? { pass: true } : { pass: false, reason: 'AC-2 is not testable', detail: 'AC-2' };
+    if (/ phase3-validate-arch /.test(label)) return arch(prompt) ? { pass: true } : { pass: false, reason: 'TASK-1 has no AC', detail: 'TASK-1' };
+    if (/ phase2-architect$| phase5-manifest$/.test(label)) return { tasks: [] };
+    const panel = label.match(/ phase5-api-([a-z-]+)$/);
+    if (panel) {
+      const asks = panel[1] === 'reflector' && reflectorAsks;
+      return { dimension: panel[1], findings: asks ? [{ severity: 'Major', file: 'api/reset.js', title: REFLECTOR_Q, class: 'scope-question', mustFix: false, userFacing: true }] : [] };
+    }
+    return null;
+  };
+}
+const guided = (answer) => (prompt) => prompt.endsWith(` — user guidance: ${answer}`);
+
+// The answered gate passes on any guidance, so on the unfixed engine the run reaches
+// Phase 5 and the first assertion to fail is the skipped reflector halt itself.
+const anyGuidance = (prompt) => prompt.includes(' — user guidance: ');
+for (const [halt, phase, leaves] of [
+  ['spec-validation', 'phase1-validate-spec', { spec: anyGuidance }],
+  ['arch-validation', 'phase3-validate-arch', { arch: anyGuidance }],
+]) {
+  test(`BUG-331: an answer to a ${halt} halt does not answer the Phase-5 reflector`, async () => {
+    const reply = 'Split the criterion in two and drop the timing clause.';
+    // First run: the gate fails three times and the REQ halts.
+    const first = await runEngine({ reqs: ['REQ-9'], answers: {} }, sprintLeaves({ ...leaves, reflectorAsks: true }));
+    assert.equal(first.results[0].state, 'blocked');
+    assert.equal(first.results[0].reason, halt);
+    // Resume as /sprint does: the reply keyed under the reason the REQ was blocked with.
+    const resumed = await runEngine({ reqs: ['REQ-9'], answers: { 'REQ-9': { [first.results[0].reason]: reply } } },
+      sprintLeaves({ ...leaves, reflectorAsks: true }));
+    // It passes the gate, then halts on the reflector's question.
+    assert.deepEqual(resumed.results[0], { state: 'blocked', id: 'REQ-9', reason: 'reflector-questions', detail: { questions: [REFLECTOR_Q] } });
+    assert.ok(!resumed.calls.some((c) => / phase5-fix$/.test(c.label)), 'no Phase-5 fix runs on another halt\'s answer');
+    assert.ok(resumed.prompt(new RegExp(phase)).endsWith(` — user guidance: ${reply}`), 'the answered gate reads the reply');
+    assert.ok(!resumed.calls.some((c) => c.prompt.includes(reply) && !new RegExp(phase.replace('validate', '(validate|fix)')).test(c.label)),
+      'the reply reaches no prompt but its own gate\'s');
+  });
+}
+
+test('BUG-331: a plain-string answer to a reflector halt resumes as before', async () => {
+  const first = await runEngine({ reqs: ['REQ-9'], answers: {} }, sprintLeaves({ reflectorAsks: true }));
+  assert.deepEqual(first.results[0], { state: 'blocked', id: 'REQ-9', reason: 'reflector-questions', detail: { questions: [REFLECTOR_Q] } });
+  const reply = 'The sign-in page, with a banner.';
+  const resumed = await runEngine({ reqs: ['REQ-9'], answers: { 'REQ-9': reply } }, sprintLeaves({ reflectorAsks: true }));
+  // Past the halt: the fix carries the reply even though nothing blocks.
+  assert.notEqual(resumed.results[0].reason, 'reflector-questions');
+  assert.ok(resumed.prompt(/ phase5-fix$/).endsWith(` — user guidance: ${reply}`));
+  // A string names no halt, so every halt-prone prompt reads it, as before BUG-331.
+  assert.ok(resumed.prompt(/ phase1-validate-spec /).endsWith(` — user guidance: ${reply}`));
+  assert.ok(resumed.prompt(/ phase3-validate-arch /).endsWith(` — user guidance: ${reply}`));
+});
+
+test('BUG-331: an answer keyed reflector-questions resumes the reflector and leaves the gates byte-identical', async () => {
+  const first = await runEngine({ reqs: ['REQ-9'], answers: {} }, sprintLeaves({ reflectorAsks: true }));
+  const reply = 'The sign-in page, with a banner.';
+  const resumed = await runEngine({ reqs: ['REQ-9'], answers: { 'REQ-9': { 'reflector-questions': reply } } }, sprintLeaves({ reflectorAsks: true }));
+  assert.notEqual(resumed.results[0].reason, 'reflector-questions');
+  assert.ok(resumed.prompt(/ phase5-fix$/).endsWith(` — user guidance: ${reply}`));
+  // Every dispatch up to the halt is the first run's, byte for byte, so the journal
+  // replays them; only what comes after the answered halt is new.
+  const halted = first.calls.findIndex((c) => / run-outcome$/.test(c.label));
+  assert.ok(halted > 0 && first.calls.some((c) => / phase5-api-reflector$/.test(c.label)));
+  assert.deepEqual(resumed.calls.slice(0, halted), first.calls.slice(0, halted));
+});
+
+test('BUG-331: answers accumulate across resumes, and an earlier halt\'s answer still replays its gate', async () => {
+  const specReply = 'Split the criterion in two.';
+  const leaves = sprintLeaves({ spec: guided(specReply), reflectorAsks: true });
+  const second = await runEngine({ reqs: ['REQ-9'], answers: { 'REQ-9': { 'spec-validation': specReply } } }, leaves);
+  assert.equal(second.results[0].reason, 'reflector-questions');
+  const third = await runEngine({ reqs: ['REQ-9'], answers: { 'REQ-9': { 'spec-validation': specReply, 'reflector-questions': 'The sign-in page.' } } }, leaves);
+  assert.notEqual(third.results[0].reason, 'reflector-questions');
+  assert.equal(third.prompt(/ phase1-validate-spec /), second.prompt(/ phase1-validate-spec /), 'the Phase-1 prompt replays');
+  assert.ok(third.prompt(/ phase5-fix$/).endsWith(' — user guidance: The sign-in page.'));
+  assert.ok(!third.prompt(/ phase5-fix$/).includes(specReply));
+});
+
+test('BUG-331: only an answer keyed close-out reaches the close-out retry', async () => {
+  const leaves = sprintLeaves({ merges: true });
+  const closeOut = async (answer) => {
+    const run = await runEngine({ reqs: ['REQ-9'], answers: { 'REQ-9': answer } }, leaves);
+    assert.equal(run.results[0].state, 'merged');
+    return run.prompt(/ phase8-close-out$/);
+  };
+  const plain = await closeOut(undefined);
+  assert.ok(!plain.includes('user guidance'));
+  // Another halt's answer leaves the close-out prompt byte-identical, so it replays.
+  assert.equal(await closeOut({ 'spec-validation': 'Split AC-2.' }), plain);
+  assert.equal(await closeOut({ 'reflector-questions': 'The sign-in page.' }), plain);
+  // Its own key retries it with the reply, as a plain string did and still does.
+  assert.ok((await closeOut({ 'close-out': 'The chore PR is unblocked now.' })).includes(' — user guidance: The chore PR is unblocked now.'));
+  assert.ok((await closeOut('The chore PR is unblocked now.')).includes(' — user guidance: The chore PR is unblocked now.'));
+});
+
+test('BUG-331: answerFor selects the reply for one halt token (REQ-740 ADR-6)', () => {
+  const { answerFor, ANSWER_TOKENS } = helpers;
+  assert.equal(answerFor('go on', 'spec-validation'), 'go on', 'a string names no halt and answers every site');
+  assert.equal(answerFor('go on', 'reflector-questions'), 'go on');
+  assert.equal(answerFor({ 'spec-validation': 'x' }, 'spec-validation'), 'x');
+  assert.equal(answerFor({ 'spec-validation': 'x' }, 'reflector-questions'), undefined);
+  for (const none of [undefined, null, '', 7, true, ['x'], {}, { 'spec-validation': 7 }, Object.create({ 'spec-validation': 'inherited' })]) {
+    assert.ok(!answerFor(none, 'spec-validation'), JSON.stringify(none));
+  }
+  assert.deepEqual([...ANSWER_TOKENS], ['spec-validation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']);
+});
+
+test('BUG-331: every halt-prone site reads the answer through answerFor with a known token', () => {
+  // runReq is the one read of args.answers, and it only hands `ans` on.
+  const code = ENGINE_SRC.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  assert.equal((code.match(/args\.answers/g) || []).length, 1);
+  for (const name of ['gate', 'verify']) {
+    const body = engineFn(name).split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+    const reads = body.match(/\bans\b/g) || [];
+    const through = body.match(/answerFor\(ans, /g) || [];
+    // `ans` appears as the parameter, then only inside answerFor(ans, …).
+    assert.equal(reads.length, through.length + 1, `${name} reads ans only through answerFor`);
+  }
+  const tokens = [...ENGINE_SRC.matchAll(/answerFor\((?:ans|ev\.ans), '([a-z-]+)'\)/g)].map((m) => m[1]);
+  for (const t of tokens) assert.ok(helpers.ANSWER_TOKENS.includes(t), t);
+  // The gate's token is the reason it blocks with.
+  assert.match(engineFn('gate'), /const halt = `\$\{spec\.target\}-validation`;[\s\S]*answerFor\(ans, halt\)[\s\S]*blocked\(id, halt,/);
+  // /sprint tells the operator to key the reply, and names every token.
+  const sprint = pySource('sprint', 'SKILL.md');
+  assert.ok(sprint.includes("answers: { '<blocked-REQ-id>': { '<its reason>': '<the user's reply>' } }"));
+  for (const t of helpers.ANSWER_TOKENS) assert.ok(sprint.includes(`\`${t}\``), `sprint/SKILL.md names ${t}`);
+});
+
 // ===========================================================================
 // REQ-740 — the Phase-1 adversary attack, the numbered second gate, keyed resume
 // answers and the `## Adversary` PR section.
@@ -3053,16 +3214,16 @@ test('every read of the resume reply selects through answerFor with its own key 
   const reads = [...code.matchAll(/^.*\bans\b.*$/gm)].map((m) => m[0].trim());
   const allowed = [
     /^const ans = args\.answers\?\.\[id\];$/,
-    /^EVIDENCE\.set\(id, \{ repos, tasks: \[\], findings: null, reports: \[\], ans \}\);$/,
-    /^ans, \/\/ the resume reply \(BR-5\); the gate reads only its `(spec|arch)-validation` answer$/,
+    /^EVIDENCE\.set\(id, \{ repos, tasks: \[\], findings: null, reports: \[\], ans: answerFor\(ans, 'close-out'\) \}\);$/,
+    /^ans, \/\/ user guidance on resume \(BR-5\) — the gate reads only its `(spec|arch)-validation` part \(BUG-331\)$/,
     /^ans, \/\/ the gate reads only its `spec-validation` answer$/,
     /^const attackHalt = await attackSpec\(id, P, worktree, repos, ans, specGate\.attempts\);$/,
     /^const verifyResult = await verify\(id, P, worktree, repos, ans, PHASE5_LESSONS\);/,
     /^async function (gate|verify|attackSpec)\(.*\bans\b.*\{$/,
-    /^const reply = answerFor\(ans, `\$\{spec\.target\}-validation`\);$/,
-    /^const reply = answerFor\(ans, 'reflector-questions'\);$/,
+    /^const reply = answerFor\(ans, halt\);$/,
+    /^const reflectorReply = answerFor\(ans, 'reflector-questions'\);$/,
     /^const answer = answerFor\(ans, 'adversary-questions'\);$/,
-    /^const reply = answerFor\(ev\.ans, 'close-out'\); \/\/ REQ-740 ADR-6$/,
+    /^const guidance = ev\.ans \? ` — user guidance: \$\{ev\.ans\}` : '';$/,
   ];
   for (const line of reads) assert.ok(allowed.some((re) => re.test(line)), line);
   for (const token of ['spec-validation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']) {

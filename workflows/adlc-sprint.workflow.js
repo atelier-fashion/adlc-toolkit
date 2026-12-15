@@ -455,6 +455,27 @@ function terminalValue(state, id, reason, detail) {
   return out;
 }
 
+// ANSWER_TOKENS — the keys a resume answer may carry, one per site that reads it:
+// the two validation gates, the adversary's open questions (REQ-740) and the
+// reflector, each keyed by the `reason` it blocks
+// with, and `close-out`, the retry of a merged REQ's failed close-out (which is not
+// a `blocked` terminal, so it has its own key). /sprint keys the operator's reply
+// under the reason the REQ was blocked with. (BUG-331, REQ-740 ADR-6)
+const ANSWER_TOKENS = Object.freeze(['spec-validation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']);
+
+// answerFor — the part of a REQ's resume answer (`args.answers[id]`, as runReq read
+// it) that the site for halt `token` may read, so an answer resumes only the halt it
+// was given for. A keyed object answers only the halts it names: its own string
+// value under `token`, else undefined. A plain string names no halt and keeps its
+// pre-BUG-331 meaning: every halt-prone site of the REQ reads it. Anything else is
+// no answer. Pure. (BUG-331, REQ-740 ADR-6)
+function answerFor(ans, token) {
+  if (typeof ans === 'string') return ans;
+  if (!ans || typeof ans !== 'object' || Array.isArray(ans)) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(ans, token)) return undefined;
+  return typeof ans[token] === 'string' ? ans[token] : undefined;
+}
+
 // selectEligible — pure JS Preflight selection: from the eligibility records the
 // agent returned, keep ONLY the eligible REQs (in the agent's ranked order), then
 // apply the max-`max` concurrency bound AFTER eligibility (BR-12) so an eligible
@@ -2426,23 +2447,6 @@ const ATTACK_STEP = {
 // findings"): VERDICTS with `A…` refs. VERDICTS itself is unchanged.
 const SPEC_VERDICTS = verdictsSchema(ATTACK_REF_PATTERN);
 
-// answerFor(ans, token) — pure JS, REQ-740 ADR-6: the answer one halt site reads.
-// `args.answers[id]` is read once, in runReq; every site selects from that value
-// with its own key, which is the token the site halts with: `spec-validation`
-// (both Phase-1 gates), `arch-validation` (Phase 3), `adversary-questions` (the
-// attack's open questions), `reflector-questions` (verify's halt, its resume
-// dispatch and its fix guidance) and `close-out`. A string is today's form and is
-// returned as it is, for every key. An object yields its string value under
-// `token`, and nothing for an absent key, so that site's prompt is byte-identical
-// and the journal replays it; an object never reaches a prompt as `[object
-// Object]`. Anything else yields nothing.
-function answerFor(ans, token) {
-  if (typeof ans === 'string') return ans;
-  if (ans === null || typeof ans !== 'object' || Array.isArray(ans)) return undefined;
-  if (!Object.prototype.hasOwnProperty.call(ans, token)) return undefined;
-  return typeof ans[token] === 'string' ? ans[token] : undefined;
-}
-
 // attackReply(value) — pure JS: the adversary's reply re-checked against
 // spec_attack.py check_reply, rule for rule, and returned with severity and
 // confidence lowercased; null when it fails (the record leaf then writes `null`,
@@ -2594,7 +2598,7 @@ function attackSpecPath(id, spec) {
 // exported for node:test. (REQ-474)
 if (typeof module !== 'undefined') module.exports = {
   REPOS, VERDICT, TASKS, FINDINGS, CANDIDATES, PRS, TERMINAL, REVIEWER_DIMENSIONS, PANEL_DIMENSIONS,
-  blocked, failed, terminalValue,
+  blocked, failed, terminalValue, ANSWER_TOKENS, answerFor,
   selectEligible, liteFallbackNotice, orderByTier,
   dedupeAndRank, dedupeKey, cmp, hasSource, sourcesOf,
   validateCitations, sanitizeDescription, candidatesByDimension,
@@ -2626,7 +2630,7 @@ if (typeof module !== 'undefined') module.exports = {
   ATTACK_RULE_STATUSES, ATTACK_STAGES, ATTACK_REF_PATTERN, ATTACK_RULE_PATTERN, ATTACK_BLOCKING,
   ATTACK_MAX_FINDINGS, ATTACK_MAX_LENSES, ATTACK_MAX_RULES,
   ATTACK, DISPOSITIONS_PLAN, ATTACK_CONFIG, ATTACK_STEP, SPEC_VERDICTS,
-  answerFor, attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackSpecPath,
+  attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackSpecPath,
   adversaryHold,
 };
 // ==== END PURE ====
@@ -2971,15 +2975,14 @@ async function runReq(id) {
   // The user's reply to THIS REQ's prior halt, threaded in on resume via
   // resumeFromRunId (ADR-6 / BR-5). `args.answers` is `{}` on a first run, so
   // `ans` is undefined and every call below is byte-identical to the first run —
-  // the journal cache replays. On resume `ans` is the user's reply: an object
-  // keyed by the halt token it answers (`{"adversary-questions": "<reply>"}`), or
-  // a plain string, which every halt site reads as its own (REQ-740 ADR-6). Each
-  // halt-prone site selects its answer with answerFor(ans, <its token>) — the
-  // gates' validate/fix prompts, the attack's open questions, the Phase-5 halt,
-  // resume dispatch and fix prompt, the close-out prompt — so a site with no
-  // answer for its key builds today's prompt. That surgical divergence is the
-  // whole mechanism: only this blocked REQ's answered site misses the cache, so
-  // only it advances past its halt while every other call — and every untouched /
+  // the journal cache replays. On resume `ans` is the user's guidance, and each
+  // halt-prone site reads only its own part through `answerFor(ans, <token>)`
+  // (BUG-331): an object keyed by the `reason` the REQ was blocked with answers
+  // that halt alone, and a plain string answers every site, as before. It is
+  // injected into ONLY the halt-prone prompts (the gate validate/fix prompts, the
+  // attack's open questions (REQ-740), the Phase-5 fix prompt and the close-out retry). That surgical divergence is the whole
+  // mechanism: only this blocked REQ's halt-prone calls miss the cache, so only
+  // it advances past its halt while every other call — and every untouched /
   // already-merged REQ — replays. Read it HERE and nowhere else; do not reference
   // `args.answers` anywhere outside this function or the cache divergence stops
   // being surgical. (ADR-6, BR-5, AC-3)
@@ -3019,10 +3022,11 @@ async function runReq(id) {
   const primary = repos.find((r) => r.primary) || repos[0];
   const worktree = primary.worktree;
 
-  // Start this REQ's close-out evidence record (BUG-249). `ans` is copied here
-  // — the one sanctioned read site of args.answers — so the close-out prompt
-  // can carry retry guidance on a resume without a second read site.
-  EVIDENCE.set(id, { repos, tasks: [], findings: null, reports: [], ans });
+  // Start this REQ's close-out evidence record (BUG-249). The `close-out` part of
+  // `ans` is copied here — the one sanctioned read site of args.answers — so the
+  // close-out prompt can carry retry guidance on a resume without a second read
+  // site, and an answer for another halt never reaches it (BUG-331).
+  EVIDENCE.set(id, { repos, tasks: [], findings: null, reports: [], ans: answerFor(ans, 'close-out') });
 
   // REQ-647 BR-6 (a) — the Step-0 LessonSet: REQ-vintage background, handed to
   // the architect. A retrieval leaf runs `adlc_lessons` (the script has no shell)
@@ -3050,7 +3054,7 @@ async function runReq(id) {
       validatePrompt: phase1ValidatePrompt(id, worktree),
       fixPrompt: phase1FixPrompt(id, worktree),
     },
-    ans, // the resume reply (BR-5); the gate reads only its `spec-validation` answer
+    ans, // user guidance on resume (BR-5) — the gate reads only its `spec-validation` part (BUG-331)
   );
   if (specGate.passed !== true) return specGate; // gate() returned a `blocked` terminal
   const attackHalt = await attackSpec(id, P, worktree, repos, ans, specGate.attempts);
@@ -3102,7 +3106,7 @@ async function runReq(id) {
       validatePrompt: phase3ValidatePrompt(id, worktree),
       fixPrompt: phase3FixPrompt(id, worktree),
     },
-    ans, // the resume reply (BR-5); the gate reads only its `arch-validation` answer
+    ans, // user guidance on resume (BR-5) — the gate reads only its `arch-validation` part (BUG-331)
   );
   if (archOk.passed !== true) return archOk; // gate() returned a `blocked` terminal
 
@@ -3175,14 +3179,15 @@ async function runReq(id) {
 // `label` groups the validate attempts; `fixLabel` groups the fix rounds — kept
 // distinct so progress output never conflates a validate with its fix.
 //
-// `ans` (optional) is the user's resume reply for THIS REQ (args.answers[id],
-// ADR-6 / BR-5), as runReq read it. The gate selects its own answer from it with
-// answerFor and the token it halts with (`spec-validation`, `arch-validation`;
-// REQ-740 ADR-6). That answer is the ONLY thing that makes a resumed gate diverge
-// from the journal cache: it is appended to this gate's halt-prone prompts — the
-// validate prompt and the fix prompt — so on resume the re-validate/fix are guided
-// by the user's reply, while with no answer for its key the prompts are byte-
-// identical and the cache replays. No other call site references args.answers.
+// `ans` (optional) is the user's resume answer for THIS REQ (args.answers[id],
+// ADR-6 / BR-5). The gate reads only the part for the halt it raises,
+// `answerFor(ans, '<target>-validation')` (BUG-331): an answer keyed to another
+// halt leaves this gate's prompts byte-identical, so they replay. That part is the
+// ONLY thing that makes a resumed gate diverge from the journal cache: it is
+// appended to this gate's halt-prone prompts — the validate prompt and the fix
+// prompt — so on resume the re-validate/fix are guided by the user's reply, while
+// on a first run (`ans` undefined) the prompts are byte-identical and the cache
+// replays. No other call site references args.answers.
 //
 // `attemptBase` (default 0) numbers the REQ-648 attempt records on from an earlier
 // loop: REQ-740 BR-6's second Phase-1 loop, after the adversary's fix pass changed
@@ -3190,10 +3195,11 @@ async function runReq(id) {
 // bound and labels are unchanged.
 // ===========================================================================
 async function gate(id, P, worktree, spec, ans, attemptBase = 0) {
+  // The halt this gate raises, and so the key of the answer it reads. (BUG-331)
+  const halt = `${spec.target}-validation`;
+  const reply = answerFor(ans, halt);
   // The guidance suffix: appended to the halt-prone prompts ONLY. Empty when
-  // there is no answer for this gate's key, so a first run is byte-identical
-  // (cache replays). (BR-5, REQ-740 ADR-6)
-  const reply = answerFor(ans, `${spec.target}-validation`);
+  // there is no answer, so a first run is byte-identical (cache replays). (BR-5)
   const guidance = reply ? ` — user guidance: ${reply}` : '';
   for (let i = 1; i <= MAX_GATE_ITERATIONS; i++) {
     // Validate agent — read-only verdict against the VERDICT schema. On resume
@@ -3216,7 +3222,7 @@ async function gate(id, P, worktree, spec, ans, attemptBase = 0) {
     // Not approved. On the final attempt, do NOT fix again — halt instead so
     // the user can intervene. (BR-4: validation fails 3× → blocked)
     if (i === MAX_GATE_ITERATIONS) {
-      return blocked(id, `${spec.target}-validation`, {
+      return blocked(id, halt, {
         reason: `${spec.target} validation failed ${MAX_GATE_ITERATIONS} times`,
         detail: verdict.detail || verdict.reason || '',
       });
@@ -3233,7 +3239,7 @@ async function gate(id, P, worktree, spec, ans, attemptBase = 0) {
   }
   // Unreachable (the loop returns on the final attempt), but keep the contract
   // explicit: a fall-through is a blocked halt, never an undefined return.
-  return blocked(id, `${spec.target}-validation`, {
+  return blocked(id, halt, {
     reason: `${spec.target} validation exhausted retries`,
   });
 }
@@ -4665,17 +4671,21 @@ async function implement(id, P, worktree, tasks, taskLessonSets) {
 // the panel's with `source` unioned. A null or self-contradicting result is
 // recorded skipped / invalid-output, never omitted. (BR-1, BR-7, BR-12)
 //
-// On resume (`ans` set — the user already answered THIS REQ's reflector
-// question), the reflector halt is SKIPPED: we do not re-ask a question the user
-// already answered; instead the answer is threaded into the Phase-5 fix prompt
-// as guidance so the blocking findings are resolved with the user's direction.
-// On a first run (`ans` undefined) a reflector `userFacing` finding halts as
-// before. This is the surgical resume divergence for the Phase-5 halt. (ADR-6,
-// BR-5)
+// On resume with an answer to THIS REQ's reflector question
+// (`answerFor(ans, 'reflector-questions')`), the reflector halt is SKIPPED: we do
+// not re-ask a question the user already answered; instead the answer is threaded
+// into the Phase-5 fix prompt as guidance so the blocking findings are resolved
+// with the user's direction. An answer keyed to another halt (a Phase-1 or
+// Phase-3 gate) is not an answer here, so the reflector still halts (BUG-331). On
+// a first run (`ans` undefined) a reflector `userFacing` finding halts as before.
+// This is the surgical resume divergence for the Phase-5 halt. (ADR-6, BR-5)
 //
 // Returns `true` when the panel is clean / non-blocking (the REQ proceeds to
 // Phase 6); returns a `{state:'blocked'}` value on a reflector question.
 async function verify(id, P, worktree, repos, ans, lessonSet) {
+  // The reply to the reflector halt, and nothing else (BUG-331): the halt check,
+  // the apply trigger and the fix guidance below read only this.
+  const reflectorReply = answerFor(ans, 'reflector-questions');
   // The PANEL: agent name + the dimension label it reports under (the FINDINGS
   // `dimension` enum is distinct from the agent name). The reflector leads;
   // the 5 reviewers follow. (PANEL_DIMENSIONS / REVIEWER_DIMENSIONS, PURE block)
@@ -4741,7 +4751,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
   }
 
   // A reflector `userFacing` finding is a question for the user — HALT, but ONLY
-  // when the user has NOT already answered it. On resume (`ans` set) we skip the
+  // when the user has NOT already answered it. On resume (`reflectorReply` set) we skip the
   // halt and let the answer flow into the Phase-5 fix below as guidance, so the
   // REQ advances past the halt instead of re-asking. Checked BEFORE consolidation
   // /fix so a first run never silently fixes past an open question. (BR-4 halt #2,
@@ -4754,11 +4764,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
   // Capture the flag here so the resume path can dispatch a guidance-carrying apply
   // agent EVEN WHEN nothing blocks. (BR-5 resume, halt:reflector-question)
   const hadReflectorQ = questions.length > 0;
-  // REQ-740 ADR-6: the answer to THIS halt only. An answer keyed for another halt
-  // (a Phase-1 question) is not this one's, so the reflector still halts here and
-  // nothing else's answer reaches the Phase-5 fix. All three uses below read it.
-  const reply = answerFor(ans, 'reflector-questions');
-  if (hadReflectorQ && !reply) {
+  if (hadReflectorQ && !reflectorReply) {
     return blocked(id, 'reflector-questions', { questions });
   }
 
@@ -4790,10 +4796,10 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
   // Did the resumed user actually answer a reflector question this pass? If so the
   // answer MUST change the artifact even when consolidation does not block (the
   // common case: a `mustFix:false` reflector question). This is the Critical
-  // resume-answer-propagation fix: without it `ans` is consumed only by the
+  // resume-answer-propagation fix: without it the reply is consumed only by the
   // blocks-gated fix below and a non-blocking reflector reply is lost, letting the
   // REQ proceed as if the human had been heeded. (BR-5)
-  const applyResumeAnswer = Boolean(reply) && hadReflectorQ;
+  const applyResumeAnswer = Boolean(reflectorReply) && hadReflectorQ;
 
   if (consolidated.blocks || applyResumeAnswer) {
     // Dispatch ONE serial fix pass in the shared worktree (one writer, ADR-5)
@@ -4812,7 +4818,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
     // On resume the user's guidance is appended to the fix prompt (the halt-prone
     // Phase-5 site), so the answer to the reflector question — or to whatever the
     // user was asked — directs the fix. Empty on a first run (cache replays). (BR-5)
-    const fixGuidance = reply ? ` — user guidance: ${reply}` : '';
+    const fixGuidance = reflectorReply ? ` — user guidance: ${reflectorReply}` : '';
     await agent(fixFindingsPrompt(id, worktree, consolidated.blocking) + fixGuidance, {
       ...P,
       label: `${id} phase5-fix`,
@@ -5616,8 +5622,8 @@ async function closeOutOneReq(id, term) {
 // closeOutPrompt — the Step-8b close-out IO leaf. Byte-identical on a cache
 // replay (the digest is built from cached leaf outputs); diverges only when the
 // user answered a close-out failure (`ev.ans`, copied from runReq's single read
-// of args.answers, read here as its `close-out` answer) so a resume RETRIES
-// instead of replaying the failure.
+// of args.answers, already its `close-out` answer) so a resume RETRIES instead of
+// replaying the failure.
 function closeOutPrompt(id, ev, term) {
   const repos = ev.repos || [];
   const primary = repos.find((r) => r.primary) || repos[0];
@@ -5628,8 +5634,7 @@ function closeOutPrompt(id, ev, term) {
   const prs = ((term && term.prs) || []).map((p) => `${p.repo}: ${p.url}`).join('; ') || '<none recorded>';
   const featureWts = repos.map((r) => `${r.repo}: ${r.worktree}`).join('; ');
   const status = closeOutEvidenceStatus(ev);
-  const reply = answerFor(ev.ans, 'close-out'); // REQ-740 ADR-6
-  const guidance = reply ? ` — user guidance: ${reply}` : '';
+  const guidance = ev.ans ? ` — user guidance: ${ev.ans}` : '';
   return [
     `Phase 8 close-out for ${id} (BUG-249): the feature PR(s) are MERGED — ${prs}.`,
     'This is /proceed Step 8b, owed by whoever performed the merge (Step 8c). Run it',

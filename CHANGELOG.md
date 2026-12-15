@@ -57,10 +57,8 @@ PRs (`atelier-fashion/adlc-toolkit`).
   `.adlc/config.yml` to turn it off; the skip is recorded. New:
   `tools/delegate/spec_attack.py`, `proceed/phases-adversary.md`. Re-run `/init` to
   gitignore `.adlc/specs/*/adversary-*.json`.
-- **Workflow-engine resume answers can be keyed by halt token (REQ-740 ADR-6).**
-  `args.answers[<REQ>]` may be an object such as `{"adversary-questions": "…"}`, so an
-  answer to one halt no longer reaches another. A string keeps its old meaning, and
-  `/sprint` writes the keyed form.
+- **The Phase-1 adversary's open questions are answered with the key
+  `adversary-questions`** in a workflow-engine resume, beside the keys BUG-331 added.
 
 ## [6.0.2] — 2026-12-12
 
