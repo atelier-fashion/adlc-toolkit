@@ -1,7 +1,7 @@
 ---
 id: BUG-331
 title: "A workflow resume answer for one halt skips another: a REQ resumed past a validation halt no longer stops at its Phase-5 reflector questions"
-status: open
+status: resolved
 severity: high
 created: 2026-12-15
 updated: 2026-12-15
@@ -93,3 +93,8 @@ Regression tests: off for this project (no `.adlc/config.yml`).
 - `workflows/tests/helpers.test.js` — `runEngine`, the whole engine under a scripted `agent`, and the eight `BUG-331` tests.
 - `workflows/tests/README.md` — the coverage row.
 - `sprint/SKILL.md` — steps 3 and 4: the keyed resume answer.
+
+## Deployment
+
+- Merged as #440 (`9ea0777`). The fix is in the `/sprint` workflow engine, which ships with the toolkit, so there is no deploy target. It reaches users with the next release.
+- Lesson: LESSON-959.
