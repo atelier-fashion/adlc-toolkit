@@ -1,7 +1,7 @@
 ---
 id: TASK-382
 title: "/proceed Phase 5 builds the digest once and hands each panel member the digest and its slice, in main and subagent mode"
-status: draft
+status: complete
 parent: REQ-744
 created: 2026-12-15
 updated: 2026-12-15

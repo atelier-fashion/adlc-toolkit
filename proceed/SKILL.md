@@ -324,7 +324,9 @@ adlc_lessons select --set phase5 --root "<worktree>" --spec "<spec>" --state-out
 
 Emit the first stdout line (`Lessons loaded (phase5): …`, BR-10). The loaded text below it — at most 15 lessons of at most 40 lines, the frontmatter, `## Lesson` and `## Applies When` of each — is what every Step A agent receives as its lessons, replacing `/review` Step 1 item 7d's "read their bodies in full" inside this pipeline only (BR-1b); an agent that cites a lesson may read its full file. A return of 2 is logged and the panel runs without a set, the reflector then falling back to its own grep.
 
-Then continue with **Step A — Single-gate parallel dispatch** unchanged.
+**Diff digest and slices (REQ-744), both modes, once per REQ.** Read `proceed/phases-digest.md` and follow it before you continue: it builds the digest of every touched repo's diff in code, has a Haiku explorer name the public surfaces (or records them skipped), records `verify.panel`, and prints each panel member's block, which Step A hands it. A failed build is not a halt: the panel then runs on the full diff, with the failure recorded.
+
+Then continue with **Step A — Single-gate parallel dispatch**.
 
 **Main conversation mode** — parallel agents:
 
@@ -336,17 +338,19 @@ If this harness can run subagents, dispatch these agents in parallel; if it cann
 
 Every one of the six also receives the **Phase-5 LessonSet's loaded text** computed above (REQ-647 BR-3), under a heading that says it is the pre-computed lesson set for this diff. When a finding matches one of those lessons, the agent cites its id; Step B applies `/review` Step 4's escalation rule (including REQ-646 BR-6's `confidence: low` and superseded exemptions, which the set's `confidence` and `supersededBy` fields carry) exactly as standalone `/review` does.
 
-1. **reflector** agent — provide REQ-xxx, the repo id, the worktree path, changed files, diff, conventions.md, architecture.md, and the Phase-5 LessonSet. Tell it: "The lessons below were pre-computed for this diff; use them and do not grep `.adlc/knowledge/lessons/` yourself. Report findings only. The parent pipeline will apply fixes."
-2. **correctness-reviewer** agent — repo id, worktree path, changed files, diff, conventions.md. "Report findings only. Do not apply fixes."
-3. **quality-reviewer** agent — same inputs. "Report findings only. Do not apply fixes."
-4. **architecture-reviewer** agent — repo id, worktree path, changed files, diff, architecture.md, **plus a summary of the other touched repos' changes** (so it can flag cross-repo contract breaks). "Report findings only. Do not apply fixes."
-5. **test-auditor** agent — repo id, worktree path, changed files, diff, conventions.md. "Audit test coverage only for the diff under review. Report findings only. Do not apply fixes."
-6. **security-auditor** agent — repo id, worktree path, changed files, diff, conventions.md. "Audit security posture only for the diff under review. Report findings only. Do not apply fixes."
+Each of the six receives its **digest block** from `proceed/phases-digest.md` Step 3 (REQ-744 BR-2), verbatim, under the heading `Diff digest (pre-computed, REQ-744)`: the digest, and for every member but correctness-reviewer its slice. Tell each: "The slice is where you start, never a limit: you keep Read and Grep over the whole worktree." After a failed digest build, each instead receives the changed files and the diff, as before REQ-744.
+
+1. **reflector** agent — provide REQ-xxx and its spec path, the repo id, the worktree path, its digest block and slice (the files the tasks map to a BR or AC), conventions.md, architecture.md, and the Phase-5 LessonSet. Tell it: "The lessons below were pre-computed for this diff; use them and do not grep `.adlc/knowledge/lessons/` yourself. Mark every BR and AC met, partial or unmet with evidence, and list what the change leaves out. Report findings only. The parent pipeline will apply fixes."
+2. **correctness-reviewer** agent — repo id, worktree path, its digest block with **every hunk** (no slice: no routing or slicing narrows it, REQ-744 BR-3), conventions.md. "Report findings only. Do not apply fixes."
+3. **quality-reviewer** agent — repo id, worktree path, its digest block and slice, conventions.md. "Report findings only. Do not apply fixes."
+4. **architecture-reviewer** agent — repo id, worktree path, its digest block and slice, architecture.md, **plus a summary of the other touched repos' changes** (so it can flag cross-repo contract breaks). "Report findings only. Do not apply fixes."
+5. **test-auditor** agent — repo id, worktree path, its digest block and slice, conventions.md. "Audit test coverage only for the diff under review. Report findings only. Do not apply fixes."
+6. **security-auditor** agent — repo id, worktree path, its digest block and slice, conventions.md. "Audit security posture only for the diff under review. Report findings only. Do not apply fixes."
 
 **Cross-family reviewer (REQ-722), in Step A.** In the same message, run `proceed/phases-cross-family.md` "Step A" once per touched repo. The six prompts above are unchanged: the `<cross-family-findings>` block it prints goes to Step B only, never to any of the six (BR-7).
 
 **Subagent mode** — sequential inline review:
-For each touched repo, run the reflector checklist, then correctness, quality, architecture (with cross-repo context), test-auditor, and security-auditor checklists sequentially in your own context. Read each checklist from `.adlc/agents/<name>.md`; when `.adlc/agents/` is absent, say that `/init` (`/adlc:init` on the plugin install) vendors it and read `$ADLC_TOOLKIT_ROOT/agents/<name>.md` instead, never an improvised checklist. Do NOT dispatch sub-agents. The Phase-5 LessonSet above is the lesson input to every checklist, the reflector's included: read its loaded text instead of grepping the lessons directory.
+For each touched repo, run the reflector checklist, then correctness, quality, architecture (with cross-repo context), test-auditor, and security-auditor checklists sequentially in your own context. Read each checklist from `.adlc/agents/<name>.md`; when `.adlc/agents/` is absent, say that `/init` (`/adlc:init` on the plugin install) vendors it and read `$ADLC_TOOLKIT_ROOT/agents/<name>.md` instead, never an improvised checklist. Do NOT dispatch sub-agents. The Phase-5 LessonSet above is the lesson input to every checklist, the reflector's included: read its loaded text instead of grepping the lessons directory. Each checklist starts from that member's digest block (`proceed/phases-digest.md` "Subagent mode"): its slice, or every hunk for correctness-reviewer.
 Before the checklists, run the record-only fence in `proceed/phases-cross-family.md` "Subagent mode" once per touched repo: it records `skipped` / `subagent-mode` and sends nothing.
 Then run the arbiter's record-only fence in `proceed/phases-arbiter.md` "Subagent mode" once: it records the arbiter `skipped` / `subagent-mode`, so Step C declines nothing and fixes every Critical and must-fix Major.
 
