@@ -743,6 +743,39 @@
       ]
     },
     {
+      "id": "proceed/phases-tests.md#1:4b6b641c",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "worktree"
+      ],
+      "sources": [
+        "tests-diff"
+      ],
+      "reach": [
+        "$adlc_tst_py",
+        "find",
+        "git"
+      ]
+    },
+    {
+      "id": "proceed/phases-tests.md#2:136518f1",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "state",
+        "worktree"
+      ],
+      "sources": [
+        "tests-diff"
+      ],
+      "reach": [
+        "$adlc_tst_py",
+        "find",
+        "git"
+      ]
+    },
+    {
       "id": "wrapup/SKILL.md#1:7e155d18",
       "route": "runner",
       "reach": [

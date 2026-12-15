@@ -1,7 +1,7 @@
 ---
 id: TASK-393
 title: "Skill and agent text: targeted mode in Phase 4 and Step C, the full-suite gate before Phase 6"
-status: draft
+status: complete
 parent: REQ-743
 created: 2026-12-15
 updated: 2026-12-15
@@ -25,6 +25,9 @@ the CLI.
 - `proceed/phases-state.md` — the additive `testsGate` key
 - `.adlc/context/conventions.md` — new section "Test runs in the pipeline"
 - `tools/adlc/README.md` — the `tests` command
+- `.adlc/config.yml` — new: this repo's `tests.map` entry sending `.adlc/specs/*` to the lint (read at the base commit, so it applies after merge)
+- `tools/adlc/exec_prompt.py` — `PIPELINE_SOURCES` gains `proceed/phases-tests.md` (the closed pipeline file set)
+- `tools/adlc/fence_census.py`, `harness/*/exec-fence-census.json` — `$adlc_tst_py` in `EXTERNAL` and `TOOLKIT_EXECUTABLES`; `build_at_base`'s one `git worktree remove` declared reach; goldens rewritten with `--write`
 
 ## Acceptance Criteria
 

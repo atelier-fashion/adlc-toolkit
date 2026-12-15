@@ -42,6 +42,7 @@ adlc --version
 | `harness render \| install \| doctor \| drift` | The adapter framework: render any surface through `harness/<name>.yml`, write a harness's user-level surfaces, `render-currency:<name>`, and the project layer's template-posture drift (REQ-657, below). |
 | `harness check-name <name>...` | Read-only: exit 0 when every name given ships an adapter (an argument may be a comma-separated list; empty entries are skipped), else print the first bad name's refusal and exit 2. `/init` runs it on every name of its `--harness` list before it writes anything (REQ-739, below). |
 | `regression-check mode \| check` | Read-only: the project's `bugfix.regression_test` setting, and whether every resolved bug still has its regression test or a waiver (REQ-691, `regression_check.py` below). |
+| `tests select \| diff \| gate` | The test baseline and targeted selection (REQ-743, `test_baseline.py` below): what a change's tests are, and which failures are new against the merge-base. `diff` and `gate` run tests; `gate` appends to `--state`. |
 
 Each is one entry in the data-driven `SUBCOMMANDS` table (REQ-519 BR-11).
 
@@ -2008,6 +2009,40 @@ root's absolute path.
 **Tests.** `tools/adlc/tests/test_regression_check.py`. Every case builds its
 repository, `.adlc/bugs/` and config under `tmp_path`, because a fixture bug
 report in this tree would become a real BUG record.
+
+## `test_baseline.py` (REQ-743)
+
+The test baseline and targeted test selection. People run it as `adlc tests`; skill
+fences reach it through `partials/tests-diff.sh` (contract: `partials/tests-diff.md`),
+which runs the installed toolkit's copy. Standard library only, plus the siblings
+`harness_yaml.py` and `adlc_home.py`. It refuses a `--root` that contains the engine
+itself, so it never judges its own copy.
+
+```bash
+adlc tests select --base REF [--root DIR] [--full]
+adlc tests diff   --base REF [--root DIR] [--full]
+adlc tests gate   --base REF --state FILE [--root DIR]
+```
+
+`REF` is a full ref; the base commit is `git merge-base HEAD REF`. Suites are
+discovered (`tests/` with `test_*.py`, `*.test.js` or `run.sh`, and
+`tools/lint-skills/check.py`) and extended by `tests.suites` and `tests.map` in
+`.adlc/config.yml` at the base commit. `RUNNERS` is the one table of runners, selector
+shapes and test-ID formats. The baseline is cached in
+`<ADLC_HOME>/cache/test-baselines/<baseSha>-<toolSha16>.json`, built lazily per selector
+in a detached worktree at the base, and merged under a lock with an atomic rename.
+
+| Verb | First line | rc |
+|---|---|---|
+| `select` | `tests-select: targeted \| whole` | 0 |
+| `diff` | `tests-diff: pass` / `fail` / `unjudged` | 0 / 1 / 3 |
+| `gate` | `tests-gate: pass` / `back to Step C (failure N of 2)` / `test failures — …` | 0 / 1 / 3 |
+| any | `tests-<verb>: error`, then one reason line | 2 |
+
+**Tests.** `tools/adlc/tests/test_test_baseline_select.py` and
+`tools/adlc/tests/test_test_baseline_diff.py` (fixture git repositories under
+`tmp_path`, `ADLC_HOME` sandboxed), and `partials/tests/tests-diff.test.sh` for the
+wrapper.
 
 ## Running the tests
 

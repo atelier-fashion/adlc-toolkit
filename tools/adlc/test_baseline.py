@@ -749,9 +749,10 @@ def build_at_base(root, base_sha, suite, selectors):
             return Result()
         return runner_of(suite)["run"](work, suite, present)
     finally:
+        # Only the directory mkdtemp made above, never the REQ's worktree (fence_census
+        # DECLARED_REACH names this one removal).
         _git(root, "worktree", "remove", "--force", work)
         shutil.rmtree(work, ignore_errors=True)
-        _git(root, "worktree", "prune")
 
 
 def ensure_baseline(root, base_sha, tsha, suites, selection):

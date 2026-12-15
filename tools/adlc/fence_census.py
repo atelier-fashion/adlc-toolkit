@@ -1298,6 +1298,7 @@ EXTERNAL = frozenset((
     "$DELEGATE_TOOLS/emit-run-outcome.sh", "$DELEGATE_TOOLS/check-delegation.sh",
     "$ADLC_READ_BIN", "$adlc_fp_py", "$adlc_ls_py", "$adlc_lc_py", "$adlc_rgc_py",
     "$adlc_dg_bin", "$_adlc_bin", "$_t", "$_timeout", "$adlc_fpy_exe", "$adlc_mkp_py",
+    "$adlc_tst_py",
     "which", "setopt", "unsetopt", "emulate",
 ))
 #: The toolkit executables a fence or a partial runs through a variable, with every file each
@@ -1316,6 +1317,7 @@ TOOLKIT_EXECUTABLES = {
     "$adlc_ls_py": ("tools/adlc/lessons.py",),
     "$adlc_lc_py": ("tools/adlc/lane_check.py",),
     "$adlc_rgc_py": ("tools/adlc/regression_check.py",),
+    "$adlc_tst_py": ("tools/adlc/test_baseline.py",),
 }
 #: A deny-tier spelling in a toolkit executable that is reach, with why: the exact command,
 #: so an edit to it is a finding again.
@@ -1323,6 +1325,10 @@ DECLARED_REACH = {
     ("tools/delegate/skill-flag.sh", 'rm -f "$2" "$2.state"'): (
         "`skill-flag.sh clear` removes the flag file it created and its sidecar; the runner "
         "binds `flag` only to an adlc-skill-flag.* path"),
+    ("tools/adlc/test_baseline.py", "git worktree remove"): (
+        "`build_at_base` removes the detached worktree it added at the base commit, in the "
+        "directory its own `tempfile.mkdtemp(prefix=\"adlc-test-baseline-\")` made, and no "
+        "other (REQ-743 BR-1)"),
 }
 _PY_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'')
 _SH_FUNC = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)", re.M)
@@ -1366,6 +1372,8 @@ def script_reach(root, rel, deny_texts):
     externals = {c for c in ("git", "gh", "az", "curl") if c in literals}
     for deny in deny_texts:
         if all(tok in literals for tok in deny.split()):
+            if (rel, deny) in DECLARED_REACH:
+                continue
             problems.append("%s: holds every token of deny-tier `%s`" % (rel, deny))
     return sorted(externals), problems
 
