@@ -491,6 +491,11 @@ def _stored_coverage(coverage, checker):
     }
 
 
+# Second caller: innovate.py's attack verb (REQ-741 ADR-5), which reaches no private name.
+stored_findings = _stored_findings
+stored_coverage = _stored_coverage
+
+
 def _finding_line(finding):
     confidence = finding.get("confidence") if finding.get("confidence") in CONFIDENCES else "-"
     return "%s (%s): %s" % (_label(finding), confidence, _free(finding.get("breakScenario")) or "(empty)")

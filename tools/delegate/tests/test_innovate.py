@@ -699,15 +699,13 @@ def test_answer_grammars(capsys, ctx):
     out = _ok(_do(capsys, ctx, "answer", "--key", "unfinished-teams", "--value", "invert=abandon, ideal=redispatch"))
     assert out == "answered: unfinished-teams = ideal=redispatch,invert=abandon\n"
     _ok(_do(capsys, ctx, "halt", "--key", "pick", "--question", "Pick?"))
-    rc, out, _ = _do(capsys, ctx, "answer", "--key", "pick", "--value", "ideal")
-    assert rc == 1 and "none survive" in out
     record = _record_of(ctx)
     record["entries"]["ideal"]["state"] = "surviving"
     _set_record(ctx, entries=record["entries"])
-    assert _do(capsys, ctx, "answer", "--key", "pick", "--value", "minimal")[0] == 1
-    assert _ok(_do(capsys, ctx, "answer", "--key", "pick", "--value", "ideal")) == "answered: pick = ideal\n"
-    _ok(_do(capsys, ctx, "halt", "--key", "pick", "--question", "Pick again?"))
-    assert _ok(_do(capsys, ctx, "answer", "--key", "pick", "--value", "None")) == "answered: pick = none\n"
+    for value in ("ideal", "none"):
+        rc, out, err = _do(capsys, ctx, "answer", "--key", "pick", "--value", value)
+        assert rc == 2 and "pick --stance" in out + err, (value, out, err)
+    assert _record_of(ctx).get("pending") == "pick"
 
 
 # --- start, the run number, the mark ------------------------------------------

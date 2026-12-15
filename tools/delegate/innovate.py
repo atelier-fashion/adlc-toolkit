@@ -8,8 +8,11 @@ callers may start a bake-off, whether a brief is complete, the halt record and
 which answer it takes, the run number, the Phase-1 fingerprint and rewind, the
 gate and team branches and worktrees, each team's seeded state, the team prompts
 and their isolation, each team's outcome, the mark ``/proceed`` and ``/sprint``
-read, and the run-outcome object. Judging, the pick and the ship are TASK-371's
-verbs; ``innovate_gate.py`` is the only code that runs a test.
+read, and the run-outcome object; then the end of the mechanical gate, the
+diff-lens attack record, the checked scorecard and its totals, the pick, the ship,
+the report and the cleanup (TASK-371, ADR-5, ADR-12). ``innovate_gate.py`` is the
+only code that runs a test, and the two build to one state shape
+(:data:`GATE_KEYS`, :data:`ENTRY_KEYS`).
 
 Every subcommand but ``preflight``, ``brief`` and ``roster`` takes ``--state <the
 primary-path pipeline-state.json>``, the copy at
@@ -65,10 +68,42 @@ primary-path copy, and is the primary-path copy itself when that names none.
     guard, stop --reason no-survivors|no-pick|operator, release, status, branches
         The mark (BR-3), the stop (BR-15), the ``/status`` block (AC-18) and the
         branch list for the push fence.
+    mechanical-done
+        Stage ``mechanical`` to ``attack`` once every entry has an outcome: a team
+        elimination, or an ``innovate_gate.py entry-check`` result at its head.
+        With no survivor it records the stop, ``no-survivors``, and exits 1 (BR-15).
+    attack --stance N --input F --worktree T
+        Record the adversary's diff-lens reply for one surviving entry (ADR-5):
+        refs ``A1``... per entry, text cut and redacted, coverage with
+        ``missing``. A reply that fails ``spec_attack.parse_reply`` is recorded
+        ``skipped`` / ``invalid-output`` (exit 3). A second ``attack`` reprints and
+        writes nothing (BR-23). The last survivor's record moves the stage to
+        ``compare``. An eliminated or unchecked entry is refused (AC-5).
+    scorecard [--input F] [--print]
+        Record the comparator's reply (ADR-12): check every citation, put each
+        ``unverified`` value last on its criterion, and compute the totals and
+        the recommendation (a stance, or ``tie`` with the names). ``--print``
+        adds the side-by-side table. A recorded scorecard is reprinted.
+    pick --stance N | --none
+        Answer the pending ``pick`` halt (BR-18); ``--none`` stops the run
+        ``no-pick``.
+    ship [--phase-state W]
+        Refuse ``req-branch-moved`` unless the REQ branch head is ``gate.base``,
+        then fast-forward it to the winner and record Phases 2 to 4 (Gate
+        Protocol rule 3c, BR-19).
+    findings --stance N
+        The entry's attack findings in the Phase-5 consolidation shape.
+    report --spec S
+        Write ``innovation-report.md`` beside the spec (BR-20), byte-stable.
+    cleanup
+        Remove the gate and team worktrees whose branch is on ``origin`` at its
+        local head and that are clean; never ``--force``, never a branch (AC-30).
+    finish
+        After ``report`` on a ship: ``shipped``, which clears the mark (BR-3).
 
 Exit codes follow ``spec_attack.py``: 0 ok; 1 a refusal or a check failure, one
 reason per line; 2 usage, a state file that cannot be read or written, or a step
-out of order; 3 an invalid reply (TASK-371's verbs).
+out of order; 3 an invalid reply (``attack``, ``scorecard``).
 
 Every state write goes through ``run_outcome.write_state`` (``_update``) before
 anything is printed. The only command this module runs is ``git``, always as an
@@ -186,6 +221,24 @@ IN_FLIGHT_SECONDS = 7200
 EXEC_TERMINAL = ("merged", "rejected", "failed")
 #: The run-outcome object's keys, in order (ADR-10).
 SUMMARY_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
+#: The architecture's "State" shape of ``innovate.gate`` and ``innovate.entries[<stance>]``,
+#: the two objects ``innovate_gate.py`` also writes. It never imports this module, so a
+#: test holds every key either module reads or writes there to these (TASK-371).
+GATE_KEYS = ("branch", "worktree", "base", "commit", "paths", "stubs", "testCount", "manifestSha",
+             "baseline", "round", "attempts")
+ENTRY_KEYS = ("branch", "worktree", "statePath", "state", "finishedAt", "head", "haltReason",
+              "eliminationReason", "gateHead", "gateResults", "attack")
+#: Gate Protocol rule 3c: the ship's ``phaseHistory`` entries, with ``/proceed``'s names.
+SHIPPED_PHASES = ((2, "Architect & Break Into Tasks"), (3, "Validate Architecture & Tasks"),
+                  (4, "Implement"))
+#: The comparator's reply (ADR-12), each key exactly.
+SCORE_REPLY_KEYS = ("values", "order")
+SCORE_VALUE_KEYS = ("stance", "criterion", "value", "citations")
+SCORE_ORDER_KEYS = ("criterion", "groups")
+#: The closed citation grammar (ADR-12), each token checked against the entry's record.
+CITATION_FORMS = ("test:acceptance:<id>", "test:existing", "bench:<name>", "attack:A<n>",
+                  "attack:verdict", "diff:<path>:<start>[-<end>]")
+REPORT_NAME = "innovation-report.md"
 
 REQ_RE = re.compile(r"^REQ-[0-9]{3,6}$")
 STANCE_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
@@ -1191,6 +1244,12 @@ def cmd_answer(args):
             raise UsageError("the answer is keyed %s, but %s: nothing is applied" % (
                 args.key, "the %s halt is pending; answer it with answer --key %s" % (pending, pending)
                 if pending else "no halt is pending"))
+        if args.key == "pick":
+            # The pick halt is answered by `pick`, which records the pick, the
+            # match and the entry states; an answer here would clear the halt
+            # without any of them.
+            raise UsageError("the pick halt is answered with innovate.py pick --stance S or "
+                             "pick --none, which records the pick: nothing is applied")
         value, problem = check_answer(record, args.key, args.value)
         if problem:
             raise _Refused([problem])
@@ -1899,6 +1958,1138 @@ def cmd_team_done(args):
     return EXIT_OK
 
 
+# --- the end of the mechanical gate ------------------------------------------
+
+#: An entry that survived the gate, whatever the pick later made of it.
+_SURVIVED = ("surviving", "winner", "runner-up")
+
+
+def _surviving(record):
+    entries = record.get("entries") or {}
+    return [s for s in _stance_names(record) if (entries.get(s) or {}).get("state") == "surviving"]
+
+
+def _survived(record):
+    entries = record.get("entries") or {}
+    return [s for s in _stance_names(record) if (entries.get(s) or {}).get("state") in _SURVIVED]
+
+
+def mechanical_outcome(record):
+    """``(unchecked, survivors, eliminated)`` at the end of the teams. ``unchecked``
+    is ``[(stance, why)]`` for each entry with no outcome yet: an unfinished team,
+    or a built entry with no ``entry-check`` result at its head. An entry survives
+    only when ``innovate_gate.py`` recorded ``gateHead`` equal to its ``head``."""
+    entries = record.get("entries") or {}
+    unchecked, survivors, eliminated = [], [], []
+    for stance in _stance_names(record):
+        entry = entries.get(stance)
+        if entry is None or not entry.get("finishedAt"):
+            unchecked.append((stance, "its team has not finished"))
+        elif entry["state"] == "eliminated":
+            eliminated.append(stance)
+        elif entry["state"] == "surviving" and entry.get("head") and entry.get("gateHead") == entry["head"]:
+            survivors.append(stance)
+        else:
+            unchecked.append((stance, "no entry-check result at its head: run innovate_gate.py entry-check "
+                                      "--stance %s" % stance))
+    return unchecked, survivors, eliminated
+
+
+def _elimination_line(stance, entry):
+    reason = entry.get("eliminationReason") if entry.get("eliminationReason") in ELIMINATION_REASONS else "-"
+    halt = _cut(entry.get("haltReason"), REASON_LIMIT)
+    return "entry %s: eliminated (%s)%s" % (stance, reason, ": " + halt if halt else "")
+
+
+def cmd_mechanical_done(args):
+    result = {}
+
+    def mutate(data):
+        record = _need(data)
+        stage = record["stage"]
+        if record["status"] == "stopped" and record.get("stopReason") == "no-survivors" and stage == "mechanical":
+            raise _Unchanged(("stopped", record))
+        if record["status"] != "in-progress":
+            raise UsageError("the innovate run is %s, not in-progress" % record["status"])
+        if STAGES.index(stage) > STAGES.index("mechanical"):
+            raise _Unchanged(("advanced", record))
+        if stage != "mechanical":
+            raise UsageError("the mechanical gate ends once every team has finished (stage %s)" % stage)
+        if record.get("pending"):
+            raise UsageError("the %s halt is pending: answer it first" % record["pending"])
+        unchecked, survivors, _ = mechanical_outcome(record)
+        if unchecked:
+            raise UsageError("not every entry has a mechanical-gate outcome: %s" % "; ".join(
+                "%s: %s" % item for item in unchecked))
+        if survivors:
+            record["stage"] = "attack"
+            result["what"] = "advanced"
+        else:
+            # BR-15: no entry survives, so the run stops. Nothing is retried.
+            _stop(record, "no-survivors")
+            result["what"] = "stopped"
+        result["record"] = record
+
+    try:
+        _update(args.state, mutate)
+    except _Unchanged as unchanged:
+        result["what"], result["record"] = unchanged.payload
+        _err("innovate: the mechanical gate's outcome is recorded already")
+    record = result["record"]
+    entries = record.get("entries") or {}
+    eliminated = [s for s in _stance_names(record) if (entries.get(s) or {}).get("state") == "eliminated"]
+    if result["what"] == "stopped":
+        _out("mechanical gate: no entry survives")
+        for stance in eliminated:
+            _out(_elimination_line(stance, entries[stance]))
+        _out("innovate: r%d stopped (no-survivors): nothing ships, every branch is kept, and the REQ "
+             "stays at Phase 1 (BR-15)" % record["run"])
+        return EXIT_FAIL
+    survivors = _survived(record)
+    _out("mechanical gate: %d of %d entries survive: %s" % (len(survivors), len(_stance_names(record)),
+                                                          ", ".join(survivors)))
+    for stance in eliminated:
+        _out(_elimination_line(stance, entries[stance]))
+    _out("stage: %s" % record["stage"])
+    return EXIT_OK
+
+
+# --- the attack (ADR-5) --------------------------------------------------------
+
+REPLY_LIMIT = 1024 * 1024
+_ATTACK_REF_RE = re.compile(r"^A[0-9]{1,4}$")
+_REPLY_FENCE_RE = re.compile(r"\A\s*```(?:json)?[ \t]*\n(.*)\n[ \t]*```\s*\Z", re.S)
+
+
+def _read_reply(path):
+    """A reply file's text, or None when it is over :data:`REPLY_LIMIT` or not
+    UTF-8 (both an invalid reply). A file that cannot be opened is a usage error."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(REPLY_LIMIT + 1)
+    except OSError as exc:
+        raise UsageError("cannot read --input %s: %s" % (path, exc.strerror or exc)) from exc
+    if len(data) > REPLY_LIMIT:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def _blob_at(repo, commit, rel_path):
+    proc = _git(repo, "cat-file", "blob", "%s:%s" % (commit, rel_path), check=False, binary=True)
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def _gate_commit(record):
+    commit = (record.get("gate") or {}).get("commit")
+    if not (isinstance(commit, str) and _SHA_RE.fullmatch(commit)):
+        raise UsageError("no gate commit is recorded")
+    return commit
+
+
+def _not_surviving(stance, entry, verb):
+    """The AC-5 refusal for an entry that is not surviving, or None."""
+    state = entry.get("state")
+    if state == "surviving":
+        return None
+    if state == "eliminated":
+        return ("entry %s is eliminated (%s): an eliminated entry is never %s (AC-5)"
+                % (stance, entry.get("eliminationReason") or "-", verb))
+    if state == "building":
+        return ("entry %s is still building or has no mechanical-gate result: only a surviving entry is %s"
+                % (stance, verb))
+    return "entry %s is %s, not surviving: only a surviving entry is %s" % (stance, state, verb)
+
+
+def _finding_ref(finding):
+    ref = finding.get("ref")
+    return ref if isinstance(ref, str) and _ATTACK_REF_RE.fullmatch(ref) else "-"
+
+
+def _attack_findings(attack):
+    if not isinstance(attack, dict) or attack.get("status") != "ran":
+        return []
+    return [f for f in attack.get("findings") or [] if isinstance(f, dict)]
+
+
+def _attack_lines(stance, attack):
+    if attack.get("status") != "ran":
+        return ["attack %s: skipped (%s)" % (stance, attack.get("skipReason") if attack.get("skipReason")
+                                             == "invalid-output" else "-")]
+    SA = _sibling("spec_attack")
+    findings = _attack_findings(attack)
+    verdict = attack.get("verdict") if attack.get("verdict") in SA.VERDICTS else "-"
+    lines = ["attack %s: %s, %d finding%s" % (stance, verdict, len(findings), "" if len(findings) == 1 else "s")]
+    for finding in findings:
+        severity = finding.get("severity") if finding.get("severity") in SA.SEVERITIES else "-"
+        confidence = finding.get("confidence") if finding.get("confidence") in SA.CONFIDENCES else "-"
+        lines.append("%s %s %s (%s): %s" % (_finding_ref(finding), severity,
+                                            _cut(finding.get("location"), 200) or "(no location)", confidence,
+                                            _cut(finding.get("breakScenario"), 200) or "(empty)"))
+    missing = (attack.get("coverage") or {}).get("missing")
+    if isinstance(missing, list) and missing:
+        lines.append("attack %s: the coverage does not list %s" % (
+            stance, ", ".join(_cut(r, 12) for r in missing if isinstance(r, str))))
+    return lines
+
+
+def _replay_attack(stance, attack):
+    _err("innovate: the attack on %s is recorded already; printing it (BR-23)" % stance)
+    for line in _attack_lines(stance, attack):
+        _out(line)
+    return EXIT_INVALID_OUTPUT if attack.get("status") != "ran" else EXIT_OK
+
+
+def cmd_attack(args):
+    if not stance_ok(args.stance):
+        raise UsageError("not a stance name: %s" % _shown(args.stance, 40))
+    data = RO.read_state(args.state)
+    record = _need(data, "in-progress")
+    repo, rel, _, _ = _layout(args.state)
+    entry = (record.get("entries") or {}).get(args.stance)
+    if entry is None:
+        raise UsageError("no entry %s is recorded" % args.stance)
+    if isinstance(entry.get("attack"), dict):
+        # BR-23: a finished attack is never run or applied again.
+        return _replay_attack(args.stance, entry["attack"])
+    refusal = _not_surviving(args.stance, entry, "attacked")
+    if refusal:
+        _out("innovate attack refused: %s" % refusal)
+        return EXIT_FAIL
+    if record["stage"] != "attack":
+        raise UsageError("entries are attacked at stage attack (stage %s)%s" % (
+            record["stage"], ": run mechanical-done first" if record["stage"] == "mechanical" else ""))
+    if record.get("pending"):
+        raise UsageError("the %s halt is pending: answer it first" % record["pending"])
+    if os.path.realpath(args.worktree) != os.path.realpath(entry.get("worktree") or ""):
+        raise UsageError("--worktree is not entry %s's worktree %s" % (args.stance, entry.get("worktree")))
+    head = entry.get("head")
+    if _rev(args.worktree, "HEAD") != head:
+        raise UsageError("the worktree of entry %s is not at its judged head %s" % (args.stance, head))
+    SA = _sibling("spec_attack")
+    reply, problem = SA.parse_reply(_read_reply(args.input))
+    at = RO._iso_now()
+    if reply is None:
+        attack = {"status": "skipped", "skipReason": "invalid-output", "at": at}
+    else:
+        spec = _blob_at(repo, _gate_commit(record), rel + "/" + SPEC_NAME)
+        if spec is None:
+            raise UsageError("%s/%s has no blob at the gate commit" % (rel, SPEC_NAME))
+        checker = SA.A.EvidenceChecker(args.worktree)
+        coverage = SA.stored_coverage(reply["coverage"], checker)
+        missing = SA.missing_rules(reply["coverage"]["rules"], spec.decode("utf-8", "replace"))
+        if missing:
+            coverage["missing"] = missing
+        attack = {"status": "ran", "verdict": reply["verdict"],
+                  "findings": SA.stored_findings(reply, checker), "coverage": coverage, "at": at}
+    result = {}
+
+    def mutate(data):
+        record = _need(data, "in-progress")
+        entries = record.get("entries") or {}
+        current = entries.get(args.stance) or {}
+        if isinstance(current.get("attack"), dict):
+            raise _Unchanged(current["attack"])
+        if current.get("state") != "surviving" or current.get("head") != head or record["stage"] != "attack":
+            raise UsageError("entry %s changed while its reply was read: run attack again" % args.stance)
+        current["attack"] = attack
+        if all(isinstance(entries[s].get("attack"), dict) for s in _surviving(record)):
+            record["stage"] = "compare"
+        result["stage"] = record["stage"]
+
+    try:
+        _update(args.state, mutate)
+    except _Unchanged as unchanged:
+        return _replay_attack(args.stance, unchanged.payload)
+    for line in _attack_lines(args.stance, attack):
+        _out(line)
+    if reply is None:
+        _out("adversary reply not recorded: %s" % problem)
+    if result["stage"] == "compare":
+        _out("attacks: every surviving entry is recorded; stage compare")
+    return EXIT_INVALID_OUTPUT if reply is None else EXIT_OK
+
+
+def consolidation_findings(attack, spec_rel):
+    """An entry's attack findings in ``/proceed`` Phase 5's consolidation shape:
+    ``severity`` capitalised, ``file`` and ``line`` from a ``path:line`` or ``path``
+    location (a rule id names the spec), and ``title`` the location (BR-19)."""
+    SA = _sibling("spec_attack")
+    out = []
+    for finding in _attack_findings(attack):
+        location = _cut(finding.get("location"), 200)
+        severity = finding.get("severity") if finding.get("severity") in SA.SEVERITIES else "minor"
+        path, line = None, None
+        cited = re.fullmatch(r"(.+):([0-9]{1,7})", location)
+        if cited and SA.CF.path_ok(cited.group(1)):
+            path, line = cited.group(1), int(cited.group(2))
+        elif re.fullmatch(r"(BR|AC)-[0-9]{1,4}", location):
+            path = spec_rel
+        elif SA.CF.path_ok(location):
+            path = location
+        out.append({"ref": _finding_ref(finding), "severity": severity.capitalize(), "file": path,
+                    "line": line, "title": location or "(no location)",
+                    "breakScenario": _cut(finding.get("breakScenario"), 200) or "(empty)"})
+    return out
+
+
+def cmd_findings(args):
+    if not stance_ok(args.stance):
+        raise UsageError("not a stance name: %s" % _shown(args.stance, 40))
+    record = _need(RO.read_state(args.state))
+    _, rel, _, _ = _layout(args.state)
+    entry = (record.get("entries") or {}).get(args.stance)
+    if entry is None:
+        raise UsageError("no entry %s is recorded" % args.stance)
+    attack = entry.get("attack")
+    if not isinstance(attack, dict):
+        raise UsageError("no attack is recorded for entry %s" % args.stance)
+    if attack.get("status") != "ran":
+        _err("innovate: the attack on %s was skipped (invalid-output): no findings to address" % args.stance)
+    _out(json.dumps({"findings": consolidation_findings(attack, rel + "/" + SPEC_NAME)}, ensure_ascii=True,
+                    separators=(",", ":")))
+    return EXIT_OK
+
+
+# --- the scorecard (ADR-12) ----------------------------------------------------
+
+MAX_SCORE_VALUES = 400
+MAX_CITATIONS = 20
+CITATION_LIMIT = 400
+VALUE_LIMIT = 200
+_HUNK_RE = re.compile(r"^@@ -[0-9]+(?:,[0-9]+)? \+([0-9]+)(?:,([0-9]+))? @@")
+_DIFF_CITE_RE = re.compile(r"^diff:([^:\s]+):([0-9]{1,7})(?:-([0-9]{1,7}))?$")
+_BENCH_CITE_RE = re.compile(r"^bench:([A-Za-z0-9][A-Za-z0-9._-]{0,63})$")
+_ATTACK_CITE_RE = re.compile(r"^attack:(A[0-9]{1,4})$")
+_ACCEPTANCE_PREFIX = "test:acceptance:"
+
+
+def _strict_pairs(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _no_constant(name):
+    raise ValueError("not JSON: %s" % name)
+
+
+def parse_json_reply(text):
+    """``(value, None)`` or ``(None, problem)``: one JSON value, read through one
+    enclosing code fence; duplicate keys, ``NaN`` and ``Infinity`` are not JSON here."""
+    if text is None:
+        return None, "the reply is larger than %d bytes or not UTF-8" % REPLY_LIMIT
+    fenced = _REPLY_FENCE_RE.match(text)
+    try:
+        return json.loads(fenced.group(1) if fenced else text, object_pairs_hook=_strict_pairs,
+                          parse_constant=_no_constant), None
+    except (ValueError, RecursionError):
+        return None, "the reply is not JSON"
+
+
+def check_score_reply(value, criteria):
+    """``(reply, None)`` when ``value`` has ADR-12's closed shape for these criterion
+    names, else ``(None, problem)``. The problem names a position, never the reply's
+    text. ``reply`` is ``{"values": {(stance, criterion): {value, citations}},
+    "order": {criterion: groups}}``."""
+    if not isinstance(value, dict) or set(value) != set(SCORE_REPLY_KEYS):
+        return None, "the reply's keys are not exactly values and order"
+    values, order = value["values"], value["order"]
+    if not isinstance(values, list) or len(values) > MAX_SCORE_VALUES:
+        return None, "values is not a list of at most %d" % MAX_SCORE_VALUES
+    out = {"values": {}, "order": {}}
+    for number, item in enumerate(values, 1):
+        where = "value %d" % number
+        if not isinstance(item, dict) or set(item) != set(SCORE_VALUE_KEYS):
+            return None, where + " does not have exactly stance, criterion, value and citations"
+        stance, criterion, shown, cites = item["stance"], item["criterion"], item["value"], item["citations"]
+        if not stance_ok(stance):
+            return None, where + " names no stance"
+        if criterion not in criteria:
+            return None, where + " names a criterion the brief does not have"
+        if isinstance(shown, bool) or not isinstance(shown, (str, int, float)):
+            return None, where + " has a value that is not text or a number"
+        if (not isinstance(cites, list) or len(cites) > MAX_CITATIONS
+                or not all(isinstance(c, str) for c in cites)):
+            return None, where + " has citations that are not a list of at most %d strings" % MAX_CITATIONS
+        if (stance, criterion) in out["values"]:
+            return None, where + " scores a stance and criterion twice"
+        out["values"][(stance, criterion)] = {"value": shown if isinstance(shown, str) else repr(shown),
+                                              "citations": list(cites)}
+    if not isinstance(order, list) or len(order) > len(criteria):
+        return None, "order is not a list of at most one item per criterion"
+    for number, item in enumerate(order, 1):
+        where = "order %d" % number
+        if not isinstance(item, dict) or set(item) != set(SCORE_ORDER_KEYS):
+            return None, where + " does not have exactly criterion and groups"
+        criterion, groups = item["criterion"], item["groups"]
+        if criterion not in criteria or criterion in out["order"]:
+            return None, where + " names a criterion the brief does not have, or one already ordered"
+        if not isinstance(groups, list) or len(groups) > 50 or not all(
+                isinstance(g, list) and len(g) <= 50 and all(isinstance(s, str) for s in g) for g in groups):
+            return None, where + " has groups that are not a list of lists of stances"
+        out["order"][criterion] = groups
+    return out, None
+
+
+class CitationChecker:
+    """Whether a citation token checks out against one entry's record (ADR-12). It
+    reads only the recorded state and git at the entry's recorded ``head``: the
+    gate's declared ids come from the manifest at ``gate.commit``, and a ``diff:``
+    range from ``git diff -U0 <gate.commit> <head> -- <path>``. A ``..`` or a path
+    outside ``cross_family``'s charset fails before any git call (LESSON-008)."""
+
+    def __init__(self, repo, record, declared):
+        self.repo = repo
+        self.entries = record.get("entries") or {}
+        self.gate_commit = _gate_commit(record)
+        self.declared = frozenset(declared)
+        self.git_paths = []
+        self._ranges = {}
+        self._sa = _sibling("spec_attack")
+
+    def new_lines(self, head, path):
+        """``[(start, end)]``: the new-side line ranges the diff gate..head adds to ``path``."""
+        key = (head, path)
+        if key not in self._ranges:
+            self.git_paths.append(path)
+            proc = _git(self.repo, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                        "--no-renames", self.gate_commit, head, "--", path, check=False)
+            ranges = []
+            for line in (proc.stdout if proc.returncode == 0 else "").splitlines():
+                hunk = _HUNK_RE.match(line)
+                if hunk:
+                    start = int(hunk.group(1))
+                    count = int(hunk.group(2)) if hunk.group(2) is not None else 1
+                    if count > 0:
+                        ranges.append((start, start + count - 1))
+            self._ranges[key] = ranges
+        return self._ranges[key]
+
+    def check(self, stance, token):
+        entry = self.entries.get(stance) or {}
+        if not isinstance(token, str) or not token or len(token) > CITATION_LIMIT:
+            return False
+        results = entry.get("gateResults") if isinstance(entry.get("gateResults"), dict) else {}
+        attack = entry.get("attack") if isinstance(entry.get("attack"), dict) else {}
+        if token.startswith("diff:"):
+            if ".." in token:
+                return False
+            cited = _DIFF_CITE_RE.fullmatch(token)
+            if cited is None or not self._sa.CF.path_ok(cited.group(1)):
+                return False
+            start = int(cited.group(2))
+            end = int(cited.group(3) or cited.group(2))
+            head = entry.get("head")
+            if start < 1 or end < start or not (isinstance(head, str) and _SHA_RE.fullmatch(head)):
+                return False
+            return any(a <= end and start <= b for a, b in self.new_lines(head, cited.group(1)))
+        if token.startswith(_ACCEPTANCE_PREFIX):
+            tid = token[len(_ACCEPTANCE_PREFIX):]
+            acceptance = results.get("acceptance")
+            return (tid in self.declared and isinstance(acceptance, dict)
+                    and tid not in (acceptance.get("failed") or []))
+        if token == "test:existing":
+            return isinstance(results.get("existing"), dict)
+        bench = _BENCH_CITE_RE.fullmatch(token)
+        if bench:
+            benchmarks = results.get("benchmarks")
+            return isinstance(benchmarks, dict) and bench.group(1) in benchmarks
+        if token == "attack:verdict":
+            return attack.get("status") == "ran" and attack.get("verdict") in self._sa.VERDICTS
+        ref = _ATTACK_CITE_RE.fullmatch(token)
+        if ref:
+            return any(_finding_ref(f) == ref.group(1) for f in _attack_findings(attack))
+        return False
+
+
+def partition_ok(groups, survivors):
+    """True when ``groups`` partition ``survivors``: each a non-empty list, every
+    survivor exactly once, and no other name."""
+    if not isinstance(groups, list) or not groups:
+        return False
+    flat = []
+    for group in groups:
+        if not isinstance(group, list) or not group:
+            return False
+        flat.extend(group)
+    return len(flat) == len(set(flat)) and set(flat) == set(survivors)
+
+
+def rank_order(groups, survivors, unverified):
+    """ADR-12's order on one criterion: the comparator's groups when they partition
+    the survivors, else one group (a tie); then every ``unverified`` entry leaves its
+    group for one last group, whatever the comparator said."""
+    if not partition_ok(groups, survivors):
+        groups = [list(survivors)]
+    ordered = [[s for s in survivors if s in group and s not in unverified] for group in groups]
+    ordered = [group for group in ordered if group]
+    last = [s for s in survivors if s in unverified]
+    if last:
+        ordered.append(last)
+    return ordered
+
+
+def score_totals(criteria, order, survivors):
+    """Each entry's total: Σ weight × (the number of entries in later groups)."""
+    totals = dict.fromkeys(survivors, 0)
+    for criterion in criteria:
+        groups = order[criterion["name"]]
+        for index, group in enumerate(groups):
+            later = sum(len(g) for g in groups[index + 1:])
+            for stance in group:
+                totals[stance] += criterion["weight"] * later
+    return totals
+
+
+def recommend(totals, survivors):
+    """``(recommendation, tie)``: the unique highest total's stance and ``[]``, or
+    ``"tie"`` and every stance at the top. A tie is never broken."""
+    if not survivors:
+        return None, []
+    top = max(totals[s] for s in survivors)
+    names = [s for s in survivors if totals[s] == top]
+    return (names[0], []) if len(names) == 1 else ("tie", names)
+
+
+def build_scorecard(criteria, survivors, reply, checker):
+    """The ``scorecard`` record from a checked reply (ADR-12)."""
+    values = {}
+    unverified = {c["name"]: set() for c in criteria}
+    for stance in survivors:
+        values[stance] = {}
+        for criterion in criteria:
+            name = criterion["name"]
+            given = reply["values"].get((stance, name))
+            if given is None:
+                values[stance][name] = {"value": None, "citations": [], "checked": False}
+            else:
+                cites = given["citations"]
+                checked = bool(cites) and all(checker.check(stance, token) for token in cites)
+                values[stance][name] = {"value": _cut(given["value"], VALUE_LIMIT),
+                                        "citations": [_cut(token, CITATION_LIMIT) for token in cites],
+                                        "checked": checked}
+            if not values[stance][name]["checked"]:
+                unverified[name].add(stance)
+    order = {c["name"]: rank_order(reply["order"].get(c["name"]), survivors, unverified[c["name"]])
+             for c in criteria}
+    totals = score_totals(criteria, order, survivors)
+    recommendation, tie = recommend(totals, survivors)
+    scorecard = {"criteria": [{"name": c["name"], "weight": c["weight"]} for c in criteria],
+                 "values": values, "order": order, "totals": totals, "recommendation": recommendation,
+                 "at": RO._iso_now()}
+    if recommendation == "tie":
+        scorecard["tie"] = tie
+    return scorecard
+
+
+def _brief_criteria(repo, commit, rel):
+    spec = _blob_at(repo, commit, rel + "/" + SPEC_NAME)
+    brief, problems = parse_brief(spec.decode("utf-8", "replace")) if spec is not None else (None, ["no spec"])
+    if problems or not brief["criteria"]:
+        raise UsageError("the brief at the gate commit does not parse: %s" % "; ".join(problems[:3]))
+    return [{"name": c["name"], "weight": c["weight"]} for c in brief["criteria"]]
+
+
+def _recommendation_line(scorecard):
+    if scorecard.get("recommendation") == "tie":
+        return "recommendation: tie between %s; no entry is recommended (a tie is never broken)" % ", ".join(
+            scorecard.get("tie") or [])
+    return "recommendation: %s" % (scorecard.get("recommendation") or "none")
+
+
+def scorecard_lines(scorecard):
+    lines = []
+    values = scorecard.get("values") or {}
+    for criterion in scorecard.get("criteria") or []:
+        groups = (scorecard.get("order") or {}).get(criterion["name"]) or []
+        lines.append("criterion %s (weight %d): %s" % (_cut(criterion["name"], 80), criterion["weight"],
+                                                     " > ".join(" = ".join(g) for g in groups)))
+    for stance in scorecard.get("totals") or {}:
+        for criterion in scorecard.get("criteria") or []:
+            if not ((values.get(stance) or {}).get(criterion["name"]) or {}).get("checked"):
+                lines.append("unverified: %s on %s" % (stance, _cut(criterion["name"], 80)))
+    lines.append("totals: %s" % ", ".join("%s %d" % item for item in (scorecard.get("totals") or {}).items()))
+    lines.append(_recommendation_line(scorecard))
+    return lines
+
+
+def _cell(text):
+    """One markdown table cell: cut, redacted, ``|`` escaped."""
+    return (_cut(text if isinstance(text, str) else str(text), 300) or "-").replace("|", "\\|")
+
+
+def _acceptance_text(results):
+    acceptance = results.get("acceptance")
+    if not isinstance(acceptance, dict):
+        return "-"
+    return "%s of %s passed" % (acceptance.get("passed", 0), acceptance.get("total", 0))
+
+
+def _existing_text(results, manifest):
+    if isinstance(manifest, dict) and manifest.get("existing", "absent") is None:
+        return "none (%s)" % (_cut(manifest.get("existingWhy"), 200) or "no reason recorded")
+    existing = results.get("existing")
+    if not isinstance(existing, dict):
+        return "-"
+    failed = existing.get("failed")
+    return "%s passed, %d failed twice, %s missing" % (existing.get("passed", 0),
+                                                       len(failed) if isinstance(failed, list) else 0,
+                                                       existing.get("missing", 0))
+
+
+def _attack_text(attack):
+    if not isinstance(attack, dict):
+        return "not recorded"
+    if attack.get("status") != "ran":
+        return "skipped (invalid-output)"
+    findings = _attack_findings(attack)
+    refs = ", ".join("%s %s" % (_finding_ref(f), f.get("severity")) for f in findings)
+    return "%s%s" % (_cut(attack.get("verdict"), 40), ": " + refs if refs else "")
+
+
+def _rank(groups, stance):
+    return next((index + 1 for index, group in enumerate(groups or []) if stance in group), 0)
+
+
+def scorecard_table(record, manifest):
+    """The side-by-side view the pick halt shows (BR-18): each criterion's value with
+    ``checked``/``unverified`` and its rank, gate results, benchmark values, attack
+    findings and the totals, one column per surviving entry."""
+    scorecard = record.get("scorecard") if isinstance(record.get("scorecard"), dict) else {}
+    names = list(scorecard.get("totals") or {})
+    if not names:
+        return []
+    entries = record.get("entries") or {}
+    rows = ["| | %s |" % " | ".join(names), "|---|%s" % ("---|" * len(names))]
+
+    def row(label, cells):
+        rows.append("| %s | %s |" % (_cell(label), " | ".join(_cell(c) for c in cells)))
+
+    for criterion in scorecard.get("criteria") or []:
+        name = criterion["name"]
+        groups = (scorecard.get("order") or {}).get(name)
+        cells = []
+        for stance in names:
+            value = ((scorecard.get("values") or {}).get(stance) or {}).get(name) or {}
+            shown = value.get("value") if isinstance(value.get("value"), str) else "(no value)"
+            cells.append("%s (%s, rank %d)" % (shown, "checked" if value.get("checked") else "unverified",
+                                               _rank(groups, stance)))
+        row("%s (weight %d)" % (name, criterion["weight"]), cells)
+    results = {s: (entries.get(s) or {}).get("gateResults") or {} for s in names}
+    row("Acceptance tests", [_acceptance_text(results[s]) for s in names])
+    row("Existing suite", [_existing_text(results[s], manifest) for s in names])
+    benches = sorted({b for s in names for b in (results[s].get("benchmarks") or {})})
+    for bench in benches:
+        row("Benchmark %s" % bench, [(results[s].get("benchmarks") or {}).get(bench, "-") for s in names])
+    row("Attack", [_attack_text((entries.get(s) or {}).get("attack")) for s in names])
+    row("Total", [str((scorecard.get("totals") or {}).get(s, 0)) for s in names])
+    return rows + ["", _recommendation_line(scorecard)]
+
+
+def cmd_scorecard(args):
+    data = RO.read_state(args.state)
+    record = _need(data)
+    repo, rel, _, _ = _layout(args.state)
+    if isinstance(record.get("scorecard"), dict):
+        # The comparator ran: its scorecard stands, and is never recomputed.
+        _err("innovate: the scorecard is recorded already; printing it")
+        commit = (record.get("gate") or {}).get("commit")
+        manifest = _manifest(repo, commit, rel) if isinstance(commit, str) and _SHA_RE.fullmatch(commit) else None
+        for line in scorecard_lines(record["scorecard"]) + (
+                [""] + scorecard_table(record, manifest) if args.print else []):
+            _out(line)
+        return EXIT_OK
+    _need(data, "in-progress")
+    if record["stage"] != "compare":
+        raise UsageError("the scorecard is recorded at stage compare (stage %s)" % record["stage"])
+    if not args.input:
+        raise UsageError("--input is required: no scorecard is recorded")
+    if record.get("pending"):
+        raise UsageError("the %s halt is pending: answer it first" % record["pending"])
+    commit = _gate_commit(record)
+    manifest = _manifest(repo, commit, rel)
+    tests = ((manifest or {}).get("acceptance") or {}).get("tests")
+    if not isinstance(tests, list):
+        raise UsageError("the gate manifest is not readable at %s" % commit)
+    declared = [t.get("id") for t in tests if isinstance(t, dict) and isinstance(t.get("id"), str)]
+    criteria = _brief_criteria(repo, commit, rel)
+    value, problem = parse_json_reply(_read_reply(args.input))
+    reply = None
+    if value is not None:
+        reply, problem = check_score_reply(value, [c["name"] for c in criteria])
+    entries = record.get("entries") or {}
+    if reply is not None:
+        unknown = sorted({s for s, _ in reply["values"] if s not in entries})
+        if unknown:
+            reply, problem = None, "the reply scores %d stance(s) that are no entry of this run" % len(unknown)
+    if reply is None:
+        _out("comparator reply not recorded: %s" % problem)
+        return EXIT_INVALID_OUTPUT
+    named = {s for s, _ in reply["values"]} | {s for groups in reply["order"].values() for g in groups for s in g}
+    refusals = [_not_surviving(s, entries[s], "scored") for s in _stance_names(record)
+                if s in named and s in entries]
+    refusals = [r for r in refusals if r]
+    if refusals:
+        for refusal in refusals:
+            _out("innovate scorecard refused: %s" % refusal)
+        return EXIT_FAIL
+    survivors = _surviving(record)
+    if not survivors:
+        raise UsageError("no entry survives: there is nothing to score")
+    checker = CitationChecker(repo, record, declared)
+    scorecard = build_scorecard(criteria, survivors, reply, checker)
+    result = {}
+
+    def mutate(data):
+        fresh = _need(data, "in-progress")
+        if isinstance(fresh.get("scorecard"), dict):
+            raise UsageError("a scorecard was recorded while this one was checked: run scorecard again")
+        if fresh["stage"] != "compare":
+            raise UsageError("the stage moved to %s while the scorecard was checked" % fresh["stage"])
+        fresh["scorecard"] = scorecard
+        fresh["stage"] = "pick"
+        result["record"] = fresh
+
+    _update(args.state, mutate)
+    for line in scorecard_lines(scorecard) + ([""] + scorecard_table(result["record"], manifest)
+                                              if args.print else []):
+        _out(line)
+    return EXIT_OK
+
+
+# --- the pick (BR-18) ------------------------------------------------------------
+
+def cmd_pick(args):
+    if bool(args.stance) == bool(args.none):
+        raise UsageError("pick takes --stance <surviving stance> or --none")
+    choice = None if args.none else args.stance
+    if choice is not None and not stance_ok(choice):
+        raise UsageError("not a stance name: %s" % _shown(choice, 40))
+    result = {}
+
+    def mutate(data):
+        record = _need(data)
+        recorded = record.get("pick")
+        if isinstance(recorded, dict):
+            if recorded.get("stance") == choice:
+                raise _Unchanged(record)
+            raise UsageError("the pick is recorded already (%s): it is never changed" % (
+                recorded.get("stance") or "none"))
+        if record["status"] != "in-progress" or record["stage"] != "pick":
+            raise UsageError("the pick is made at stage pick of an in-progress run (%s, stage %s)" % (
+                record["status"], record["stage"]))
+        if record.get("pending") != "pick":
+            raise UsageError("pick answers the pending pick halt, and %s: ask it with halt --key pick" % (
+                "the %s halt is pending" % record["pending"] if record.get("pending") else "no halt is pending"))
+        scorecard = record.get("scorecard") if isinstance(record.get("scorecard"), dict) else None
+        if scorecard is None:
+            raise UsageError("no scorecard is recorded: run scorecard first")
+        entries = record.get("entries") or {}
+        recommendation = scorecard.get("recommendation")
+        if choice is not None:
+            refusal = _not_surviving(choice, entries[choice], "picked") if choice in entries else (
+                "no entry %s is recorded" % choice)
+            if refusal:
+                raise _Refused([refusal])
+        if recommendation == "tie":
+            match = "no-recommendation"
+        else:
+            match = "matched" if choice is not None and recommendation == choice else "overridden"
+        at = RO._iso_now()
+        halt = record.setdefault("halts", {}).setdefault("pick", {"question": "", "at": at})
+        halt.update(answer=choice or "none", answeredAt=at)
+        record["pending"] = None
+        record["pick"] = {"stance": choice, "match": match, "at": at}
+        if choice is None:
+            _stop(record, "no-pick")
+        else:
+            for stance in _surviving(record):
+                entries[stance]["state"] = "winner" if stance == choice else "runner-up"
+            record["stage"] = "ship"
+        result["record"] = record
+
+    try:
+        _update(args.state, mutate)
+    except _Unchanged as unchanged:
+        result["record"] = unchanged.payload
+        _err("innovate: the pick is recorded already")
+    except _Refused as refused:
+        for reason in refused.reasons:
+            _out("innovate pick refused: %s" % reason)
+        return EXIT_FAIL
+    record = result["record"]
+    pick = record["pick"]
+    if pick["stance"] is None:
+        _out("pick: none (%s)" % pick["match"])
+        _out("innovate: r%d stopped (no-pick): nothing ships, and every branch is kept (BR-18)" % record["run"])
+        return EXIT_OK
+    entries = record.get("entries") or {}
+    runners = [s for s in _stance_names(record) if (entries.get(s) or {}).get("state") == "runner-up"]
+    _out("pick: %s (%s)" % (pick["stance"], pick["match"]))
+    _out("runner-up: %s" % (", ".join(runners) or "none"))
+    return EXIT_OK
+
+
+# --- the ship (BR-19, Gate Protocol rule 3c) ------------------------------------
+
+def ship_phase_keys(data, attribution, winner_state, at):
+    """Rule 3c on the REQ's phase keys: Phases 2, 3 and 4 completed, each history
+    entry naming the winner and its judged head, ``currentPhase`` 5, and the
+    winner's ``phase4``. Applied twice, it adds nothing."""
+    done = [p for p in data.get("completedPhases") or [] if _is_int(p)]
+    history = data.get("phaseHistory") if isinstance(data.get("phaseHistory"), list) else []
+    if not any(isinstance(h, dict) and h.get("innovate") == attribution for h in history):
+        for phase, name in SHIPPED_PHASES:
+            history.append({"phase": phase, "name": name, "completedAt": at, "innovate": dict(attribution)})
+    data["phaseHistory"] = history
+    data["completedPhases"] = sorted(set(done) | {phase for phase, _ in SHIPPED_PHASES})
+    data["currentPhase"] = 5
+    if isinstance(winner_state.get("phase4"), dict):
+        data["phase4"] = json.loads(json.dumps(winner_state["phase4"]))
+
+
+def ship_primary_keys(data, winner_state):
+    """The winner's ``validateAttempts.phase3`` and ``lessons.tasks``, carried into
+    the REQ's primary-owned keys."""
+    attempts = winner_state.get("validateAttempts")
+    if isinstance(attempts, dict) and "phase3" in attempts:
+        mine = data.get("validateAttempts") if isinstance(data.get("validateAttempts"), dict) else {}
+        mine["phase3"] = attempts["phase3"]
+        data["validateAttempts"] = mine
+    lessons = winner_state.get("lessons")
+    if isinstance(lessons, dict) and "tasks" in lessons:
+        mine = data.get("lessons") if isinstance(data.get("lessons"), dict) else {}
+        mine["tasks"] = json.loads(json.dumps(lessons["tasks"]))
+        data["lessons"] = mine
+
+
+def cmd_ship(args):
+    primary = RO.read_state(args.state)
+    record = _need(primary, "in-progress")
+    repo, rel, req, _ = _layout(args.state)
+    if isinstance(record.get("ship"), dict):
+        _err("innovate: the ship is recorded already")
+        _out("ship: %s at %s" % ((record.get("pick") or {}).get("stance"), record["ship"].get("head")))
+        return EXIT_OK
+    if record["stage"] != "ship":
+        raise UsageError("the ship follows the pick (stage %s)" % record["stage"])
+    if record.get("pending"):
+        raise UsageError("the %s halt is pending: answer it first" % record["pending"])
+    winner = (record.get("pick") or {}).get("stance")
+    entry = (record.get("entries") or {}).get(winner) if stance_ok(winner) else None
+    if entry is None or entry.get("state") != "winner":
+        raise UsageError("no winner is recorded: run pick first")
+    head = entry.get("head")
+    base = (record.get("gate") or {}).get("base")
+    if not (isinstance(head, str) and _SHA_RE.fullmatch(head) and isinstance(base, str) and _SHA_RE.fullmatch(base)):
+        raise UsageError("the winner's head or the gate base is not recorded")
+    branch = _check_branch_name(repo, entry.get("branch"))
+    state_path = os.path.join(worktree_path(repo, req, record["run"], winner), rel, STATE_NAME)
+    winner_state = RO.read_state(state_path)
+    phase_path = _phase_state_path(args, primary)
+    phase_data = primary if _same_file(phase_path, args.state) else RO.read_state(phase_path)
+    req_worktree = _req_worktree(args, phase_data, phase_path)
+    reqbranch = record.get("reqBranch")
+    if reqbranch and _current_branch(req_worktree) != reqbranch:
+        raise UsageError("the REQ worktree %s is not on %s" % (req_worktree, reqbranch))
+    if _rev(repo, "refs/heads/" + branch) != head:
+        _out("innovate ship refused: the winner's branch %s is not at its head as judged, %s: nothing was "
+             "merged" % (branch, head))
+        return EXIT_FAIL
+    current = _rev(req_worktree, "HEAD")
+    if current != head:
+        if current != base:
+            # BR-19: something else moved the REQ branch. Ask; never merge.
+            _out("innovate ship refused: req-branch-moved: the REQ branch %s is at %s, not the gate base %s, "
+                 "so the winner is not a fast-forward; nothing was merged or recorded (ask the "
+                 "req-branch-moved halt)" % (reqbranch or "-", current, base))
+            return EXIT_FAIL
+        _git(req_worktree, "merge", "--ff-only", "--quiet", branch)
+        if _rev(req_worktree, "HEAD") != head:
+            raise UsageError("the fast-forward did not reach %s" % head)
+    attribution = {"run": record["run"], "stance": winner, "head": head}
+    at = RO._iso_now()
+    same = _same_file(phase_path, args.state)
+    if not same:
+        _update(phase_path, lambda data: ship_phase_keys(data, attribution, winner_state, at))
+
+    def mutate(data):
+        fresh = _need(data, "in-progress")
+        if isinstance(fresh.get("ship"), dict):
+            raise _Unchanged(fresh)
+        if same:
+            ship_phase_keys(data, attribution, winner_state, at)
+        ship_primary_keys(data, winner_state)
+        fresh["ship"] = {"head": head, "at": at}
+
+    try:
+        _update(args.state, mutate)
+    except _Unchanged:
+        pass
+    _out("ship: %s fast-forwarded to %s at %s" % (reqbranch or "the REQ branch", winner, head))
+    _out("phases: 2, 3 and 4 recorded for %s, currentPhase 5 (Gate Protocol rule 3c)" % winner)
+    return EXIT_OK
+
+
+# --- the report (BR-15, BR-20) ----------------------------------------------------
+
+def _code(text):
+    return "`%s`" % (_cut(text, 200).replace("`", "'") or "-")
+
+
+def _gate_results_line(results, manifest):
+    parts = ["acceptance %s" % _acceptance_text(results), "existing suite %s" % _existing_text(results, manifest)]
+    for name, value in sorted((results.get("benchmarks") or {}).items()):
+        parts.append("benchmark %s = %s" % (_cut(name, 64), _cut(str(value), 40)))
+    return "; ".join(parts)
+
+
+def _entry_report(record, stance, manifest):
+    entries = record.get("entries") or {}
+    entry = entries.get(stance) or {}
+    directive = next((s["directive"] for s in record.get("stances") or [] if s["name"] == stance), "")
+    state = entry.get("state") if entry.get("state") in ENTRY_STATES else "not started"
+    lines = ["## Entry: %s" % stance, "",
+             "- Directive: %s" % (_cut(directive, 1500) or "-"),
+             "- Branch: %s" % _code(entry.get("branch")),
+             "- Head: %s" % (_code(entry.get("head")) if entry.get("head") else "none"),
+             "- State: %s" % state]
+    if state == "eliminated":
+        halt = _cut(entry.get("haltReason"), REASON_LIMIT)
+        lines.append("- Elimination reason: %s%s" % (
+            entry.get("eliminationReason") if entry.get("eliminationReason") in ELIMINATION_REASONS else "-",
+            " (%s)" % halt if halt else ""))
+    results = entry.get("gateResults")
+    if isinstance(results, dict) and results:
+        lines.append("- Gate results: %s" % _gate_results_line(results, manifest))
+    attack = entry.get("attack")
+    if isinstance(attack, dict):
+        lines.append("- Attack: %s" % _attack_text(attack))
+        SA = _sibling("spec_attack")
+        for finding in _attack_findings(attack):
+            lines.append("  - %s %s (%s) %s: %s" % (
+                _finding_ref(finding), finding.get("severity") if finding.get("severity") in SA.SEVERITIES else "-",
+                finding.get("confidence") if finding.get("confidence") in SA.CONFIDENCES else "-",
+                _code(finding.get("location")), _cut(finding.get("breakScenario"), 1500) or "(empty)"))
+    elif state in _SURVIVED:
+        lines.append("- Attack: not recorded")
+    scorecard = record.get("scorecard") if isinstance(record.get("scorecard"), dict) else {}
+    values = (scorecard.get("values") or {}).get(stance)
+    if isinstance(values, dict):
+        parts = []
+        for criterion in scorecard.get("criteria") or []:
+            value = values.get(criterion["name"]) or {}
+            parts.append("%s %s (%s)" % (_cut(criterion["name"], 80),
+                                         _cut(value.get("value"), VALUE_LIMIT) if value.get("value") else "(no value)",
+                                         "checked" if value.get("checked") else "unverified"))
+        lines.append("- Scorecard: total %s; %s" % ((scorecard.get("totals") or {}).get(stance, 0), "; ".join(parts)))
+    else:
+        lines.append("- Scorecard: not scored")
+    return lines + [""]
+
+
+def render_report(record, req, manifest):
+    """``innovation-report.md`` for one record (BR-20): the outcome, the gate, one
+    section per entry, the scorecard table and the pick. Nothing in it is read
+    from a clock, so its bytes are stable for one record."""
+    pick = record.get("pick") if isinstance(record.get("pick"), dict) else {}
+    ship = record.get("ship") if isinstance(record.get("ship"), dict) else None
+    lines = ["# Innovation report: %s, run r%d" % (req, record["run"]), ""]
+    if ship is not None:
+        lines.append("Outcome: shipped. The REQ branch was fast-forwarded to the %s entry at %s. Every "
+                     "other branch is kept." % (pick.get("stance"), _code(ship.get("head"))))
+    elif record["status"] == "stopped":
+        lines.append("Outcome: stopped (%s). Nothing shipped, and every branch is kept." % (
+            record.get("stopReason") if record.get("stopReason") in STOP_REASONS else "-"))
+    else:
+        lines.append("Outcome: not decided.")
+    gate = record.get("gate") if isinstance(record.get("gate"), dict) else {}
+    lines += ["", "## Gate", ""]
+    if gate:
+        lines.append("- Branch: %s" % _code(gate.get("branch")))
+        lines.append("- Base: %s" % _code(gate.get("base")))
+        lines.append("- Commit: %s" % (_code(gate.get("commit")) if gate.get("commit") else "not built"))
+        if gate.get("commit"):
+            lines.append("- Acceptance tests: %s" % gate.get("testCount", 0))
+            baseline = gate.get("baseline")
+            if isinstance(baseline, dict):
+                lines.append("- Existing suite at the gate: %d of %s passed" % (
+                    len(baseline.get("passed") or []), baseline.get("total", 0)))
+            else:
+                lines.append("- Existing suite: none (%s)" % (
+                    _cut((manifest or {}).get("existingWhy"), 200) or "no reason recorded"))
+    else:
+        lines.append("No gate was cut.")
+    lines.append("")
+    for stance in _stance_names(record):
+        lines += _entry_report(record, stance, manifest)
+    lines += ["## Scorecard", ""]
+    table = scorecard_table(record, manifest)
+    if table:
+        lines += table
+    else:
+        lines.append("No scorecard was built: %s." % (
+            "no entry survived the mechanical gate" if record.get("stopReason") == "no-survivors"
+            else "the run did not reach the comparator"))
+    lines += ["", "## Pick", ""]
+    if pick.get("stance"):
+        lines.append("Picked: %s (%s)." % (pick["stance"], pick.get("match") if pick.get("match") in PICK_MATCHES
+                                           else "-"))
+    elif pick:
+        lines.append("No entry was picked: the operator chose none (%s)." % (
+            pick.get("match") if pick.get("match") in PICK_MATCHES else "-"))
+    else:
+        lines.append("No pick was made.")
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def _write_text(path, text):
+    """Write ``path`` through a temporary file and a rename, as ``spec_attack.py report`` does."""
+    directory = os.path.dirname(os.path.abspath(path))
+    handle = tempfile.NamedTemporaryFile("wb", dir=directory, prefix=".innovation-report.", suffix=".tmp",
+                                         delete=False)
+    try:
+        with handle:
+            handle.write(text.encode("utf-8"))
+        os.replace(handle.name, path)
+    except OSError as exc:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise UsageError("cannot write %s: %s" % (path, exc)) from exc
+
+
+def cmd_report(args):
+    data = RO.read_state(args.state)
+    record = _need(data)
+    repo, rel, req, _ = _layout(args.state)
+    shipping = (record["status"] == "in-progress" and isinstance(record.get("ship"), dict)
+                and record["stage"] in ("ship", "report"))
+    if not (shipping or record["status"] == "stopped"):
+        raise UsageError("the report is written after the ship, or after a stop (%s, stage %s)" % (
+            record["status"], record["stage"]))
+    spec = os.path.abspath(args.spec)
+    if not (os.path.realpath(spec).replace(os.sep, "/").endswith("/%s/%s" % (rel, SPEC_NAME))
+            and os.path.isfile(spec)):
+        raise UsageError("--spec is not %s/%s in a checkout" % (rel, SPEC_NAME))
+    commit = (record.get("gate") or {}).get("commit")
+    manifest = _manifest(repo, commit, rel) if isinstance(commit, str) and _SHA_RE.fullmatch(commit) else None
+    path = os.path.join(os.path.dirname(spec), REPORT_NAME)
+    _write_text(path, render_report(record, req, manifest))
+    if shipping and record["stage"] == "ship":
+        def mutate(data):
+            fresh = _need(data, "in-progress")
+            if fresh["stage"] == "ship":
+                fresh["stage"] = "report"
+        _update(args.state, mutate)
+    _out("innovation report: %s" % path)
+    return EXIT_OK
+
+
+# --- cleanup and finish (BR-20, BR-3) ----------------------------------------------
+
+def _remote_head(repo, branch):
+    """``(sha, None)`` of ``refs/heads/<branch>`` on ``origin``, or ``(None, why)``."""
+    if _git(repo, "config", "--get", "remote.origin.url", check=False).returncode != 0:
+        return None, "there is no origin remote"
+    proc = _git(repo, "ls-remote", "origin", "refs/heads/" + branch, check=False)
+    if proc.returncode != 0:
+        return None, "origin cannot be read"
+    for line in proc.stdout.splitlines():
+        sha, _, ref = line.partition("\t")
+        if ref.strip() == "refs/heads/" + branch and _SHA_RE.fullmatch(sha.strip()):
+            return sha.strip(), None
+    return None, "it is not on origin"
+
+
+def cleanup_targets(record, repo, req):
+    """``[(name, branch, recorded worktree, expected worktree)]`` for the gate and each entry."""
+    targets = []
+    gate = record.get("gate") if isinstance(record.get("gate"), dict) else {}
+    if gate.get("branch"):
+        targets.append(("gate", gate["branch"], gate.get("worktree"),
+                        worktree_path(repo, req, record["run"], "gate")))
+    entries = record.get("entries") or {}
+    for stance in _stance_names(record):
+        entry = entries.get(stance)
+        if entry is not None:
+            targets.append((stance, entry.get("branch"), entry.get("worktree"),
+                            worktree_path(repo, req, record["run"], stance)))
+    return targets
+
+
+def cmd_cleanup(args):
+    record = _need(RO.read_state(args.state), "in-progress", "stopped")
+    if record["status"] == "in-progress" and record["stage"] != "report":
+        raise UsageError("cleanup follows the report on a ship, or a stop (stage %s)" % record["stage"])
+    repo, _, req, _ = _layout(args.state)
+    kept = []
+    for name, branch, recorded, expected in cleanup_targets(record, repo, req):
+        if recorded != expected:
+            kept.append("kept %s: the recorded worktree is not this run's %s" % (name, expected))
+            continue
+        try:
+            _check_branch_name(repo, branch)
+        except UsageError as exc:
+            kept.append("kept %s: %s" % (name, exc))
+            continue
+        if not os.path.exists(expected):
+            _out("absent: %s (%s)" % (expected, branch))
+            continue
+        local = _rev(repo, "refs/heads/" + branch)
+        remote, why = _remote_head(repo, branch)
+        if local is None or remote != local:
+            kept.append("kept %s: %s is not on origin at its local head %s (%s)" % (
+                expected, branch, local or "-", why or "origin has %s" % remote))
+            continue
+        dirty = _git(expected, "status", "--porcelain", check=False)
+        if dirty.returncode != 0 or dirty.stdout.strip():
+            kept.append("kept %s: it has uncommitted or untracked files" % expected)
+            continue
+        removed = _git(repo, "worktree", "remove", expected, check=False)
+        if removed.returncode != 0:
+            kept.append("kept %s: git worktree remove refused: %s" % (expected, _cut(removed.stderr, 200)))
+            continue
+        _out("removed: %s (%s stays on origin and locally)" % (expected, branch))
+    for line in kept:
+        _out(line)
+    return EXIT_FAIL if kept else EXIT_OK
+
+
+def cmd_finish(args):
+    result = {}
+
+    def mutate(data):
+        record = _need(data)
+        if record["status"] == "shipped" and record["stage"] == "done":
+            raise _Unchanged(record)
+        if record["status"] != "in-progress":
+            raise UsageError("a %s run is not finished: finish follows a ship" % record["status"])
+        if record["stage"] != "report":
+            raise UsageError("finish follows the report (stage %s)" % record["stage"])
+        if not isinstance(record.get("ship"), dict) or not (record.get("pick") or {}).get("stance"):
+            raise UsageError("no ship is recorded")
+        record.update(status="shipped", outcome="shipped", stage="done", shippedAt=RO._iso_now())
+        result["record"] = record
+
+    try:
+        _update(args.state, mutate)
+    except _Unchanged as unchanged:
+        result["record"] = unchanged.payload
+    record = result["record"]
+    _, _, req, _ = _layout(args.state)
+    _out("innovate: r%d shipped %s at %s; the mark is cleared, and /proceed %s continues at Phase 5" % (
+        record["run"], record["pick"]["stance"], record["ship"]["head"], req))
+    return EXIT_OK
+
+
 # --- the mark ----------------------------------------------------------------
 
 def _ways_forward(req, status):
@@ -1928,6 +3119,11 @@ def cmd_guard(args):
     return EXIT_FAIL
 
 
+def _stop(record, reason):
+    """BR-15's stop: the stopped mark, and nothing else changed (every branch is kept)."""
+    record.update(status="stopped", outcome="stopped", stopReason=reason, stoppedAt=RO._iso_now())
+
+
 def cmd_stop(args):
     result = {}
 
@@ -1939,7 +3135,7 @@ def cmd_stop(args):
             raise UsageError("only an in-progress run is stopped (it is %s)" % record["status"])
         if record.get("pending"):
             raise UsageError("the %s halt is pending: answer it first" % record["pending"])
-        record.update(status="stopped", outcome="stopped", stopReason=args.reason, stoppedAt=RO._iso_now())
+        _stop(record, args.reason)
         result["record"] = record
 
     try:
@@ -2156,6 +3352,22 @@ def _parser():
     command("release")
     command("status")
     command("branches")
+    command("mechanical-done")
+    c = command("attack")
+    c.add_argument("--stance", required=True)
+    c.add_argument("--input", required=True)
+    c.add_argument("--worktree", required=True)
+    c = command("scorecard")
+    c.add_argument("--input")
+    c.add_argument("--print", action="store_true")
+    c = command("pick")
+    c.add_argument("--stance")
+    c.add_argument("--none", action="store_true")
+    command("ship").add_argument("--phase-state")
+    command("findings").add_argument("--stance", required=True)
+    command("report").add_argument("--spec", required=True)
+    command("cleanup")
+    command("finish")
     return p
 
 
@@ -2183,6 +3395,15 @@ COMMANDS = {
     "release": cmd_release,
     "status": cmd_status,
     "branches": cmd_branches,
+    "mechanical-done": cmd_mechanical_done,
+    "attack": cmd_attack,
+    "scorecard": cmd_scorecard,
+    "pick": cmd_pick,
+    "ship": cmd_ship,
+    "findings": cmd_findings,
+    "report": cmd_report,
+    "cleanup": cmd_cleanup,
+    "finish": cmd_finish,
 }
 
 

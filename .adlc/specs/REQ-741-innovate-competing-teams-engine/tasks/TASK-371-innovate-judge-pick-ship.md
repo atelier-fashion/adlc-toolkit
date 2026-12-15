@@ -1,7 +1,7 @@
 ---
 id: TASK-371
 title: "innovate.py: the diff-lens attack record, the checked scorecard and its totals, the pick, the ship, the report and the cleanup"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15
