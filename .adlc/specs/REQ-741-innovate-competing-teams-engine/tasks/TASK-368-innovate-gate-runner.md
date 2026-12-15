@@ -1,7 +1,7 @@
 ---
 id: TASK-368
 title: "innovate_gate.py: the gate manifest and JUnit contract, the gate check on the gate commit, and the mechanical gate on each entry"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15
