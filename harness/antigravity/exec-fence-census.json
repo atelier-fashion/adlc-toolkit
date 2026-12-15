@@ -743,36 +743,26 @@
       ]
     },
     {
-      "id": "proceed/phases-tests.md#1:4b6b641c",
+      "id": "proceed/phases-tests.md#1:4266808f",
       "route": "runner",
       "placeholders": [
         "integrationBranch",
         "worktree"
       ],
-      "sources": [
-        "tests-diff"
-      ],
       "reach": [
-        "$adlc_tst_py",
-        "find",
-        "git"
+        "python3"
       ]
     },
     {
-      "id": "proceed/phases-tests.md#2:136518f1",
+      "id": "proceed/phases-tests.md#2:96161012",
       "route": "runner",
       "placeholders": [
         "integrationBranch",
         "state",
         "worktree"
       ],
-      "sources": [
-        "tests-diff"
-      ],
       "reach": [
-        "$adlc_tst_py",
-        "find",
-        "git"
+        "python3"
       ]
     },
     {

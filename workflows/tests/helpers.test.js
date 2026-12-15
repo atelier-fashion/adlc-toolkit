@@ -3388,7 +3388,7 @@ test('REQ-743: the full-suite gate runs between verify and openPRs', () => {
   assert.ok(verifyAt > 0 && gateAt > verifyAt && prsAt > gateAt, 'verify, then the gate, then openPRs');
   assert.match(src, /if \(gateResult !== true\) return gateResult;/);
   assert.match(src, /return blocked\(id, 'test-failures'/);
-  assert.match(src, /adlc_tests gate --root/);
+  assert.match(src, /tools\/adlc\/test_baseline\.py" gate --root/);
 });
 
 test('REQ-743: implement and fix prompts name targeted mode', () => {
@@ -3434,5 +3434,5 @@ test('REQ-743: an unjudged gate blocks at once, and a passing gate reaches Phase
   const ok = engineRuntime({ answer: script([], /phase6-open-prs$/) });
   assert.equal((await runTo(ok)).stoppedAt, 'REQ-9 phase6-open-prs');
   const gate = ok.calls.find((c) => / phase5-tests-gate$/.test(c.label));
-  assert.match(gate.prompt, /adlc_tests gate --root "[^"]+" --base "refs\/remotes\/origin\/main" --state/);
+  assert.match(gate.prompt, /test_baseline\.py" gate --root "[^"]+" --integration-branch "main" --state/);
 });

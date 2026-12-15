@@ -532,7 +532,12 @@ def _map_entries(config):
         select = entry["select"]
         if isinstance(select, str):
             select = [select]
-        out.append((str(entry["path"]), [str(s) for s in select]))
+        targets = [str(s) for s in select]
+        for target in targets:
+            sel = target.partition(":")[2]
+            if sel.startswith("/") or ".." in sel.split("/"):
+                raise UsageError(f"tests.map[{i}] selector {target!r} must be a path inside the repository")
+        out.append((str(entry["path"]), targets))
     return out
 
 
@@ -912,6 +917,7 @@ def _parser(verb):
     p = argparse.ArgumentParser(prog=f"adlc tests {verb}", add_help=False)
     p.add_argument("--root", default=".")
     p.add_argument("--base", required=False)
+    p.add_argument("--integration-branch", required=False)
     p.add_argument("--full", action="store_true")
     if verb == "gate":
         p.add_argument("--state", required=True)
@@ -926,8 +932,14 @@ def _parse(verb, argv):
         raise UsageError(f"usage: adlc tests {verb} --base REF [--root DIR] [--full]")
     if extra:
         raise UsageError(f"unexpected arguments: {' '.join(extra)}")
+    if args.integration_branch is not None:
+        # The pipeline's fences pass the branch name whole, so a runner never splices a
+        # value into a string an interpreter reads; the ref is built here.
+        if args.base:
+            raise UsageError("give --base or --integration-branch, not both")
+        args.base = f"refs/remotes/origin/{args.integration_branch}"
     if not args.base:
-        raise UsageError("--base REF is required (refs/remotes/origin/<integrationBranch>)")
+        raise UsageError("--base REF or --integration-branch NAME is required")
     check_ref(args.base)
     return args
 

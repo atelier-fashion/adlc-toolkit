@@ -264,3 +264,50 @@ def test_adlc_cli_registers_tests(tmp_path):
     proc = subprocess.run([sys.executable, os.path.join(os.path.dirname(HERE), "adlc.py"), "tests",
                            "select", "--root", str(root), "--base", BASE], capture_output=True, text=True)
     assert proc.returncode == 0 and proc.stdout.startswith("tests-select: targeted\n")
+
+
+# --- runner execution (Phase 5 finding: parsers alone were tested) -------------
+
+def test_run_sh_runs_each_selected_harness_under_each_shell(tmp_path):
+    tests = tmp_path / "partials" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "a.test.sh").write_text("echo 'PASS: one'\necho 'FAIL: two'\nexit 1\n")
+    (tests / "b.test.sh").write_text("exit 3\n")
+    suite = {"name": "partials", "runner": "run-sh", "path": "partials/tests"}
+    res = tb.run_run_sh(str(tmp_path), suite, {"a.test.sh", "b.test.sh"})
+    shells = [s for s in tb.RUN_SH_SHELLS if tb.shutil.which(s)]
+    assert shells, "no shell to run harnesses under"
+    assert res.failing == {f"{s}:a.test.sh:two" for s in shells} | {f"{s}:b.test.sh" for s in shells}
+    assert res.passing == {f"{s}:a.test.sh:one" for s in shells}
+    assert not res.error
+
+
+@pytest.mark.skipif(not tb.shutil.which("node"), reason="node is not on PATH")
+def test_node_runs_each_file_and_names_its_tests(tmp_path):
+    tests = tmp_path / "web" / "tests"
+    tests.mkdir(parents=True)
+    (tests / "x.test.js").write_text(
+        "const test = require('node:test');\n"
+        "test('ok one', () => {});\n"
+        "test('bad two', () => { throw new Error('no'); });\n")
+    suite = {"name": "web", "runner": "node-test", "path": "web/tests"}
+    res = tb.run_node(str(tmp_path), suite, {tb.WHOLE})
+    assert res.failing == {"web/tests/x.test.js::bad two"}
+    assert res.passing == {"web/tests/x.test.js::ok one"}
+    assert res.ran == 2
+
+
+def test_map_selector_must_stay_inside_the_repository():
+    for bad in ("pkg:../../etc/x.py", "pkg:/abs/test_x.py"):
+        with pytest.raises(tb.UsageError):
+            tb._map_entries({"map": [{"path": "x/*", "select": [bad]}]})
+    assert tb._map_entries({"map": [{"path": "x/*", "select": "pkg:pkg/tests/test_x.py"}]}) == [
+        ("x/*", ["pkg:pkg/tests/test_x.py"])]
+
+
+def test_integration_branch_names_the_origin_ref(tmp_path):
+    args = tb._parse("select", ["--integration-branch", "main"])
+    assert args.base == "refs/remotes/origin/main"
+    for bad in (["--integration-branch", "../x"], ["--integration-branch", "main", "--base", BASE], []):
+        with pytest.raises(tb.UsageError):
+            tb._parse("select", bad)

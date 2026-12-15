@@ -15,8 +15,12 @@ repo has, which tests the branch's changes can affect, which tests already fail 
 base, and which failures are new. It compares exact test IDs with a baseline built at the
 branch's merge-base with `origin/<integrationBranch>` and cached outside the worktree, so
 "is this failure pre-existing?" is a set difference, never a model re-reading logs
-(LESSON-616). The partial runs the installed toolkit's copy, never the branch's (BR-1).
-Its contract is `partials/tests-diff.md`.
+(LESSON-616). Both fences run the installed toolkit's engine directly, from ToolkitRoot,
+as the spec-attack and arbiter fences run theirs: never a copy in the tree under check
+or a partial vendored in `.adlc/partials/`, because a gate loads nothing the change
+under check can edit (BR-1, LESSON-718). The engine also refuses a `--root` that
+contains it. Its verdicts and exit codes are the contract in `partials/tests-diff.md`;
+`partials/tests-diff.sh` (`adlc_tests`) is the same call for a project's own scripts.
 
 **No fence here runs on reading this file.** Each waits for the step that names it.
 
@@ -30,8 +34,7 @@ at this base. `<worktree>` is `repos[<id>].worktree`; `<integrationBranch>` that
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-if [ -f .adlc/partials/tests-diff.sh ]; then . .adlc/partials/tests-diff.sh; else . "$ADLC_TOOLKIT_ROOT/partials/tests-diff.sh"; fi
-adlc_tests diff --root "<worktree>" --base "refs/remotes/origin/<integrationBranch>"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/test_baseline.py" diff --root "<worktree>" --integration-branch "<integrationBranch>"
 ```
 
 The first line is the verdict. Gate the commit on it (BR-5):
@@ -63,8 +66,7 @@ worktree.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-if [ -f .adlc/partials/tests-diff.sh ]; then . .adlc/partials/tests-diff.sh; else . "$ADLC_TOOLKIT_ROOT/partials/tests-diff.sh"; fi
-adlc_tests gate --root "<worktree>" --base "refs/remotes/origin/<integrationBranch>" --state "<state>"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/test_baseline.py" gate --root "<worktree>" --integration-branch "<integrationBranch>" --state "<state>"
 ```
 
 - **`tests-gate: pass`** (rc 0): continue to Phase 5's end-of-phase log, then Phase 6.

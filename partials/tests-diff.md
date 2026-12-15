@@ -10,6 +10,7 @@ check: BR-1, LESSON-718) and passes its verdict and exit code through.
 |---|---|
 | `--root DIR` | the work tree under check (default: the current directory) |
 | `--base REF` | required: a full ref, `refs/remotes/origin/<integrationBranch>` in the pipeline. The base commit is `git merge-base HEAD REF` |
+| `--integration-branch NAME` | in place of `--base`: the ref is `refs/remotes/origin/NAME` (the pipeline's fences pass the name whole) |
 | `--full` | `select` and `diff`: every suite, whole |
 | `--state FILE` | `gate` only, required: the primary-path `pipeline-state.json`; the gate appends to `testsGate.attempts` |
 

@@ -252,7 +252,7 @@ the sentinel-delimited section with the runtime globals absent.
 
 9. **The full-suite gate (REQ-743).** After `verify()` and before `openPRs()`,
    `fullSuiteGate()` runs one shell leaf per touched repo (`TESTS_GATE`), which runs
-   `adlc_tests gate` (`proceed/phases-tests.md`) and reports its exit code and first
+   `test_baseline.py gate` (`proceed/phases-tests.md`) and reports its exit code and first
    line. The pure `testsGateNext` / `testsGateCombine` read a pass only from exit 0
    with `tests-gate: pass`, a fix only from exit 1 with `tests-gate: back to Step C`,
    and everything else as blocked. A fix runs one `task-implementer` leaf with the

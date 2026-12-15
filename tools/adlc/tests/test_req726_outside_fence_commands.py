@@ -325,11 +325,9 @@ TABLE = (
     row("adlc_lessons", ("proceed/SKILL.md",), "runner",
         "Phase 5's log line is Phase 4's `log-line` fence with the phase5 key",
         "adlc_lessons log-line"),
-    row("adlc_tests", ("agents/task-implementer.md",), "runner",
-        "targeted mode is the fence of `proceed/phases-tests.md` (REQ-743)", "adlc_tests diff"),
-    row("test_baseline.py", ("proceed/phases-state.md",), "runner",
-        "the state note names what writes `testsGate`: the full-suite gate fence of "
-        "`proceed/phases-tests.md` runs it through `adlc_tests gate` (REQ-743)", "adlc_tests gate"),
+    row("test_baseline.py", ("agents/task-implementer.md", "proceed/phases-state.md"), "runner",
+        "targeted mode and the full-suite gate are the two fences of `proceed/phases-tests.md`, "
+        "which run the installed engine (REQ-743)"),
     row("cross_family.py", ("proceed/SKILL.md", "proceed/phases-6-8-ship.md"), "runner",
         "the cross-family checks are fences of `proceed/phases-cross-family.md`"),
     row("gh", ("proceed/SKILL.md",), "named", "a prohibition: every PR operation is a fence",

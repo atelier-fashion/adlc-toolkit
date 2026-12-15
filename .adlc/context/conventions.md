@@ -314,8 +314,9 @@ follow-up REQ, taken once the corpus carries obligations.
 
 ## Test runs in the pipeline
 
-`/proceed` asks one engine, `tools/adlc/test_baseline.py` (`adlc tests`, through
-`partials/tests-diff.sh`), every test question (REQ-743). While building (Phase 4,
+`/proceed` asks one engine, `tools/adlc/test_baseline.py` (`adlc tests`; its fences run
+the installed copy from ToolkitRoot, never a copy the branch can edit, LESSON-718), every
+test question (REQ-743). While building (Phase 4,
 `task-implementer`, Phase 5 Step C) it runs **targeted mode**: only the tests the changed
 paths map to, and only failures that are new against a baseline of what already fails at
 the branch's merge-base with `origin/<integrationBranch>`, compared by exact test ID. The
