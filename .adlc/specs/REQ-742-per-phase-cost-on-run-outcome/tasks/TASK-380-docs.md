@@ -5,7 +5,7 @@ status: draft
 parent: REQ-742
 created: 2026-12-15
 updated: 2026-12-15
-dependencies: [TASK-376, TASK-377, TASK-378, TASK-379]
+dependencies: [TASK-377, TASK-378, TASK-379]
 ---
 
 ## Description
