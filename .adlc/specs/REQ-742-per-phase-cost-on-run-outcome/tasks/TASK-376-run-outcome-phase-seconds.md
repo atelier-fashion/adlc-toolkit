@@ -1,7 +1,7 @@
 ---
 id: TASK-376
 title: "run_outcome.py: derive phaseSeconds and phaseAgents, record-phase and record-agent-usage writers"
-status: draft
+status: complete
 parent: REQ-742
 created: 2026-12-15
 updated: 2026-12-15
@@ -38,21 +38,21 @@ emitted after `elapsed_s` and before `adversary`, as strings, only when non-empt
 
 | rule | kind | artifact | benign_path |
 |------|------|----------|-------------|
-| BR-1 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_pr_ready_reads_the_worktree_copy` | no |
-| BR-2 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_lite_skips_and_escalation` | yes |
-| BR-3 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_repeated_completion_is_summed` | no |
-| BR-5 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_no_history_line_is_unchanged` | yes |
-| BR-6 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_bad_timestamps_drop_one_contribution` | yes |
-| BR-8 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_nine_phases_sum_to_the_run` | no |
-| BR-10 | test-case | `tools/delegate/tests/test_run_outcome.py::AgentUsageTest::test_fresh_clears_agent_usage` | no |
-| BR-11 | test-case | `tools/delegate/tests/test_run_outcome.py::AgentUsageTest::test_phase_agents_encoding` | no |
-| AC-1 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_nine_phases_sum_to_the_run` | no |
-| AC-2 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_lite_skips_and_escalation` | yes |
-| AC-3 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_no_history_line_is_unchanged` | yes |
-| AC-4 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_pr_ready_reads_the_worktree_copy` | no |
-| AC-5 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_bad_timestamps_drop_one_contribution` | yes |
-| AC-6 | test-case | `tools/delegate/tests/test_run_outcome.py::AgentUsageTest::test_fresh_clears_agent_usage` | no |
-| AC-8 | test-case | `tools/delegate/tests/test_run_outcome.py::PhaseSecondsTest::test_repeated_completion_is_summed` | no |
+| BR-1 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_pr_ready_reads_the_worktree_copy` | no |
+| BR-2 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_lite_skips_and_escalation` | yes |
+| BR-3 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_repeated_completion_is_summed` | no |
+| BR-5 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_no_history_line_is_unchanged` | yes |
+| BR-6 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_bad_timestamps_drop_one_contribution` | yes |
+| BR-8 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_nine_phases_sum_to_the_run` | no |
+| BR-10 | test-case | `tools/delegate/tests/test_run_outcome.py::TestAgentUsage::test_fresh_clears_agent_usage` | no |
+| BR-11 | test-case | `tools/delegate/tests/test_run_outcome.py::TestAgentUsage::test_phase_agents_encoding` | no |
+| AC-1 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_nine_phases_sum_to_the_run` | no |
+| AC-2 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_lite_skips_and_escalation` | yes |
+| AC-3 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_no_history_line_is_unchanged` | yes |
+| AC-4 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_pr_ready_reads_the_worktree_copy` | no |
+| AC-5 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_bad_timestamps_drop_one_contribution` | yes |
+| AC-6 | test-case | `tools/delegate/tests/test_run_outcome.py::TestAgentUsage::test_fresh_clears_agent_usage` | no |
+| AC-8 | test-case | `tools/delegate/tests/test_run_outcome.py::TestPhaseSeconds::test_repeated_completion_is_summed` | no |
 
 ## Technical Notes
 

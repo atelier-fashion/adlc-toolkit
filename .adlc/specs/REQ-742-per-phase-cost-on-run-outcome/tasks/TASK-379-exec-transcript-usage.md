@@ -33,8 +33,8 @@ Read the exec session's own token usage from its transcript and record it per ph
 
 | rule | kind | artifact | benign_path |
 |------|------|----------|-------------|
-| BR-4 | test-case | `tools/adlc/tests/test_usage_record.py::UsageRecordTest::test_attributes_by_phase_interval` | yes |
-| BR-9 | test-case | `tools/adlc/tests/test_usage_record.py::UsageRecordTest::test_engine_records_session_usage_at_terminal` | no |
+| BR-4 | test-case | `tools/adlc/tests/test_usage_record.py::TestUsageRecord::test_attributes_by_phase_interval` | yes |
+| BR-9 | test-case | `tools/adlc/tests/test_usage_record.py::TestUsageRecord::test_engine_records_session_usage_at_terminal` | no |
 
 ## Technical Notes
 

@@ -30,10 +30,10 @@ modes print the same output on a log whose lines carry the new objects (BR-11).
 
 | rule | kind | artifact | benign_path |
 |------|------|----------|-------------|
-| BR-7 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::CostTest::test_median_and_p90_per_phase` | no |
-| BR-11 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::CostTest::test_existing_reports_ignore_the_new_objects` | yes |
-| AC-7 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::CostTest::test_existing_reports_ignore_the_new_objects` | yes |
-| AC-9 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::CostTest::test_median_and_p90_per_phase` | no |
+| BR-7 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::TestCost::test_median_and_p90_per_phase` | no |
+| BR-11 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::TestCost::test_existing_reports_ignore_the_new_objects` | yes |
+| AC-7 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::TestCost::test_existing_reports_ignore_the_new_objects` | yes |
+| AC-9 | test-case | `tools/delegate/tests/test_check_run_outcomes.py::TestCost::test_median_and_p90_per_phase` | no |
 
 ## Technical Notes
 
