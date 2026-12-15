@@ -1,0 +1,10 @@
+[{"ref":"A1","disposition":"fixed","note":"BR-6 gains who may request and cancel a purge: workspace owners only; anyone else gets 404"},
+{"ref":"A2","disposition":"fixed","note":"BR-3 names memberships and every other row that references the workspace"},
+{"ref":"A3","disposition":"fixed","note":"BR-4 has the job lock the workspace row and re-check purgeRequestedAt before deleting"},
+{"ref":"A4","disposition":"fixed","note":"BR-4 re-checks archivedAt at run time, and unarchiving clears purgeRequestedAt"},
+{"ref":"A5","disposition":"fixed","note":"PurgeLog and the workspace record who requested the purge"},
+{"ref":"A6","disposition":"fixed","note":"BR-2: a repeat request while one is pending returns 409 and changes nothing"},
+{"ref":"A7","disposition":"fixed","note":"BR-4: cancel returns 204, 409 when no purge is pending, 404 when the workspace is gone"},
+{"ref":"A8","disposition":"fixed","note":"BR-6 orders the checks: role first (404), then archived (409)"},
+{"ref":"A9","disposition":"deferred","note":"Failure alerting for the nightly job belongs to the job runner's own monitoring REQ"},
+{"ref":"A10","disposition":"fixed","note":"Out of Scope names backups and states the purge removes live data only"}]
