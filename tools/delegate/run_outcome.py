@@ -1083,6 +1083,11 @@ def cmd_record_verify(args):
             "loops": loops if loops is not None else (kept if kept is not None else 0),
             "consolidatedAt": _iso_now(),
         }
+        # verify.panel (REQ-744 BR-8, shared with REQ-745) is written by
+        # verify_panel.py at dispatch, before any finding exists; a re-record of
+        # the findings keeps it as it was.
+        if "panel" in current:
+            data["verify"]["panel"] = current["panel"]
         sync_declined(data)
 
     data = _update(args.state, mutate)

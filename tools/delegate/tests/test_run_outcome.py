@@ -630,6 +630,24 @@ def test_record_verify_normalises_and_marks_fixed(tmp_path):
     assert json.loads(state.read_text())["verify"]["findings"] == []
 
 
+def test_record_verify_keeps_verify_panel(tmp_path):
+    """REQ-744 BR-8: verify.panel is written at dispatch; a findings re-record keeps it."""
+    panel = [{"agent": "test-auditor", "status": "dispatched", "slicePaths": ["a.py"], "model": "sonnet"}]
+    state = _write(tmp_path, _state(verify={"panel": panel}))
+    findings = [{"severity": "Major", "file": "a.py", "title": "Gap", "class": "missing-test"}]
+    for loops in ("0", "1"):
+        out = _run("record-verify", "--state", str(state), "--findings", "-", "--loops", loops,
+                   stdin=json.dumps(findings))
+        assert out.returncode == 0, out.stderr
+        assert json.loads(state.read_text())["verify"]["panel"] == panel
+
+
+def test_record_verify_without_a_panel_writes_none(tmp_path):
+    state = _write(tmp_path, _state())
+    _run("record-verify", "--state", str(state), "--findings", "-", stdin="[]")
+    assert "panel" not in json.loads(state.read_text())["verify"]
+
+
 def test_record_verify_rejects_bad_input(tmp_path):
     state = _write(tmp_path, _state())
     assert _run("record-verify", "--state", str(state), "--findings", "-", stdin="{not json").returncode == 2
