@@ -193,10 +193,10 @@ def _sibling(name):
     Loaded lazily, so a state written before REQ-722 never needs any of them,
     and its line is built exactly as before.
     """
-    # One of five by-path loaders, kept alike: cross_family._load_sibling,
-    # _machine_config._model_family, arbiter._sibling and
+    # One of six by-path loaders, kept alike: cross_family._load_sibling,
+    # _machine_config._model_family, arbiter._sibling, spec_attack._sibling and
     # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or
-    # fails to) belongs in all five.
+    # fails to) belongs in all six.
     if name not in _SIBLINGS:
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
         try:

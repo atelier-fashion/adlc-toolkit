@@ -1,7 +1,7 @@
 ---
 id: TASK-359
 title: "spec_attack.py: the spec-attack record, dispositions, spec-mode declines, report and PR section"
-status: draft
+status: complete
 parent: REQ-740
 created: 2026-12-15
 updated: 2026-12-15

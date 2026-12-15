@@ -1618,3 +1618,22 @@ def test_free_text_keeps_the_limit_and_one_marker():
     text = A._free("x" * 300 + " AWS AKIA" + "A" * 16)
     assert len(text) <= 200 and "AKIA" not in text
     assert A._free("NAME_TOKEN=abcdefghij NAME_TOKEN=klmnopqrst") == "[REDACTED] [REDACTED]"
+
+
+# --- the shape check, parameterised by ref pattern (REQ-740) -----------------------
+
+def test_phase5_shape_check_is_unchanged_by_the_ref_parameter():
+    """REQ-740 TASK-359: check_shape and parse_reply take a ref pattern so the spec
+    attack's ``A…`` refs reuse them. With no pattern they are Phase 5's, byte for
+    byte: ``F…`` refs only, and the same "not F<number>" problem."""
+    phase5 = {"verdicts": [_v("F1", "upheld", "Critical")]}
+    spec = {"verdicts": [_v("A1", "upheld", "Critical")]}
+    assert A.check_shape(phase5) == (phase5 | {"observations": []}, None)
+    assert A.check_shape(spec) == (None, "verdict 1 has a ref that is not F<number>")
+    assert A.parse_reply(json.dumps(spec)) == (None, "verdict 1 has a ref that is not F<number>")
+    assert A.parse_reply(json.dumps(phase5))[1] is None
+    spec_re = A.re.compile(r"A[0-9]{1,4}")
+    assert A.check_shape(spec, spec_re)[1] is None
+    assert A.parse_reply(json.dumps(phase5), spec_re) == (None, "verdict 1 has a ref that is not A<number>")
+    assert A.check_shape.__defaults__ == (A._REF_RE,) and A.parse_reply.__defaults__ == (A._REF_RE,)
+    assert A._REF_RE.pattern == "F[0-9]{1,4}" and A.REF_PATTERN == "^F[0-9]{1,4}$"
