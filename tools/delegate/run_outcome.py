@@ -847,26 +847,30 @@ def _phase_of(entry):
     return phase
 
 
-def phase_seconds(started_at, history, warnings=None):
-    """``{phase: seconds}`` for the completed phases of ``history`` (REQ-742 BR-2, BR-3).
+def phase_intervals(started_at, history, warnings=None):
+    """``[(phase, start, end)]`` for the completed, non-skipped phases of ``history``, as
+    timezone-aware datetimes, in history order (REQ-742 BR-2, BR-3).
 
     The history is read in its written order, with a cursor that starts at
-    ``started_at``. A completion entry (a ``phase`` 0–8 and a ``completedAt``) adds
-    ``completedAt - cursor`` to its phase, unless it is ``"skipped": "lite"``, and
-    moves the cursor to its ``completedAt``; an ``{"event": "escalated"}`` entry moves
-    the cursor to its ``at`` and adds nothing. A phase completed twice (a resume, an
-    escalation) is summed. Intervals are wall-clock: idle time between sessions is in
-    them, once. A timestamp that does not parse, or an end before the cursor, adds
-    nothing and appends one line to ``warnings`` (BR-6); a backwards end still moves
-    the cursor, an unparseable one does not. ``started_at`` that does not parse gives
-    ``{}``. Seconds are whole, truncated."""
+    ``started_at``. A completion entry (a ``phase`` 0–8 and a ``completedAt``) yields
+    ``(phase, cursor, completedAt)`` unless it is ``"skipped": "lite"``, and moves the
+    cursor to its ``completedAt``; an ``{"event": "escalated"}`` entry moves the cursor
+    to its ``at`` and yields nothing. Intervals are wall-clock: idle time between
+    sessions is in them, once. A timestamp that does not parse, or an end before the
+    cursor, yields nothing and appends one line to ``warnings`` (BR-6); a backwards end
+    still moves the cursor, an unparseable one does not. ``started_at`` that does not
+    parse yields ``[]``. The one interval rule: :func:`phase_seconds` sums it, and the
+    exec engine's transcript reader (``tools/adlc/usage_record.py``) attributes usage
+    by it."""
     warnings = warnings if warnings is not None else []
     cursor = _parse_iso(started_at)
-    if cursor is None or not isinstance(history, list):
-        if started_at is not None and cursor is None and isinstance(history, list) and history:
+    if not isinstance(history, list):
+        return []
+    if cursor is None:
+        if started_at is not None and history:
             warnings.append("phaseSeconds: startedAt is not a timestamp; no phase seconds")
-        return {}
-    seconds = {}
+        return []
+    out = []
     for index, entry in enumerate(history):
         if not isinstance(entry, dict):
             continue
@@ -889,8 +893,18 @@ def phase_seconds(started_at, history, warnings=None):
             warnings.append(f"phaseSeconds: history entry {index} (phase {phase}) "
                             "ends before the entry before it; dropped")
         elif entry.get("skipped") != "lite":
-            seconds[phase] = seconds.get(phase, 0) + int((end - cursor).total_seconds())
+            out.append((phase, cursor, end))
         cursor = end
+    return out
+
+
+def phase_seconds(started_at, history, warnings=None):
+    """``{phase: seconds}``: :func:`phase_intervals` summed per phase, so a phase
+    completed twice (a resume, an escalation) reports one total. Seconds are whole,
+    truncated."""
+    seconds = {}
+    for phase, start, end in phase_intervals(started_at, history, warnings):
+        seconds[phase] = seconds.get(phase, 0) + int((end - start).total_seconds())
     return seconds
 
 

@@ -1,7 +1,7 @@
 ---
 id: TASK-379
 title: "Exec engine: per-phase session usage from the transcript, declared by exec.usage_transcript"
-status: draft
+status: complete
 parent: REQ-742
 created: 2026-12-15
 updated: 2026-12-15

@@ -48,7 +48,8 @@ import fence_run as fr  # noqa: E402
 import harness_adapter as ha  # noqa: E402
 import launch_record as lr  # noqa: E402
 import sandbox_roots as sr  # noqa: E402
-import session_record as srec  # noqa: E402
+import session_record as srec
+import usage_record as ur  # noqa: E402
 import toolkit_root  # noqa: E402
 
 MAX_CONCURRENT = 5
@@ -3294,10 +3295,52 @@ class Orchestrator(object):
         run.write_primary_state(merged)
         run.save()
 
+    def _record_usage(self, run, tool):
+        """REQ-742 BR-4, ADR-6: on a block declaring ``usage_transcript``, the session's own token
+        usage, read from its transcript (bound to the launch by the session id its stdout
+        reported) and attributed per phase by the run-outcome line's interval rule, written to
+        the primary-path state as ``agentUsage`` entries with agent ``session``, replacing any an
+        earlier terminal wrote. Usage is telemetry: a transcript that cannot be bound or read,
+        or any other failure, writes nothing and logs one ``usage_record_read`` line, and
+        nothing here changes the run's outcome."""
+        spec = self.adapter(run).block.get("usage_transcript")
+        if not spec:
+            return
+        detail = {"req": run.req, "result": ur.UNREAD, "path": None, "reason": None,
+                  "records": 0, "unattributed": 0, "phases": 0}
+        try:
+            read = ur.read(spec, run.exec.get("sessionId"), self.environ.get("HOME"),
+                           run.exec.get("launchStarted"))
+            detail.update(result=read["result"], path=read["path"], reason=read["reason"],
+                          records=len(read["records"]))
+            if read["result"] == ur.READ:
+                state = run.read_primary_state()
+                if not isinstance(state.get("phaseHistory"), list):
+                    state = run.read_wc_state()
+                ro = ur.load_run_outcome(self.toolkit)
+                by_phase, unattributed = ur.attribute(read["records"], state.get("startedAt"),
+                                                      state.get("phaseHistory"), ro)
+                detail.update(unattributed=unattributed, phases=len(by_phase))
+                if by_phase:
+                    path = run.file("agent-usage.json")
+                    el.atomic_json(path, ur.entries(by_phase))
+                    argv = [self.box(run).tools["sh"], tool, "record-agent-usage", "--state",
+                            run.primary_state_path(), "--entries", path, "--replace",
+                            ur.SESSION_AGENT]
+                    self.box(run).tool(argv, run.path)
+        except Exception as exc:  # noqa: BLE001 — telemetry never changes a run's outcome
+            detail.update(result=ur.UNREAD, reason="the usage read failed: %s" % type(exc).__name__)
+        try:
+            self.box(run).log("usage_record_read", [detail["result"], str(detail["records"])],
+                              run.path, None, detail=detail)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _emit(self, run, terminal, reason=""):
         tool = os.path.join(self.toolkit, "tools", "delegate", "emit-run-outcome.sh")
         if not os.path.exists(tool):
             return
+        self._record_usage(run, tool)
         # `--req` names the run when its state does not: a launch the harness refused before
         # the session wrote anything (BUG-305). A `req` in the state is still read first.
         argv = [self.box(run).tools["sh"], tool, "--state", run.primary_state_path(),

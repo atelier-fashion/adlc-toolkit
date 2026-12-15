@@ -304,7 +304,10 @@ _EXEC_KEYS = set(_EXEC_REQUIRED) | {
     # REQ-662 ADR-32: a close-out that is a fresh launch, not a resume.
     "close_out",
     # REQ-662 ADR-32: user files whose presence alone refuses a launch.
-    "bypass_config_files"} | set(_EXEC_FORM_KEYS)
+    "bypass_config_files",
+    # REQ-742 ADR-6: where the session transcript the session's own token usage is read from
+    # lives, and which records carry it.
+    "usage_transcript"} | set(_EXEC_FORM_KEYS)
 _EXEC_OUTPUT_REQUIRED = ("format", "source", "final_message", "session_id")
 #: Where the parsed output holds each field. ``denials`` is the list a run's refusals land in.
 #: ``error_message`` is the harness's own message on a turn it ended itself, kept apart from the
@@ -1657,6 +1660,70 @@ def _exec_denial_transcript(src, block):
                                    "no empty segment)" % value)
 
 
+#: ``exec.usage_transcript``'s keys, every one required (REQ-742 ADR-6): where the session
+#: transcript lives (``root``, ``dir``, ``name``), which records carry usage (``record``),
+#: and where in such a record the message id, its time and its usage counts are.
+USAGE_TRANSCRIPT_KEYS = ("root", "dir", "name", "record", "id", "timestamp", "usage", "fields")
+_USAGE_FIELD_RE = re.compile(r"^[a-z0-9_]{1,64}\Z")
+_USAGE_DIR_RE = re.compile(r"^[A-Za-z0-9_.*-]*\Z")
+_USAGE_NAME_RE = re.compile(r"^[A-Za-z0-9_.{}-]+\Z")
+
+
+def _exec_usage_transcript(src, block):
+    """``usage_transcript: {root, dir, name, record, id, timestamp, usage, fields}`` (REQ-742
+    ADR-6), optional: the session transcript the engine reads the session's own token usage
+    from, after the harness exits. ``root`` is a path under ``$HOME/``; ``dir`` one directory
+    level below it (``*`` at most once, letters, digits, ``.``, ``_``, ``-``), or empty for
+    none; ``name`` a file name holding ``{session_id}`` exactly once and no other
+    placeholder, so the transcript is the launch's own session's. ``record`` is ``{key,
+    equals}``, the records that carry usage; ``id``, ``timestamp`` and ``usage`` are key paths
+    into such a record; ``fields`` the non-empty list of usage counts summed into tokens."""
+    if "usage_transcript" not in block:
+        return
+    field = "exec.usage_transcript"
+    spec = _need_map(src, field, block["usage_transcript"])
+    _unknown(src, field + ".", spec, set(USAGE_TRANSCRIPT_KEYS))
+    for key in USAGE_TRANSCRIPT_KEYS:
+        if key not in spec:
+            raise AdapterError(src, "%s.%s" % (field, key), "is required: usage_transcript is "
+                               "{%s} (REQ-742 ADR-6)" % ", ".join(USAGE_TRANSCRIPT_KEYS))
+    _home_path(src, field + ".root", _need_str(src, field + ".root", spec["root"]))
+    directory = _need_str(src, field + ".dir", spec["dir"])
+    if not _USAGE_DIR_RE.match(directory) or directory.count("*") > 1 or directory in (".", ".."):
+        raise AdapterError(src, field + ".dir", "%r must be one directory name below root: no "
+                           "`/`, at most one `*`, and otherwise letters, digits, `.`, `_` and `-`"
+                           % directory)
+    name = _need_str(src, field + ".name", spec["name"])
+    stripped = name.replace("{session_id}", "")
+    if (not _USAGE_NAME_RE.match(name) or name.count("{session_id}") != 1 or "{" in stripped
+            or "}" in stripped):
+        raise AdapterError(src, field + ".name", "%r must be a file name holding {session_id} "
+                           "exactly once and no other placeholder: the transcript is the "
+                           "launch's own session's" % name)
+    rfield = field + ".record"
+    record = _need_map(src, rfield, spec["record"])
+    _unknown(src, rfield + ".", record, {"key", "equals"})
+    for key in ("key", "equals"):
+        if key not in record:
+            raise AdapterError(src, "%s.%s" % (rfield, key), "is required: record is {key, equals}")
+    if not _KEY_PATH_RE.match(_need_str(src, rfield + ".key", record["key"])):
+        raise AdapterError(src, rfield + ".key", "%r is not a dotted key path" % record["key"])
+    _need_str(src, rfield + ".equals", record["equals"])
+    for key in ("id", "timestamp", "usage"):
+        value = _need_str(src, "%s.%s" % (field, key), spec[key])
+        if not _KEY_PATH_RE.match(value):
+            raise AdapterError(src, "%s.%s" % (field, key), "%r is not a dotted key path (`key` "
+                               "or `a.b`, no empty segment)" % value)
+    items = _need_list(src, field + ".fields", spec["fields"])
+    if not items:
+        raise AdapterError(src, field + ".fields", "must not be empty: a record's tokens are "
+                           "the sum of these usage counts (REQ-742 ADR-6)")
+    for k, item in enumerate(items):
+        if not _USAGE_FIELD_RE.match(_need_str(src, "%s.fields[%d]" % (field, k), item)):
+            raise AdapterError(src, "%s.fields[%d]" % (field, k), "%r is not a usage count name "
+                               "(lowercase letters, digits and `_`)" % item)
+
+
 def _exec_shell_timeout(src, spec):
     """``shell_timeout_s: {value, verified, delegate}`` (REQ-662 BR-10). ``supported`` means a
     verified value of at least ``DELEGATE_MIN_TIMEOUT_S``; ``verified`` is ``true`` or
@@ -1912,6 +1979,7 @@ def _exec_block(src, block, data, toolkit=None):
                                % exc)
     _exec_output(src, block)
     _exec_denial_transcript(src, block)
+    _exec_usage_transcript(src, block)
     _exec_denial_continues(src, block)
     _exec_child_token_login(src, block)
     _exec_session_record(src, block)
