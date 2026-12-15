@@ -23,7 +23,7 @@ Covers BR-10, BR-13, BR-14 and BR-23 (no rerun on an unchanged head), and AC-3, 
 ## Files to Create/Modify
 
 - `tools/delegate/innovate_gate.py` — new:
-  - `MANIFEST_KEYS`, `load_manifest(worktree, commit, spec_dir)`, which reads with `git
+  - `MANIFEST_KEYS` (including `existingWhy`, the reason required when `existing` is null), `load_manifest(worktree, commit, spec_dir)`, which reads with `git
     cat-file` at the commit;
   - `parse_junit(path)`, which returns `{id: status, …}` plus failure messages and types,
     and refuses DOCTYPE, ENTITY and oversize input;

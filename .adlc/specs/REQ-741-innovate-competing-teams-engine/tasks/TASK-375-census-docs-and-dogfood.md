@@ -25,11 +25,14 @@ Covers BR-24, and AC-1 (the dogfood) and AC-32 (`/manifest` ignores `innovate/` 
   - the Workflows paragraph names `adlc-innovate.workflow.js`;
   - the Codex budget row ("All 17 skills listed … 6,107 characters") is either re-measured
     with `codex debug prompt-input` in a sandbox home, or reworded to say when the count
-    was measured (LESSON-403).
+    was measured (LESSON-403);
+  - line 67's "exposes all 17 root-level `<skill>/SKILL.md` directories" gets the same
+    re-measure-or-reword rule (add it to the architecture's census table).
 - `template-drift/SKILL.md` — Step 3d iterates every toolkit `workflows/*.workflow.js` plus
   `README.md`, not the hardcoded `adlc-sprint.workflow.js`. The surface line at the top
-  names the glob.
+  names the glob, and line 266, which names only `adlc-sprint.workflow.js`, follows Step 3d.
 - `init/SKILL.md`:
+  - line 251, which names only `adlc-sprint.workflow.js`, names the workflows glob;
   - the directory sketch adds `adlc-innovate.workflow.js`;
   - Step 5's gitignore fence adds `.adlc/specs/*/innovate-*.json`.
 - `.gitignore` — `.adlc/specs/*/innovate-*.json`.

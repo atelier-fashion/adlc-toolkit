@@ -49,6 +49,7 @@ AC-23, AC-26 to AC-28, AC-31, AC-33 and AC-34.
 - [ ] `preflight` lifts the phase, `architecture.md` and `tasks/` refusals under an
   `in-progress` mark (`run: resume`) or a `stopped` mark (`run: new-run`). It allows a REQ
   that `/proceed` left at Phase 1 longer than the window ago (benign).
+- [ ] Benign `preflight` tests clear `CI` and `ADLC_EXEC_RUN` from the child environment, so they pass where CI sets them.
 - [ ] `preflight` refuses a non-interactive caller (`ADLC_EXEC_RUN` set, `CI` true,
   `--caller subagent` or `workflow-leaf`, AC-9) and a harness with neither dispatch route
   (AC-34). It passes `--caller interactive` with no marker (benign), and prints `mode:
@@ -95,7 +96,7 @@ AC-23, AC-26 to AC-28, AC-31, AC-33 and AC-34.
   files outside `innovate` is byte-identical before and after (AC-23).
 - [ ] `team-prompt` names only its own stance, directive, worktree, branch and state file.
   `check-prompts` exits 1 on a crafted prompt that holds another team's worktree path or
-  branch, and 0 on the real prompts (AC-12).
+  branch, and 0 on the real prompts (AC-12). It matches a path or branch only at a boundary (followed by `/`, whitespace, a quote or the end), so stances `ideal` and `ideal-x` both pass (benign case).
 - [ ] `team-done`:
   - `--outcome halted --reason "validation failed 3 times at Phase 3"` eliminates that entry
     `build-failed` and changes no other entry (AC-6);

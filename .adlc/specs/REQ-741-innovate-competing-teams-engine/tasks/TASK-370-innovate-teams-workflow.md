@@ -27,7 +27,7 @@ given), and AC-6 (the engine side) and AC-12 (the engine side).
     stance");
   - a `// ==== BEGIN PURE ====` / `// ==== END PURE ====` section holding:
     - `TEAM_RESULT` (schema: `stance`, `outcome` `built` or `halted`, optional `reason`);
-    - `agentTypeFor(name, ns)`, the same pure helper as `adlc-sprint.workflow.js`;
+    - `agentTypeFor(name, ns)` with the `normalizeAgentNamespace` and `AGENT_NAMESPACES` it calls, copied from `adlc-sprint.workflow.js`; the byte-identity test compares all three;
     - `checkIsolation(teams)`: every prompt free of every other team's `worktree` and
       `branch`; the stances unique and matching `^[a-z][a-z0-9-]{1,30}$`;
     - `normalizeResult(stance, value)`: null or a thrown leaf → `{stance, outcome:

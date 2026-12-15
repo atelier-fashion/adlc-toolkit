@@ -19,6 +19,7 @@ Covers BR-6, BR-10 (the tester's contract), BR-11 and BR-12 (the team's rules), 
 
 ## Files to Create/Modify
 
+- `tools/adlc/agents_render.py` — `_SHIPPED_DEFAULTS` gains `"tester": ("implementer", "opus")` (task-implementer's tier and model) and `"comparator": ("reviewer", "opus")` (correctness-reviewer's), and the comment above it names both as REQ-741 agents. Without this, `test_every_agent_file_is_registered` fails and neither agent reaches the rendered `agents.json` goldens.
 - `agents/tester.md` — new.
   - Frontmatter: `name: tester`, `tier: implementer`, tools `Read, Grep, Glob, Bash, Edit,
     Write`, and the rendered `model:` line.
@@ -87,6 +88,8 @@ Covers BR-6, BR-10 (the tester's contract), BR-11 and BR-12 (the team's rules), 
   `fence_census.coverage_problems` stays empty and the four exec census goldens are
   unchanged.
 - [ ] `render-parity`, `sync-surface-parity` and `manifest-parity` are clean on the tree.
+- [ ] `tools/adlc/tests/test_agents_render.py` passes, and `harness_render.write_goldens()` reports all three `agents.json` files, each listing `tester` and `comparator`.
+- [ ] No exec-delivered text (`validate/SKILL.md` included) names an `innovate/references/` path, which `fence_census._REFERENCE_RE` would pull into the exec set.
 
 ## Verification
 

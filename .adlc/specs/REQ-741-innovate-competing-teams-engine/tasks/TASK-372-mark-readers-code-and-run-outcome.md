@@ -35,15 +35,16 @@ workflow engines) and AC-20 (the line itself).
   over lines carrying the object beside `adversary` and `arbiter`, reads the same values it
   reads without it.
 - `tools/adlc/sprint_exec.py`:
+  - a module constant `INNOVATE_MARKS = ("in-progress", "stopped")`;
   - `_prepare` reads `<primary>/<spec dir>/pipeline-state.json` from disk and raises `Refused`
-    when `innovate.status` is a mark status, naming the status and the ways forward (in
+    when `innovate.status` is in `INNOVATE_MARKS`, or when the file exists but does not parse (fail closed), naming the status and the ways forward (in
     prose: resume with the innovate skill, or `--release` a stopped run);
   - `innovate` joins `PRIMARY_OWNED`, so a close-out never carries a worktree copy over it.
 - `tools/adlc/tests/test_exec_launch.py` — a held REQ is refused before any worktree or child
   process, under both marks. A `released` or `shipped` object, or none, launches as before
   (benign).
 - `workflows/adlc-sprint.workflow.js`:
-  - `ELIGIBILITY_SCHEMA` gains an optional `innovate` string (enum `in-progress`, `stopped`);
+  - a frozen `INNOVATE_MARKS = ['in-progress', 'stopped']` inside the PURE section, exported by the guarded `module.exports`; `ELIGIBILITY_SCHEMA` (which sits after END PURE) gains an optional `innovate` string with `enum: [...INNOVATE_MARKS]`, and `selectEligible` reads `INNOVATE_MARKS`;
   - `preflightPrompt` tells the agent to copy `innovate.status` from the primary-path
     `pipeline-state.json` when it is one of those two;
   - the pure `selectEligible` forces such a record ineligible with reason
@@ -55,9 +56,9 @@ workflow engines) and AC-20 (the line itself).
   its keys, that it is strings only, and its place before `adversary`. Prose only: no fence
   is added, moved or changed.
 - `tools/delegate/tests/test_innovate_mark_parity.py` — new. The mark statuses are one set in
-  three places: `innovate.MARK_STATUSES`, the enum in `ELIGIBILITY_SCHEMA` (read through
-  `workflows/tests/_load-pure.js` via `node`, skipped with a reason when `node` is absent),
-  and the set `sprint_exec._prepare` refuses on.
+  three places: `innovate.MARK_STATUSES`, `INNOVATE_MARKS` read through
+  `workflows/tests/_load-pure.js` via `node` (skipped with a reason when `node` is absent),
+  and `sprint_exec.INNOVATE_MARKS`.
 
 ## Acceptance Criteria
 
@@ -102,8 +103,7 @@ workflow engines) and AC-20 (the line itself).
   "eight") in every file that carries them, so leave the comment here alone, to keep the
   footprint disjoint.
 - **Where `_prepare` finds the file.** It already resolves the REQ's spec directory under the
-  primary path. Read the JSON with the existing strict reader. A malformed file is already a
-  refusal there, and is not changed here.
+  primary path. `read_primary_state` returns `{}` for malformed JSON, so do not rely on it for the mark: read the file with a strict parse and refuse when it exists and does not parse. A missing file launches as before.
 - **The workflow preflight agent** has no filesystem in some harnesses. The prompt asks it to
   report the field, and the pure function enforces it. If the agent omits the field, the REQ
   is still caught by `/proceed`'s own Step-0 refusal when its runner starts (TASK-373), which

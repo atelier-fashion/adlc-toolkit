@@ -116,4 +116,4 @@ Covers:
   style. `test_exec_prompt` anchors on rules 7 and 8, which do not move.
 - **`/status` fence.** Follow the file's existing fence style (`ADLC_TOOLKIT_ROOT` resolution
   as in the other fences there). `innovate.py status` exits 0 and prints one block per state
-  file (TASK-367). Use a `for` loop over the glob that is a no-op when nothing matches.
+  file (TASK-367). Do not loop over a glob (zsh aborts on an unmatched glob, LESSON-335): use `find .adlc/specs -mindepth 2 -maxdepth 2 -name pipeline-state.json -type f | sort | while IFS= read -r f`, and call `command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py"`. No `proceed/*.md` text names an `innovate/references/` path (exec census).

@@ -484,7 +484,7 @@ test and a status per test. `gate-manifest.json`:
   exception from the call as a failure whose message starts with the exception's name. So
   an import failure in a test body is told apart from an assertion.
 - **Benchmarks.** A benchmark prints its value as the last non-empty stdout line.
-- **`existing: null`** means the repo has no suite. The tester sets it with a reason, and
+- **`existing: null`** means the repo has no suite. The tester sets it with a reason in the manifest's `existingWhy` key, and
   `gate-check`'s pass line, the pick view and the report all show it to the operator.
 
 The first version claims **pytest** only: the fixtures prove the contract with pytest's own
@@ -496,7 +496,7 @@ tester declares it here, and the baseline run on the gate commit proves it runs.
 
 **ADR-7: The mark readers.** The exec engine reads the mark in code before launch, which is
 deterministic and costs no prompt change. The workflow engine's preflight is an agent leaf
-with no filesystem, so the agent reports the field and pure JS enforces it. `/proceed` and the
+whose JS runtime has no filesystem, so the agent reports the field and pure JS enforces it. `/proceed` and the
 legacy `/sprint` read it by prose, beside the existing prose eligibility rules. A fence in
 `proceed/phase-0-setup.md` would shift every later fence id in that file and every exec
 census golden. The prose avoids "run `/innovate`" and backticked agent names, so
@@ -558,7 +558,7 @@ with the object present.
 **ADR-11: "In flight" (BR-1) is decided by code, on recorded facts.** A REQ is in flight
 when its state:
 
-- has an `exec` record whose `status` is not terminal; or
+- has an `exec` object and a top-level `status` not in `sprint_exec.TERMINAL`; or
 - has phase keys, no `innovate` object, `completed: false`, and a newest timestamp
   (`phaseHistory[].completedAt`, `startedAt`, or the state file's mtime) less than
   `IN_FLIGHT_SECONDS` (7200) old.
