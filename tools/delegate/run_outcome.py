@@ -15,8 +15,10 @@ Subcommands::
         or "-"). ``emit-run-outcome.sh`` appends it to the log.
         ``--terminal rejected`` is a usage error with any engine but ``exec``,
         and its line has an empty ``blocked_reason`` (REQ-719 BR-18). The
-        nested values are three optional objects, last: ``adversary``, present
-        only when the state has a ``specAttack`` record (REQ-740 BR-11), then
+        nested values are four optional objects, last: ``innovate``, present
+        only when the state has an ``innovate`` key (REQ-741 BR-21), then
+        ``adversary``, present only when the state has a ``specAttack`` record
+        (REQ-740 BR-11), then
         ``crossFamily``, present only when the state recorded a cross-family
         review (REQ-722 BR-13), then ``arbiter``, present only when the state
         has an ``arbiter`` record (REQ-723 BR-14). A line for a state written
@@ -109,21 +111,23 @@ SEVERITY_MAP = {
 }
 
 # The documented key list, in emission order. The structural test pins it.
-# `adversary` (REQ-740 BR-11), `crossFamily` (REQ-722 BR-13) and then `arbiter`
-# (REQ-723 BR-14) are last, so a reader that finds a flat key by its first
-# occurrence never reads a nested one, and each is optional: emitted only when the
-# state holds something for it (OPTIONAL_KEYS). `adversary` goes first among them
-# and has no `status` key (REQ-740 ADR-5): check-run-outcomes.sh reads `arbiter` as
-# the last `"arbiter":{` with no `{` after it and the cross-family block by scanning
-# `"status":"` to the end of the line, and an object after either would break both.
+# `innovate` (REQ-741 BR-21), `adversary` (REQ-740 BR-11), `crossFamily` (REQ-722
+# BR-13) and then `arbiter` (REQ-723 BR-14) are last, so a reader that finds a flat
+# key by its first occurrence never reads a nested one, and each is optional: emitted
+# only when the state holds something for it (OPTIONAL_KEYS). `innovate` and then
+# `adversary` go first among them and neither has a `status` key (REQ-741 ADR-10,
+# REQ-740 ADR-5): check-run-outcomes.sh reads the first `"adversary":{`, reads
+# `arbiter` as the last `"arbiter":{` with no `{` after it and the cross-family block
+# by scanning `"status":"` to the end of the line, and an object after either would
+# break both.
 KEYS = (
     "timestamp", "skill", "step", "req", "repo", "engine", "toolkit_version",
     "toolkit_sha", "terminal", "blocked_reason", "validate_retries",
     "verify_loops", "findings_critical", "findings_major", "findings_minor",
     "findings_nit", "finding_classes", "lessons_cited", "lessons_written",
-    "elapsed_s", "adversary", "crossFamily", "arbiter",
+    "elapsed_s", "innovate", "adversary", "crossFamily", "arbiter",
 )
-OPTIONAL_KEYS = ("adversary", "crossFamily", "arbiter")
+OPTIONAL_KEYS = ("innovate", "adversary", "crossFamily", "arbiter")
 # The counts inside `crossFamily`, in emission order, before its `repos` map.
 CROSS_FAMILY_COUNTS = ("findings", "cross_only", "fixed", "declined")
 # The keys of the `arbiter` object, in emission order: `passes` (the passes with an
@@ -199,8 +203,9 @@ def _sibling(name):
     ``cross_family`` holds the REQ-722 vocabularies (``SKIP_REASONS``,
     ``REVIEW_STATUSES``, ``DISPOSITIONS``, ``SOURCE``), ``model_family`` the
     one ``ModelFamily`` enum, ``arbiter`` the REQ-723 ones (``VERDICTS``,
-    ``SKIP_REASONS``, ``PASSES``) and ``spec_attack`` the REQ-740 ``adversary``
-    object (``summary``): each is read from its owner, never copied.
+    ``SKIP_REASONS``, ``PASSES``), ``spec_attack`` the REQ-740 ``adversary``
+    object (``summary``) and ``innovate`` the REQ-741 ``innovate`` object
+    (``summary``): each is read from its owner, never copied.
     Loaded lazily, so a state written before REQ-722 never needs any of them,
     and its line is built exactly as before.
     """
@@ -638,6 +643,19 @@ def adversary_summary(state):
     return _sibling("spec_attack").summary(state)
 
 
+def innovate_summary(state):
+    """The run-outcome line's ``innovate`` object (REQ-741 BR-21, ADR-10), or None when
+    the state has no ``innovate`` key, which is every state written before REQ-741 and
+    every REQ that never ran a bake-off. ``innovate.summary`` owns the object: its keys
+    (``run``, ``stances``, ``entries``, ``recommendation``, ``pick``, ``match``,
+    ``outcome``) are all strings, none is ``status`` and none is a key the line names
+    elsewhere. It is loaded only when the key is there, so any other line is built
+    exactly as before."""
+    if "innovate" not in state:
+        return None
+    return _sibling("innovate").summary(state)
+
+
 def arbiter_summary(state):
     """The run-outcome line's ``arbiter`` object (REQ-723 BR-14), or None when the
     state has no ``arbiter`` record, which is every state written before REQ-723.
@@ -884,6 +902,9 @@ def build_record(state, terminal, engine, reason="", req=None, now=None):
         "lessons_written": lessons_written,
         "elapsed_s": elapsed,
     }
+    innovate = innovate_summary(state)
+    if innovate is not None:
+        record["innovate"] = innovate
     adversary = adversary_summary(state)
     if adversary is not None:
         record["adversary"] = adversary

@@ -1,7 +1,7 @@
 ---
 id: TASK-372
 title: "Mark readers in code (exec engine, workflow preflight) and the run-outcome innovate object"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15
