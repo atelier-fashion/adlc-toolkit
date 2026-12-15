@@ -566,3 +566,15 @@ Deviations from the design above, recorded as Phase 4 found them.
   kind nor as an exclusion, so four `tools/dataset` current-tree tests failed.
   `dogfood-<name>/` is the existing "dogfood capture" exclusion, so the files moved
   there unchanged.
+- **The suites on the final tree (TASK-366, BR-15).** This REQ leaves no regression,
+  but not every suite is green in the container it was built in. The failures below
+  also fail on a clean checkout of `origin/main` there, and none of them read a file
+  this REQ changed:
+  - `tools/delegate/tests`: 18 failures (no `openai` module; running as root).
+  - `tools/adlc/tests`: 96 failures (copilot-parametrised cases, temp-directory and
+    Python 3.13 frozen-module cases, and `test_bug287_the_old_line_is_the_one_that_fails`).
+  - `tools/launch/tests`: 1 failure (`test_child_environment_holds_only_the_allowlist`).
+  - `partials/tests/run.sh`: 124 failed checks in `id-alloc`, `id-recheck-rewrite`,
+    `forge` and `plugin-route`.
+  `tools/lint-skills` (check and tests), `tools/dataset/tests` and the workflow tests
+  pass in full.
