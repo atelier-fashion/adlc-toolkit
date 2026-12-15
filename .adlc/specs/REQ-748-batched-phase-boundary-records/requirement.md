@@ -50,6 +50,7 @@ This REQ adds one CLI entry, `adlc phase`, which performs every record due at a 
 - [ ] BR-7: The proceed companions replace the per-record fences at each boundary with one `adlc phase` fence, and each fence says beside it that it does not run when the file is read (informed by LESSON-899).
 - [ ] BR-8: The workflow engine performs each boundary with one I/O leaf that runs `adlc phase`, on the Haiku tier, instead of one leaf per write.
 - [ ] BR-9: Old state files and resumed runs work unchanged. A boundary that `adlc phase` finds already recorded is a no-op that reprints its lines (informed by LESSON-719).
+- [ ] BR-10: The lessons `select` calls stay separate fences. Their output is loaded text the model must read, so batching them saves no round trip worth its cost.
 
 ## Acceptance Criteria
 
@@ -71,7 +72,7 @@ This REQ adds one CLI entry, `adlc phase`, which performs every record due at a 
 
 ## Open Questions
 
-- [ ] Should the lessons `select` calls (which load text into context) also move into `adlc phase task-start`, or stay separate because their output is large?
+- None open. Resolved by the operator on 2026-12-15: lessons `select` stays a separate fence (BR-10).
 
 ## Out of Scope
 

@@ -43,7 +43,7 @@ This REQ adds two derived facts to the line: seconds per phase, taken from `phas
 - [ ] BR-1: `phaseSeconds` is derived by `run_outcome.py` from `phaseHistory` and `startedAt` in state at emit time. The caller passes nothing (informed by REQ-648).
 - [ ] BR-2: A phase's interval runs from the previous phase's `completedAt` (Step 0 uses `startedAt`) to its own `completedAt`. A phase recorded `"skipped": "lite"` gets no key. An `{ "event": "escalated" }` entry starts a new interval and never yields a negative or doubled value.
 - [ ] BR-3: A resumed run whose `phaseHistory` has two completions of one phase reports the sum of its intervals, and an interval that spans a gap where no session was running counts once (informed by LESSON-719).
-- [ ] BR-4: `agentUsage` is written only by code that reads a usage figure the harness itself returned: the workflow runtime, the exec engine's transcript, or a harness hook that fires when a subagent stops. In a solo `/proceed` with no such hook, the orchestrating model would be the only reader of the Agent result, so nothing is written and `phaseAgents[*].tokens` is `null`, never an estimate or a figure the model relays (informed by LESSON-961).
+- [ ] BR-4: `agentUsage` is written only by code that reads a usage figure the harness itself returned: the `/sprint --workflow` runtime, which returns each `agent()` leaf's usage to the script, or the exec engine's own session transcript. The Agent tool does not hand usage back to a solo `/proceed` or to a `/sprint` subagent-mode runner, so those runs write nothing and `phaseAgents[*].tokens` is `null`, never an estimate or a figure the model relays (informed by LESSON-961).
 - [ ] BR-5: Every new key is optional and additive. A state file without them emits a line exactly as today, and no reader uses them for control flow (informed by REQ-648).
 - [ ] BR-6: The emitter still always exits 0. A malformed timestamp drops that phase's key and prints one `run-outcome:` stderr line; it never fails the emit.
 - [ ] BR-7: `check-run-outcomes.sh --cost` keeps only the latest line for each REQ, as the existing readers do, and reports per phase the run count, the median and p90 seconds and, where present, the median tokens. A phase with no data says so rather than printing 0.
@@ -71,7 +71,7 @@ This REQ adds two derived facts to the line: seconds per phase, taken from `phas
 
 ## Open Questions
 
-- [ ] Does the Claude Code Agent tool return per-agent token usage to the orchestrating session in every install mode, or only under the workflow runtime? If not, BR-4 records usage only on the engines that see it.
+- None open. Resolved by the operator on 2026-12-15: the Agent tool reports per-agent usage only under the workflow runtime. BR-4 records tokens on the workflow and exec engines, and `null` elsewhere. `phaseSeconds` covers every engine.
 
 ## Out of Scope
 

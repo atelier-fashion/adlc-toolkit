@@ -58,7 +58,7 @@ This REQ does three things:
 - [ ] BR-6: Each task lists the contracts it uses, and `task_lint.py` blocks a task that names a contract missing from the section.
 - [ ] BR-7: `task-implementer` uses contract values exactly as written in Shared Contracts. A needed value that is not listed is reported back, never invented.
 - [ ] BR-8: After each Phase-4 tier, the orchestrator runs the tier check:
-  - a scan of the tier's diff for spelling variants of a listed contract value (a case, separator or plural difference, such as `major` for `Major` or `blocked_reason` for `blocked-reason`), which blocks, plus a list of other suspect literals near a contract's producers and consumers, which is advisory;
+  - a language-agnostic scan of the string literals in the tier's diff for spelling variants of a listed contract value (a case, separator or plural difference, such as `major` for `Major` or `blocked_reason` for `blocked-reason`), which blocks, plus a list of other suspect literals near a contract's producers and consumers, which is advisory;
   - the tier's targeted tests together (REQ-743 when present, else the repo's suite).
   A violation is fixed before the next tier starts.
 - [ ] BR-9: The workflow engine runs the same tier check after each serial task group, so the engines stay in parity.
@@ -86,7 +86,7 @@ This REQ does three things:
 
 ## Open Questions
 
-- [ ] Can the BR-8 literal scan be language-agnostic (string literals that match a contract's kind), or does it need per-stack extractors?
+- None open. Resolved by the operator on 2026-12-15: the tier scan is language-agnostic, over string literals, and blocks only on spelling variants of a listed value (BR-8). Per-stack extractors are deferred until the advisory output proves too noisy.
 
 ## Out of Scope
 

@@ -44,7 +44,7 @@ This REQ makes the base check rolling:
 
 ## Business Rules
 
-- [ ] BR-1: After each Phase-4 tier completes (in a serial engine, which has no tiers, after each task), and once at Phase-5 entry before the digest or panel, the orchestrator runs `git fetch origin <integrationBranch>` followed by `adlc_trial_merge` (informed by LESSON-960, REQ-483 BR-16).
+- [ ] BR-1: After each Phase-4 tier completes (in a serial engine, which has no tiers, after each task), once at Phase-5 entry before the digest or panel, and once at Phase-7 entry before the CI wait, the orchestrator runs `git fetch origin <integrationBranch>` followed by `adlc_trial_merge` (informed by LESSON-960, REQ-483 BR-16).
 - [ ] BR-2: When the base moved and the trial merge is clean, but a new base commit touches a path the REQ changed, the base is merged in before continuing, so the panel reviews the code that will ship.
 - [ ] BR-3: When rc=1 is caused by work already on the base (no in-flight REQ involved), the base is merged in and the conflict resolved, with a `conflictsResolved` entry. Under `/sprint` the bounded append-point rule applies, else `blocked` (informed by BUG-207, LESSON-626).
 - [ ] BR-4: Halt #3 in the Autonomous Execution Contract (`proceed/SKILL.md`), today "Merge conflicts during rebase (Phase 8 / wrapup)", is amended to cover a conflict merging the integration branch at Phase 4 or Phase 5 entry, with the same R5 token `merge-conflict`. The count stays at five halt points. No new halt is added, and a solo run halts there only when the conflict cannot be resolved.
@@ -63,7 +63,7 @@ This REQ makes the base check rolling:
 - [ ] A fixture conflict with already-merged work is resolved before Phase 5 and recorded in `conflictsResolved`. With an unresolvable conflict, a solo run halts with halt #3 and R5 `merge-conflict`, and the contract text in `proceed/SKILL.md` names Phases 4–5 under halt #3.
 - [ ] A conflict with an in-flight REQ ahead still returns `blocked`, as today.
 - [ ] Step 0 prints the footprint advisory for a fixture base commit after the spec date, and continues.
-- [ ] Phase 5 never starts with `origin/<integrationBranch>` older than the fetch at its entry.
+- [ ] Phase 5 never starts with `origin/<integrationBranch>` older than the fetch at its entry, and Phase 7 runs one check at its entry.
 
 ## External Dependencies
 
@@ -76,7 +76,7 @@ This REQ makes the base check rolling:
 
 ## Open Questions
 
-- [ ] Should every phase boundary after Phase 5 (6 and 7) also re-check, or is Phase 8's authoritative gate enough there?
+- None open. Resolved by the operator on 2026-12-15: the check also runs at Phase-7 entry, because CI waits can be long; Phase 6 has none (BR-1).
 
 ## Out of Scope
 

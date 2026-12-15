@@ -50,7 +50,7 @@ LESSON-616 already says to give agents targeted runs and to run the whole suite 
 - [ ] BR-1: A baseline is keyed by the exact `origin/<integrationBranch>` SHA and the tool's own hash. It is built in a detached worktree at that SHA, never in the REQ's worktree, and stored outside every working copy (`${ADLC_HOME}` cache). A branch cannot write, edit or select its own baseline (informed by LESSON-718).
 - [ ] BR-2: A failure counts as pre-existing only when the same test ID fails in the baseline. Comparing message text or counts is not enough.
 - [ ] BR-3: `adlc tests diff` exits non-zero on any new failure and on any suite that ran zero tests (informed by REQ-595 BR-5).
-- [ ] BR-4: Targeted mode selects tests from `TestMap` for the changed paths against the base. A changed path that `TestMap` does not cover selects every suite, so selection never silently shrinks coverage.
+- [ ] BR-4: `TestMap` is derived from naming conventions (a test file named after its module, or a test directory beside its source), and `.adlc/config.yml` can override or extend it per project for runners whose layout does not follow the convention. Targeted mode selects tests from `TestMap` for the changed paths against the base. A changed path that `TestMap` does not cover selects every suite, so selection never silently shrinks coverage.
 - [ ] BR-5: `task-implementer`, `/proceed` Phase 4 and Phase 5 Step C use targeted mode, and gate each commit on its exit code (informed by LESSON-616).
 - [ ] BR-6: A new gate after Step C and before Phase 6 runs every suite in diff mode on the committed tree, after every writer has committed (informed by LESSON-947). Any new failure sends the run back to Step C. It is not a new halt point.
 - [ ] BR-7: When the base SHA moves during a run (REQ-747), the next diff builds or loads the baseline for the new SHA. It never compares against a stale one.
@@ -80,7 +80,7 @@ LESSON-616 already says to give agents targeted runs and to run the whole suite 
 
 ## Open Questions
 
-- [ ] Should `TestMap` be declared in `.adlc/config.yml` per project, or derived from naming conventions with a config override? Consumer projects have their own runners.
+- None open. Resolved by the operator on 2026-12-15: `TestMap` is derived from naming conventions, with a per-project override in `.adlc/config.yml` (BR-4).
 
 ## Out of Scope
 

@@ -47,7 +47,7 @@ The cross-family reviewer (REQ-722), the arbiter (REQ-723) and Step D are unchan
 
 ## Business Rules
 
-- [ ] BR-1: The digest is built once per REQ by code, or by one read-only explorer whose output code validates, before Step A. It lists every changed file of every touched repo, and a file missing from it fails the build (informed by LESSON-010).
+- [ ] BR-1: The digest is built once per REQ before Step A. Code builds the file list, components and hunks. One read-only Haiku explorer adds only the public surfaces touched, and code checks every surface it names against a changed file and hunk, dropping any that do not match. It lists every changed file of every touched repo, and a file missing from it fails the build (informed by LESSON-010).
 - [ ] BR-2: Each reviewer receives the digest and its slice. A slice is a starting set; every reviewer keeps Read/Grep over the whole worktree.
 - [ ] BR-3: correctness-reviewer receives every hunk and keeps a full-diff mandate. No routing or slicing ever narrows it.
 - [ ] BR-4: Each concern has one owner: logic/edge cases → correctness; security → security-auditor; test coverage and mocks → test-auditor; conventions → quality-reviewer; architecture and contracts → architecture-reviewer; BR/AC completeness and intent → reflector. Checklist sections that duplicate another owner's concern are removed from the other agents.
@@ -79,7 +79,7 @@ The cross-family reviewer (REQ-722), the arbiter (REQ-723) and Step D are unchan
 
 ## Open Questions
 
-- [ ] Should the digest builder be pure code (git + a surface extractor) or a Haiku explorer validated by code? Code is cheaper and deterministic, but "public surfaces" is language-specific.
+- None open. Resolved by the operator on 2026-12-15: code builds the digest's file list, components and hunks; a Haiku explorer adds only the public surfaces, and code validates them (BR-1).
 
 ## Out of Scope
 

@@ -49,6 +49,7 @@ This REQ adds a deterministic router: code that maps the changed paths to the re
 - [ ] BR-9: The router's code and rules are taken from somewhere the change cannot write: the installed toolkit, or, when the toolkit root is the tree under review (a symlink install or this repository), the router file as committed at `origin/<integrationBranch>`. A branch cannot route its own review away (informed by LESSON-718).
 - [ ] BR-10: Step D re-verify honours the original route: a reviewer skipped in Step A is dispatched in Step D if a Step C fix touched a path that would have routed to it.
 - [ ] BR-11: The lite lane, the cross-family reviewer and the arbiter are unaffected.
+- [ ] BR-12: A project's `.adlc/config.yml` may only narrow the skip rules (dispatch a reviewer a rule would skip), never widen them. A widening entry is refused with a line that names it, and the shipped rule applies.
 
 ## Acceptance Criteria
 
@@ -71,7 +72,7 @@ This REQ adds a deterministic router: code that maps the changed paths to the re
 
 ## Open Questions
 
-- [ ] Should a project be able to widen the skip rules in `.adlc/config.yml`, or only narrow them? Narrowing only is safer under BR-9.
+- None open. Resolved by the operator on 2026-12-15: projects may only narrow the skip rules (BR-12).
 
 ## Out of Scope
 
