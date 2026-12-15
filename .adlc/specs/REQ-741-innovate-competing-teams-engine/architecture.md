@@ -465,6 +465,7 @@ test and a status per test. `gate-manifest.json`:
   "acceptance": { "command": ["python3", "-m", "pytest", "tests/acceptance", "-p", "no:cacheprovider", "--junitxml={junit}"],
                   "timeoutSeconds": 1800, "assertionPattern": "^(assert\\b|AssertionError\\b)",
                   "tests": [ { "id": "tests.acceptance.test_rank::test_orders_by_score", "rule": "AC-3", "guard": false } ] },
+  "existingWhy": "<reason, required when existing is null>",
   "existing":   { "command": ["python3", "-m", "pytest", "-p", "no:cacheprovider", "--junitxml={junit}"], "timeoutSeconds": 3600 } | null,
   "benchmarks": [ { "name": "rank-10k", "command": ["python3", "bench/rank.py"], "timeoutSeconds": 600 } ],
   "paths": ["tests/acceptance/test_rank.py", "bench/rank.py"],
@@ -616,6 +617,7 @@ docs and their tests. It looked for lists naming six or more skill directories, 
 | `templates/instructions/AGENTS.md` | `<!-- adlc:skills -->`, filled from the skill directories by `harness_render.skill_names` | none: the new directory is picked up |
 | `README.md` "Skills" table | every skill | an `/innovate` row; the Workflows paragraph names `adlc-innovate.workflow.js` |
 | `README.md` Codex budget row ("All 17 skills listed … 6,107 characters") | a hand-kept count (LESSON-403) | re-measure, or reword so it states when the count was measured |
+| `README.md` line 67 ("exposes all 17 root-level `<skill>/SKILL.md` directories") | a hand-kept count (LESSON-403) | re-measure or reword |
 | `.claude-plugin/plugin.json`, `.github/plugin/plugin.json` (`manifest-parity`) | `skills: "./"`, `agents` absent or `[]` | none: glob; the lint must pass |
 | `init/SKILL.md` and `template-drift/SKILL.md` sync-surface blocks (`sync-surface-parity`) | surfaces, copied by glob (`agents/*.md`, `templates/*.md`, `workflows/*.workflow.js`) | none to the blocks; the lint must pass |
 | `template-drift/SKILL.md` Step 3d | `for wf in adlc-sprint.workflow.js README.md` | iterate every toolkit `*.workflow.js`, so `adlc-innovate.workflow.js` is checked; the surface line at the top names the glob |

@@ -42,7 +42,7 @@ workflow engines) and AC-20 (the line itself).
   - `innovate` joins `PRIMARY_OWNED`, so a close-out never carries a worktree copy over it.
 - `tools/adlc/tests/test_exec_launch.py` — a held REQ is refused before any worktree or child
   process, under both marks. A `released` or `shipped` object, or none, launches as before
-  (benign).
+  (benign). A primary-path state that does not parse is refused before any worktree add; a missing one launches (benign); both in `test_innovate_mark_refuses_before_launch`.
 - `workflows/adlc-sprint.workflow.js`:
   - a frozen `INNOVATE_MARKS = ['in-progress', 'stopped']` inside the PURE section, exported by the guarded `module.exports`; `ELIGIBILITY_SCHEMA` (which sits after END PURE) gains an optional `innovate` string with `enum: [...INNOVATE_MARKS]`, and `selectEligible` reads `INNOVATE_MARKS`;
   - `preflightPrompt` tells the agent to copy `innovate.status` from the primary-path

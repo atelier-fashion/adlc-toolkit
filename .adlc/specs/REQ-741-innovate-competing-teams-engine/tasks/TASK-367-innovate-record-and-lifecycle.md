@@ -43,7 +43,7 @@ AC-23, AC-26 to AC-28, AC-31, AC-33 and AC-34.
 - [ ] `preflight` refuses a malformed id before building any path. It refuses, each with its reason:
   - a cross-repo config;
   - status `complete`;
-  - an in-flight REQ (a live `exec` status, or a quiet-window state);
+  - an in-flight REQ (an `exec` object with a top-level `status` not in `sprint_exec.TERMINAL`, or a quiet-window state);
   - any `completedPhases` entry above 1, or `currentPhase` above 2 (AC-27: Phase 4 in progress);
   - an `architecture.md` or `tasks/` in the spec directory.
 - [ ] `preflight` lifts the phase, `architecture.md` and `tasks/` refusals under an
@@ -153,6 +153,8 @@ AC-23, AC-26 to AC-28, AC-31, AC-33 and AC-34.
 | AC-34 | test-case | `tools/delegate/tests/test_innovate.py::test_preflight_refuses_without_dispatch` | yes |
 
 ## Technical Notes
+
+- **Exec terminal statuses.** `innovate.py` keeps `EXEC_TERMINAL = ("merged", "rejected", "failed")`, read against the top-level `status` when an `exec` object is present; `test_innovate.py` holds it equal to `sprint_exec.TERMINAL`, loaded by path.
 
 - Exit codes follow `spec_attack.py`: 0 ok, 1 refusal or check failure (one reason per
   line), 2 usage or out of order, 3 invalid reply. Every state write goes through

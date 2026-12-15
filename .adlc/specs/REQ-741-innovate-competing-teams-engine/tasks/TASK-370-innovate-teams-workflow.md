@@ -29,7 +29,7 @@ given), and AC-6 (the engine side) and AC-12 (the engine side).
     - `TEAM_RESULT` (schema: `stance`, `outcome` `built` or `halted`, optional `reason`);
     - `agentTypeFor(name, ns)` with the `normalizeAgentNamespace` and `AGENT_NAMESPACES` it calls, copied from `adlc-sprint.workflow.js`; the byte-identity test compares all three;
     - `checkIsolation(teams)`: every prompt free of every other team's `worktree` and
-      `branch`; the stances unique and matching `^[a-z][a-z0-9-]{1,30}$`;
+      `branch`, matched only at a boundary (followed by `/`, whitespace, a quote or the end), as `innovate.py check-prompts` matches; the stances unique and matching `^[a-z][a-z0-9-]{1,30}$`;
     - `normalizeResult(stance, value)`: null or a thrown leaf → `{stance, outcome:
       'error'}`; a result whose `stance` differs → `error`;
     - a guarded `module.exports`;
@@ -43,7 +43,7 @@ given), and AC-6 (the engine side) and AC-12 (the engine side).
 - `workflows/tests/innovate.test.js` — new `node:test` file through `_load-pure.js`:
   - the schema accepts and rejects the right shapes;
   - `checkIsolation` refuses a prompt that holds another team's worktree or branch, and
-    passes clean prompts;
+    passes clean prompts; stances `ideal` and `ideal-x` with clean prompts pass (benign), and a prompt holding `…/r1/ideal/` for the `ideal-x` team is refused;
   - `normalizeResult` covers null, a throw and a mismatched stance;
   - a scripted run with stub `agent`/`parallel` globals, in which one team returns `halted`
     and the others `built`, returns all three results;
