@@ -357,7 +357,10 @@ pointer resolves.
 
 Recommended order: A (measure), then B and C (largest safe savings), then D, E and F.
 
-**REQ-A: per-phase cost on the run-outcome line (#8).** `run_outcome.py emit` derives
+These are now drafted as specs: A = REQ-742, B = REQ-743, C = REQ-744, D = REQ-745,
+E = REQ-746, F = REQ-747, and the `adlc phase` batch (#7) = REQ-748, under `.adlc/specs/`.
+
+**REQ-A (REQ-742): per-phase cost on the run-outcome line (#8).** `run_outcome.py emit` derives
 `phaseSeconds` from `phaseHistory`, adds Phase-5 agent token totals when the harness
 reports them, and appends both to the run-outcome line. `check-run-outcomes.sh --cost`
 reports median and p90 per phase across REQs. Like every other run-outcome key it is
@@ -365,7 +368,7 @@ optional: absent means not recorded, and nothing reads it for control flow. ACs:
 file without these fields still emits; phases 0–8 give 9 durations; a resumed run does
 not count anything twice. Every other REQ here is judged against this baseline.
 
-**REQ-B: test baseline and targeted selection (#3).** Adds `adlc tests baseline|diff`.
+**REQ-B (REQ-743): test baseline and targeted selection (#3).** Adds `adlc tests baseline|diff`.
 The baseline is the failing test IDs for each suite at the `origin/<integrationBranch>`
 SHA, stored outside the branch. `diff` runs the suites, or the subset mapped to the
 changed paths, and reports only new failures and new passes. `task-implementer` and
@@ -374,7 +377,7 @@ and blocks on any new failure. BRs: the baseline is keyed by SHA and rebuilt whe
 base moves; a branch cannot write its own; an unmapped path falls back to the full
 suite; an empty run is a failure (the `/validate` vacuous-run rule).
 
-**REQ-C: diff digest, domain slices, one owner per concern (#1, with #6's reflector and
+**REQ-C (REQ-744): diff digest, domain slices, one owner per concern (#1, with #6's reflector and
 security model changes).** Phase 5 builds the digest once and dispatches each reviewer
 with its slice. The checklists are edited so each concern has one owner, the reflector
 becomes the completeness auditor (LESSON-330's BR/AC table), and correctness keeps a
@@ -383,21 +386,21 @@ full-diff mandate. The workflow engine gets the same change. Acceptance is empir
 the new panel misses no Critical or must-fix finding the old one found and uses at least
 35% fewer tokens. The digest and the dispatched set are kept in state for audit.
 
-**REQ-D: deterministic panel routing (#2).** `panel_route.py` maps changed paths to the
+**REQ-D (REQ-745): deterministic panel routing (#2).** `panel_route.py` maps changed paths to the
 reviewers to dispatch, with a reason for each skip in `verify.panel` and in the PR body.
 Unknown paths route to every reviewer, correctness is never skipped, and the lite lane
 is unchanged. `check-run-outcomes.sh` counts skips per dimension. It needs a benign-path
 obligation: a docs-only diff does skip security, and a diff that touches a fence or a
 `.sh` file does not.
 
-**REQ-E: architecture preflight and shared contracts (#5).** `task_lint.py` mechanizes
+**REQ-E (REQ-746): architecture preflight and shared contracts (#5).** `task_lint.py` mechanizes
 the `/validate` task checks; `/architect` must run it clean before it returns, and
 `/validate` calls the same code. `architecture.md` gains `## Shared Contracts`, which
 tasks cite, and a per-tier contract check plus targeted tests run before the next tier.
 Success means the median `validateAttempts.phase3` falls from 2 to 1 and orchestrator
 fix-up commits in Phase 4 fall too.
 
-**REQ-F: rolling base check (#4).** Trial-merge against a freshly fetched base after
+**REQ-F (REQ-747): rolling base check (#4).** Trial-merge against a freshly fetched base after
 each Phase-4 tier and at Phase-5 entry. A conflict with already-merged work triggers a
 rebase, between tiers only, followed by the targeted tests. Step 0 warns when base
 commits since the spec was created touch the REQ's files. A moved base re-keys REQ-B's

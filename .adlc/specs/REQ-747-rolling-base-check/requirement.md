@@ -1,0 +1,100 @@
+---
+id: REQ-747
+title: "A /proceed run re-fetches and trial-merges its integration branch after each Phase-4 tier and before Phase 5, and merges in work that has already landed before review"
+status: draft
+deployable: false
+created: 2026-12-15
+updated: 2026-12-15
+component: "adlc/proceed"
+domain: "adlc"
+stack: ["shell", "git", "markdown", "javascript"]
+concerns: ["concurrency", "reliability", "orchestration"]
+tags: ["trial-merge", "merge-conflict", "merge", "rebase", "fetch", "phase-0", "phase-4", "integration-branch", "phase-5"]
+lane: "full"
+lane_reason: "changes the conflict-handling contract of /proceed and the workflow engine (criterion 1) across proceed SKILL, phase-0, phase-4, trial-merge docs and the workflow (criterion 5)"
+lane_forced: false
+---
+
+## Description
+
+`/proceed` fetches its integration branch at Step 0 and once more at Phase 4 entry (the REQ-483 "precise overlap gate"), and then not again until Phase 8. The Phase-4 gate acts only on a conflict with an in-flight REQ ranked ahead by `/manifest`. A conflict with work that has already merged has no defined action.
+
+On REQ-740, a sibling bug fix (BUG-331) landed on `main` mid-run and touched the same workflow function. Three Phase-5 reviewers rediscovered the conflict as findings, the fixes needed a re-verify, and the panel had reviewed code that would not ship as reviewed. LESSON-960, captured from that run, says to fetch and trial-merge at each phase boundary and before Phase 5's panel.
+
+This REQ makes the base check rolling:
+- `adlc_trial_merge` runs after each Phase-4 tier and at Phase-5 entry.
+- Already-merged work that conflicts or overlaps is merged in, between tiers, before review.
+- Step 0 gets an advisory warning when the base has moved under the REQ's files since the spec was written.
+
+## System Model
+
+### Entities
+
+| Entity | Field | Type | Constraints |
+|--------|-------|------|-------------|
+| BaseCheck | at, phase, tier, baseSha, rc, overlapPaths[], action | appended to state `baseChecks[]` | `action` ∈ none, merged-base, blocked, setup-error |
+| ConflictResolved | (existing) | `conflictsResolved[]` | gets an entry whenever merging the base needed resolution (BUG-212) |
+
+### Events
+
+| Event | Trigger | Payload |
+|-------|---------|---------|
+| base_moved | fetched `origin/<integrationBranch>` differs from the last checked SHA | old SHA, new SHA, overlapping paths |
+| base_merged | the base is merged into the REQ branch between tiers or before Phase 5 | new SHA, conflict count |
+
+## Business Rules
+
+- [ ] BR-1: After each Phase-4 tier completes, and once at Phase-5 entry before the digest or panel, the orchestrator runs `git fetch origin <integrationBranch>` followed by `adlc_trial_merge` (informed by LESSON-960, REQ-483 BR-16).
+- [ ] BR-2: When the base moved and the trial merge is clean, but a new base commit touches a path the REQ changed, the base is merged in before continuing, so the panel reviews the code that will ship.
+- [ ] BR-3: When rc=1 is caused by work already on the base (no in-flight REQ involved), the base is merged in and the conflict resolved, with a `conflictsResolved` entry. In a solo run an unresolvable conflict is the existing halt #3. Under `/sprint` the bounded append-point rule applies, else `blocked` (informed by BUG-207, LESSON-626).
+- [ ] BR-4: An rc=1 conflict with an in-flight REQ ranked ahead keeps REQ-483 BR-9's `blocked` behavior unchanged.
+- [ ] BR-5: A base is only merged between tiers or at Phase-5 entry, never while a task-implementer is running in the worktree (informed by LESSON-947).
+- [ ] BR-6: After a base merge, the targeted tests of the changed paths run (REQ-743 when present), and the REQ-743 baseline is re-keyed to the new base SHA.
+- [ ] BR-7: rc=2 and rc=3 remain setup errors, never conflicts (`partials/trial-merge.md`).
+- [ ] BR-8: Step 0 runs an advisory footprint check: base commits since the spec's `created` date that touch paths in the REQ's tasks or spec are listed. It never halts.
+- [ ] BR-9: Each check appends a `baseChecks` entry to state, written by the fence, not by the model's account. The Phase-8 pre-merge trial merge stays authoritative and unchanged.
+- [ ] BR-10: The workflow engine and the exec engine run the same checks at the same points.
+
+## Acceptance Criteria
+
+- [ ] A fixture where a base commit lands between tiers 0 and 1 and touches a REQ file: the run merges the base before tier 1, re-runs the targeted tests, and records `baseChecks` with `action: merged-base`.
+- [ ] A fixture where the base moved but touches no REQ file: no merge, and `action: none`.
+- [ ] A fixture conflict with already-merged work is resolved before Phase 5 and recorded in `conflictsResolved`. With an unresolvable conflict, a solo run halts with halt #3.
+- [ ] A conflict with an in-flight REQ ahead still returns `blocked`, as today.
+- [ ] Step 0 prints the footprint advisory for a fixture base commit after the spec date, and continues.
+- [ ] Phase 5 never starts with `origin/<integrationBranch>` older than the fetch at its entry.
+
+## External Dependencies
+
+- None. It uses `partials/trial-merge.sh` and git.
+
+## Assumptions
+
+- REQ id allocated without remote verification: the allocator's reservation push was refused from this session, so the id is local-only. Verify before the PR (no `refs/adlc/ids/req/747` on `origin`; REQ-740 and REQ-741 were checked as taken).
+- A base merge (rather than a rebase) is the right integration move mid-run, because the branch is already pushed with a draft PR, and rewriting it would break the draft PR's history and any reviewer links.
+
+## Open Questions
+
+- [ ] Should every phase boundary after Phase 5 (6 and 7) also re-check, or is Phase 8's authoritative gate enough there?
+
+## Out of Scope
+
+- Changing `/manifest` ordering or REQ-483's in-flight serialization.
+
+## Retrieved Context
+
+- LESSON-960 (lesson, score 11): A long /proceed run should fetch its integration branch at each phase boundary, not only at the merge gate
+- LESSON-626 (lesson, score 10): A rule written about one actor does not settle the case for another — bound machine conflict-resolution to a p
+- LESSON-934 (lesson, score 9): In mirrored multi-repo configs, a value inferred from a repo's config signals may be another repo's echo: conf
+- REQ-483 (spec, score 9): Hard ordering enforcement for concurrent ADLC REQs — draft-PR-early, file footprint, deterministic serialize/h
+- REQ-659 (spec, score 8): /sprint exec engine — a shell orchestrator that runs one headless harness process per REQ, stops at the merge
+- LESSON-729 (lesson, score 8): Split parallel fix groups so a contract's writer and its readers land in the same group — file ownership alone
+- REQ-647 (spec, score 8): Lessons reach every pipeline phase: per-task retrieval in /proceed Phase 4, the full Phase 5 panel, /bugfix An
+- BUG-207 (bug, score 8): The conflict-halt contract does not distinguish solo /proceed from an unattended /sprint
+- BUG-212 (bug, score 8): A conflict resolved during a pipeline run leaves no machine-readable trace — the only record is the runner's c
+- LESSON-616 (lesson, score 8): Gate commits on the runner's exit code, and keep agent verification runs targeted
+- LESSON-390 (lesson, score 8): Draft-PR-early cannot open on a zero-commit branch — defer to the first commit, by design
+- LESSON-398 (lesson, score 8): Concurrent additive registrations conflict textually even when logically independent — data-driven registries
+- REQ-740 (spec, score 7): /proceed attacks every validated spec with the adversary before architecture, and every engine that runs the p
+- BUG-299 (bug, score 7): The Phase-5 delegate pre-pass disagrees with itself in four places: a local-main diff base, a temp file the fe
+- LESSON-437 (lesson, score 7): Network operations inside a lock must be forced non-interactive — a credential prompt while holding a mkdir lo
