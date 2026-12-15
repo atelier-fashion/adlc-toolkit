@@ -47,26 +47,29 @@ The cross-family reviewer (REQ-722), the arbiter (REQ-723) and Step D are unchan
 
 ## Business Rules
 
-- [ ] BR-1: The digest is built once per REQ before Step A. Code builds the file list, components and hunks. One read-only Haiku explorer adds only the public surfaces touched, and code checks every surface it names against a changed file and hunk, dropping any that do not match. It lists every changed file of every touched repo, and a file missing from it fails the build (informed by LESSON-010).
+- [ ] BR-1: The digest is built once per REQ before Step A. Code builds the file list, components and hunks. One read-only Haiku explorer adds only the public surfaces touched, and code checks every surface it names against a changed file and hunk, dropping any that do not match. It lists every changed file of every touched repo, and a file missing from it fails the build (informed by LESSON-010). When the explorer cannot run (subagent mode, a harness with no subagents) or returns no usable reply, the digest is still built, with every file's `surfaces` empty and the reason recorded in the digest (`surfacesSkipped`), and Phase 5 continues. When the build fails, Phase 5 is not halted (it is not one of the five halt points): the panel is dispatched without slices, every reviewer receives the full changed-file list as before this REQ, and the failure is recorded in `verify.panel` (`digest: "failed"` with the reason on each entry).
 - [ ] BR-2: Each reviewer receives the digest and its slice. A slice is a starting set; every reviewer keeps Read/Grep over the whole worktree.
 - [ ] BR-3: correctness-reviewer receives every hunk and keeps a full-diff mandate. No routing or slicing ever narrows it.
-- [ ] BR-4: Each concern has one owner: logic/edge cases → correctness; security → security-auditor; test coverage and mocks → test-auditor; conventions → quality-reviewer; architecture and contracts → architecture-reviewer; BR/AC completeness and intent → reflector. Checklist sections that duplicate another owner's concern are removed from the other agents.
-- [ ] BR-5: The reflector produces a BR/AC table with each rule marked met, partial or unmet, citing the file, plus a list of what the change leaves out. `unmet` and `partial` rows are must-fix, as on the lite lane (informed by LESSON-330, REQ-652).
+- [ ] BR-4: Each concern has one owner: logic/edge cases → correctness; security → security-auditor; test coverage and mocks → test-auditor; conventions → quality-reviewer; architecture and contracts → architecture-reviewer; BR/AC completeness and intent → reflector. Checklist sections that duplicate another owner's concern are removed from the other agents. The concern-owner table in conventions.md names, for each concern, its owner and the checklist headings (`###` or `####` under the agent's checklist) that carry it, and a heading may appear in exactly one row. Standalone `/reflect` dispatches the same reflector, so it becomes the completeness-and-intent check, and `reflect/SKILL.md` says so and points to `/review` for correctness, conventions, architecture, testing and security.
+- [ ] BR-5: The reflector produces a BR/AC table with each rule marked met, partial or unmet, citing the file, plus a list of what the change leaves out. Every numbered BR gets a row as `BR-n`, and every acceptance criterion gets a row as `AC-n`, its 1-based ordinal in `## Acceptance Criteria` (conventions.md "Verification obligations"). `unmet` and `partial` rows are must-fix, as on the lite lane (informed by LESSON-330, REQ-652).
 - [ ] BR-6: The reflector still receives no delegate advisory block. Its independence is kept (`proceed/SKILL.md` Phase 5).
 - [ ] BR-7: The reflector moves to the Sonnet tier and security-auditor stays on Opus, both through `agents_render.py` shipped defaults. The arbiter and correctness-reviewer stay on Opus.
-- [ ] BR-8: The panel's dispatch is recorded so a later reader can audit what each reviewer was given, in `verify.panel` (shared with REQ-744/REQ-745, one schema): `[{ agent, status: "dispatched" | "skipped", rule, reason, slicePaths, model }]`, one entry per panel member per run. `rule` and `reason` are set only on a skip; `slicePaths` and `model` only on a dispatch. Whichever REQ lands first creates the key, and the other adds its fields without renaming any.
+- [ ] BR-8: The panel's dispatch is recorded so a later reader can audit what each reviewer was given, in `verify.panel` (shared with REQ-745, one schema): `[{ agent, status: "dispatched" | "skipped", rule, reason, slicePaths, model }]`, one entry per panel member per run. `rule` and `reason` are set only on a skip; `slicePaths` and `model` only on a dispatch. Whichever REQ lands first creates the key, and the other adds its fields without renaming any.
 - [ ] BR-9: The workflow engine (`/sprint --workflow`) and subagent-mode inline checklists use the same digest, slices and owners, so the engines stay in parity.
-- [ ] BR-10: Acceptance is empirical. Before the old checklists are removed, 3–5 recorded REQs are reviewed by both panels. The new panel may ship only if it misses no Critical or must-fix finding that the old panel raised and the arbiter upheld, and its Phase-5 panel tokens are at least 35% lower (measured by REQ-742).
+- [ ] BR-10: Acceptance is empirical. 3–5 recorded REQs are reviewed by both panels: the old panel is the six agent files and `proceed/SKILL.md` Phase 5 as they stand at this REQ's merge base, and the new panel is this REQ's. The new panel may ship only if it misses no Critical or must-fix finding that the old panel raised and the arbiter upheld, and its Phase-5 panel tokens are at least 35% lower (measured by REQ-742). REQ-742 has not landed, so this REQ's PR builds everything else and is held from merge until the comparison is run; the PR and `verification.md` record exactly what remains to run, and BR-10 and its acceptance criterion stay unchecked until then.
+- [ ] BR-11: Code computes each slice from the digest, never the model. security-auditor: files whose hunks touch a subprocess, shell fence, path, credential, network call or input parsing; test-auditor: changed source files with their paired test files, and changed test files; architecture-reviewer: files that change a public surface, a contract (state key, schema, CLI flag, vocabulary token) or more than one component; quality-reviewer: every changed file; reflector: the paths in `coverageMap`, plus every changed file when the map is empty. A slice that its rule leaves empty falls back to every changed file, and its `rationale` says so.
 
 ## Acceptance Criteria
 
 - [ ] On a fixture diff, the digest lists every changed file, and removing one file from the digest's output fails its validation.
 - [ ] Each of the six dispatch prompts contains the digest, and each non-correctness prompt contains its slice.
-- [ ] The concern-owner table exists in conventions.md, and each agent file's checklist covers only its owned concerns, which a lint check confirms.
+- [ ] The concern-owner table exists in conventions.md, and a lint check confirms that each panel agent's checklist headings are exactly the headings its rows name, and that no heading appears in two rows.
 - [ ] The reflector's output contains a BR/AC row for every numbered rule in the spec, in the same row format as `lite-reviewer`'s coverage table (REQ-652).
 - [ ] `verify.panel` written by this REQ validates against the shared schema in BR-8.
-- [ ] The side-by-side comparison report for at least 3 REQs is committed under the spec directory and meets BR-10's thresholds.
+- [ ] After REQ-742 merges, the side-by-side comparison report for at least 3 REQs is committed under the spec directory and meets BR-10's thresholds. Until then this criterion is open, and the PR is not merged.
 - [ ] `adlc agents render --check` reports no drift after the shipped default for reflector becomes Sonnet, and every other reviewer's model is unchanged.
+- [ ] On a fixture digest, each slice holds exactly the paths BR-11's rule selects, and a docs-only diff gives security-auditor its every-file fallback with a `rationale` saying so.
+- [ ] A digest built with no explorer reply lists every changed file with empty `surfaces` and a `surfacesSkipped` reason, and a failed build is recorded on every `verify.panel` entry; neither stops Phase 5. This is the benign path.
 
 ## External Dependencies
 
@@ -84,7 +87,7 @@ The cross-family reviewer (REQ-722), the arbiter (REQ-723) and Step D are unchan
 ## Out of Scope
 
 - Skipping reviewers. That is REQ-745.
-- Changes to the arbiter, the cross-family reviewer, Step D or the lite lane.
+- Changes to the arbiter, the cross-family reviewer, Step D or the lite lane. Step D keeps its full-diff inputs: a re-verify never reuses the Step-A digest, which no longer describes the diff after Step C.
 
 ## Retrieved Context
 
