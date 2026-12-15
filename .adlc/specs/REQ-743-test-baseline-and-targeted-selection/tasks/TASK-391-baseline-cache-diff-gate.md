@@ -42,6 +42,7 @@ record, to `tools/adlc/test_baseline.py`.
 | BR-7 | test-case | `tools/adlc/tests/test_test_baseline_diff.py::test_cache_reuse_and_one_rebuild_on_new_base` | no |
 | BR-8 | test-case | `tools/adlc/tests/test_test_baseline_diff.py::test_command_suite_failure_is_always_new` | no |
 | BR-9 | test-case | `tools/adlc/tests/test_test_baseline_diff.py::test_unbuildable_base_is_unjudged` | no |
+| BR-9 | test-case | `tools/adlc/tests/test_test_baseline_diff.py::test_one_new_failure_against_two_preexisting` (a buildable base is never unjudged) | yes |
 | BR-10 | test-case | `tools/adlc/tests/test_test_baseline_diff.py::test_second_selection_builds_only_uncovered` | no |
 | BR-11 | test-case | `tools/adlc/tests/test_test_baseline_diff.py::test_gate_counts_attempts` | yes |
 | AC-1 | test-case | `tools/adlc/tests/test_test_baseline_diff.py::test_one_new_failure_against_two_preexisting` | no |
