@@ -1,7 +1,7 @@
 ---
 id: TASK-394
 title: "Workflow engine: targeted mode in its prompts and the full-suite gate before Phase 6"
-status: draft
+status: complete
 parent: REQ-743
 created: 2026-12-15
 updated: 2026-12-15
