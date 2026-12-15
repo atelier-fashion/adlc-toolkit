@@ -1,7 +1,7 @@
 ---
 id: REQ-740
 title: "/proceed attacks every validated spec with the adversary before architecture, and every engine that runs the pipeline does the same"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
 updated: 2026-12-15
