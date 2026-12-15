@@ -620,7 +620,8 @@ def test_state_telemetry_and_gitignore_carry_the_record():
         assert words in state_doc, words
     telemetry = _flat(_read("proceed/phases-telemetry.md"))
     for words in ("`mustFix` goes on every record, whoever raised the finding",
-                  "Never pass `verdict`", "`crossFamilyReview` and `arbiter` an earlier run"):
+                  "Never pass `verdict`",
+                  "`crossFamilyReview`, `arbiter` and `specAttack` an earlier run"):
         assert words in telemetry, words
     for rel in (".adlc/specs/REQ-723-phase-5-arbiter/arbiter-pass-1.json",
                 ".adlc/specs/REQ-723-phase-5-arbiter/arbiter-declines-pass-1.json"):

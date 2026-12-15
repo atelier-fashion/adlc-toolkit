@@ -1,7 +1,7 @@
 ---
 id: TASK-362
 title: "proceed: the phases-adversary companion, Phase 1's pointer, contract item 2, state schema and telemetry text"
-status: draft
+status: complete
 parent: REQ-740
 created: 2026-12-15
 updated: 2026-12-15

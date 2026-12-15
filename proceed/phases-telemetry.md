@@ -31,7 +31,7 @@ fence again; if the line prints a second time, relay it and continue (BUG-289).
 `--fresh` on a fresh run and empty on a resume: the same decision Step 0 item 7
 makes for the lessons, read from the progress record and never from whether a
 `harness` key exists (LESSON-719). `--fresh` also clears the `validateAttempts`,
-`verify`, `lessonsWritten`, `crossFamilyReview` and `arbiter` an earlier run of this REQ left behind.
+`verify`, `lessonsWritten`, `crossFamilyReview`, `arbiter` and `specAttack` an earlier run of this REQ left behind.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
@@ -93,12 +93,15 @@ Step 8b for `merged`, after Step 8c's note for `pr-ready`, at each legitimate
 halt before you stop (`blocked`, with the halt's token below), and on a `failed`
 terminal. A resumed run that reaches another terminal emits again; readers keep
 the latest line per REQ. Halt tokens: `validation-exhausted` (halt #1),
-`reflector-questions` (#2), `merge-conflict` (#3), `other` (#4, a failed lane
+`reflector-questions` (#2), `adversary-questions` (#2, the adversary's open questions
+in Phase 1, `proceed/phases-adversary.md` "Step 6"), `merge-conflict` (#3), `other` (#4, a failed lane
 check), `arbiter-dispute` (#5, a disputed arbiter verdict, solo runs only). A
 `failed` terminal passes `setup-error`, `no-worktree` or `no-pr`. When the state
 holds a cross-family review, the line ends with a `crossFamily` object that the
 emitter derives from it (REQ-722 BR-13), and when it holds an arbiter record, with
-an `arbiter` object after it (REQ-723 BR-14); you pass nothing more.
+an `arbiter` object after it (REQ-723 BR-14). When the state holds a `specAttack`
+record, the line carries the adversary's object of counts, before `crossFamily`
+(REQ-740 BR-11). You pass nothing more.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"

@@ -2771,6 +2771,7 @@ DISPATCHING_FILES = (
     "review/SKILL.md", "reflect/SKILL.md", "architect/SKILL.md", "optimize/SKILL.md",
     "analyze/SKILL.md", "proceed/SKILL.md", "sprint/SKILL.md", "adversary/SKILL.md",
     "proceed/phase-4-implementation.md", "proceed/phases-lite.md",
+    "proceed/phases-adversary.md",
 )
 # REQ-666 BR-12: /sprint cannot run without subagents, so it carries the
 # explicit-stop block instead of the paragraph.
@@ -3000,6 +3001,33 @@ def test_dispatch_fallback_repo_clean():
     assert "If this harness can run subagents, launch Explore agents" in bugfix
     found = _check.dispatch_mentions(bugfix, names, sentence)[0]
     assert found and all(m.agent == "" for m in found), found
+
+
+def test_dispatch_paragraph_present():
+    """REQ-740 BR-13: the Phase-1 companion dispatches the adversary (whose checklist may run
+    inline) and the arbiter (whose may not), and each step that names one carries the
+    canonical paragraph. The detector must see both dispatches, so the clean result is not
+    vacuous, and must fire on the step whose paragraph is removed (LESSON-404)."""
+    rel = "proceed/phases-adversary.md"
+    assert rel in DISPATCHING_FILES
+    sentence = _dispatch_sentence()
+    stop = _dispatch_stop()
+    names = _check.load_agent_names(REPO_ROOT)
+    assert {"adversary", "arbiter"} <= names
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    mentions, _ = _check.dispatch_mentions(text, names, sentence, stop)
+    assert [m.agent for m in mentions] == ["adversary", "arbiter"], mentions
+    assert _check.check_dispatch_fallback(text, rel, sentence, names, stop=stop) == []
+    assert " ".join(text.split()).count(sentence) == 2, "one paragraph in each dispatching step"
+    # Must fire: each step without its paragraph is named, and only that step.
+    head = text.index("## Step 2")
+    tail = text.index("## Step 3")
+    for start, end, agent in ((head, tail, "adversary"),
+                              (text.index("## Step 4"), text.index("## Step 5"), "arbiter")):
+        planted = text[:start] + text[start:end].replace(sentence, "") + text[end:]
+        assert planted != text
+        [finding] = _check.check_dispatch_fallback(planted, rel, sentence, names, stop=stop)
+        assert f"`{agent}` agent" in finding.message, finding.message
 
 
 @pytest.mark.parametrize("rel", [r for r in DISPATCHING_FILES if r.endswith("/SKILL.md")])
