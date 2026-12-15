@@ -166,6 +166,19 @@ a resume deciding from `stage` and never from whether a reply file exists.
 `record-harness --fresh` clears `specAttack` with the other run-outcome keys, and the
 exec engine's close-out keeps the primary path's copy.
 
+`agentUsage` is optional and additive (REQ-742): a list of `{ phase, agent, tokens, at }`,
+`phase` 0–8, `agent` a constrained name (`^[a-z0-9][a-z0-9._-]{0,63}$`), `tokens` a
+non-negative integer or `null`, `at` the writer's stamp. It is written only by code, through
+`run_outcome.py record-agent-usage`, from a usage figure the harness itself returned: the
+workflow engine writes one entry per `agent()` leaf (its `tokens` `null`, because the runtime
+returns no per-leaf usage), and the exec engine one `session` entry per phase from the
+session transcript an adapter declares (`exec.usage_transcript`). A solo `/proceed` and a
+`/sprint` subagent-mode runner write none: the Agent tool hands no usage back, and nothing
+the model relays is recorded. The workflow engine also writes `phaseHistory` through
+`record-phase`, and `startedAt` through `record-phase --start`. Absent means not recorded;
+the emitter derives the line's `phaseAgents` from it and nothing reads it for control flow.
+`record-harness --fresh` clears it with the other run-outcome keys.
+
 `status`, `approval` and `exec` are optional and additive (REQ-659): they exist only on a run of the `/sprint` exec engine, and absent means everything above behaves as it always did. `blockers`, `completed`, `currentPhase`, `completedPhases`, `phaseHistory`, `repos[*].merged`, `conflictsResolved` and `closeOut` keep their meanings. `status` is one of `running`, `awaiting_approval`, `approved`, `merging`, `merged`, `blocked`, `failed`, `rejected`, `stalled`. `approval` is `{ action, repos, prs, deploy, command, requestedAt, decision, decidedAt, decidedBy, channel, callerPid, reason, holdBehind }`: the model writes the first group as display data at the merge gate, and `action` is the closed value `merge`; the decision fields are a mirror of the orchestrator's ledger, which is outside every working copy and is the only record an approval is executed from. `exec` is `{ engine, harness, strategy, workingCopy, pid, closeOutPid, sessionId, startedAt, promptPath, logPath, stalledAt, trustMechanism, trustGrantedAt, trustRevokedAt, exitCode, exitClass, abortedBy, abortedAt, abortedFrom, abortedPid, abortedChannel, checkedVersion, launchStarted, sessionVersion, closeOutSessionVersion }`, holding file names and never the run directory. `checkedVersion` is the `--version` the gate that admitted the latest launch read, `launchStarted` that launch's start in epoch seconds, and `sessionVersion` and `closeOutSessionVersion` the REQ-738 reads of the session's own record (`{result, version, record, reason, checked, launch}`, the record path `~`-relative), on an adapter that declares `exec.session_record`. While the harness process is alive the orchestrator never writes the working-copy file; its fields go to its own run directory and are merged into the primary-path copy after the process exits, and that copy is then authoritative. The engine's gate on a close-out's chore PR may also leave `closeOut.status` at `needs-review`, with the PR open.
 
 The `repos` block is the canonical registry for this pipeline run. Every cd/commit/push/PR/merge operation reads the target repo's `path` or `worktree` from here — never from cwd inference. `touched: true` means at least one task targets this repo; untouched repos skip Phases 4–8. `mergeOrder` is the list of touched repo ids in the order Phase 8 will merge them (primary is always a member).

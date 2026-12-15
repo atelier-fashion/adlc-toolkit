@@ -1,7 +1,7 @@
 ---
 id: TASK-380
 title: "Docs: agentUsage in the state schema, phaseSeconds in the telemetry companion, architecture and changelog"
-status: draft
+status: complete
 parent: REQ-742
 created: 2026-12-15
 updated: 2026-12-15
