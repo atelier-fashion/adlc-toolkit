@@ -1,7 +1,7 @@
 ---
 id: TASK-383
 title: "The workflow engine builds the same digest and puts each member's block in its review prompt"
-status: draft
+status: complete
 parent: REQ-744
 created: 2026-12-15
 updated: 2026-12-15

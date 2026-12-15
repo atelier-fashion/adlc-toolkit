@@ -1535,11 +1535,13 @@ test('the cross-family leaf runs once per run, before the panel, and its output 
   assert.doesNotMatch(engineFn('reviewPrompt'), /cross-family|crossFamily|CROSS_FAMILY/i);
   // BR-7 forbids a panel member seeing these findings BEFORE consolidation; the
   // Step D re-check runs after, so it alone may carry the confirm list (BR-1).
-  // The first-pass call passes seven arguments; the re-check passes the eighth.
+  // The first-pass call passes no confirm list (null) and REQ-744's digest block;
+  // the re-check passes the confirm list and no digest block.
   const calls = [...verifyBody.matchAll(/agent\(reviewPrompt\(([\s\S]*?)\), \{/g)].map((m) =>
     m[1].split('\n').map((l) => l.replace(/\/\/.*$/, '').trim()).filter(Boolean).join(' '));
   assert.equal(calls.length, 2, 'one first-pass and one re-check dispatch');
-  assert.ok(calls[0].endsWith('lessonSet,'), `first pass carries no confirm list: ${calls[0]}`);
+  assert.ok(calls[0].endsWith('lessonSet, null, digestBlockFor(DIGEST_RESULT, m.agent),'),
+    `first pass carries no confirm list, and its digest block: ${calls[0]}`);
   assert.doesNotMatch(calls[0], /confirm/i);
   assert.ok(calls[1].endsWith('lessonSet, toConfirm[m.dimension],'), `re-check carries its slice: ${calls[1]}`);
   assert.ok(verifyBody.indexOf('const confirm = confirmLists(consolidated.blocking);')
@@ -3344,4 +3346,83 @@ test('an open question is redacted and bounded wherever it goes (REQ-740 Phase 5
   assert.equal(term.reason, 'adversary-questions');
   assert.ok(!JSON.stringify(term).includes(secret));
   assert.ok(!callOf(rt, /phase1-adversary-fix$/).prompt.includes(secret));
+});
+
+
+// ===========================================================================
+// REQ-744 — the Phase-5 diff digest in the engine (BR-9, BR-2, BR-3, AC-2).
+// ===========================================================================
+const DIGEST_PATH = '/r/.git/worktrees/REQ-1/adlc/diff-digest.json';
+
+test('REQ-744 digestPathOf takes only a built, safe digest path', () => {
+  const { digestPathOf } = helpers;
+  assert.equal(digestPathOf({ status: 'built', digestPath: DIGEST_PATH }), DIGEST_PATH);
+  assert.equal(digestPathOf({ status: 'failed', reason: 'x' }), null);
+  assert.equal(digestPathOf(null), null);
+  assert.equal(digestPathOf({ status: 'built', digestPath: "/r/x'; rm -rf /'/adlc/diff-digest.json" }), null);
+  assert.equal(digestPathOf({ status: 'built', digestPath: '/r/../adlc/diff-digest.json' }), null);
+  assert.equal(digestPathOf({ status: 'built', digestPath: '/r/other.json' }), null);
+});
+
+test('REQ-744 digestBlockFor gives each member its own block', () => {
+  const { digestBlockFor, panelMembers } = helpers;
+  const built = { status: 'built', digestPath: DIGEST_PATH };
+  for (const m of panelMembers()) {
+    const block = digestBlockFor(built, m.agent);
+    assert.match(block, /Diff digest \(pre-computed, REQ-744\)/);
+    assert.ok(block.includes(`render --digest '${DIGEST_PATH}' --agent '${m.agent}'`), m.agent);
+    if (m.agent === 'correctness-reviewer') {
+      assert.match(block, /EVERY hunk/);
+      assert.doesNotMatch(block, /YOUR SLICE/);
+    } else {
+      assert.match(block, /YOUR SLICE/);
+      assert.match(block, /never a limit/);
+    }
+  }
+  assert.equal(digestBlockFor(built, 'arbiter'), '', 'not a panel member');
+});
+
+test('REQ-744 a failed digest gives no block', () => {
+  const { digestBlockFor } = helpers;
+  assert.equal(digestBlockFor({ status: 'failed', reason: 'git failed' }, 'security-auditor'), '');
+  assert.equal(digestBlockFor(null, 'reflector'), '');
+});
+
+test('REQ-744 digestRepoArgs spells only safe repo groups', () => {
+  const { digestRepoArgs } = helpers;
+  assert.equal(digestRepoArgs([{ repo: 'api', worktree: '/a/wt', integrationBranch: 'main' },
+    { repo: 'web', worktree: '/b/wt', integrationBranch: 'staging' }], '/x'),
+  "--repo 'api' '/a/wt' 'origin/main' --repo 'web' '/b/wt' 'origin/staging'");
+  assert.equal(digestRepoArgs([{ repo: 'api', integrationBranch: 'main' }], '/x/wt'), "--repo 'api' '/x/wt' 'origin/main'");
+  assert.equal(digestRepoArgs([{ repo: "a'b", worktree: '/a', integrationBranch: 'main' }], '/x'), '');
+  assert.equal(digestRepoArgs([{ repo: 'api', worktree: '/a', integrationBranch: "main'; x" }], '/x'), '');
+});
+
+test('REQ-744 reviewPrompt carries the digest block', () => {
+  const reviewPrompt = engineEval(['reviewPrompt'], 'reviewPrompt');
+  const { digestBlockFor } = helpers;
+  const member = { dimension: 'security', agent: 'security-auditor' };
+  const block = digestBlockFor({ status: 'built', digestPath: DIGEST_PATH }, member.agent);
+  const withBlock = reviewPrompt('REQ-1', '/wt', member, 'r', null, null, null, null, block);
+  assert.ok(withBlock.includes(block));
+  const without = reviewPrompt('REQ-1', '/wt', member, 'r', null, null, null, null, '');
+  assert.equal(without, reviewPrompt('REQ-1', '/wt', member, 'r', null, null, null));
+  assert.doesNotMatch(without, /Diff digest/);
+});
+
+test('REQ-744 verify() builds the digest once, before the panel, and never in Step D', () => {
+  const verifyBody = engineFn('verify');
+  const call = verifyBody.indexOf('const DIGEST_RESULT = await runDigest(id, P, worktree, repos);');
+  assert.ok(call >= 0 && call < verifyBody.indexOf('const panelFindings = ('));
+  assert.equal((verifyBody.match(/digestBlockFor\(/g) || []).length, 1, 'first pass only');
+  assert.ok(verifyBody.indexOf('digestBlockFor(') < verifyBody.indexOf('const pairs = fixedPairs('));
+  const build = engineFn('digestBuildPrompt');
+  for (const words of ['diff_digest.py" build', 'panel --failed', '--tasks-dir']) assert.ok(build.includes(words), words);
+  const apply = engineFn('digestApplyPrompt');
+  for (const words of ['surfaces --digest', "--skipped 'explorer-failed'", 'panel --digest', 'never a heredoc']) {
+    assert.ok(apply.includes(words), words);
+  }
+  for (const name of ['digestBuildPrompt', 'surfacesPrompt', 'digestApplyPrompt', 'runDigest']) {
+    assert.doesNotMatch(engineFn(name), /\bargs\.|\bans\b|answers/, `${name} must not depend on the resume answers`);
+  }
 });

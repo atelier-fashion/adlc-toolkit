@@ -245,6 +245,23 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
      refused or unreported check into `blocked` / `adversary-findings`.
    - This engine runs a lite REQ on the full lane, so it never records
      `lite-lane`.
+9. **The diff digest (REQ-744 BR-9).** After the cross-family leaf and before the
+   panel, `verify` runs `runDigest`, the same digest `/proceed` builds
+   (`proceed/phases-digest.md`): a shell leaf runs `diff_digest.py build` with one
+   `--repo` group per touched repo (`digestRepoArgs`, which spells only a safe id,
+   worktree and branch) and returns a `DIGEST` value; on a failed build the same leaf
+   records `verify.panel` with `panel --failed`. A read-only explorer leaf
+   (`model: 'haiku'`, `SURFACES` schema) names the public surfaces, and a second shell
+   leaf writes its reply with its file tool, applies it (`surfaces`, or
+   `--skipped explorer-failed` when the explorer returned nothing) and records
+   `verify.panel` (`panel --state`). Each first-pass `reviewPrompt` then carries
+   `digestBlockFor(DIGEST_RESULT, m.agent)`: the digest's path and the one `render`
+   command that prints that member's block (every hunk for correctness-reviewer, a
+   slice for the rest), so no leaf relays the hunks. `digestPathOf` takes a path only
+   when it is safe and ends in `adlc/diff-digest.json`. A digest that was not built
+   gives every member no block, and the panel reviews the change set as before
+   (ADR-3). The Step D re-check passes no block. None of the leaves reads
+   `args.answers`.
 
 The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
