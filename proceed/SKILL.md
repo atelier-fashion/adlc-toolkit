@@ -397,7 +397,8 @@ When Step D re-verified, arbiter pass 2 runs before the fixes are recorded: one 
 
 **First, on the full lane:** `cross_family.py check-dispositions` must exit 0 (`proceed/phases-cross-family.md`
 "Phase 6"). Exit 1 sends you back to Phase 5 Step C for the findings it lists; it is not a halt point.
-So must the arbiter's binding check, the same way (`proceed/phases-arbiter.md` "Phase 6").
+So must the arbiter's binding check, the same way (`proceed/phases-arbiter.md` "Phase 6"),
+and the spec attack's, `spec_attack.py`'s `check` (`proceed/phases-adversary.md` "Phase 6").
 
 Push each touched repo's accumulated commits, then **flip the draft PR opened at Step 0
 (step 8a) to ready** with `adlc_forge_pr_ready <prNumber>` (read `prNumber`/`prUrl` from

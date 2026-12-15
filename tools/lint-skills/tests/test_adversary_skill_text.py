@@ -61,8 +61,15 @@ DONE = TOOL + "done --state '<state>'"
 CHECK_FENCE = TOOL + "check --state '<state>'"
 JUDGE_SUBAGENT = TOOL + "judge --state '<state>' --skipped subagent-mode"
 JUDGE_NO_SUBAGENTS = TOOL + "judge --state '<state>' --skipped no-subagents"
+PR_SECTION = TOOL + "pr-section --state '<state>'"
+#: Phase 6 runs Step 8's binding check again, so `CHECK_FENCE` ends two identical fences.
 FENCE_LAST_LINES = [SKIP, RECORD, PROPOSE, SCOPE, JUDGE, REPORT, SETTLE, ANSWER, DONE,
-                    CHECK_FENCE, JUDGE_SUBAGENT, JUDGE_NO_SUBAGENTS]
+                    CHECK_FENCE, JUDGE_SUBAGENT, JUDGE_NO_SUBAGENTS, CHECK_FENCE, PR_SECTION]
+LITE = "proceed/phases-lite.md"
+SHIP = "proceed/phases-6-8-ship.md"
+RUNNER = "agents/pipeline-runner.md"
+LITE_SKIP = TOOL + "skip --state '<state>' --reason lite-lane"
+LITE_RESET = TOOL + "reset --state '<state>' --reason lite-lane"
 #: The values the fences take. The three reply files are TASK-364's new exec placeholders.
 VALUES = {"state", "worktree", "spec", "adversary-reply", "adversary-dispositions",
           "adversary-verdicts"}
@@ -124,9 +131,11 @@ def _fences(text: str) -> list[str]:
 
 
 def _fence(last: str, text: str | None = None) -> str:
+    """The fence that ends ``last``. Two may, only when they are the same fence (Step 8's
+    binding check, run again in Phase 6)."""
     text = _read(COMPANION) if text is None else text
     found = [f for f in _fences(text) if f.splitlines()[-1] == last]
-    assert len(found) == 1, (last, len(found))
+    assert found and len(set(found)) == 1, (last, len(found))
     return found[0]
 
 
@@ -813,3 +822,289 @@ def test_exec_anchors_and_fences_unchanged():
                        ("proceed/phases-telemetry.md", ep._TELEMETRY_PAIRS),
                        ("proceed/phases-1-3-validation.md", ep._VALIDATION_PAIRS)):
         ep.rewrite(_read(rel), rel, pairs)
+
+
+# --- REQ-740 TASK-363: the lite lane, Phase 6, the legacy runner, the config template -----
+
+def _lite_step0_item5() -> str:
+    return _between(_read(LITE), "5. **Lite setup: record Step 0 and the skipped phases",
+                    "6. **Lite setup: one repo.**")
+
+
+def _lite_escalation_state() -> str:
+    return _between(_read(LITE), "2. **State**:", "3. **PR body**")
+
+
+def _lite_names_arbiter(texts: list[str]) -> list[int]:
+    return [i for i, text in enumerate(texts) if re.search(r"(?i)arbiter", text)]
+
+
+def _runner_phase1() -> str:
+    return _between(_read(RUNNER), "### Phase 1 on the full lane — the spec attack (REQ-740)",
+                    "### Lite lane (REQ-652)")
+
+
+def _runner_lite() -> str:
+    return _between(_read(RUNNER), "### Lite lane (REQ-652)", "## Phase 5 Inline Review Checklists")
+
+
+def _says_when(text: str, fence_last: str) -> bool:
+    """The fence that ends ``fence_last`` in ``text`` is preceded, within 600 characters, by
+    the sentence that it does not run on reading and by what it needs (LESSON-899)."""
+    before = text[:text.index(fence_last)]
+    before = _flat(before[:before.rindex("```sh")][-600:])
+    return ("does not run on reading this file" in before
+            and re.search(r"(?i)\bit needs\b", before) is not None)
+
+
+def test_lite_skip_then_escalation_runs(tmp_path):
+    """BR-7 / AC-7: a lite run's Step 0 item 5 records the attack `skipped` / `lite-lane`
+    before Phase 1 is appended; the escalation's state step clears exactly that skip, so the
+    full lane's Phase 1 attacks the spec and records `ran`. The lite text never names the
+    arbiter, and the skip fence comes first in the file, before the lane check."""
+    lite = _read(LITE)
+    item5, escalation = _lite_step0_item5(), _lite_escalation_state()
+    skip, reset = _fence(LITE_SKIP, item5), _fence(LITE_RESET, escalation)
+    for fence in (skip, reset):
+        assert fence.splitlines()[0] == ROOT_LINE and len(fence.splitlines()) == 2
+    assert _says_when(lite, LITE_SKIP) and _says_when(lite, LITE_RESET)
+    assert _flat(item5).index("record it skipped too, before you append `1`") \
+        < _flat(item5).index(LITE_SKIP)
+    assert "after those writes, clear the spec attack's `lite-lane` skip" in _flat(escalation)
+    lasts = [f.splitlines()[-1] for f in _fences(lite)]
+    assert lasts.index(LITE_SKIP) == 0, "the skip fence is the file's first"
+    assert lasts.index(LITE_SKIP) < lasts.index('echo "lane_check_rc=$rc"') < lasts.index(LITE_RESET)
+    assert _lite_names_arbiter([lite, _runner_lite()]) == []
+    # Must fire: an arbiter step planted in the lite text is named.
+    assert _lite_names_arbiter([lite + "\nThe Arbiter judges.\n"]) == [0]
+
+    run = Run(tmp_path)
+    lite_values = {"state": run.state}
+    proc = _run_fence(skip, lite_values, tmp_path)
+    assert proc.returncode == 0 and proc.stderr.splitlines() == [
+        "/proceed: spec attack skipped: lite-lane"]
+    assert run.record()["status"] == "skipped" and run.record()["skipReason"] == "lite-lane"
+    before = run.state.read_bytes()
+    assert _run_fence(skip, lite_values, tmp_path).returncode == 0
+    assert run.state.read_bytes() == before, "a resume that runs it again changes nothing"
+    assert SA.summary(run.data())["attack"] == "skipped:lite-lane"
+
+    proc = _run_fence(reset, lite_values, tmp_path)
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == "spec attack: the lite-lane skip is cleared; the attack runs on re-entry"
+    assert run.record() is None
+    # The full lane's Phase 1, re-entered: the companion's record fence records `ran`.
+    run.write("adversary-reply", _reply(_finding()))
+    run.ok(RECORD)
+    assert run.record()["status"] == "ran" and run.record()["stage"] == "attacked"
+    before = run.state.read_bytes()
+    assert _run_fence(reset, lite_values, tmp_path).returncode == 0
+    assert run.state.read_bytes() == before, "a reset never removes an attack that ran"
+
+    # Must fire: reset clears only the lite-lane skip, never a config skip.
+    off = Run(tmp_path / "off")
+    off.ok(SKIP)
+    before = off.state.read_bytes()
+    proc = _run_fence(reset, {"state": off.state}, tmp_path)
+    assert proc.returncode == 0 and "nothing to reset (the record is skipped (disabled-by-config))" \
+        in proc.stdout
+    assert off.state.read_bytes() == before
+
+
+TEMPLATE_CI = "# proceed:\n#   ci:\n#     max_reads: 20\n#     interval_s: 30\n"
+TEMPLATE_SWITCH = "#   adversary:\n#     spec: true\n"
+
+
+def _switch_documented(template: str) -> bool:
+    """The pinned `proceed.ci` block occurs once, unbroken, and the switch follows it under
+    the same `proceed:` key."""
+    return (template.count(TEMPLATE_CI) == 1 and template.count(TEMPLATE_SWITCH) == 1
+            and TEMPLATE_CI + TEMPLATE_SWITCH in template)
+
+
+def test_config_template_documents_switch():
+    """BR-8: the config template documents `proceed.adversary.spec` as a commented entry right
+    after the pinned `proceed.ci` lines, default on, only the literal `false` off; the key is
+    the one the companion's Step 1 reads."""
+    template = _read("templates/config-template.yml")
+    assert _switch_documented(template)
+    block = template[template.rindex("# ----", 0, template.index(TEMPLATE_CI)):]
+    block = " ".join(ln.lstrip("# ") for ln in block[:block.index(TEMPLATE_CI)].splitlines())
+    for words in ("`adversary.spec` is Phase 1's adversary attack on the validated spec",
+                  "It is on by default. Only the literal `false` turns it off",
+                  "`skipped` / `disabled-by-config`", "Any other value runs it."):
+        assert words in " ".join(block.split()), words
+    assert "proceed:\n  adversary:\n    spec: false\n" in _section("## Step 1")
+    # Must fire: the switch written between the pinned ci lines breaks the pin.
+    planted = template.replace(TEMPLATE_CI + TEMPLATE_SWITCH,
+                               "# proceed:\n#   ci:\n" + TEMPLATE_SWITCH
+                               + "#     max_reads: 20\n#     interval_s: 30\n")
+    assert planted != template and not _switch_documented(planted)
+
+
+def _attacked_to_done(run: Run, proposals, verdicts=None) -> None:
+    _to_judged(run, [_finding()], proposals, verdicts)
+    _fix_and_settle(run)
+    run.ok(DONE)
+
+
+def test_pr_section_order(tmp_path):
+    """BR-11: the full PR template orders `## Adversary`, `## Cross-family review`,
+    `## Arbiter`, `## Reflection Notes`; Phase 6 names the spec attack's binding check beside
+    the other two before the push, and refuses to go on while it exits non-zero; the section
+    is rendered by the companion's Phase 6 fence, never by hand."""
+    ship6 = _between(_read(SHIP), "### Phase 6: Create Pull Request(s)", "### Phase 7:")
+    assert (ship6.index("## Adversary") < ship6.index("## Cross-family review")
+            < ship6.index("## Arbiter") < ship6.index("## Reflection Notes"))
+    template_part = _flat(ship6[ship6.index("## Adversary"):ship6.index("## Cross-family review")])
+    for words in ("what the spec attack's PR-section fence prints, verbatim",
+                  "`proceed/phases-adversary.md` \"Phase 6\"", "Never written by hand"):
+        assert words in template_part, words
+    assert ship6.index("spec attack's binding check") < ship6.index("1. For each touched repo:")
+    skill = _read("proceed/SKILL.md")
+    phase6 = _between(skill, "### Phase 6: Create Pull Request(s)", "### Phase 7:")
+    line = "and the spec attack's, `spec_attack.py`'s `check` (`proceed/phases-adversary.md` \"Phase 6\")."
+    assert line in phase6
+    assert (phase6.index("check-dispositions") < phase6.index("arbiter's binding check")
+            < phase6.index(line) < phase6.index("Push each touched repo"))
+    assert len(skill.splitlines()) < 500
+
+    section = _section("## Phase 6")
+    assert [f.splitlines()[-1] for f in _fences(section)] == [CHECK_FENCE, PR_SECTION]
+    flat = _flat(section)
+    for words in ("**Before any PR is readied** (full lane)", "Do not push.",
+                  "This is not a halt point of its own",
+                  "leave `currentPhase` and `completedPhases` as they are",
+                  "right before the `## Cross-family review` section",
+                  "Never write or edit the section by hand"):
+        assert words in flat, words
+
+    run = Run(tmp_path)
+    _attacked_to_done(run, [{"ref": "A1", "disposition": "fixed", "note": ""}])
+    check = _run_fence(_fence(CHECK_FENCE, section), run.values, tmp_path)
+    assert check.returncode == 0 and check.stdout.strip() == "spec attack findings: none outstanding"
+    proc = _run_fence(_fence(PR_SECTION, section), run.values, tmp_path)
+    assert proc.returncode == 0 and proc.stdout == SA.pr_section(run.data())
+    assert proc.stdout.startswith("## Adversary\n\nVerdict: found problems.\n")
+    # Must fire: a record whose decline stands with no refutation stops Phase 6.
+    data = run.data()
+    data["specAttack"]["findings"][0].update(disposition="declined", note="covered by BR-2")
+    run.state.write_text(json.dumps(data), encoding="utf-8")
+    check = _run_fence(_fence(CHECK_FENCE, section), run.values, tmp_path)
+    assert check.returncode == 1
+    assert check.stdout.strip() == "spec attack finding A1 major BR-1: declined without an arbiter refutation"
+
+
+def test_runner_runs_adversary_inline():
+    """BR-13: the legacy `/sprint` runner runs the companion in Phase 1 with the adversary's
+    checklist inline, from the vendored agent file with the toolkit copy as fallback, and
+    runs its Phase 6 section; its open questions end the run `blocked` with their own token."""
+    runner = _read(RUNNER)
+    assert ("1. **Validate Spec**: Run the `/validate` checklist inline, then the spec attack "
+            "inline (below)") in runner
+    phase1 = _flat(_runner_phase1())
+    for words in ("follow `proceed/phases-adversary.md` before you mark it `approved`",
+                  "its Step 2 runs the adversary checklist inline in your own context, from "
+                  "`.adlc/agents/adversary.md` (`$ADLC_TOOLKIT_ROOT/agents/adversary.md` when "
+                  "`.adlc/agents/` is absent)",
+                  "you are attacking a spec you did not write (BR-13)",
+                  "report `blocked` with the questions, numbered and verbatim, as the blocker",
+                  "`--reason adversary-questions`",
+                  "At Phase 6, run that file's \"Phase 6\" section too"):
+        assert words in phase1, words
+    spec = importlib.util.spec_from_file_location(
+        "run_outcome_adversary_text", REPO_ROOT / "tools" / "delegate" / "run_outcome.py")
+    ro = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ro)
+    assert "adversary-questions" in ro.BLOCKED_REASONS
+    lite = _flat(_runner_lite())
+    assert "the spec attack as skipped (`lite-lane`)" in lite
+    assert "the spec attack's `lite-lane` skip cleared" in lite
+    # The text the exec census reads names no agent by a backticked or bold name it would
+    # take for a dispatch (TASK-364 adds the adversary to the exec set).
+    assert not re.search(r"(?:`|\*\*)adversary(?:`|\*\*)", _runner_phase1())
+
+
+def test_runner_refuses_declines_without_arbiter(tmp_path):
+    """AC-4: in subagent mode the arbiter is skipped as `subagent-mode`, so a proposed decline
+    of a `major` finding is refused and fixed, and the run does not halt; a finding proposed
+    `fixed` takes the same path unchanged (the benign side)."""
+    phase1 = _flat(_runner_phase1())
+    for words in ("The arbiter is not dispatched and never run inline",
+                  "run that file's \"Subagent mode\" fence, which records the arbiter skipped "
+                  "as `subagent-mode` and turns every proposed decline of a critical or major "
+                  "finding into `fixed`",
+                  "So you decline nothing", "there is no dispute halt (BR-4)"):
+        assert words in phase1, words
+    assert JUDGE_SUBAGENT.split(TOOL)[1] in _fence(JUDGE_SUBAGENT, _section("## Subagent mode"))
+
+    declined = Run(tmp_path / "declined")
+    declined.write("adversary-reply", _reply(_finding()))
+    declined.ok(RECORD)
+    declined.write("adversary-dispositions",
+                   [{"ref": "A1", "disposition": "declined", "note": "BR-1 covers it"}])
+    declined.ok(PROPOSE)
+    assert json.loads(declined.ok(SCOPE).stdout)["findings"]
+    declined.ok(JUDGE_SUBAGENT)
+    [finding] = declined.record()["findings"]
+    assert (finding["disposition"], finding["proposed"]) == ("fixed", "declined")
+    proc = _fix_and_settle(declined)
+    assert "stage fixed" in proc.stdout, "no open question, so no halt"
+    declined.ok(DONE)
+    declined.ok(CHECK_FENCE)
+    assert SA.summary(declined.data())["declined"] == "0"
+
+    # Benign: a finding proposed `fixed` needs no arbiter; the scope is empty.
+    fixed = Run(tmp_path / "fixed")
+    _to_judged(fixed, [_finding()], [{"ref": "A1", "disposition": "fixed", "note": ""}])
+    [finding] = fixed.record()["findings"]
+    assert finding["disposition"] == "fixed" and "proposed" not in finding
+    _fix_and_settle(fixed)
+    fixed.ok(DONE)
+    fixed.ok(CHECK_FENCE)
+
+    # Must fire: the decline, had it been kept with no arbiter verdict, fails the check.
+    data = declined.data()
+    data["specAttack"]["findings"][0]["disposition"] = "declined"
+    declined.state.write_text(json.dumps(data), encoding="utf-8")
+    assert declined.fence(CHECK_FENCE).returncode == 1
+
+
+def test_config_off_pr_line(tmp_path):
+    """AC-8 / BR-11: with the switch off, the attack is recorded `skipped` /
+    `disabled-by-config`, and the PR body's `## Adversary` section says so in one line. The
+    lite PR body's line is the one the same fence renders for a `lite-lane` skip."""
+    run = Run(tmp_path)
+    run.ok(SKIP)
+    assert (run.record()["status"], run.record()["skipReason"]) == ("skipped", "disabled-by-config")
+    proc = run.ok(PR_SECTION)
+    assert proc.stdout == "## Adversary\n\nThe adversary did not attack the spec: skipped (disabled-by-config).\n"
+    assert len([ln for ln in proc.stdout.splitlines()[1:] if ln.strip()]) == 1
+
+    lite_state = {"specAttack": {"status": "skipped", "skipReason": "lite-lane",
+                                 "at": "2026-12-15T00:00:00Z"}}
+    [lite_line] = [ln for ln in SA.pr_section(lite_state).splitlines()[1:] if ln.strip()]
+    body = _read(LITE)
+    body = body[body.index("Lite PR body:"):]
+    assert "## Adversary\n%s\n" % lite_line in body
+    assert body.index("## Lane") < body.index("## Adversary") < body.index("## Acceptance Criteria")
+    # Must fire: a record that ran renders more than one line.
+    ran = Run(tmp_path / "ran")
+    _attacked_to_done(ran, [{"ref": "A1", "disposition": "fixed", "note": ""}])
+    assert len([ln for ln in ran.ok(PR_SECTION).stdout.splitlines()[1:] if ln.strip()]) > 1
+
+
+def test_reply_files_ignored_report_tracked():
+    """The reply, dispositions and verdicts files are ignored here and in the lines `/init`
+    writes; the report beside them is tracked."""
+    spec_dir = ".adlc/specs/REQ-740-proceed-adversary-spec-attack/"
+    for name in ("adversary-reply.json", "adversary-dispositions.json",
+                 "adversary-verdicts.json"):
+        proc = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", spec_dir + name],
+                              capture_output=True)
+        assert proc.returncode == 0, name
+    proc = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q",
+                           spec_dir + "adversary-report.md"], capture_output=True)
+    assert proc.returncode == 1, "the report is committed with the spec"
+    step5 = _between(_read("init/SKILL.md"), "### Step 5: Update .gitignore", "### Step 6:")
+    assert ".adlc/specs/*/adversary-*.json" in step5.splitlines()

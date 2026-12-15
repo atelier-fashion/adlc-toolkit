@@ -1,7 +1,7 @@
 ---
 id: TASK-363
 title: "Lite lane skip and reset, PR section and Phase-6 check, legacy runner, config template and gitignore"
-status: draft
+status: complete
 parent: REQ-740
 created: 2026-12-15
 updated: 2026-12-15

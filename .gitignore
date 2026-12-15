@@ -12,6 +12,8 @@
 .adlc/specs/*/pipeline-state.json
 # REQ-723: the arbiter's proposed declines and replies, kept beside the state file for a resume
 .adlc/specs/*/arbiter-*.json
+# REQ-740: the adversary's spec-attack reply, proposed dispositions and arbiter verdicts, kept beside the state file for a resume
+.adlc/specs/*/adversary-*.json
 
 # ADLC session sidecars (per-session transcript pointers written by a hook, per-worktree)
 .adlc/.session/

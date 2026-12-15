@@ -450,3 +450,44 @@ This fence does not run on reading this file. It needs the scope printed with fi
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
 command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py" judge --state '<state>' --skipped no-subagents
 ```
+
+## Phase 6 — the binding check, then the PR section
+
+**Before any PR is readied** (full lane), the spec attack's binding check must exit 0,
+beside the disposition check in `proceed/phases-cross-family.md` "Phase 6" and the
+arbiter's in `proceed/phases-arbiter.md` "Phase 6": run all three first in Phase 6,
+before the push. It is the check Step 8 ran, run again on the record the PR ships with.
+This fence does not run on reading this file. It needs the state file; a REQ whose
+Phase 1 ran before the attack was a step has no record, and that passes with a "not
+recorded" line.
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py" check --state '<state>'
+```
+
+- **Exit 0** (`spec attack findings: none outstanding`, a skip's line, or the "not
+  recorded" line): continue with Phase 6.
+- **Exit 1**: one `spec attack finding <ref> …: <problem>` line per finding the record
+  does not bind. Do not push. Go back to the step the resume table above names for the
+  recorded stage, for exactly those findings, and run this check again. This is not a
+  halt point of its own (Step 6's open questions are halt #2, as in Phase 1). The loop
+  runs under Phase 6's gate, so leave `currentPhase` and `completedPhases` as they are; a
+  resume at Phase 6 runs this check first and decides from the state file (LESSON-719).
+- **Exit 2**: the state file could not be read. That is never a pass: correct `<state>`
+  to the primary-path file and run the check again.
+
+Then render the PR body's `## Adversary` section. This fence does not run on reading
+this file; it needs the binding check above to have exited 0, so what it lists is final.
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py" pr-section --state '<state>'
+```
+
+Put what it prints, verbatim, into every touched repo's PR body right before the
+`## Cross-family review` section (`proceed/phases-6-8-ship.md` Phase 6 step 3). Never
+write or edit the section by hand: it is rendered from the record so that the verdict,
+the counts by severity and by disposition, each finding that was not fixed with its
+note, and a skip with its reason cannot be left out (BR-11). A skipped attack renders
+as one line naming the reason, `disabled-by-config` included.

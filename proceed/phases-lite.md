@@ -80,6 +80,20 @@ any part already done.
    `currentPhase` to `4`. This replaces SKILL.md's "After completing Step 0"
    update, so the rule "the previous phase is in `completedPhases`" holds
    unchanged at Phase 4. Once `3` is recorded this item never runs again.
+
+   Phase 1 is where the spec attack runs (`proceed/phases-adversary.md`), so
+   record it skipped too, before you append `1` (REQ-740 BR-7, BR-9). This
+   fence does not run on reading this file. It needs the primary-path
+   `pipeline-state.json` as `<state>`, which Step 0 item 7 created:
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py" skip --state '<state>' --reason lite-lane
+   ```
+
+   It prints `/proceed: spec attack skipped: lite-lane` on stderr and exits 0.
+   A skip already recorded keeps its reason, so a resume that runs it again
+   changes nothing. Exit 2 says the attack already ran: it stands.
 6. **Lite setup: one repo.** A lite REQ is single-repo by definition
    (a cross-repo REQ is always triaged `full`), so on a fresh lite run Step 0
    item 3 (`proceed/phase-0-setup.md`) makes the primary the only touched repo
@@ -338,6 +352,19 @@ edit and the resume, and let Step 0 finish normally on the full lane.
      set `currentPhase` to `1`;
    - leave `repos` untouched: same branch, worktree and PR. Leave
      `lane.skippedPhases` as it is; it is the history of the lite segment.
+   - after those writes, clear the spec attack's `lite-lane` skip, so Phase 1
+     attacks the spec on re-entry and records it `ran` (REQ-740 BR-7). It
+     removes only a `skipped` / `lite-lane` record and leaves any other as it
+     is, so it is safe to run again on a resume. This fence does not run on
+     reading this file. It needs the state writes above done, and the
+     primary-path `pipeline-state.json` as `<state>`:
+
+     ```sh
+     ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+     command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py" reset --state '<state>' --reason lite-lane
+     ```
+
+     It exits 0 and prints one line: the skip cleared, or nothing to reset.
 3. **PR body**, only when `repos[<primary>].prNumber` is set: the PR is not
    returned to draft, because the forge adapter has no draft revert on Azure
    DevOps. Append one line instead, through the adapter, keeping the rest of
@@ -392,6 +419,9 @@ lite-reviewer pass and passed the mechanical lane check.
 [When lane.overrides is non-empty, replace the last sentence with:
  The lane check failed on <pairs>; the operator chose to keep it lite.]
 
+## Adversary
+The adversary did not attack the spec: skipped (lite-lane).
+
 ## Acceptance Criteria
 [The lite-reviewer coverage table: each BR and AC, met / partial / unmet]
 
@@ -403,5 +433,7 @@ lite-reviewer pass and passed the mechanical lane check.
 ```
 
 There are no Tasks Completed, Architecture Decisions or Reflection Notes
-sections on the lite lane. On a REQ that escalated, the full-lane body gains one
+sections on the lite lane. The `## Adversary` line is the one the spec
+attack's PR section renders for the skip Step 0 item 5 recorded (REQ-740
+BR-11), word for word. On a REQ that escalated, the full-lane body gains one
 line under `## Requirement`: `Lane: full, escalated from lite — <lane_escalated>`.
