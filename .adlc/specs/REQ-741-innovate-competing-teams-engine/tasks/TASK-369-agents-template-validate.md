@@ -1,7 +1,7 @@
 ---
 id: TASK-369
 title: "The tester and comparator agents, pipeline-runner's Team mode, the Innovation Brief template section, and /validate's brief check"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15

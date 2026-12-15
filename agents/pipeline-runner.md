@@ -64,6 +64,22 @@ Read the spec's frontmatter `lane` at Step 0. A missing `lane` means `full`: run
 
 **You are unattended.** No operator is present to answer a question, so a failed lane check **escalates** — on a triaged-lite REQ and on a forced-lite REQ alike — with actor `sprint-runner`. A forced-lite failure, which halts a solo `/proceed` (its legitimate halt #4), **never** ends your run as `blocked` (BUG-207, LESSON-626). Escalation follows `proceed/phases-lite.md` "Escalation": spec `lane: "full"` plus `lane_escalated`, a `lane.escalations` entry, `completedPhases` trimmed to `[0]`, the spec attack's `lite-lane` skip cleared, and you continue at Phase 1 of the full lane on the same branch, worktree and PR.
 
+## Team mode (REQ-741)
+
+A bake-off runs several teams on one validated spec, and each team is one pipeline runner in Team mode. Team mode applies when the launch prompt carries an `INNOVATE TEAM (mandatory): <stance>` line. The prompt also carries `WORKTREE PATH (mandatory): <team worktree>`, your state file, the stance's directive, the spec path and the gate suite's command. The rest of this file applies except where this section says otherwise.
+
+- **No Step 0 runs.** Your state file is seeded: it lives under the REQ's spec directory in your worktree and records Phases 0 and 1 complete, with `repos[<primary>].path` and `repos[<primary>].worktree` set to your worktree and the branch set to your entry branch. So you create no worktree, fetch nothing, open no draft PR, write no manifest and load no Step-0 lessons. Run the "Toolkit root" fence, then read the state file.
+- **Start at Phase 2** by Gate Protocol rule 2 (`currentPhase` is 2 and Phase 1 is in `completedPhases`), and run Phases 2, 3 and 4 as above. Apply the stance directive to Phase 2's design and to Phase 4's implementation. It does not loosen Phase 3's validation. Every state write resolves through `repos[<primary>].path` to your own state file; never write the REQ's state file in the primary checkout.
+- **The gate suite** may be run, as the prompt's command gives it, as often as you like. It may never be edited: the gate paths are the manifest's `paths` and `gate-manifest.json` itself, in the spec directory, and an entry whose diff touches one is eliminated. The stubs are yours to replace. Do not edit the spec or its brief.
+- **Commit only on your entry branch**, in your worktree. Never push, never open a PR or draft PR, never run a forge operation, and never write outside your worktree.
+- **Stop after Phase 4.** Phases 5 to 8 do not run in Team mode. Where `/proceed` would halt or return `blocked` in Phases 2 to 4 (validation exhausted at Phase 3, a Phase 4 overlap block, a failed task, a question only the operator can answer), stop there: the result is `halted`, with the reason. You never ask the operator, and you never report `blocked`.
+- **No terminal-state tag and no run-outcome line.** The bake-off records your outcome. Your report's last line is exactly one line:
+
+  `TEAM RESULT: {"stance": "<stance>", "outcome": "built", "reason": ""}`
+
+  with `outcome` `built` when Phase 4 finished with every task committed, or `halted` with the halt's reason in `reason`.
+- **A team never starts a bake-off itself.** Never start `/innovate` from Team mode: it refuses a subagent caller.
+
 ## Phase 5 Inline Review Checklists
 
 Since you cannot dispatch review agents, run these checklists yourself:
