@@ -1,7 +1,7 @@
 ---
 id: REQ-740
 title: "/proceed attacks every validated spec with the adversary before architecture, and every engine that runs the pipeline does the same"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-15
 updated: 2026-12-15
@@ -55,7 +55,7 @@ means REQ-741 reuses a step with a track record instead of introducing one.
 | Entity | Field | Type | Constraints |
 |--------|-------|------|-------------|
 | SpecAttack | status | enum | `ran` / `skipped`; always recorded, never absent once Phase 1 completes |
-| SpecAttack | skipReason | enum | closed vocabulary: `disabled-by-config`, `lite-lane`; present only when `status` is `skipped` |
+| SpecAttack | skipReason | enum | closed vocabulary: `disabled-by-config`, `lite-lane`, `invalid-output`; present only when `status` is `skipped` |
 | SpecAttack | verdict | enum | `found problems` / `could not find a problem`, as the adversary reports it |
 | SpecAttack | findings | list of AttackFinding | empty when the verdict is `could not find a problem` |
 | SpecAttack | coverage | object | the adversary's coverage statement: lenses run, lenses skipped with reasons, and every numbered BR and AC marked attacked or not attacked |
@@ -86,7 +86,7 @@ means REQ-741 reuses a step with a track record instead of introducing one.
 - [ ] BR-6: After the fix pass, the fixed spec goes back through `/validate` in a new loop of up to three attempts. It does not inherit the attempts the spec used before the attack. Each attempt is recorded as R2 telemetry is today, with attempt numbers continuing from the last pre-attack attempt so a run's numbers never repeat, and a third failure in the new loop is legitimate halt #1 as it is today. When the fix pass changed nothing, `/validate` does not run again. A fix pass is new text and can break a rule that passed before (informed by LESSON-906). The adversary does not attack the fixed spec a second time in this REQ.
 - [ ] BR-7: The attack runs once per REQ per lane entry. On the lite lane it does not run, and the attack is recorded as `skipped` with `lite-lane`, because Phases 1 to 3 are skipped there (informed by REQ-652). When a lite REQ escalates to the full lane and resumes at Phase 1, the attack runs.
 - [ ] BR-8: `.adlc/config.yml` may turn the step off with `proceed.adversary.spec: false`. The default, with the key absent or the file absent, is on. When off, the attack is recorded as `skipped` with `disabled-by-config`. The skill reads the key with the file tool, never with a shell YAML parse.
-- [ ] BR-9: A skipped attack is always recorded. Every run that completes Phase 1 has a `SpecAttack` record in `pipeline-state.json` with `status` `ran` or `skipped`, so a missing attack is visible rather than silent (informed by LESSON-712).
+- [ ] BR-9: A skipped attack is always recorded. Every run that completes Phase 1 has a `SpecAttack` record in `pipeline-state.json` with `status` `ran` or `skipped`, so a missing attack is visible rather than silent (informed by LESSON-712). An adversary reply that cannot be read as findings is recorded `skipped` with `invalid-output`, and the run continues, as REQ-722 and REQ-723 record theirs (amended at architecture, ADR-3).
 - [ ] BR-10: The orchestrating session writes the adversary's report, from the agent's reply, to `.adlc/specs/REQ-xxx-*/adversary-report.md`, and commits it on the REQ branch with the spec fixes, so the PR carries it. When a report from a manual `/adversary` run is already there, the pipeline's report replaces it; the earlier report stays in git history. Each finding's disposition and note are added to the report after the fix pass.
 - [ ] BR-11: The PR body carries an `## Adversary` section rendered from the state record: verdict, counts by severity and by disposition, and one line for each finding that was not `fixed`. A skipped attack renders as one line naming the skip reason. The run-outcome line (REQ-648) carries an `adversary` object of counts.
 - [ ] BR-12: The step runs on every engine that runs the pipeline: `/proceed` solo (main mode), `/proceed` as a `pipeline-runner` under the legacy `/sprint` engine (subagent mode), the `/sprint --workflow` engine, and the `/sprint --exec` engine. A census of every site that runs Phase 1 is part of the change, and each site either runs the step or is recorded in the architecture as not applicable, with the reason (informed by LESSON-712).
