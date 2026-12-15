@@ -491,3 +491,119 @@ def test_arbiter_block_alone_and_never_from_a_repo_named_arbiter(tmp_path):
     assert "Arbiter:" not in only_repo.stdout and "Cross-family:" in only_repo.stdout
     both = run(tmp_path, [_arb_line("REQ-505", [_ran(1, refuted=1)], reviews=named)])
     assert both.stdout.split("\n\n")[2].splitlines()[2] == "1\t1\t0\t0\t1\t0\t0\t0\t-"
+
+
+# --- REQ-740 BR-11: the adversary block ----------------------------------------------
+
+def _attack(verdict="found problems", *findings, **extra):
+    """A `specAttack` record that ran, as spec_attack.py writes it."""
+    record = {"status": "ran", "stage": "done", "spec": ".adlc/specs/REQ-740-x/requirement.md",
+              "base": "0" * 64, "verdict": verdict, "at": "2026-12-15T00:00:00Z",
+              "findings": [{"ref": "A%d" % n, "severity": sev, "confidence": "high", "location": "BR-1",
+                            "breakScenario": "b", "refutationAttempt": "r", "disposition": disp}
+                           for n, (sev, disp) in enumerate(findings, 1)]}
+    record.update(extra)
+    return record
+
+
+def _skipped(reason):
+    return {"status": "skipped", "skipReason": reason, "at": "2026-12-15T00:00:00Z"}
+
+
+def _adv_line(req, attack, reviews=None, passes=None, phase1=0, version="5.8.0", when=None):
+    """A line built by the emitter from a REQ-740 state: its `specAttack` record (or none,
+    when ``attack`` is None), and a cross-family review and arbiter passes when given."""
+    state = {"req": req, "harness": {"version": version, "sha": "c013262"},
+             "verify": {"findings": [], "loops": 0}, "validateAttempts": {"phase1": phase1}}
+    if attack is not None:
+        state["specAttack"] = attack
+    if reviews is not None:
+        state["crossFamilyReview"] = reviews
+    if passes is not None:
+        state["arbiter"] = {"passes": passes, "observations": []}
+    rec = RO.build_record(state, "merged", "solo", now=when or NOW)
+    rec["req"] = req
+    return RO.encode(rec)
+
+
+ADVERSARY_HEADER = ("runs\tran\tskipped\tfound_problems\tcritical\tmajor\tminor\tfixed\tdeclined\t"
+                    "deferred\topen_questions\trevalidations\tskip_reasons")
+
+
+def test_adversary_block_reports_counts(tmp_path):
+    """REQ-740 BR-11 / ADR-5: with REQ-740 lines in the window, an `Adversary:` block
+    follows the unchanged table, before `Cross-family:` and `Arbiter:`: the attacks that
+    ran and were skipped, those that found problems, the summed counts by severity and by
+    disposition, the revalidations and the skip reasons, from each REQ's latest line only.
+    The cross-family and arbiter blocks read exactly what they read from the same lines
+    with no `adversary` object."""
+    reviews = {"api": {"status": "ran"}, "web": {"status": "skipped", "reason": "same-family"}}
+    passes = [_ran(1, upheld=1, refuted=2), _skip(2, "no-blocking-findings")]
+    big = _attack("found problems", ("critical", "fixed"), ("major", "declined"), ("minor", "deferred"),
+                  ("major", "open-question"), revalidateFrom=2)
+
+    def lines(with_attack):
+        a = (lambda value: value) if with_attack else (lambda value: None)
+        return [
+            # an earlier line for REQ-601 that the later one replaces
+            _adv_line("REQ-601", a(_skipped("invalid-output"))),
+            _adv_line("REQ-601", a(big), reviews=reviews, passes=passes, phase1=5),
+            _adv_line("REQ-602", a(_attack("could not find a problem")), passes=[_ran(1, upheld=3)]),
+            _adv_line("REQ-603", a(_skipped("lite-lane")), reviews={"api": {"status": "ran"}}),
+            _adv_line("REQ-604", a(_skipped("lite-lane"))),
+            _adv_line("REQ-605", a(_attack("found problems", ("minor", "fixed"), ("minor", "fixed")))),
+            # outside the window: not counted
+            _adv_line("REQ-606", a(_attack("found problems", ("critical", "fixed"))),
+                      when=NOW - datetime.timedelta(days=30)),
+        ]
+
+    out = run(tmp_path, PRE_REQ723_LOG + lines(True))
+    assert out.returncode == 0, out.stderr
+    table, adversary, cross, arbiter = out.stdout.split("\n\n")
+    assert out.stdout.startswith(PRE_REQ722_SUMMARY), "the table's old rows are unchanged"
+    assert all(len(r.split("\t")) == 14 for r in table.splitlines())
+    assert adversary.splitlines() == [
+        "Adversary:",
+        ADVERSARY_HEADER,
+        "5\t3\t2\t2\t1\t2\t3\t3\t1\t1\t1\t3\tlite-lane=2",
+    ]
+    without = run(tmp_path, PRE_REQ723_LOG + lines(False))
+    assert without.returncode == 0 and "Adversary:" not in without.stdout
+    assert out.stdout == without.stdout.replace("\n\nCross-family:", "\n\n" + adversary + "\n\nCross-family:", 1)
+    assert (table, cross, arbiter) == tuple(without.stdout.split("\n\n"))
+    assert cross.splitlines()[0] == "Cross-family:" and arbiter.splitlines()[0] == "Arbiter:"
+    assert arbiter.splitlines()[2] == "2\t3\t4\t0\t2\t0\t0\t1\tno-blocking-findings=1"
+    for shell in ("sh", "dash", "bash", "zsh"):
+        if shutil.which(shell) is not None:
+            assert run(tmp_path, PRE_REQ723_LOG + lines(True), shell=shell).stdout == out.stdout, shell
+    # the recurrence report is the class report it always was
+    rec = run(tmp_path, PRE_REQ723_LOG + lines(True), "--recurrence", "--reqs", "REQ-311,REQ-601")
+    assert rec.stdout == "a-b\t1\t2\treviewer\n"
+
+
+def test_adversary_block_alone_and_never_from_a_repo_named_adversary(tmp_path):
+    """With no other object the block follows the table directly. A cross-family repo
+    named `adversary` is never read as the object (must-not-fire), and beside a real
+    object the real one is read; an `arbiter` object after it is still found."""
+    one = run(tmp_path, [_adv_line("REQ-701", _skipped("disabled-by-config"))])
+    table, block = one.stdout.split("\n\n")
+    assert table.splitlines()[0].startswith("toolkit_version\t")
+    assert block.splitlines() == ["Adversary:", ADVERSARY_HEADER,
+                                  "1\t0\t1\t0\t0\t0\t0\t0\t0\t0\t0\t0\tdisabled-by-config=1"]
+    named = {"adversary": {"status": "ran"}, "zeta": {"status": "skipped", "reason": "same-family"}}
+    only_repo = run(tmp_path, [_adv_line("REQ-702", None, reviews=named),
+                               _adv_line("REQ-703", None, reviews={"adversary": {"status": "skipped",
+                                                                                 "reason": "no-binary"}},
+                                         passes=[_ran(1, refuted=1)])])
+    assert '"adversary":{"status"' in (tmp_path / "run-outcomes.log").read_text(encoding="utf-8")
+    assert "Adversary:" not in only_repo.stdout
+    assert "Cross-family:" in only_repo.stdout and "Arbiter:" in only_repo.stdout
+    both = run(tmp_path, [_adv_line("REQ-704", _attack("found problems", ("major", "fixed")),
+                                    reviews=named, passes=[_ran(1, refuted=1)])])
+    _, adversary, cross, arbiter = both.stdout.split("\n\n")
+    assert adversary.splitlines()[2] == "1\t1\t0\t1\t0\t1\t0\t1\t0\t0\t0\t0\t-"
+    assert cross.splitlines()[2] == "1\t2\t1\t1\t0\t0\t0\t0\tsame-family=1"
+    assert arbiter.splitlines()[2] == "1\t1\t0\t0\t1\t0\t0\t0\t-"
+    # a record spec_attack.py would not have written still counts as a run, and nothing else
+    odd = run(tmp_path, [_adv_line("REQ-705", {"status": "ran"})])
+    assert odd.stdout.split("\n\n")[1].splitlines()[2] == "1\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t-"

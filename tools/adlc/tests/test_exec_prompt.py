@@ -1,7 +1,9 @@
 """Prompt assembly and the runtime scan (REQ-659 BR-6, BR-7, BR-14, BR-24)."""
 
+import json
 import os
 import re
+import shlex
 import shutil
 import sys
 
@@ -602,3 +604,239 @@ def test_bug287_a_slug_the_prompt_scan_refuses_is_left_out_not_fatal(slug):
     text = _bug287(forge_repo=slug)            # builds: no PromptRefused
     assert "The forge repository of this run" not in text
     assert "Wherever a fence takes `<state>`" in text
+
+
+# --------------------------------------------------------------------------- REQ-740
+# The adversary's spec attack under `/sprint --exec` (BR-5, BR-12, BR-13, AC-10). A fake exec
+# session runs the companion's fences exactly as the delivered prompt gives them: the runner
+# call line read from the prompt, `{runner}` for the runner it names, each stub filled with a
+# value as one single-quoted literal. The replies are recorded, written as the session's file
+# tool writes them, never through the shell.
+ATTACK = "proceed/phases-adversary.md"
+SCENARIO = "No rule says who may delete a widget, so any signed-in user can delete every one."
+
+
+def _attack_verb(code):
+    """The companion fence's `spec_attack.py` verb, `judge-<reason>` for a skipped judge."""
+    words = code.split('spec_attack.py" ', 1)[1].split()
+    return "judge-" + words[-1] if "--skipped" in words else words[0]
+
+
+def _attack_calls(text):
+    """``{verb: runner call}`` for the companion's fences, read from the delivered prompt
+    ``text`` as a model reads them, the runner path written `{runner}`. Phase 6 runs Step 8's
+    check again: the first call stands for both, as they are one fence body."""
+    runner = fr.runner_path(TOOLKIT)
+    calls = {}
+    for fence in fc.fences(fc.view(TOOLKIT, ATTACK), ATTACK):
+        [line] = [ln.strip() for ln in text.split("\n") if " run '%s' " % fence.id in ln + " "]
+        assert line.startswith(runner + " run "), line
+        calls.setdefault(_attack_verb(fence.code), "{runner}" + line[len(runner):])
+    return calls
+
+
+class _Attack(object):
+    """The commands one fake session runs for ``req``'s attack, from the delivered prompt:
+    each fence call with its stubs filled, its output and exit code kept under ``$HOME``."""
+
+    def __init__(self, box, req, calls):
+        self.box, self.req, self.calls = box, req, calls
+        spec_dir = box.spec_dirs[req]
+        self.values = {
+            "<state>": os.path.join(os.path.realpath(str(box.repo)), spec_dir,
+                                    "pipeline-state.json"),
+            "<worktree>": "$PWD", "<spec>": "$PWD/%s/requirement.md" % spec_dir,
+            "<adversary-reply>": "$PWD/%s/adversary-reply.json" % spec_dir,
+            "<adversary-dispositions>": "$PWD/%s/adversary-dispositions.json" % spec_dir,
+            "<adversary-verdicts>": "$PWD/%s/adversary-verdicts.json" % spec_dir}
+        self.spec_dir = spec_dir
+        self.steps = []
+
+    def fence(self, verb):
+        """The prompt's call for ``verb``, each `'<value>'` stub given its value. A value
+        holding `$PWD` is double-quoted so the session's shell names its working copy."""
+        call = self.calls[verb]
+        for stub, value in self.values.items():
+            quoted = '"%s"' % value if value.startswith("$PWD") else "'%s'" % value
+            call = call.replace("'%s'" % stub, quoted)
+        assert "'<" not in call, call
+        n = len(self.steps)
+        self.steps.append(verb)
+        return '%s > "$HOME/attack-%s-%d.out" 2>&1; echo $? > "$HOME/attack-%s-%d.rc"' % (
+            call, self.req, n, self.req, n)
+
+    def files(self, reply, dispositions):
+        """What the session's file tool writes (`plant`, before any call): the primary-path
+        state as Step 0 leaves it, with Phase 1's one `/validate` attempt, and the replies
+        beside the spec."""
+        state = {"req": self.req, "currentPhase": 1, "completedPhases": [0],
+                 "validateAttempts": {"phase1": 1}}
+        return {self.values["<state>"]: json.dumps(state),
+                "%s/adversary-reply.json" % self.spec_dir: json.dumps(reply),
+                "%s/adversary-dispositions.json" % self.spec_dir: json.dumps(dispositions)}
+
+    def revalidate(self, attempt):
+        """Step 7 in the session: the spec changed, so `/validate` ran again and its attempt
+        is recorded past `revalidateFrom` (the telemetry fence, written here directly), as
+        `done` requires (BR-6)."""
+        code = ("import json, sys; p = sys.argv[1]; d = json.load(open(p)); "
+                "d['validateAttempts']['phase1'] = %d; json.dump(d, open(p, 'w'))" % attempt)
+        return "python3 -c %s %s" % (shlex.quote(code), shlex.quote(self.values["<state>"]))
+
+    def edit(self, line):
+        """A spec edit, appended, then the spec and the report committed (Step 5 item 4)."""
+        spec = "%s/requirement.md" % self.spec_dir
+        return "printf '%%s\\n' %s >> %s" % (shlex.quote(line), spec)
+
+    def commit(self, *rels, message="docs: the adversary's attack"):
+        return "git add -- %s && git commit -qm %s" % (
+            " ".join("%s/%s" % (self.spec_dir, rel) for rel in rels), shlex.quote(message))
+
+    def results(self, start=0):
+        """``[(verb, rc, output)]`` for each call made, in order, from ``start``."""
+        out = []
+        for n, verb in enumerate(self.steps[start:], start):
+            rc = self.box.home / ("attack-%s-%d.rc" % (self.req, n))
+            assert rc.exists(), (verb, "the session never made this call")
+            text = (self.box.home / ("attack-%s-%d.out" % (self.req, n))).read_text()
+            out.append((verb, int(rc.read_text()), text))
+        return out
+
+
+def _reply(*scenarios):
+    findings = [{"severity": "major", "confidence": "high", "location": "BR-1",
+                 "breakScenario": s, "refutationAttempt": "Looked for a rule; none names it."}
+                for s in scenarios]
+    return {"verdict": "found problems" if findings else "could not find a problem",
+            "findings": findings,
+            "coverage": {"lensesRun": ["omissions"], "lensesSkipped": [],
+                         "rules": [{"rule": "BR-1", "status": "attacked"}]}}
+
+
+def _sandbox(tmp_path, reqs):
+    import exec_helpers as eh
+    box = eh.Sandbox(tmp_path, reqs=reqs)
+    calls = _attack_calls(pipeline(adapter=ea.load("claude", TOOLKIT)).decode("utf-8"))
+    return box, {req: _Attack(box, req, calls) for req in reqs}
+
+
+def _all_ok(attack, start=0):
+    results = attack.results(start)
+    assert [(verb, rc) for verb, rc, _out in results] == [(v, 0) for v, _rc, _o in results], \
+        results
+    return {verb: out for verb, _rc, out in results}
+
+
+def _ran_what_the_prompt_gave(box, attack):
+    """Every call the session made is a line of the prompt it was given, values aside."""
+    prompt = (box.home / ("prompt-%s.txt" % attack.req)).read_text()
+    runner = fr.runner_path(TOOLKIT)
+    for verb in set(attack.steps):
+        assert attack.calls[verb].replace("{runner}", runner) in prompt, verb
+
+
+def test_exec_records_spec_attack(tmp_path):
+    """AC-10, BR-12, BR-13: an exec session runs the attack through the runner calls its prompt
+    gives, and the primary-path state holds the `specAttack` record when the run reaches the
+    gate. The session cannot dispatch, so it attacks inline and the arbiter is skipped as
+    `no-subagents`: a proposed decline of a `major` finding is not a decline, it is fixed, and
+    the binding check passes on the fixed record."""
+    box, attacks = _sandbox(tmp_path, ("REQ-901",))
+    attack = attacks["REQ-901"]
+    text = pipeline(adapter=ea.load("claude", TOOLKIT)).decode("utf-8")
+    assert "<!-- %s -->" % ATTACK in text
+    flat = " ".join(text.split())
+    assert "In subagent mode, in an exec run, or where neither `adversary` nor " \
+           "`adlc:adversary` is listed, run its checklist inline" in flat
+    assert "When this harness cannot run subagents (an exec run included)" in flat
+    commands = [attack.fence("record"), attack.fence("propose"), attack.fence("scope"),
+                attack.fence("judge-no-subagents"),
+                attack.edit("- [ ] BR-2: Only an admin may delete a widget."),
+                attack.fence("report"),
+                attack.commit("requirement.md", "adversary-report.md"),
+                attack.fence("settle"), attack.revalidate(2), attack.fence("done"),
+                attack.fence("check")]
+    box.req("REQ-901", commands=commands, plant=attack.files(_reply(SCENARIO), [
+        {"ref": "A1", "disposition": "declined",
+         "note": "BR-1 of the spec covers who may delete"}]))
+    orch = box.wait(box.start(), timeout=600)
+    run = orch.runs["REQ-901"]
+    out = _all_ok(attack)
+    _ran_what_the_prompt_gave(box, attack)
+    assert json.loads(out["scope"])["mode"] == "spec"
+    assert "A1" in out["judge-no-subagents"] and "fixed" in out["judge-no-subagents"]
+    assert out["check"].strip() == "spec attack findings: none outstanding"
+    assert run.status == "awaiting_approval"
+    record = run.read_primary_state()["specAttack"]
+    assert (record["status"], record["stage"], record["verdict"]) == (
+        "ran", "done", "found problems")
+    [finding] = record["findings"]
+    assert (finding["ref"], finding["severity"], finding["disposition"]) == (
+        "A1", "major", "fixed")
+    assert finding["proposed"] == "declined"
+    assert finding["rejected"] == "the arbiter was skipped: no-subagents"
+    assert record["specChanged"] is True
+
+
+def test_exec_open_question_blocks(tmp_path):
+    """BR-5: an exec run has no operator, so an `open-question` finding ends it `blocked` with
+    `adversary-questions`, the question on the record, the attack at stage `questions`. The
+    operator's `answer` resumes it like any blocked run: the answer goes into the spec, the
+    `answer` fence records it, and the run reaches the gate. Benign path: a REQ whose attack
+    found nothing settles with the spec unchanged and goes to the gate, never blocked."""
+    box, attacks = _sandbox(tmp_path, ("REQ-901", "REQ-902"))
+    asked, clean = attacks["REQ-901"], attacks["REQ-902"]
+    tagged = "- [ ] %s (adversary A1)" % SCENARIO
+    box.req("REQ-901", status="blocked", claim="blocked",
+            blockers=[{"reason": "adversary-questions", "question": "A1: " + SCENARIO}],
+            commands=[asked.fence("record"), asked.fence("propose"), asked.fence("scope"),
+                      asked.edit("## Open Questions"), asked.edit(tagged), asked.fence("report"),
+                      asked.commit("requirement.md", "adversary-report.md"),
+                      asked.fence("settle")],
+            plant=asked.files(_reply(SCENARIO), [
+                {"ref": "A1", "disposition": "open-question",
+                 "note": "who may delete is the operator's call"}]))
+    box.req("REQ-902", commands=[
+        clean.fence("record"), clean.fence("propose"), clean.fence("scope"),
+        clean.fence("report"), clean.commit("adversary-report.md"), clean.fence("settle"),
+        clean.fence("done"), clean.fence("check")], plant=clean.files(_reply(), []))
+    orch = box.wait(box.start(), timeout=600)
+    run, gate = orch.runs["REQ-901"], orch.runs["REQ-902"]
+    out = _all_ok(asked)
+    _ran_what_the_prompt_gave(box, asked)
+    assert json.loads(out["scope"]) == {"findings": []}
+    assert "open question" in out["settle"] and "A1" in out["settle"]
+    assert run.status == "blocked"
+    assert [(o["terminal"], o["blocked_reason"]) for o in box.outcomes("REQ-901")] == [
+        ("blocked", "adversary-questions")]
+    [line] = box.outcomes("REQ-901")
+    assert (line["adversary"]["attack"], line["adversary"]["openQuestions"]) == ("ran", "1")
+    state = run.read_primary_state()
+    assert state["specAttack"]["stage"] == "questions"
+    assert state["blockers"] == [{"reason": "adversary-questions", "question": "A1: " + SCENARIO}]
+    # The benign path: nothing found, nothing asked, the spec unchanged, the gate.
+    clean_out = _all_ok(clean)
+    assert "the spec is unchanged" in clean_out["settle"]
+    assert gate.status == "awaiting_approval" and box.outcomes("REQ-902") == []
+    record = gate.read_primary_state()["specAttack"]
+    assert (record["stage"], record["verdict"], record["findings"]) == (
+        "done", "could not find a problem", [])
+    assert record["specChanged"] is False
+    # The answer resumes it: the question becomes a rule, `answer` records it, the gate.
+    start = len(asked.steps)
+    spec = "%s/requirement.md" % asked.spec_dir
+    box.req("REQ-901", after_answer={
+        "status": "awaiting_approval", "claim": "awaiting_approval", "blockers": None,
+        "plant": {}, "files": {"src/answered.txt": "answered\n"}, "commands": [
+            "grep -vF -e %s %s > spec.tmp && mv spec.tmp %s" % (shlex.quote(tagged), spec, spec),
+            asked.edit("- [ ] BR-2: Only an admin may delete a widget."),
+            asked.commit("requirement.md", message="docs: the operator's answers"),
+            asked.fence("answer"), asked.revalidate(2), asked.fence("done"),
+            asked.fence("check")]})
+    box.answer(orch, "REQ-901", "A1: only an admin may delete a widget")
+    box.wait(orch, timeout=600)
+    answered = _all_ok(asked, start)
+    assert "stage answered" in answered["answer"]
+    assert run.status == "awaiting_approval"
+    record = run.read_primary_state()["specAttack"]
+    assert (record["stage"], record["findings"][0]["disposition"]) == ("done", "open-question")

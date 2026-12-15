@@ -140,6 +140,32 @@ read them for control flow, a resume deciding from `arbiter.passes` and never fr
 whether a reply file exists. `record-harness --fresh` clears `arbiter` with the other
 run-outcome keys, and the exec engine's close-out keeps the primary path's copy.
 
+`specAttack` is optional and additive (REQ-740): the adversary's Phase-1 attack on the
+spec (`proceed/phases-adversary.md`). It is
+`{ status, skipReason, stage, spec, base, verdict, findings, coverage, specChanged, revalidateFrom, at }`,
+each finding `{ ref, severity, confidence, location, breakScenario, refutationAttempt, disposition, note, proposed, verdict, evidence, rejected }`
+and `coverage` `{ lensesRun, lensesSkipped: [{ lens, reason }], rules: [{ rule, status, reason }] }`,
+with only the keys that apply present. Its one writer is `tools/delegate/spec_attack.py`,
+at each stage of the attack, into the primary-path copy as `verify` is.
+`status` is `ran` or `skipped`; a skip carries only `skipReason` (`disabled-by-config`,
+`lite-lane` or `invalid-output`) and `at`. `stage` is the progress record, one of
+`attacked`, `proposed`, `judged`, `fixed`, `questions`, `answered` and `done`. `spec` is
+the spec's path in the worktree and `base` the SHA-256 of its bytes at `HEAD` when it was
+attacked, the spec the arbiter judges declines on. Each finding has a `ref` (`A1`, `A2`,
+…), a lowercase `severity` (`critical`, `major`, `minor`) and `confidence`, its free text
+redacted and cut, and once proposed a `disposition` (`fixed`, `declined`, `deferred`,
+`open-question`) with a `note`; a proposed decline the arbiter did not let stand is
+`fixed` with `proposed: declined`, the arbiter's `verdict` and `evidence`, and `rejected`
+saying why. `coverage` is the adversary's coverage statement, every numbered BR and AC
+marked `attacked` or `not-attacked`. `specChanged` says whether the fix pass or the
+answers changed the spec, and `revalidateFrom` is `validateAttempts.phase1` when it did,
+so the second `/validate` loop numbers its attempts on from it. Absent means the attack
+was not recorded (a run before REQ-740); `/status`, resume and the emitter read a file
+without it unchanged, and only Phase 1 and Phase 6 of the run read it for control flow,
+a resume deciding from `stage` and never from whether a reply file exists.
+`record-harness --fresh` clears `specAttack` with the other run-outcome keys, and the
+exec engine's close-out keeps the primary path's copy.
+
 `status`, `approval` and `exec` are optional and additive (REQ-659): they exist only on a run of the `/sprint` exec engine, and absent means everything above behaves as it always did. `blockers`, `completed`, `currentPhase`, `completedPhases`, `phaseHistory`, `repos[*].merged`, `conflictsResolved` and `closeOut` keep their meanings. `status` is one of `running`, `awaiting_approval`, `approved`, `merging`, `merged`, `blocked`, `failed`, `rejected`, `stalled`. `approval` is `{ action, repos, prs, deploy, command, requestedAt, decision, decidedAt, decidedBy, channel, callerPid, reason, holdBehind }`: the model writes the first group as display data at the merge gate, and `action` is the closed value `merge`; the decision fields are a mirror of the orchestrator's ledger, which is outside every working copy and is the only record an approval is executed from. `exec` is `{ engine, harness, strategy, workingCopy, pid, closeOutPid, sessionId, startedAt, promptPath, logPath, stalledAt, trustMechanism, trustGrantedAt, trustRevokedAt, exitCode, exitClass, abortedBy, abortedAt, abortedFrom, abortedPid, abortedChannel, checkedVersion, launchStarted, sessionVersion, closeOutSessionVersion }`, holding file names and never the run directory. `checkedVersion` is the `--version` the gate that admitted the latest launch read, `launchStarted` that launch's start in epoch seconds, and `sessionVersion` and `closeOutSessionVersion` the REQ-738 reads of the session's own record (`{result, version, record, reason, checked, launch}`, the record path `~`-relative), on an adapter that declares `exec.session_record`. While the harness process is alive the orchestrator never writes the working-copy file; its fields go to its own run directory and are merged into the primary-path copy after the process exits, and that copy is then authoritative. The engine's gate on a close-out's chore PR may also leave `closeOut.status` at `needs-review`, with the PR open.
 
 The `repos` block is the canonical registry for this pipeline run. Every cd/commit/push/PR/merge operation reads the target repo's `path` or `worktree` from here — never from cwd inference. `touched: true` means at least one task targets this repo; untouched repos skip Phases 4–8. `mergeOrder` is the list of touched repo ids in the order Phase 8 will merge them (primary is always a member).
@@ -166,5 +192,6 @@ The `snapshotBranch` and `snapshotPR` fields on each `repos.<id>` entry are **de
 6. **If context has been compressed**: re-read `pipeline-state.json` before doing anything and treat it as the source of truth for `currentPhase`, `repos`, and `phase4`. Do not rely on memory of which phase, task, or repo you're in.
 7. **Per-repo writes during Phases 6–8**: when a PR is created, write its URL to `repos[id].prUrl`. When a PR merges, set `repos[id].merged = true`. These writes let a mid-Phase-8 interruption resume merges in order without double-merging.
 8. **On completion**: After Phase 8 (Wrapup) finishes, set `"completed": true` in the state file.
+9. **Phase 1 ends on the spec attack's record (REQ-740)**: on the full lane, do not append `1` to `completedPhases` until `specAttack` is `skipped` or at stage `done` and the attack's binding check exits 0 (`proceed/phases-adversary.md` "Step 8"). A run resumed with `currentPhase` at `1` after `/validate` approved resumes the attack from `specAttack.stage`, by that file's resume table, and never dispatches the adversary a second time.
 
 Each phase in `proceed/SKILL.md` has a one-line **Gate** reminder. The full protocol above applies to every gate.

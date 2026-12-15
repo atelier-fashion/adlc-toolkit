@@ -673,7 +673,8 @@ def test_every_confined_path_argument_is_held(box, ids):
                 found.setdefault(ph.scope, set()).add(ph.arg)
     assert {"worktree", "root", "PRIMARY_WORKTREE"} <= found["cwd"], found
     assert found.keys() == {"cwd", "spec", "state", "tasks", "arbiter-declines",
-                            "arbiter-reply"}, found
+                            "arbiter-reply", "adversary-reply", "adversary-dispositions",
+                            "adversary-verdicts"}, found
     env = box.exec_env()
     record = fr.launch_record(env)
     nested = _nested(box)
@@ -691,9 +692,13 @@ def test_every_confined_path_argument_is_held(box, ids):
     state = by_arg["state"]
     primary = str(box.main / ".adlc" / "specs" / "REQ-901-thing" / "pipeline-state.json")
     assert fr.held_paths([state], {"state": [primary]}, cwd, record, env) is None
-    # REQ-723: the arbiter's files beside the primary state file are held the same way.
+    # REQ-723: the arbiter's files beside the primary state file are held the same way, and
+    # REQ-740: so are the spec attack's three, in a REQ's spec directory.
     for arg, name in (("declines", "arbiter-declines-pass-1.json"),
-                      ("reply", "arbiter-pass-2.json")):
+                      ("reply", "arbiter-pass-2.json"),
+                      ("adversary_reply", "adversary-reply.json"),
+                      ("adversary_dispositions", "adversary-dispositions.json"),
+                      ("adversary_verdicts", "adversary-verdicts.json")):
         beside = os.path.join(os.path.dirname(primary), name)
         assert fr.held_paths([by_arg[arg]], {arg: [beside]}, cwd, record, env) is None
     planted = str(nested / ".adlc" / "specs" / "REQ-901-thing")

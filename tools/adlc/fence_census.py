@@ -85,10 +85,10 @@ _CLOSE_RE = re.compile(r"^\s*```\s*$")
 PIPELINE_FILES = ("proceed/SKILL.md",) + tuple(ep.PIPELINE_SOURCES)
 CLOSEOUT_FILE = "wrapup/SKILL.md"
 #: Every agent the delivered text, or a skill it sends the model to, dispatches by name.
-EXEC_AGENTS = ("arbiter", "architecture-mapper", "architecture-reviewer", "correctness-reviewer",
-               "feature-tracer", "integration-explorer", "lite-reviewer", "pipeline-runner",
-               "quality-reviewer", "reflector", "security-auditor", "task-implementer",
-               "test-auditor")
+EXEC_AGENTS = ("adversary", "arbiter", "architecture-mapper", "architecture-reviewer",
+               "correctness-reviewer", "feature-tracer", "integration-explorer", "lite-reviewer",
+               "pipeline-runner", "quality-reviewer", "reflector", "security-auditor",
+               "task-implementer", "test-auditor")
 #: The closed exec file set (ADR-5). ``invoked_files`` holds it equal to what the delivered
 #: text names, in both directions, so it cannot lag the text (LESSON-712).
 EXEC_FILES = PIPELINE_FILES + (
@@ -181,6 +181,11 @@ SCOPES = {
     # REQ-723 (proceed/phases-arbiter.md): the arbiter's two files, beside the state file.
     "arbiter-declines": re.compile(_SPEC_FILE % r"arbiter-declines-pass-1\.json"),
     "arbiter-reply": re.compile(_SPEC_FILE % r"arbiter-pass-[12]\.json"),
+    # REQ-740 (proceed/phases-adversary.md): the spec attack's three working files, beside
+    # the spec. The report needs none: `report` and `settle` derive it from `--spec`.
+    "adversary-reply": re.compile(_SPEC_FILE % r"adversary-reply\.json"),
+    "adversary-dispositions": re.compile(_SPEC_FILE % r"adversary-dispositions\.json"),
+    "adversary-verdicts": re.compile(_SPEC_FILE % r"adversary-verdicts\.json"),
 }
 
 
@@ -286,6 +291,15 @@ PLACEHOLDERS = dict([
     _ph("pass", "pass", r"[12]"),
     _ph("declines-file", "declines", _PATH, path=True, scope="arbiter-declines"),
     _ph("reply-file", "reply", _PATH, path=True, scope="arbiter-reply"),
+    # REQ-740 Phase 1 (proceed/phases-adversary.md): the adversary's reply, the proposed
+    # dispositions and the arbiter's spec-mode verdicts, each a path to the one name it may
+    # have beside the spec (or under the working directory). The record, propose and judge
+    # fences read them; nothing writes through them.
+    _ph("adversary-reply", "adversary_reply", _PATH, path=True, scope="adversary-reply"),
+    _ph("adversary-dispositions", "adversary_dispositions", _PATH, path=True,
+        scope="adversary-dispositions"),
+    _ph("adversary-verdicts", "adversary_verdicts", _PATH, path=True,
+        scope="adversary-verdicts"),
 ])
 #: Literal tokens the text tells the model to replace, treated as placeholders.
 LITERAL_PLACEHOLDERS = dict([

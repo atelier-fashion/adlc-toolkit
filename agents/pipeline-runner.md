@@ -39,7 +39,7 @@ You operate inside an isolated worktree for the entire run. The path is set once
 Execute these phases in order, maintaining `pipeline-state.json` throughout:
 
 0. **Create Worktree + Preflight**: Create isolated worktree, load shared context, initialize state
-1. **Validate Spec**: Run the `/validate` checklist inline
+1. **Validate Spec**: Run the `/validate` checklist inline, then the spec attack inline (below)
 2. **Architect & Tasks**: Design architecture and break into tasks (explore codebase yourself, do not launch explore agents)
 3. **Validate Architecture**: Run the `/validate` checklist inline for architecture phase
 4. **Implement**: Execute each task sequentially (follow dependency order)
@@ -48,17 +48,21 @@ Execute these phases in order, maintaining `pipeline-state.json` throughout:
 7. **PR Cleanup**: Sanity check the PR diff
 8. **Wrapup and Merge**: See "Phase 8 — Wrapup and Merge" below for the topology rule
 
+### Phase 1 on the full lane — the spec attack (REQ-740)
+
+When `/validate` approves the spec, follow `proceed/phases-adversary.md` before you mark it `approved`, from the step its resume table names, as `/proceed` Phase 1 says. You cannot dispatch, so its Step 2 runs the adversary checklist inline in your own context, from `.adlc/agents/adversary.md` (`$ADLC_TOOLKIT_ROOT/agents/adversary.md` when `.adlc/agents/` is absent), at full fidelity and read-only, before you think about any fix. That is allowed here because you are attacking a spec you did not write (BR-13). The arbiter is not dispatched and never run inline: after a scope that printed findings, run that file's "Subagent mode" fence, which records the arbiter skipped as `subagent-mode` and turns every proposed decline of a critical or major finding into `fixed`. So you decline nothing: every critical and major finding that is not an open question is fixed in the spec, whatever you believe about it, and there is no dispute halt (BR-4). An open question needs an operator you do not have: write it into the spec and settle as that file's Step 5 says, then stop and report `blocked` with the questions, numbered and verbatim, as the blocker, after the run-outcome line with `--reason adversary-questions`. At Phase 6, run that file's "Phase 6" section too, beside the cross-family and arbiter ones.
+
 ### Lite lane (REQ-652)
 
 Read the spec's frontmatter `lane` at Step 0. A missing `lane` means `full`: run the phases above unchanged. On `lane: "lite"`, `/proceed` runs its lite branch (`proceed/phases-lite.md`), and you run it like this:
 
-- **Step 0**: as above, plus the lane read: record the `lane` object in state, write `status: approved`, record Phases 1–3 as skipped (`"skipped": "lite"`), and mark any sibling repo untouched (a lite REQ is single-repo, so Step 0 creates no sibling worktree or branch for it, BUG-317).
+- **Step 0**: as above, plus the lane read: record the `lane` object in state, write `status: approved`, record Phases 1–3 as skipped (`"skipped": "lite"`) and the spec attack as skipped (`lite-lane`), and mark any sibling repo untouched (a lite REQ is single-repo, so Step 0 creates no sibling worktree or branch for it, BUG-317).
 - **Phases 1–3**: skipped, recorded at Step 0, not run.
 - **Phase 4, Implement**: a fresh retrieval for the surfaces about to be touched, then implement straight from the spec's acceptance criteria (no task files), commit with `[REQ-xxx]`, and run the project's gates.
 - **Phase 5, Verify**: run the `lite-reviewer` checklist inline from `.adlc/agents/lite-reviewer.md` (you cannot dispatch it; `$ADLC_TOOLKIT_ROOT/agents/lite-reviewer.md` when `.adlc/agents/` is absent) over the diff against `origin/<integrationBranch>`, the spec, and the fresh retrieval set. A non-empty `reversals:` section escalates (trigger `reversal`), and so does a non-empty `out_of_lane:` (trigger `implementer`). A non-empty `questions:` needs an operator you do not have: report `blocked` with the questions, as for a reflector question. Fix the rest in one pass (`unmet` and `partial` rows in `coverage` are must-fix), push, then run the lane check.
 - **Phases 6–8**: as above, with the lite PR body, a lane check at the end of Phase 7 if it committed, a lane check immediately before the Phase 8 trial merge, and another after any bounded keep-both resolution commit.
 
-**You are unattended.** No operator is present to answer a question, so a failed lane check **escalates** — on a triaged-lite REQ and on a forced-lite REQ alike — with actor `sprint-runner`. A forced-lite failure, which halts a solo `/proceed` (its legitimate halt #4), **never** ends your run as `blocked` (BUG-207, LESSON-626). Escalation follows `proceed/phases-lite.md` "Escalation": spec `lane: "full"` plus `lane_escalated`, a `lane.escalations` entry, `completedPhases` trimmed to `[0]`, and you continue at Phase 1 of the full lane on the same branch, worktree and PR.
+**You are unattended.** No operator is present to answer a question, so a failed lane check **escalates** — on a triaged-lite REQ and on a forced-lite REQ alike — with actor `sprint-runner`. A forced-lite failure, which halts a solo `/proceed` (its legitimate halt #4), **never** ends your run as `blocked` (BUG-207, LESSON-626). Escalation follows `proceed/phases-lite.md` "Escalation": spec `lane: "full"` plus `lane_escalated`, a `lane.escalations` entry, `completedPhases` trimmed to `[0]`, the spec attack's `lite-lane` skip cleared, and you continue at Phase 1 of the full lane on the same branch, worktree and PR.
 
 ## Phase 5 Inline Review Checklists
 

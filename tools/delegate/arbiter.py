@@ -95,7 +95,9 @@ import sys
 def _sibling(name):
     """``tools/delegate/<name>.py``, loaded by path, never by ``import``, so
     nothing on ``sys.path`` can shadow it (``cross_family._load_sibling``'s
-    reason). A fifth loader beside the four that comment names."""
+    reason). One of six by-path loaders, kept alike: cross_family._load_sibling,
+    _machine_config._model_family, run_outcome._sibling, this one,
+    spec_attack._sibling and tools/adlc/harness_adapter.py's model_families."""
     path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
     spec = importlib.util.spec_from_file_location("adlc_arbiter_" + name, path)
     module = importlib.util.module_from_spec(spec)
@@ -636,12 +638,13 @@ def _read_input(path):
         return None
 
 
-def check_shape(value):
+def check_shape(value, ref_re=_REF_RE):
     """``(reply, None)`` when ``value`` has the closed shape, else ``(None, problem)``.
 
     Top level exactly ``verdicts`` (a list of at most :data:`MAX_VERDICTS`) and
     optionally ``observations`` (at most :data:`MAX_OBSERVATIONS`). A verdict
-    has exactly ``ref`` (:data:`REF_PATTERN`), ``verdict`` (:data:`VERDICTS`),
+    has exactly ``ref`` (``ref_re``, by default :data:`REF_PATTERN`; the spec
+    attack passes its ``A…`` pattern, REQ-740), ``verdict`` (:data:`VERDICTS`),
     ``severity``, ``evidence`` (at most :data:`MAX_EVIDENCE` strings) and
     ``reason`` (a string). An observation has ``file`` and ``title`` strings and
     may have a ``line`` of at least 1. The problem names a position, never the
@@ -660,8 +663,8 @@ def check_shape(value):
         where = "verdict %d" % number
         if not isinstance(item, dict) or set(item) != _VERDICT_KEYS:
             return None, where + " does not have exactly ref, verdict, severity, evidence and reason"
-        if not isinstance(item["ref"], str) or not _REF_RE.fullmatch(item["ref"]):
-            return None, where + " has a ref that is not F<number>"
+        if not isinstance(item["ref"], str) or not ref_re.fullmatch(item["ref"]):
+            return None, where + " has a ref that is not %s<number>" % ref_re.pattern.lstrip("^")[:1]
         if not isinstance(item["verdict"], str) or item["verdict"] not in VERDICTS:
             return None, where + " is not one of " + ", ".join(VERDICTS)
         if not isinstance(item["severity"], str) or item["severity"] not in SEVERITIES:
@@ -682,10 +685,10 @@ def check_shape(value):
     return {"verdicts": verdicts, "observations": observations}, None
 
 
-def parse_reply(text):
+def parse_reply(text, ref_re=_REF_RE):
     """``(reply, None)`` or ``(None, problem)`` for the reply file's text. One
     enclosing code fence is read through; duplicate keys, ``NaN`` and
-    ``Infinity`` are not JSON here."""
+    ``Infinity`` are not JSON here. ``ref_re`` is :func:`check_shape`'s."""
     if text is None:
         return None, "the reply is larger than %d bytes or not UTF-8" % INPUT_LIMIT
     fenced = _FENCE_RE.match(text)
@@ -694,7 +697,7 @@ def parse_reply(text):
         value = json.loads(body, object_pairs_hook=_strict_pairs, parse_constant=_no_constant)
     except (ValueError, RecursionError):
         return None, "the reply is not JSON"
-    return check_shape(value)
+    return check_shape(value, ref_re)
 
 
 def primary_repo(state):

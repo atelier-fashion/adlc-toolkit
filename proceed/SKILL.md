@@ -22,7 +22,7 @@ You are in subagent mode if you were explicitly told so in your launch prompt.
 `/proceed` is an **autonomous orchestrator**. It is designed to run end-to-end without human input. The skill has exactly **five** legitimate halt points; every other instruction below is a log step, not a pause:
 
 1. **Validation fails 3 times at any gate** (Phase 1 or Phase 3) — surface blockers.
-2. **Reflector surfaces user-facing questions** (Phase 5, Step C item 4), or on the lite lane a non-empty `questions:` section from `lite-reviewer` — surface as a numbered list and wait.
+2. **Reflector surfaces user-facing questions** (Phase 5, Step C item 4), or the adversary's open questions in Phase 1 (`proceed/phases-adversary.md` "Step 6", R5 token `adversary-questions`), or on the lite lane a non-empty `questions:` section from `lite-reviewer` — surface as a numbered list and wait. A `/sprint` runner or an exec run has no operator: it ends `blocked` with the Phase-1 questions (REQ-740 BR-5).
 3. **Merge conflicts during rebase** (Phase 8 / wrapup) — surface conflicts and wait.
 4. **The lane check fails on a forced-lite REQ in a solo run** (lite lane, `proceed/phases-lite.md` "The lane check") — list the failing rules as a numbered question: escalate, or keep lite. In subagent mode (a `/sprint` runner, with no operator present) the same failure escalates instead and never halts (REQ-652 BR-8).
 5. **The fixer disputes an `upheld` arbiter verdict in a solo run** (Phase 5 Step C, `proceed/phases-arbiter.md` "Step C") — name the finding and ask the operator; R5 token `arbiter-dispute`. A `/sprint` runner or an exec run has no operator: it fixes the finding and never halts (REQ-723 BR-7).
@@ -123,7 +123,10 @@ Read `proceed/phase-0-setup.md` and follow it before you continue. It holds Step
 <!-- companion: proceed/phases-1-3-validation.md -->
 **Gate**: `currentPhase` must be `1`. After completion: append `1`, set `currentPhase=2`.
 
-Run `/validate` against the REQ spec. APPROVED → mark `approved`, advance.
+Run `/validate` against the REQ spec. APPROVED → on the full lane the adversary
+attacks the spec first (REQ-740), then mark `approved`, advance:
+Read `proceed/phases-adversary.md` and follow it before you continue.
+Phase 1 ends only when its `specAttack` record is `skipped` or at stage `done`.
 NEEDS REVISION → fix FAILs and re-validate (up to 3 loops); remaining
 blockers are legitimate halt #1. Before each attempt, record it
 (**Run-outcome telemetry** R2 in `proceed/phases-telemetry.md`, `--phase 1`). End-of-phase log: "Spec validated
@@ -394,7 +397,8 @@ When Step D re-verified, arbiter pass 2 runs before the fixes are recorded: one 
 
 **First, on the full lane:** `cross_family.py check-dispositions` must exit 0 (`proceed/phases-cross-family.md`
 "Phase 6"). Exit 1 sends you back to Phase 5 Step C for the findings it lists; it is not a halt point.
-So must the arbiter's binding check, the same way (`proceed/phases-arbiter.md` "Phase 6").
+So must the arbiter's binding check, the same way (`proceed/phases-arbiter.md` "Phase 6"),
+and the spec attack's, `spec_attack.py`'s `check` (`proceed/phases-adversary.md` "Phase 6").
 
 Push each touched repo's accumulated commits, then **flip the draft PR opened at Step 0
 (step 8a) to ready** with `adlc_forge_pr_ready <prNumber>` (read `prNumber`/`prUrl` from

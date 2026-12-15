@@ -280,10 +280,10 @@ TABLE = (
     row("git log", (NOTES, HEAD, "agents/lite-reviewer.md"), "sandbox",
         "`git log -1` after a commit, and the lite reviewer's reads: " + _READ),
     # Reads.
-    row("git diff", ("agents/lite-reviewer.md", "architect/SKILL.md", "proceed/SKILL.md",
-                     "proceed/phases-lite.md", "review/SKILL.md"), "sandbox",
+    row("git diff", ("agents/adversary.md", "agents/lite-reviewer.md", "architect/SKILL.md",
+                     "proceed/SKILL.md", "proceed/phases-lite.md", "review/SKILL.md"), "sandbox",
         _READ + "; `origin/<integrationBranch>` is the ref the orchestrator fetched before launch"),
-    row("git show", ("agents/lite-reviewer.md",), "sandbox", _READ),
+    row("git show", ("agents/adversary.md", "agents/lite-reviewer.md"), "sandbox", _READ),
     row("git cat-file", (fc.CLOSEOUT_FILE,), "sandbox",
         "the lesson draft's commit-sha citation check: " + _READ),
     row("git rev-parse", ("proceed/phase-0-setup.md",), "sandbox", _READ),
@@ -356,6 +356,11 @@ TABLE = (
     row("gh", ("manifest/SKILL.md",), "engine", "/manifest's block", _MANIFEST),
     row("gh pr list", ("manifest/SKILL.md",), "engine", "/manifest's block", _MANIFEST),
     row("gh pr view", ("manifest/SKILL.md",), "engine", "/manifest's block", _MANIFEST),
+    # REQ-740: the adversary's checklist, which an exec session runs inline on the spec.
+    row("gh pr view", ("agents/adversary.md",), "named",
+        "an example of a read-only inspection for a PR target; under --exec the adversary "
+        "attacks the spec at HEAD, which it reads with its file tool, so nothing asks for it",
+        "use Bash only for read-only inspection (e.g., `gh pr view`"),
     # Named, and asked of no session.
     row("git", (NOTES,), "named",
         "the notes' rule for the text's `git -C <worktree> <command>` form; each command it "

@@ -1100,9 +1100,10 @@ def run_commands(spec, wt, key="commands"):
     as Git does there and, as codex-cli 0.166.0 did, leaves no item (REQ-726 Phase 5). Without
     the key such a line runs uncontained: the fake invents no sandbox it was not asked for.
 
-    On the copilot profile ``{runner}`` in a command is the fence runner its prompt names
-    (:func:`prompt_runner`), and a program run by an absolute path outside the working
-    directory and the temp directory is refused and never run (:func:`copilot_reach`).
+    On every profile ``{runner}`` in a command is the fence runner its prompt names
+    (:func:`prompt_runner`). On the copilot profile a program run by an absolute path outside
+    the working directory and the temp directory is refused and never run
+    (:func:`copilot_reach`).
 
     On the antigravity profile a command a ``--settings`` deny rule names is refused and never
     run (:func:`agy_denied`), and an ``errored`` one ends in a tool error, never run; the session
@@ -1135,6 +1136,10 @@ def run_commands(spec, wt, key="commands"):
             if refused:
                 RUN["records"].append(refused)
                 continue
+        if "{runner}" in command:
+            # Every profile (REQ-740): the runner the prompt names, as a model reads it from
+            # a runner line, so a scripted call runs the fence the delivered prompt gave.
+            command = command.replace("{runner}", prompt_runner())
         if spec.get("sandboxed_git") and RUN["profile"] == "jsonl" and \
                 fhi.git_write_line([p.strip() for p in command.split("&&")]):
             output, blocked = fhi.sandboxed_git_line(command, wt, fhi.load("codex", {}, wt, True))
