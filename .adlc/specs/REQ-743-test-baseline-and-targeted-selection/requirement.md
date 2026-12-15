@@ -1,7 +1,7 @@
 ---
 id: REQ-743
 title: "Pipelines judge tests against a cached baseline of what already fails on the integration branch, run only the tests a change can affect while building, and run the full suite once before the PR"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-15
 updated: 2026-12-15
