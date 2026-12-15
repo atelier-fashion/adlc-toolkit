@@ -37,8 +37,8 @@ _SHIPPED_DEFAULTS = {
     "arbiter": ("reviewer", "opus"),
     "correctness-reviewer": ("reviewer", "opus"),
     "lite-reviewer": ("reviewer", "opus"),
-    "reflector": ("reviewer", "opus"),
     "security-auditor": ("reviewer", "opus"),
+    "reflector": ("reviewer", "sonnet"),  # REQ-744 BR-7: completeness and intent
     "architecture-reviewer": ("reviewer", "sonnet"),
     "quality-reviewer": ("reviewer", "sonnet"),
     "code-quality-auditor": ("reviewer", "sonnet"),

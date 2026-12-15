@@ -31,7 +31,6 @@ Evaluate all changed files against these criteria:
 ### Logging
 - No `console.log` — must use project logger
 - Log levels used appropriately (error vs warn vs info vs debug)
-- No sensitive data in log messages (passwords, tokens, PII)
 - Structured logging with context where applicable
 
 ### Configuration
@@ -44,8 +43,8 @@ Evaluate all changed files against these criteria:
 - Consistent patterns — same operation done the same way everywhere
 - Helper functions used where they exist (check for existing utilities before creating new ones)
 
-### Input Validation
-- User input validated at API boundaries
+### Validation Consistency
+- Validation follows the project's declared pattern (where it runs, which helper it uses)
 - Validation messages are clear and actionable
 - Consistent validation patterns across similar endpoints
 
@@ -66,7 +65,9 @@ You will receive:
 - The project's conventions (conventions.md)
 - Optionally, the architecture context
 
-Read all changed files in full (not just the diff) to understand the complete context. Also read conventions.md thoroughly — it is the source of truth for project standards.
+Read the changed files to understand the complete context. Also read conventions.md thoroughly — it is the source of truth for project standards.
+
+**From `/proceed` Phase 5 (REQ-744)** you also receive the **diff digest**, built once by code for the whole panel, with **your slice**: the changed files your concern starts from, and their hunks. The slice is a starting set, never a limit: you keep Read and Grep over the whole worktree, and you open any file, changed or not, that your review needs. Read the slice's files first, then whatever they lead you to; you do not owe every changed file a full read.
 
 ## Output Format
 

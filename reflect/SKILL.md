@@ -46,7 +46,9 @@ Before proceeding, verify that `.adlc/context/conventions.md` exists. If it does
 5. **Context files**: if `.adlc/context/conventions.md` and `.adlc/context/architecture.md` are NOT already in your conversation context, Read them now. Otherwise skip — they're already loaded.
 
 ### Step 2: Dispatch the `reflector` agent
-Launch the **reflector** agent via the Agent tool. The agent owns the canonical self-review checklist (Correctness, Convention Compliance, Architecture, Testing, Completeness) and handles reading changed files and cross-referencing lessons learned. Keeping the checklist in the agent ensures a single source of truth that `/proceed` Phase 5 also uses.
+Launch the **reflector** agent via the Agent tool. The agent owns the canonical self-review checklist and handles reading the requirement and the change and cross-referencing lessons learned. Keeping the checklist in the agent ensures a single source of truth that `/proceed` Phase 5 also uses.
+
+Since REQ-744 the reflector owns one concern: **completeness and intent**. It marks every numbered BR and AC `met`, `partial` or `unmet` with evidence, lists what the change leaves out, and checks for leftovers (TODOs, commented-out code, debug logging). It no longer checks logic, conventions, architecture, testing or security: each has its own owner (the concern-owner table in `.adlc/context/conventions.md`). For those, run `/review` (`/adlc:review` on the plugin install).
 
 If this harness can run subagents, dispatch these agents in parallel; if it cannot, or you are a subagent, run each checklist inline from `.adlc/agents/<name>.md`. Agent names are bare on the symlink install and `adlc:`-prefixed on the plugin install (`adlc:<name>`): before dispatching, check which form the Agent tool lists and use that one, and do not wait for an error, because a name it does not list can silently run a generic agent without the checklist; if neither form is listed, say which agent is missing and run its checklist inline. When `.adlc/agents/` is absent, say that `/init` (`/adlc:init` on the plugin install) vendors it, then read `$ADLC_TOOLKIT_ROOT/agents/<name>.md` (the toolkit root is the parent of this skill's base directory) where your file tool can reach it; never improvise a checklist. An inline run of a review or audit agent is read-only: report findings, apply no fixes, and run no test runner, build tool, package manager or interpreter.
 
@@ -55,15 +57,17 @@ Provide the agent with:
 - The full diff from Step 1
 - `conventions.md` and `architecture.md` content (from Step 1)
 
-Instruct it: "Read all changed files in full, grep `.adlc/knowledge/lessons/` for applicable lessons, run your checklist, and report findings + questions. Do not apply fixes."
+Instruct it: "Read the requirement and the change, grep `.adlc/knowledge/lessons/` for applicable lessons, run your checklist, and report the coverage table, what the change leaves out, findings and questions. Do not apply fixes."
 
 The agent will return:
+- **coverage** — one row per numbered BR and AC, `met` / `partial` / `unmet` with evidence (an `unmet` row is also a Critical finding, a `partial` one a Major)
+- **What the Change Leaves Out** — behaviour the requirement implies that the change does not do
 - **Issues Found** — grouped by severity (Critical / Major / Minor) with file/line, description, suggested fix
 - **Clean Areas** — 1-2 sentences on what was checked and looked good
 - **Questions for the User** — ambiguities, design tradeoffs, assumptions, deferred edge cases
 
 ### Step 3: Present the Agent's Report
-Relay the agent's Issues Found and Clean Areas sections to the user verbatim. Do not re-run the checklist yourself — that would duplicate work and risk drift.
+Relay the agent's coverage table, What the Change Leaves Out, Issues Found and Clean Areas sections to the user verbatim. Do not re-run the checklist yourself — that would duplicate work and risk drift.
 
 ### Step 4: Surface Questions from the Agent
 The reflector agent returns a "Questions for the User" block covering ambiguous requirements, design tradeoffs, assumptions made, deferred edge cases, and UX/behavioral uncertainties. Relay that block to the user as a numbered list. If the agent returned "No questions — implementation is unambiguous," state that explicitly.

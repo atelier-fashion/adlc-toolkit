@@ -51,8 +51,18 @@ _REAL = {
     "db-perf-scanner": ("scanner", "sonnet"),
     "latency-scanner": ("scanner", "sonnet"),
     "correctness-reviewer": ("reviewer", "opus"),
-    "reflector": ("reviewer", "opus"),
+    "reflector": ("reviewer", "sonnet"),
 }
+
+
+# --- REQ-744 BR-7 / AC-7: the reflector ships on Sonnet; the rest are unchanged ------
+def test_reflector_ships_on_sonnet_and_others_are_unchanged():
+    shipped = agents_render._SHIPPED_DEFAULTS
+    assert shipped["reflector"] == ("reviewer", "sonnet")
+    for name in ("security-auditor", "correctness-reviewer", "arbiter", "lite-reviewer"):
+        assert shipped[name] == ("reviewer", "opus"), name
+    for name in ("quality-reviewer", "architecture-reviewer", "test-auditor"):
+        assert shipped[name] == ("reviewer", "sonnet"), name
 
 
 # --- AC-2: no-config render is a no-op on the real checkout -----------------
@@ -356,13 +366,14 @@ def test_escape_hatch_requires_a_digit_else_fails_loud(tmp_path):
 # --- AC-5: drift detection -------------------------------------------------
 def test_check_drift_flags_handedit(tmp_path):
     root = _fake_root(tmp_path, _REAL)
-    path = tmp_path / "agents" / "reflector.md"
-    # Hand-edit reflector opus -> sonnet (diverges from shipped default).
+    path = tmp_path / "agents" / "correctness-reviewer.md"
+    # Hand-edit correctness-reviewer opus -> sonnet (diverges from shipped default).
     txt = path.read_text(encoding="utf-8").replace("model: opus", "model: sonnet")
+    assert "model: sonnet" in txt  # the hand-edit really happened
     path.write_text(txt, encoding="utf-8")
     drift = agents_render.check_drift(root, {"classes": {}, "overrides": {}})
     names = {d[0] for d in drift}
-    assert "reflector" in names
+    assert "correctness-reviewer" in names
     # Re-render clears it.
     agents_render.render(root, {"classes": {}, "overrides": {}}, write=True)
     assert agents_render.check_drift(root, {"classes": {}, "overrides": {}}) == []
@@ -399,7 +410,7 @@ def test_adlc_agents_render_check_dispatches(repo_root):
 
 def test_agents_render_check_nonzero_on_drift(tmp_path, monkeypatch):
     root = _fake_root(tmp_path, _REAL)
-    path = tmp_path / "agents" / "reflector.md"
+    path = tmp_path / "agents" / "correctness-reviewer.md"
     path.write_text(path.read_text(encoding="utf-8").replace("model: opus", "model: haiku"),
                     encoding="utf-8")
     rc = agents_render.main(["render", "--check", "--root", root,

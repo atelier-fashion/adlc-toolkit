@@ -280,6 +280,19 @@ This step requires a harness that can run subagents: if this harness cannot, or 
 
 The workflow engine names its agents in code instead, so it cannot carry the sentence: `/sprint` passes `args.agentNamespace` (`adlc:` on the plugin route, `""` otherwise) and every `agentType` goes through the pure `agentTypeFor(name, ns)` helper (`workflows/README.md`).
 
+**One owner per review concern (REQ-744).** Each concern of the Phase-5 panel has exactly one owner, and only that agent's checklist carries it, so the panel does not spend its tokens finding one defect three times. The table names, for each concern, its owner and the checklist headings that carry it (`###` under a reviewer's `## Checklist`; `####` under the reflector's `### 3.` step). A heading sits in exactly one row, and an agent's checklist holds exactly the headings its rows name: `tools/lint-skills`' **`concern-owners`** check reads this table and the six agent files and fails on any difference. To move a concern, change the table and the two checklists in one change. correctness-reviewer stays the generalist that reads every hunk; ownership decides which checklist carries a concern, not which bugs a reviewer may report.
+
+<!-- concern-owners -->
+| concern | owner | checklist headings |
+|---|---|---|
+| logic and edge cases | `correctness-reviewer` | `Logic Errors`, `Async & Concurrency`, `Error Handling`, `Edge Cases` |
+| security | `security-auditor` | `Input Validation`, `Authentication & Authorization`, `Data Exposure`, `Rate Limiting`, `Error Information Leakage`, `Dependency Vulnerabilities` |
+| test coverage and mocks | `test-auditor` | `Coverage Gaps`, `Mock Completeness`, `Test Quality`, `Test Determinism`, `Integration Tests` |
+| conventions | `quality-reviewer` | `Naming Conventions`, `Logging`, `Configuration`, `Code Duplication`, `Validation Consistency`, `API Response Format`, `Import/Export Style` |
+| architecture and contracts | `architecture-reviewer` | `Layered Architecture Compliance`, `Separation of Concerns`, `API Contract Compliance`, `Backward Compatibility` |
+| BR/AC completeness and intent | `reflector` | `BR/AC Coverage`, `What the Change Leaves Out`, `Completeness` |
+<!-- /concern-owners -->
+
 ## Verification obligations
 
 A task file may carry an optional `## Verification` section mapping the rules it

@@ -3368,6 +3368,150 @@ def check_agent_model_drift(root: Path) -> list[Finding]:
     return findings
 
 
+# --- concern-owners (REQ-744 BR-4, AC-3) ------------------------------------------
+# One owner per Phase-5 review concern. conventions.md carries the table between
+# line-anchored markers (LESSON-404); each panel agent's checklist headings must be
+# exactly the headings its rows name, and no heading may sit in two rows.
+CONCERN_OWNERS_CHECK = "concern-owners"
+CONCERN_OWNERS_SITE = ".adlc/context/conventions.md"
+CONCERN_OWNERS_OPEN_RE = re.compile(r"^<!-- concern-owners -->[ \t]*$")
+CONCERN_OWNERS_CLOSE_RE = re.compile(r"^<!-- /concern-owners -->[ \t]*$")
+CONCERN_PANEL_AGENTS = (
+    "reflector",
+    "correctness-reviewer",
+    "quality-reviewer",
+    "architecture-reviewer",
+    "test-auditor",
+    "security-auditor",
+)
+_BACKTICKED_RE = re.compile(r"`([^`\n]+)`")
+_FENCE_LINE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
+
+
+def parse_concern_owners(text: str) -> list[tuple[int, str, str, list[str]]] | None:
+    """Return ``[(line, concern, owner, headings)]`` from the marked table, or None."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if CONCERN_OWNERS_OPEN_RE.match(line)), None)
+    if start is None:
+        return None
+    rows = []
+    for i in range(start + 1, len(lines)):
+        line = lines[i]
+        if CONCERN_OWNERS_CLOSE_RE.match(line):
+            break
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) < 3 or set(cells[0]) <= set("-: ") or cells[0] == "concern":
+            continue
+        owner = _BACKTICKED_RE.findall(cells[1])
+        rows.append((i + 1, cells[0], owner[0] if owner else cells[1], _BACKTICKED_RE.findall(cells[2])))
+    return rows
+
+
+def agent_checklist_headings(text: str, agent: str) -> list[tuple[int, str]]:
+    """The checklist headings of a panel agent file, with their line numbers.
+
+    A reviewer's are the ``###`` headings under ``## Checklist``; the reflector's
+    are the ``####`` headings under its ``### 3.`` step of ``## Process``. Fenced
+    blocks are skipped, so an Output Format example never counts."""
+    out: list[tuple[int, str]] = []
+    inside = False
+    in_fence = False
+    for n, line in enumerate(text.splitlines(), start=1):
+        if _FENCE_LINE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if agent == "reflector":
+            if line.startswith("### "):
+                inside = line.startswith("### 3.")
+                continue
+            if line.startswith("## "):
+                inside = False
+                continue
+            if inside and line.startswith("#### "):
+                out.append((n, line[5:].strip()))
+        else:
+            if line.startswith("## "):
+                inside = line.strip() == "## Checklist"
+                continue
+            if inside and line.startswith("### "):
+                out.append((n, line[4:].strip()))
+    return out
+
+
+def check_concern_owners(root: Path) -> list[Finding]:
+    """Hold the conventions.md concern-owner table equal to the six agents' checklists."""
+    agents_dir = root / "agents"
+    if not all((agents_dir / f"{a}.md").is_file() for a in CONCERN_PANEL_AGENTS):
+        return []  # not the toolkit checkout — nothing to hold equal.
+    site = root / CONCERN_OWNERS_SITE
+    try:
+        rows = parse_concern_owners(site.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        rows = None
+    if rows is None:
+        return [Finding(CONCERN_OWNERS_SITE, 1, CONCERN_OWNERS_CHECK,
+                        "no <!-- concern-owners --> table: each Phase-5 review concern needs "
+                        "one owner (REQ-744 BR-4)")]
+    findings: list[Finding] = []
+    seen_concern: dict[str, int] = {}
+    heading_row: dict[str, tuple[int, str]] = {}
+    owned: dict[str, set[str]] = {a: set() for a in CONCERN_PANEL_AGENTS}
+    for line, concern, owner, headings in rows:
+        if concern in seen_concern:
+            findings.append(Finding(CONCERN_OWNERS_SITE, line, CONCERN_OWNERS_CHECK,
+                                    f"concern '{concern}' has a second row (first at line "
+                                    f"{seen_concern[concern]}): one owner per concern"))
+        seen_concern.setdefault(concern, line)
+        if owner not in owned:
+            findings.append(Finding(CONCERN_OWNERS_SITE, line, CONCERN_OWNERS_CHECK,
+                                    f"owner '{owner}' of '{concern}' is not a Phase-5 panel agent"))
+            continue
+        if not headings:
+            findings.append(Finding(CONCERN_OWNERS_SITE, line, CONCERN_OWNERS_CHECK,
+                                    f"concern '{concern}' names no checklist heading"))
+        for heading in headings:
+            if heading in heading_row:
+                first_line, first_owner = heading_row[heading]
+                findings.append(Finding(CONCERN_OWNERS_SITE, line, CONCERN_OWNERS_CHECK,
+                                        f"heading '{heading}' sits in two rows (also line {first_line}, "
+                                        f"{first_owner}): a concern has one owner"))
+                continue
+            heading_row[heading] = (line, owner)
+            owned[owner].add(heading)
+    for agent in CONCERN_PANEL_AGENTS:
+        rel = f"agents/{agent}.md"
+        if not owned[agent] and not any(o == agent for _l, _c, o, _h in rows):
+            findings.append(Finding(CONCERN_OWNERS_SITE, 1, CONCERN_OWNERS_CHECK,
+                                    f"{agent} owns no concern in the table"))
+        try:
+            text = (agents_dir / f"{agent}.md").read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            findings.append(Finding(rel, 1, "io-error", f"could not read: {exc.strerror or 'I/O error'}"))
+            continue
+        present = agent_checklist_headings(text, agent)
+        names = {h for _n, h in present}
+        for n, heading in present:
+            if heading in owned[agent]:
+                continue
+            if heading in heading_row:
+                findings.append(Finding(rel, n, CONCERN_OWNERS_CHECK,
+                                        f"checklist heading '{heading}' belongs to {heading_row[heading][1]} "
+                                        f"in {CONCERN_OWNERS_SITE}: remove it here, or move the concern"))
+            else:
+                findings.append(Finding(rel, n, CONCERN_OWNERS_CHECK,
+                                        f"checklist heading '{heading}' is in no row of "
+                                        f"{CONCERN_OWNERS_SITE}: give it an owner"))
+        for heading in sorted(owned[agent] - names):
+            findings.append(Finding(rel, 1, CONCERN_OWNERS_CHECK,
+                                    f"{CONCERN_OWNERS_SITE} gives {agent} the heading '{heading}', "
+                                    "which its checklist does not have"))
+    return findings
+
+
 def parse_sync_surface_block(text: str, which: str) -> set[str] | None:
     """Return the set of surface names in the ``<!-- sync-surfaces: <which> -->`` block.
 
@@ -5408,6 +5552,8 @@ def run(root: Path) -> tuple[list[Finding], int]:
         findings.extend(check_zsh_modifier(partial_text, partial_rel, whole_file=True))
     # Per-root (not per-SKILL.md): agent model: drift vs the config render (BR-5).
     findings.extend(check_agent_model_drift(root))
+    # Per-root (REQ-744 BR-4): one owner per Phase-5 review concern.
+    findings.extend(check_concern_owners(root))
     # Per-root (REQ-525 AC4): /init copy list vs /template-drift checked list parity.
     findings.extend(check_sync_surface_parity(root))
     # Per-root (REQ-669 BR-12/BR-20): plugin and marketplace manifests vs the repo.

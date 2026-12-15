@@ -1,7 +1,7 @@
 ---
 id: TASK-381
 title: "One owner per concern: agent checklists, the conventions.md owner table, the concern-owners lint, /reflect and the reflector's Sonnet default"
-status: draft
+status: complete
 parent: REQ-744
 created: 2026-12-15
 updated: 2026-12-15

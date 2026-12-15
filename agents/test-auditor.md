@@ -69,6 +69,8 @@ If anything matches, the source IS tested — DROP the finding. Only report gaps
 You will receive:
 - A scope (specific directory, or full project)
 
+**From `/proceed` Phase 5 (REQ-744)** the scope is the diff under review: you receive the **diff digest**, built once by code for the whole panel, with **your slice**: the changed source files with their paired test files, and the changed test files. The slice is a starting set, never a limit: you keep Read and Grep over the whole worktree, and the dual-layout scan above still runs before any "no test file" finding. You own test coverage and mocks on the panel (the concern-owner table in `.adlc/context/conventions.md`).
+
 Run `npm test -- --coverage` (or equivalent) if applicable to get coverage data. Also scan test files structurally.
 
 ## Output Format

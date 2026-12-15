@@ -956,6 +956,19 @@ a general markdown linter and NOT a general shell linter.
 - The allowlist is never the gate (Rule B). The orchestrator's structural gates (REQ-659) are.
 <!-- /declared-residuals -->
 
+## REQ-744: one owner per review concern
+
+- **`concern-owners`** reads the table between the line-anchored `<!-- concern-owners -->`
+  markers in `.adlc/context/conventions.md` and the six Phase-5 panel agents (`reflector`,
+  `correctness-reviewer`, `quality-reviewer`, `architecture-reviewer`, `test-auditor`,
+  `security-auditor`). Each row is a concern, its one owner and the checklist headings that
+  carry it. It fails when a concern has two rows, an owner is not a panel agent, a heading
+  sits in two rows, an agent's checklist holds a heading its rows do not name (another
+  owner's, or no one's), or a row names a heading the agent lacks. A reviewer's checklist
+  headings are the `###` headings under `## Checklist`; the reflector's are the `####`
+  headings under its `### 3.` step. Fenced blocks never count. A tree without the six agent
+  files (a consumer project) is skipped.
+
 ## Skill units and companions (REQ-661)
 
 A skill **unit** is a `SKILL.md` and its companions: `<skill>/references/*.md`
