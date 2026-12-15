@@ -607,3 +607,111 @@ def test_adversary_block_alone_and_never_from_a_repo_named_adversary(tmp_path):
     # a record spec_attack.py would not have written still counts as a run, and nothing else
     odd = run(tmp_path, [_adv_line("REQ-705", {"status": "ran"})])
     assert odd.stdout.split("\n\n")[1].splitlines()[2] == "1\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t-"
+
+
+# --- REQ-742: --cost ----------------------------------------------------------------
+
+def _hist_line(req, seconds_by_phase, usage=None, when=None, crossfamily=None, arbiter=None,
+               attack=None):
+    """A line built by the emitter from a phaseHistory whose phase p took seconds_by_phase[p]."""
+    start = (when or NOW) - datetime.timedelta(hours=5)
+    history, t = [], start
+    for phase in sorted(seconds_by_phase):
+        t = t + datetime.timedelta(seconds=seconds_by_phase[phase])
+        history.append({"phase": phase, "name": f"p{phase}", "completedAt": t.strftime("%Y-%m-%dT%H:%M:%SZ")})
+    state = {"req": req, "harness": {"version": "6.0.2", "sha": "c013262"},
+             "startedAt": start.strftime("%Y-%m-%dT%H:%M:%SZ"), "phaseHistory": history,
+             "verify": {"findings": [{"severity": "Major", "class": "x-y", "title": "x"}], "loops": 1}}
+    if usage is not None:
+        state["agentUsage"] = usage
+    if crossfamily:
+        state["crossFamilyReview"] = crossfamily
+    if arbiter:
+        state["arbiter"] = arbiter
+    if attack:
+        state["specAttack"] = attack
+    return RO.encode(RO.build_record(state, "merged", "workflow", now=when or NOW))
+
+
+def _strip_new(entry):
+    """The same line with REQ-742's objects removed: what the emitter wrote before it."""
+    import json as _json
+    rec = _json.loads(entry)
+    rec.pop("phaseSeconds", None)
+    rec.pop("phaseAgents", None)
+    return RO.encode(rec)
+
+
+class TestCost:
+    def test_median_and_p90_per_phase(self, tmp_path):
+        """AC-9, BR-7: 3 REQs with 10, 20 and 40 seconds in phase 0 give median 20, p90 40;
+        a phase no line recorded prints `no data`, never 0; the latest line per REQ counts."""
+        older = _hist_line("REQ-001", {0: 999}, when=NOW - datetime.timedelta(minutes=5))
+        log = [older,
+               _hist_line("REQ-001", {0: 10, 4: 100}, usage=[{"phase": 5, "agent": "a", "tokens": 30}]),
+               _hist_line("REQ-002", {0: 20, 4: 300}, usage=[{"phase": 5, "agent": "a", "tokens": 10},
+                                                            {"phase": 5, "agent": "b", "tokens": 10}]),
+               _hist_line("REQ-003", {0: 40, 4: 200}, usage=[{"phase": 5, "agent": "a", "tokens": None}])]
+        out = run(tmp_path, log, "--cost")
+        assert out.returncode == 0, out.stderr
+        table = rows(out)
+        assert table[0] == ["phase", "runs", "median_s", "p90_s", "median_tokens"]
+        by_phase = {r[0]: r[1:] for r in table[1:]}
+        assert by_phase["0"] == ["3", "20", "40", "-"]
+        assert by_phase["4"] == ["3", "200", "300", "-"]
+        assert by_phase["5"] == ["0", "-", "-", "25"]  # known totals 30 and 20; REQ-003's is "-"
+        for ph in ("1", "2", "3", "6", "7", "8"):
+            assert by_phase[ph] == ["no data"]
+
+    def test_even_count_median_floors_and_small_p90(self, tmp_path):
+        """BR-7's definitions on an even count and on one run."""
+        log = [_hist_line("REQ-001", {0: 10}), _hist_line("REQ-002", {0: 15})]
+        by_phase = {r[0]: r[1:] for r in rows(run(tmp_path, log, "--cost"))[1:]}
+        assert by_phase["0"] == ["2", "12", "15", "-"]
+        one = {r[0]: r[1:] for r in rows(run(tmp_path, [_hist_line("REQ-001", {2: 7})], "--cost"))[1:]}
+        assert one["2"] == ["1", "7", "7", "-"]
+
+    def test_cost_exit_contract(self, tmp_path):
+        """No log: rc 0, nothing; only lines outside the window: the summary's message; a
+        corrupt log: rc 1. A line with no phaseSeconds gives `no data` everywhere."""
+        missing = run(tmp_path, None, "--cost")
+        assert missing.returncode == 0 and missing.stdout == ""
+        old = _hist_line("REQ-001", {0: 5}, when=NOW - datetime.timedelta(days=30))
+        assert run(tmp_path, [old], "--cost").stdout.strip() == "no runs in 7d window"
+        assert run(tmp_path, ["not json"], "--cost").returncode == 1
+        bare = {r[0]: r[1:] for r in rows(run(tmp_path, [line("REQ-001")], "--cost"))[1:]}
+        assert all(v == ["no data"] for v in bare.values()) and len(bare) == 9
+
+    def test_existing_reports_ignore_the_new_objects(self, tmp_path):
+        """AC-7, BR-11: summary and --recurrence print byte-identical output for a log whose lines
+        carry phaseSeconds and phaseAgents and for the same log with them removed, with the
+        adversary, cross-family and arbiter blocks present. Must-not-fire: a cross-family repo
+        named `phaseSeconds` is never read by --cost."""
+        cf = {"phaseSeconds": {"status": "ran"}, "adlc-toolkit": {"status": "skipped", "reason": "no-delegate"}}
+        arb = {"passes": [{"pass": 1, "status": "skipped", "reason": "no-blocking-findings"}]}
+        attack = {"status": "skipped", "skipReason": "disabled-by-config", "at": "2026-12-15T00:00:00Z"}
+        new = [_hist_line(f"REQ-00{i}", {0: 10 * i, 5: 100 * i},
+                          usage=[{"phase": 5, "agent": "a", "tokens": i}], crossfamily=cf, arbiter=arb,
+                          attack=attack) for i in (1, 2, 3)]
+        old = [_strip_new(entry) for entry in new]
+        assert new != old and all("phaseSeconds" in e and "phaseAgents" in e for e in new)
+        for args in ((), ("--recurrence", "--reqs", "REQ-001,REQ-002,REQ-003,REQ-009")):
+            with_new = run(tmp_path, new, *args)
+            without = run(tmp_path, old, *args)
+            assert with_new.returncode == without.returncode == 0
+            assert with_new.stdout == without.stdout and with_new.stdout
+        summary = run(tmp_path, new).stdout
+        assert "Adversary:" in summary and "Cross-family:" in summary and "Arbiter:" in summary
+        no_objects = [_hist_line("REQ-001", {}, crossfamily=cf)]
+        assert '"phaseSeconds":{"status"' in no_objects[0]
+        assert all(r[1:] == ["no data"] for r in rows(run(tmp_path, no_objects, "--cost"))[1:])
+
+    @pytest.mark.parametrize("shell", ["sh", "bash", "dash"])
+    def test_cost_under_each_shell(self, tmp_path, shell):
+        """POSIX: the mode reads the same under each shell that is installed."""
+        if not shutil.which(shell):
+            pytest.skip(f"{shell} not installed")
+        log = [_hist_line("REQ-001", {0: 10}), _hist_line("REQ-002", {0: 30})]
+        out = run(tmp_path, log, "--cost", shell=shell)
+        assert out.returncode == 0, out.stderr
+        assert rows(out)[1] == ["0", "2", "20", "30", "-"]

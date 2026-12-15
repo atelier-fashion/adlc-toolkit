@@ -1,7 +1,7 @@
 ---
 id: TASK-377
 title: "check-run-outcomes.sh --cost: per-phase runs, median and p90 seconds, median tokens"
-status: draft
+status: complete
 parent: REQ-742
 created: 2026-12-15
 updated: 2026-12-15
