@@ -56,7 +56,7 @@ Agents live in `agents/<agent-name>.md` and have frontmatter declaring:
 - `tools` — explicit allowlist (or `*` for general-purpose agents)
 - `model` — optional override (e.g., `sonnet`, `haiku`) for cost/speed tuning
 
-Agent bodies contain specialized instructions: role, focus areas, reporting format. The `/review` and `/proceed` skills dispatch multiple review-style agents in parallel (correctness-reviewer, quality-reviewer, architecture-reviewer, test-auditor, security-auditor, reflector).
+Agent bodies contain specialized instructions: role, focus areas, reporting format. The `/review` and `/proceed` skills dispatch multiple review-style agents in parallel (correctness-reviewer, quality-reviewer, architecture-reviewer, test-auditor, security-auditor, reflector). In `/proceed` Phase 5 they read one diff digest built by code (`tools/delegate/diff_digest.py`), each from its own slice, and each review concern has exactly one owner (the concern-owner table in `conventions.md`, held by the `concern-owners` lint; REQ-744).
 
 An agent body is also a **checklist** the model can run itself. `/init` vendors every `agents/*.md` into the project's `.adlc/agents/` (REQ-666 BR-8), and the dispatch paragraph's inline arm reads it there when the harness cannot run subagents or the skill is already inside one: a harness whose reads are jailed to the session root, and a Claude Code subagent in a worktree, cannot reach ToolkitRoot. When `.adlc/agents/` is absent the arm names `/init` and reads `$ADLC_TOOLKIT_ROOT/agents/<name>.md`. `.adlc/agents/` is a checklist store, never an agent registry: no harness is configured to discover agents there. An inline review or audit is read-only. `/template-drift` reports the copies as the `agents` surface, and the lane check blocks `.adlc/agents/**` by default.
 
@@ -96,7 +96,7 @@ adversary attacks the spec → fixes, open questions; /validate again if the spe
    ↓
 Implement (parallel task-implementer agents)
    ↓
-/verify (reflector + 5 reviewer agents in parallel)
+/verify (one diff digest; reflector + 5 reviewer agents in parallel, each with its slice)
    ↓
 /review findings fixed in single pass
    ↓

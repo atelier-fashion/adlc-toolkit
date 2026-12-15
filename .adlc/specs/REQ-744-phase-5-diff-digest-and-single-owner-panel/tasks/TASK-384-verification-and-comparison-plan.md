@@ -1,7 +1,7 @@
 ---
 id: TASK-384
 title: "verification.md records what this REQ proves now and the BR-10 comparison that waits for REQ-742"
-status: draft
+status: complete
 parent: REQ-744
 created: 2026-12-15
 updated: 2026-12-15
