@@ -629,3 +629,159 @@ def test_state_telemetry_and_gitignore_carry_the_record():
         assert proc.returncode == 0, rel
     init_lines = _read("init/SKILL.md").splitlines()
     assert ".adlc/specs/*/arbiter-*.json" in init_lines, "/init gitignores the arbiter files in consumer repos"
+
+
+# --- REQ-740 TASK-361: the arbiter's spec mode ----------------------------------------
+
+AGENT = "agents/arbiter.md"
+SPEC_MODE_HEADING = "## Phase 1: spec findings"
+#: The scope `spec_attack.py scope` prints for each proposed decline (REQ-740 architecture,
+#: "`scope`"): `{"mode": "spec", "findings": [{ref, file, severity, location,
+#: breakScenario, proposedDecline}]}`.
+SPEC_SCOPE_FIELDS = ("ref", "file", "severity", "location", "breakScenario", "proposedDecline")
+#: What the section must say, flattened. Each names a rule of the mode (BR-4, ADR-4).
+SPEC_MODE_PARTS = (
+    '`{"mode": "spec", "findings": [...]}`, with no `pass`',
+    "`ref`: `A1`, `A2`, …",
+    "Only your `refuted` verdict, with evidence that checks out, lets the decline stand.",
+    "Any other verdict, a missing one, or evidence that does not check out means the spec is fixed.",
+    "recorded apart from Phase 5's passes",
+    "There is no diff and no pass 2. You judge the spec as committed at `HEAD`",
+    "or when the spec already covers the break scenario",
+    "`downgraded` is not used in this mode.",
+    "so a `downgraded` verdict is applied as `upheld`",
+    "`cannot-decide`: resolves to `upheld`",
+    "A refutation cites lines of the spec or of a file the spec names, in the grammar under "
+    '"Evidence" above, unchanged',
+    "every cited line exists at `HEAD`, every entry must check out",
+    'Reply with ONE JSON object in the closed shape under "Output", and nothing else',
+    "Each verdict has exactly `ref` (the `A` ref, copied), `verdict`, `severity`, `evidence` and "
+    "`reason`.",
+    "`Critical` for `critical`, `Major` for `major`",
+)
+
+
+def _arbiter_module():
+    path = REPO_ROOT / "tools" / "delegate" / "arbiter.py"
+    spec = importlib.util.spec_from_file_location("arbiter_spec_mode_text", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _spec_mode_section(text: str) -> str | None:
+    """The spec-mode section, from its heading line to the end of the file (it is the last
+    `## ` section), or None. Only a line that is the heading counts (LESSON-404)."""
+    lines = text.split("\n")
+    starts = [i for i, ln in enumerate(lines) if ln == SPEC_MODE_HEADING]
+    if len(starts) != 1:
+        return None
+    end = next((i for i in range(starts[0] + 1, len(lines)) if lines[i].startswith("## ")),
+               len(lines))
+    return "\n".join(lines[starts[0]:end])
+
+
+def _spec_mode_missing(section: str) -> list[str]:
+    flat = _flat(section)
+    missing = [part for part in SPEC_MODE_PARTS if part not in flat]
+    fields = re.findall(r"(?m)^- `([A-Za-z]+)`: ", _between(section, "### Input in spec mode",
+                                                            "### The question"))
+    if tuple(fields) != SPEC_SCOPE_FIELDS:
+        missing.append("scope fields %s" % ", ".join(fields))
+    return missing
+
+
+def test_arbiter_spec_mode_section(tmp_path):
+    """REQ-740 BR-4 (TASK-361): `agents/arbiter.md` has a Phase-1 spec-mode section that names
+    the scope `spec_attack.py scope` prints (`mode: "spec"`, refs `A…`, the six finding fields),
+    the question it answers, the citation grammar applied to the spec and the files it names
+    at `HEAD`, and that `downgraded` is not used. Its worked reply is the arbiter's own closed
+    grammar, and its citation passes the real evidence check on a committed spec."""
+    text = _read(AGENT)
+    section = _spec_mode_section(text)
+    assert section is not None, SPEC_MODE_HEADING
+    assert _spec_mode_missing(section) == []
+    # The opening points a spec-mode arbiter at the section before it reads Phase 5's input.
+    head = text[:text.index("## Constraints")]
+    assert ('Your scope then says `"mode": "spec"`, and **Phase 1: spec findings**, at the end '
+            'of this file, says what differs.') in _flat(head)
+    # It is the last section, after Output, so Output's example stays the file's first json
+    # fence (test_agents_render.py::test_arbiter_is_read_only reads the first one).
+    assert text.index("## Output") < text.index(SPEC_MODE_HEADING)
+    assert text.rstrip("\n").endswith(section.rstrip("\n"))
+
+    # The worked reply parses to the arbiter's closed shape, with A refs and no downgrade.
+    arb = _arbiter_module()
+    [example] = re.findall(r"```json\n(.*?)\n```", section, re.S)
+    doc = json.loads(example)
+    assert set(doc) == set(arb._REPLY_KEYS)
+    assert doc["verdicts"] and {v["verdict"] for v in doc["verdicts"]} <= set(arb.VERDICTS)
+    for verdict in doc["verdicts"]:
+        assert set(verdict) == set(arb._VERDICT_KEYS)
+        assert re.fullmatch(r"A[0-9]{1,4}", verdict["ref"]), verdict["ref"]
+        assert verdict["verdict"] != "downgraded"
+        assert verdict["severity"] in ("Critical", "Major") and verdict["severity"] in arb.SEVERITIES
+        assert len(verdict["evidence"]) <= arb.MAX_EVIDENCE and verdict["reason"]
+    refuted = [v for v in doc["verdicts"] if v["verdict"] == "refuted"]
+    assert refuted, "the example shows a refutation"
+
+    # Its citation of the spec, a path under .adlc/, checks out at HEAD with the real checker.
+    spec_rel = ".adlc/specs/REQ-512-export-retry/requirement.md"
+    assert all(e.startswith(spec_rel + ":") for v in refuted for e in v["evidence"])
+    repo = _git_repo(tmp_path / "wt")
+    spec_file = repo / spec_rel
+    spec_file.parent.mkdir(parents=True)
+    spec_file.write_text("".join("line %d\n" % n for n in range(1, 61)), encoding="utf-8")
+    env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", HOME=str(tmp_path))
+    for args in (["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                 "commit", "-q", "-m", "spec"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, env=env, capture_output=True)
+    checker = arb.EvidenceChecker(str(repo))
+    for verdict in refuted:
+        assert checker.verdict(verdict["evidence"])[0], verdict["evidence"]
+    # Must fire: a line past the spec's end, and a path climbing out, do not check out.
+    assert not checker.verdict([spec_rel + ":61"])[0]
+    assert not checker.verdict(["../" + spec_rel + ":41"])[0]
+
+    # Must fire: a dropped rule, a renamed scope field, and a heading only mentioned in prose.
+    planted = section.replace("`downgraded` is not used in this mode.", "")
+    assert _spec_mode_missing(planted) == ["`downgraded` is not used in this mode."]
+    planted = section.replace("- `breakScenario`: ", "- `scenario`: ")
+    assert _spec_mode_missing(planted) == [
+        "scope fields ref, file, severity, location, scenario, proposedDecline"]
+    decoy = text.replace(SPEC_MODE_HEADING + "\n", "See **%s**.\n" % SPEC_MODE_HEADING[3:])
+    assert decoy != text and _spec_mode_section(decoy) is None
+
+
+#: The phrases other tests and renders pin in `agents/arbiter.md`, each as its whole line.
+PINNED_LINES = (
+    "- **The Phase-5 LessonSet**: the same lessons the review panel received (REQ-647).",
+    "tools: Read, Grep, Glob",
+)
+
+
+def test_arbiter_pinned_phrases_unchanged():
+    """REQ-740 AC-3 (TASK-361): the spec-mode edit leaves what is pinned byte for byte: the
+    Phase-5 LessonSet line, "This file is never run inline.", the `tools:` line, and the
+    finding-class block (equal to review/SKILL.md's). The rendered agent manifests, which
+    record only the `tools:` line and Codex's restraint, are still in parity."""
+    text = _read(AGENT)
+    lines = text.split("\n")
+    for line in PINNED_LINES:
+        assert lines.count(line) == 1, line
+    frontmatter = text.split("---", 2)[1]
+    assert re.search(r"(?m)^tools: Read, Grep, Glob$", frontmatter)
+    assert text.count("This file is never run inline.") == 1
+    block = re.compile(r"^<!-- finding-class -->\n.*?^<!-- /finding-class -->$", re.M | re.S)
+    [ours] = block.findall(text)
+    [canon] = block.findall(_read("review/SKILL.md"))
+    assert ours == canon
+
+    engine = _check._import_harness_engine(REPO_ROOT)
+    assert engine is not None
+    _ha, hr = engine
+    manifests = [r for r in hr.parity(str(REPO_ROOT)) if r[2].endswith("rendered/agents.json")]
+    assert len(manifests) >= 3, manifests
+    assert [r[2] for r in manifests if r[3] != "in-parity"] == []
+    codex = json.loads(_read("harness/codex/rendered/agents.json"))
+    assert codex["arbiter.toml"] == "restraint"

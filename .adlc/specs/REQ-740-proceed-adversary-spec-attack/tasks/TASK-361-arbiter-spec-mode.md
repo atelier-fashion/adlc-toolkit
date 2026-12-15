@@ -1,7 +1,7 @@
 ---
 id: TASK-361
 title: "The arbiter agent's spec mode for Phase-1 declines"
-status: draft
+status: complete
 parent: REQ-740
 created: 2026-12-15
 updated: 2026-12-15
