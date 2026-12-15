@@ -157,6 +157,9 @@ Add the following entries to the project's `.gitignore` (create it if it doesn't
 # /proceed Phase-5 arbiter replies and proposed declines (REQ-723): raw model output, kept for a resume
 .adlc/specs/*/arbiter-*.json
 
+# /proceed Phase-1 spec-attack reply, dispositions and verdicts (REQ-740): raw model output, kept for a resume
+.adlc/specs/*/adversary-*.json
+
 # ADLC ID counters are global (${ADLC_HOME:-$HOME/.claude}/.global-next-req, .global-next-bug and .global-next-lesson) — not per-project
 # Legacy per-project counters (deprecated, no longer read/written — ignored if present)
 .adlc/.next-bug

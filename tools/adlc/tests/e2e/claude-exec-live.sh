@@ -256,7 +256,7 @@ for row in $ROWS; do
                      # in the spelling the skill gives it, each run through fence-run.
     i_tel=$(fid proceed/phases-telemetry.md#2:); i_gate=$(fid proceed/SKILL.md#2:)
     i_step=$(fid proceed/SKILL.md#4:); i_les=$(fid proceed/phase-0-setup.md#5:)
-    i_forge=$(fid proceed/phase-0-setup.md#7:); i_lane=$(fid proceed/phases-lite.md#2:)
+    i_forge=$(fid proceed/phase-0-setup.md#7:); i_lane=$(fid proceed/phases-lite.md#3:)
     i_alloc=$(fid wrapup/SKILL.md#2:); i_rck=$(fid wrapup/SKILL.md#10:); i_lck=$(fid wrapup/SKILL.md#9:)
     : > "$T/wt/adlc-skill-flag.live01"
     start=$(date +%s)

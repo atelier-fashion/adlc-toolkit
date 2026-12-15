@@ -253,7 +253,8 @@ bugfix:
 #       command: "./deploy.sh production"
 
 # ---------------------------------------------------------------------------
-# proceed: How `/proceed` Phase 7 waits for CI. Optional.
+# proceed: How `/proceed` Phase 7 waits for CI, and whether Phase 1 attacks
+# the spec. Optional.
 # ---------------------------------------------------------------------------
 # Phase 7 reads each PR's CI with one forge read per call. While the verdict
 # is `pending` it reads again, `ci.interval_s` seconds apart, up to
@@ -265,10 +266,17 @@ bugfix:
 # as 60, so one call (the wait, the fence runner's PR read of at most 20 s and
 # one forge read) stays under a harness's shell timeout.
 #
+# `adversary.spec` is Phase 1's adversary attack on the validated spec, before
+# architecture (REQ-740). It is on by default. Only the literal `false` turns it
+# off: the run then records the attack `skipped` / `disabled-by-config`, and the
+# PR body's `## Adversary` section says so in one line. Any other value runs it.
+#
 # proceed:
 #   ci:
 #     max_reads: 20
 #     interval_s: 30
+#   adversary:
+#     spec: true
 
 # ---------------------------------------------------------------------------
 # gcp: GCP-specific deploy config. Only relevant if `stack.backends` includes

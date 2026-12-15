@@ -15,18 +15,20 @@ Subcommands::
         or "-"). ``emit-run-outcome.sh`` appends it to the log.
         ``--terminal rejected`` is a usage error with any engine but ``exec``,
         and its line has an empty ``blocked_reason`` (REQ-719 BR-18). The
-        nested values are two optional objects, last: ``crossFamily``, present
-        only when the state recorded a cross-family review (REQ-722 BR-13), then
-        ``arbiter``, present only when the state has an ``arbiter`` record
-        (REQ-723 BR-14). A line for a state written before either is unchanged.
+        nested values are three optional objects, last: ``adversary``, present
+        only when the state has a ``specAttack`` record (REQ-740 BR-11), then
+        ``crossFamily``, present only when the state recorded a cross-family
+        review (REQ-722 BR-13), then ``arbiter``, present only when the state
+        has an ``arbiter`` record (REQ-723 BR-14). A line for a state written
+        before any of them is unchanged.
     record-harness --state S --toolkit-root DIR [--fresh]
         Write ``harness: {version, sha}`` once; on a resume an existing one is
         kept (BR-10, never re-read). ``--fresh`` — a fresh Step 0, decided from
         the progress record exactly as ``adlc_lessons --fresh`` is (LESSON-719),
         never from whether the key exists — re-stamps it and clears the
         ``validateAttempts``, ``verify``, ``lessonsWritten``,
-        ``crossFamilyReview`` and ``arbiter`` an earlier run of the same REQ
-        left in the primary-path copy.
+        ``crossFamilyReview``, ``arbiter`` and ``specAttack`` an earlier run of
+        the same REQ left in the primary-path copy.
     record-validate --state S --phase 1|3 --attempt N
         Set ``validateAttempts.phase<N>`` to max(existing, N): absolute and
         monotone, so a replay or a repeated call never double-counts.
@@ -86,11 +88,16 @@ REJECTED_ENGINE = "exec"
 # `arbiter-dispute` is the solo run's fifth halt: the fixer disputes an `upheld`
 # verdict and asks the operator (REQ-723 BR-7, ADR-6). `arbiter-verdicts` is the
 # workflow engine's Phase-6 hold when `arbiter.py check` refuses (REQ-723 BR-13).
+# `adversary-questions` is halt #2 raised in Phase 1 by the spec attack's open
+# questions, counted apart from the reflector's (REQ-740 BR-5, ADR-8).
+# `adversary-findings` is the workflow engine's hold when the spec-attack record
+# does not bind: a step that could not complete, or `spec_attack.py check` refusing
+# at Phase 6 (REQ-740, TASK-365).
 BLOCKED_REASONS = (
     "validation-exhausted", "reflector-questions", "merge-conflict",
     "merge-unverified", "close-out-failed", "setup-error", "no-worktree",
     "no-pr", "aborted", "cross-family-dispositions", "arbiter-dispute", "arbiter-verdicts",
-    "other",
+    "adversary-questions", "adversary-findings", "other",
 )
 # Reasons only the exec engine writes: its `abort` verb ended the run (REQ-719 BR-19).
 EXEC_ONLY_REASONS = ("aborted",)
@@ -102,18 +109,21 @@ SEVERITY_MAP = {
 }
 
 # The documented key list, in emission order. The structural test pins it.
-# `crossFamily` (REQ-722 BR-13) and then `arbiter` (REQ-723 BR-14) are last, so a
-# reader that finds a flat key by its first occurrence never reads a nested one,
-# and each is optional: emitted only when the state holds something for it
-# (OPTIONAL_KEYS).
+# `adversary` (REQ-740 BR-11), `crossFamily` (REQ-722 BR-13) and then `arbiter`
+# (REQ-723 BR-14) are last, so a reader that finds a flat key by its first
+# occurrence never reads a nested one, and each is optional: emitted only when the
+# state holds something for it (OPTIONAL_KEYS). `adversary` goes first among them
+# and has no `status` key (REQ-740 ADR-5): check-run-outcomes.sh reads `arbiter` as
+# the last `"arbiter":{` with no `{` after it and the cross-family block by scanning
+# `"status":"` to the end of the line, and an object after either would break both.
 KEYS = (
     "timestamp", "skill", "step", "req", "repo", "engine", "toolkit_version",
     "toolkit_sha", "terminal", "blocked_reason", "validate_retries",
     "verify_loops", "findings_critical", "findings_major", "findings_minor",
     "findings_nit", "finding_classes", "lessons_cited", "lessons_written",
-    "elapsed_s", "crossFamily", "arbiter",
+    "elapsed_s", "adversary", "crossFamily", "arbiter",
 )
-OPTIONAL_KEYS = ("crossFamily", "arbiter")
+OPTIONAL_KEYS = ("adversary", "crossFamily", "arbiter")
 # The counts inside `crossFamily`, in emission order, before its `repos` map.
 CROSS_FAMILY_COUNTS = ("findings", "cross_only", "fixed", "declined")
 # The keys of the `arbiter` object, in emission order: `passes` (the passes with an
@@ -188,15 +198,16 @@ def _sibling(name):
 
     ``cross_family`` holds the REQ-722 vocabularies (``SKIP_REASONS``,
     ``REVIEW_STATUSES``, ``DISPOSITIONS``, ``SOURCE``), ``model_family`` the
-    one ``ModelFamily`` enum and ``arbiter`` the REQ-723 ones (``VERDICTS``,
-    ``SKIP_REASONS``, ``PASSES``): each is read from its owner, never copied.
+    one ``ModelFamily`` enum, ``arbiter`` the REQ-723 ones (``VERDICTS``,
+    ``SKIP_REASONS``, ``PASSES``) and ``spec_attack`` the REQ-740 ``adversary``
+    object (``summary``): each is read from its owner, never copied.
     Loaded lazily, so a state written before REQ-722 never needs any of them,
     and its line is built exactly as before.
     """
-    # One of five by-path loaders, kept alike: cross_family._load_sibling,
-    # _machine_config._model_family, arbiter._sibling and
+    # One of six by-path loaders, kept alike: cross_family._load_sibling,
+    # _machine_config._model_family, arbiter._sibling, spec_attack._sibling and
     # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or
-    # fails to) belongs in all five.
+    # fails to) belongs in all six.
     if name not in _SIBLINGS:
         path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
         try:
@@ -344,6 +355,10 @@ def normalize_blocked_reason(reason):
         return "arbiter-dispute"
     if text.startswith("arbiter-verdicts") or text.startswith("arbiter verdicts"):
         return "arbiter-verdicts"
+    if text.startswith("adversary-questions") or text.startswith("adversary questions"):
+        return "adversary-questions"
+    if text.startswith("adversary-findings") or text.startswith("adversary findings"):
+        return "adversary-findings"
     return "other"
 
 
@@ -613,6 +628,16 @@ def reattach_verdicts(findings, state, checker=None):
     return findings
 
 
+def adversary_summary(state):
+    """The run-outcome line's ``adversary`` object (REQ-740 BR-11), or None when the
+    state has no ``specAttack`` key, which is every state written before REQ-740.
+    ``spec_attack.summary`` owns the object and its counts; it is loaded only when
+    the key is there, so a pre-REQ-740 line is built exactly as before."""
+    if "specAttack" not in state:
+        return None
+    return _sibling("spec_attack").summary(state)
+
+
 def arbiter_summary(state):
     """The run-outcome line's ``arbiter`` object (REQ-723 BR-14), or None when the
     state has no ``arbiter`` record, which is every state written before REQ-723.
@@ -859,6 +884,9 @@ def build_record(state, terminal, engine, reason="", req=None, now=None):
         "lessons_written": lessons_written,
         "elapsed_s": elapsed,
     }
+    adversary = adversary_summary(state)
+    if adversary is not None:
+        record["adversary"] = adversary
     cross = cross_family_summary(state)
     if cross is not None:
         record["crossFamily"] = cross
@@ -988,7 +1016,7 @@ def cmd_emit(args):
     return 0
 
 
-RUN_KEYS = ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter")
+RUN_KEYS = ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter", "specAttack")
 
 
 def cmd_record_harness(args):

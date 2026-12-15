@@ -35,6 +35,31 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ## [Unreleased]
 
+### Added
+
+- **`/proceed` attacks every validated spec with the adversary (REQ-740).** On the full
+  lane, once `/validate` approves a spec in Phase 1, the `adversary` agent attacks it
+  with its spec lens before `/architect` runs. Its reply is one JSON object in the
+  agent's existing Finding schema, and `tools/delegate/spec_attack.py` decides what it
+  may do: every finding gets a disposition, no `critical` or `major` finding may be
+  deferred, and a decline stands only when the arbiter, in a new spec mode, refutes the
+  finding with evidence that checks out at HEAD. Otherwise the spec is fixed. An open
+  question goes into the spec's `## Open Questions` and halts the run (halt #2, token
+  `adversary-questions`; `blocked` under `/sprint`), and a changed spec is validated
+  again. The report is committed as `adversary-report.md` beside the spec, the record
+  is `pipeline-state.json.specAttack`, the PR body gets an `## Adversary` section, the
+  run-outcome line an `adversary` object of counts, and `check-run-outcomes.sh` an
+  `Adversary:` block. Phase 1 does not end, and Phase 6 does not push, while a
+  `critical` or `major` finding is not acted on. It runs on every engine: solo,
+  `pipeline-runner` and exec runs run the checklist inline and fix every proposed
+  decline, and the workflow engine runs it as leaves. A lite REQ records the attack
+  skipped, and an escalation runs it. Set `proceed.adversary.spec: false` in
+  `.adlc/config.yml` to turn it off; the skip is recorded. New:
+  `tools/delegate/spec_attack.py`, `proceed/phases-adversary.md`. Re-run `/init` to
+  gitignore `.adlc/specs/*/adversary-*.json`.
+- **The Phase-1 adversary's open questions are answered with the key
+  `adversary-questions`** in a workflow-engine resume, beside the keys BUG-331 added.
+
 ## [6.0.2] — 2026-12-12
 
 Plugin: `adlc@adlc-toolkit` 6.0.2 (`claude plugin update adlc@adlc-toolkit`).

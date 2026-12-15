@@ -347,11 +347,21 @@
       ]
     },
     {
-      "id": "proceed/phases-lite.md#1:727c7156",
+      "id": "proceed/phases-lite.md#1:1f39b915",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-lite.md#2:727c7156",
       "route": "direct"
     },
     {
-      "id": "proceed/phases-lite.md#2:d0aa73b7",
+      "id": "proceed/phases-lite.md#3:d0aa73b7",
       "route": "runner",
       "placeholders": [
         "branch",
@@ -372,7 +382,17 @@
       ]
     },
     {
-      "id": "proceed/phases-lite.md#3:638d3182",
+      "id": "proceed/phases-lite.md#4:7b840e2c",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-lite.md#5:638d3182",
       "route": "runner",
       "placeholders": [
         "lane_escalated",
@@ -554,6 +574,155 @@
     },
     {
       "id": "proceed/phases-arbiter.md#7:4d70d00d",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#1:3fb58d8e",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#2:fb0a65b4",
+      "route": "runner",
+      "placeholders": [
+        "adversary_reply",
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#3:1c354a63",
+      "route": "runner",
+      "placeholders": [
+        "adversary_dispositions",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#4:35ae522b",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#5:fd81a0b2",
+      "route": "runner",
+      "placeholders": [
+        "adversary_verdicts",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#6:c5bfdd91",
+      "route": "runner",
+      "placeholders": [
+        "spec",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#7:3b871b5a",
+      "route": "runner",
+      "placeholders": [
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#8:7dcdf662",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#9:cd711e37",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#10:3e65fb82",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#11:7845f2cd",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#12:f6c1e9c9",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#13:3e65fb82",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#14:a8a05bf8",
       "route": "runner",
       "placeholders": [
         "state"

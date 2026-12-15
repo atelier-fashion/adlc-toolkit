@@ -110,10 +110,11 @@ MOCK_HOST = "mock.forge"
 TERMINAL = ("merged", "rejected", "failed")
 #: Keys the primary-path copy keeps over a working copy's (REQ-647, REQ-648). REQ-722's
 #: ``crossFamilyReview`` is written there at the event by ``run_outcome.py
-#: record-cross-family``, and REQ-723's ``arbiter`` by ``arbiter.py`` at each verdict
-#: (BR-11), so both are among them.
+#: record-cross-family``, REQ-723's ``arbiter`` by ``arbiter.py`` at each verdict
+#: (BR-11), and REQ-740's ``specAttack`` by ``spec_attack.py`` at each Phase-1 stage, so all
+#: three are among them.
 PRIMARY_OWNED = ("lessons", "harness", "validateAttempts", "verify", "lessonsWritten",
-                 "crossFamilyReview", "arbiter")
+                 "crossFamilyReview", "arbiter", "specAttack")
 #: Keys a close-out's carried state file never sets in the primary path's: the engine writes
 #: them (REQ-662 ADR-7).
 CLOSE_OUT_ENGINE_OWNED = ("status", "exec", "approval")
@@ -3255,6 +3256,7 @@ class Orchestrator(object):
         for item in state.get("blockers") or []:
             if isinstance(item, dict) and item.get("reason") in ("validation-exhausted",
                                                                  "reflector-questions",
+                                                                 "adversary-questions",
                                                                  "merge-conflict"):
                 return item["reason"]
         return "other"

@@ -32,7 +32,9 @@ before any PR is readied. Exit 1 sends you back to Phase 5 Step C for the `cross
 findings it lists, then to this check again; it is not a halt point (ADR-5).
 The arbiter's binding check in `proceed/phases-arbiter.md` "Phase 6" (REQ-723 BR-7) must
 exit 0 beside it, before any PR is readied; its exit 1 sends you back to Phase 5 Step C
-the same way, and is not a halt point either.
+the same way, and is not a halt point either. So must the spec attack's binding check in
+`proceed/phases-adversary.md` "Phase 6" (REQ-740): its exit 1 sends you back to the step
+that file's resume table names, and is not a halt point of its own.
 
 1. For each touched repo:
    - Inside that repo's worktree, ensure all changes are committed and push the feature branch: `git -C <worktree> push -u origin feat/REQ-xxx-short-description`
@@ -83,6 +85,13 @@ the same way, and is not a halt point either.
 
      ## Test Coverage
      [Summary of tests added/modified in THIS repo]
+
+     ## Adversary
+     [On the full lane, replace this heading and line with what the spec attack's
+      PR-section fence prints, verbatim; it starts with this heading (fence:
+      `proceed/phases-adversary.md` "Phase 6"). Never written by hand: it gives the
+      verdict, the counts by severity and by disposition, each finding not fixed, and
+      the skip reason in one line when the attack did not run.]
 
      ## Cross-family review
      [On the full lane, replace this heading and line with what `cross_family.py pr-section

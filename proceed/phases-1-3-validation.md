@@ -26,8 +26,8 @@ See `proceed/phases-lite.md`.
 **Goal**: Ensure the requirement is complete and well-formed before designing architecture.
 
 1. Record the attempt (REQ-648): `proceed/phases-telemetry.md` **Run-outcome telemetry** R2 with `--phase 1 --attempt <n>`, `<n>` counting from 1. Then invoke the `/validate` skill with the REQ ID
-2. If **APPROVED**: set requirement status to `approved` and move to Phase 2
-3. If **NEEDS REVISION**: fix all FAIL items, then re-invoke `/validate` (up to 3 loops), recording each attempt first. When the third fails, emit the run-outcome line (R5, `blocked`, `validation-exhausted`) before halting
+2. If **APPROVED**: on the full lane, run the adversary's spec attack first (REQ-740): read `proceed/phases-adversary.md` and follow it from the step its resume table names. It records the attack in `specAttack`, fixes the spec, and may halt on open questions. Only when its Step 8 has passed (the record is `skipped` or at stage `done`, and its binding check exits 0), set requirement status to `approved` and move to Phase 2
+3. If **NEEDS REVISION**: fix all FAIL items, then re-invoke `/validate` (up to 3 loops), recording each attempt first. When the third fails, emit the run-outcome line (R5, `blocked`, `validation-exhausted`) before halting. A spec the attack's fix pass changed goes through a second loop of up to 3 attempts, numbered on from the first loop's (`proceed/phases-adversary.md` "Step 7"); its third failure is the same halt
 
 **End-of-phase log**: Emit one line — "Spec validated and approved." Continue to Phase 2 immediately; do not wait for user acknowledgment.
 
