@@ -94,8 +94,11 @@ CONTRACT_PATH_RE = re.compile(
 )
 CONTRACT_LINE_RE = re.compile(
     r"add_argument\(|add_parser\(|--[a-z][a-z0-9-]{2,40}|\bschema\b|\benum\b|"
-    r"\"[A-Za-z][A-Za-z0-9_]{1,40}\"[ \t]*:|^[+-][ \t]*[a-z][a-z0-9_]{1,40}:[ \t]"
+    r"\"[A-Za-z][A-Za-z0-9_]{1,40}\"[ \t]*:"
 )
+# A changed `key: value` line is a config or state key in code and data files; in
+# markdown it is front matter or prose, so this arm is not applied to `.md` files.
+CONTRACT_KEY_LINE_RE = re.compile(r"^[+-][ \t]*[a-z][a-z0-9_]{1,40}:[ \t]")
 
 
 class UsageError(Exception):
@@ -417,8 +420,9 @@ def _security(entry):
 def _architecture(entry, other_components):
     if entry.get("surfaces") or CONTRACT_PATH_RE.search(entry["path"]):
         return True
+    keys = not entry["path"].endswith(".md")
     for line in _changed_lines(entry):
-        if CONTRACT_LINE_RE.search(line):
+        if CONTRACT_LINE_RE.search(line) or (keys and CONTRACT_KEY_LINE_RE.match(line)):
             return True
         if any(c in line for c in other_components):
             return True

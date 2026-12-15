@@ -202,6 +202,13 @@ def test_architecture_slice_takes_a_cli_flag_and_a_schema_file(repo):
     assert sorted(paths) == ["tools/pkg/config.json", "tools/pkg/core.py"]
 
 
+def test_architecture_slice_reads_a_key_line_in_yaml_but_not_markdown_front_matter(repo):
+    """Must not fire on markdown: `status: draft` in a doc is front matter, not a contract."""
+    _commit(repo, {"docs/guide.md": "---\nstatus: draft\n---\nwords\n", "tools/pkg/conf.txt": "timeout: 5\n"})
+    paths = diff_digest.slices(_build(repo))["architecture-reviewer"]["paths"]
+    assert paths == ["tools/pkg/conf.txt"]
+
+
 def test_quality_slice_is_every_file_and_reflector_follows_the_coverage_map(repo, tmp_path):
     _commit(repo, {"tools/pkg/core.py": "x = 4\n", "docs/guide.md": "words\n"})
     tasks = tmp_path / "tasks"
