@@ -2772,10 +2772,17 @@ DISPATCHING_FILES = (
     "analyze/SKILL.md", "proceed/SKILL.md", "sprint/SKILL.md", "adversary/SKILL.md",
     "proceed/phase-4-implementation.md", "proceed/phases-lite.md",
     "proceed/phases-adversary.md",
+    "innovate/SKILL.md", "innovate/references/setup-and-gate.md",
+    "innovate/references/teams-and-pick.md",
 )
 # REQ-666 BR-12: /sprint cannot run without subagents, so it carries the
-# explicit-stop block instead of the paragraph.
-STOP_FILES = ("sprint/SKILL.md",)
+# explicit-stop block instead of the paragraph. /innovate is the same (REQ-741
+# BR-22): no step offers an inline arm, so each of its files is owed the stop.
+STOP_FILES = (
+    "sprint/SKILL.md",
+    "innovate/SKILL.md", "innovate/references/setup-and-gate.md",
+    "innovate/references/teams-and-pick.md",
+)
 
 
 def _dispatch_stop() -> str:

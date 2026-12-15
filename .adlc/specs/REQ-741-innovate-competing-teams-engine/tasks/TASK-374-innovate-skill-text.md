@@ -1,7 +1,7 @@
 ---
 id: TASK-374
 title: "The /innovate skill: SKILL.md, its two companions, and the lint lists that hold dispatching and lane sites"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15
