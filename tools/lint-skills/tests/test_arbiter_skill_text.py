@@ -657,7 +657,7 @@ SPEC_MODE_PARTS = (
     'Reply with ONE JSON object in the closed shape under "Output", and nothing else',
     "Each verdict has exactly `ref` (the `A` ref, copied), `verdict`, `severity`, `evidence` and "
     "`reason`.",
-    "`Critical` for `critical`, `Major` for `major`",
+    "`Critical` or `Major`, capitalised from the adversary's lowercase",
 )
 
 

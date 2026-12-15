@@ -107,7 +107,7 @@ The scope is one JSON object, `{"mode": "spec", "findings": [...]}`, with no `pa
 
 - `ref`: `A1`, `A2`, …, numbered in the order the adversary reported them. Copy it as given.
 - `file`: the spec's path, relative to the worktree root (`.adlc/specs/REQ-<n>-<slug>/requirement.md`).
-- `severity`: `critical` or `major`, lowercase as the adversary wrote it. No `minor` finding reaches you.
+- `severity`: `Critical` or `Major`, capitalised from the adversary's lowercase so it matches the scale under "Output". No `minor` finding reaches you.
 - `location`: where in the spec the finding points, such as a rule id (`BR-4`) or a section (`## Out of Scope`). It has no line number: find the lines yourself.
 - `breakScenario`: the adversary's concrete case in which the spec, built as written, fails.
 - `proposedDecline`: the session's reason for declining the finding.
@@ -131,7 +131,7 @@ A refutation cites lines of the spec or of a file the spec names, in the grammar
 
 ### Reply in spec mode
 
-Reply with ONE JSON object in the closed shape under "Output", and nothing else: `verdicts`, exactly one per `ref` you were sent, and `observations`. Each verdict has exactly `ref` (the `A` ref, copied), `verdict`, `severity`, `evidence` and `reason`. `severity` is the finding's own, written as Output spells it: `Critical` for `critical`, `Major` for `major`. An observation is a defect in the spec that no finding in your scope describes, with the spec's path as `file` and the line it starts at. It blocks nothing, as in Phase 5.
+Reply with ONE JSON object in the closed shape under "Output", and nothing else: `verdicts`, exactly one per `ref` you were sent, and `observations`. Each verdict has exactly `ref` (the `A` ref, copied), `verdict`, `severity`, `evidence` and `reason`. `severity` is the finding's own, as the scope gives it. An observation is a defect in the spec that no finding in your scope describes, with the spec's path as `file` and the line it starts at. It blocks nothing, as in Phase 5.
 
 ```json
 {"verdicts":[{"ref":"A2","verdict":"refuted","severity":"Major","evidence":[".adlc/specs/REQ-512-export-retry/requirement.md:41-43"],"reason":"BR-6 at the cited lines already bounds the retry at three attempts, which is the limit the finding says is missing."},{"ref":"A3","verdict":"upheld","severity":"Critical","evidence":[],"reason":"No rule says what happens to an export queued while the token is refreshed, as the break scenario says."}],"observations":[]}
