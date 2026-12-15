@@ -1,7 +1,7 @@
 ---
 id: TASK-365
 title: "Workflow engine: the Phase-1 attack leaves, a numbered second gate, keyed resume answers and the PR section"
-status: draft
+status: complete
 parent: REQ-740
 created: 2026-12-15
 updated: 2026-12-15

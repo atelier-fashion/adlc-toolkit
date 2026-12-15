@@ -1006,3 +1006,124 @@ def test_arbiter_passes_are_never_read_or_written(capsys, ctx):
     assert "specAttack" not in json.dumps(state["arbiter"])
     source = SCRIPT.read_text(encoding="utf-8")
     assert '["arbiter"]' not in source and '.get("arbiter")' not in source and '"passes"' not in source
+
+
+# --- TASK-365: the workflow engine holds the same vocabularies and rules (BR-12) ---
+
+def _engine(script, *args):
+    """Run ``script`` under node with the engine's PURE exports bound to ``h``; its
+    stdout is JSON. Skips when node is not installed (``test_arbiter._engine``)."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed: the engine half needs it")
+    loader = REPO_ROOT / "workflows" / "tests" / "_load-pure.js"
+    workflow = REPO_ROOT / "workflows" / "adlc-sprint.workflow.js"
+    out = subprocess.run([node, "-e", "const h = require(process.argv[1])(process.argv[2]);" + script,
+                          str(loader), str(workflow), *args], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_workflow_vocabulary_parity():
+    """The engine's ``ATTACK_*`` mirrors are this module's tuples (LESSON-712), its
+    ``ATTACK`` schema and ``SPEC_VERDICTS`` read refs and rule ids with the same
+    patterns, and :data:`REF_PATTERN` is what ``arbiter.check_shape`` is given."""
+    got = _engine("process.stdout.write(JSON.stringify({"
+                  "skip: h.ATTACK_SKIP_REASONS, dispositions: h.ATTACK_DISPOSITIONS, severities: h.ATTACK_SEVERITIES,"
+                  "confidences: h.ATTACK_CONFIDENCES, verdicts: h.ATTACK_VERDICTS, ruleStatuses: h.ATTACK_RULE_STATUSES,"
+                  "stages: h.ATTACK_STAGES, ref: h.ATTACK_REF_PATTERN, rule: h.ATTACK_RULE_PATTERN,"
+                  "blocking: h.ATTACK_BLOCKING, maxFindings: h.ATTACK_MAX_FINDINGS, maxLenses: h.ATTACK_MAX_LENSES,"
+                  "maxRules: h.ATTACK_MAX_RULES,"
+                  "verdictsRef: h.SPEC_VERDICTS.properties.verdicts.items.properties.ref.pattern,"
+                  "phase5Ref: h.VERDICTS.properties.verdicts.items.properties.ref.pattern,"
+                  "schemaRule: h.ATTACK.properties.coverage.properties.rules.items.properties.rule.pattern,"
+                  "schemaVerdicts: h.ATTACK.properties.verdict.enum,"
+                  "schemaStatuses: h.ATTACK.properties.coverage.properties.rules.items.properties.status.enum,"
+                  "planDispositions: h.DISPOSITIONS_PLAN.properties.proposals.items.properties.disposition.enum,"
+                  "planRef: h.DISPOSITIONS_PLAN.properties.proposals.items.properties.ref.pattern,"
+                  "findingKeys: h.ATTACK.properties.findings.items.required,"
+                  "coverageKeys: h.ATTACK.properties.coverage.required,"
+                  "replyKeys: h.ATTACK.required}));")
+    assert got["skip"] == list(S.SKIP_REASONS)
+    assert got["dispositions"] == list(S.DISPOSITIONS)
+    assert got["severities"] == list(S.SEVERITIES)
+    assert got["confidences"] == list(S.CONFIDENCES)
+    assert got["verdicts"] == got["schemaVerdicts"] == list(S.VERDICTS)
+    assert got["ruleStatuses"] == got["schemaStatuses"] == list(S.RULE_STATUSES)
+    assert got["stages"] == list(S.STAGES)
+    assert got["blocking"] == list(S.BLOCKING)
+    assert (got["maxFindings"], got["maxLenses"], got["maxRules"]) == (S.MAX_FINDINGS, S.MAX_LENSES, S.MAX_RULES)
+    assert got["ref"] == got["verdictsRef"] == got["planRef"] == S.REF_PATTERN
+    assert S.REF_PATTERN == "^%s$" % S._REF_RE.pattern
+    assert got["phase5Ref"] == S.A.REF_PATTERN, "VERDICTS is unchanged"
+    assert got["rule"] == got["schemaRule"] == "^%s$" % S.CF._RULE_ID_RE.pattern
+    assert got["planDispositions"] == list(S.DISPOSITIONS)
+    assert set(got["findingKeys"]) == S._FINDING_KEYS
+    assert set(got["coverageKeys"]) == S._COVERAGE_KEYS
+    assert set(got["replyKeys"]) == S._REPLY_KEYS
+
+
+def _reply_cases():
+    good = _reply(_finding("Critical", confidence="Medium"), _finding("minor", "AC-1"))
+    cov = _coverage()
+    return [
+        good, _reply(), dict(good, verdict="could not find a problem"), dict(_reply(), verdict="found problems"),
+        dict(good, title="t"), {"verdict": good["verdict"], "findings": good["findings"]}, [], None, "x",
+        _reply(dict(_finding(), title="t")), _reply(_finding("blocker")), _reply(_finding(confidence="sure")),
+        _reply(_finding(scenario="  ")), _reply(_finding(location=3)), _reply(dict(_finding(), severity=None)),
+        dict(good, coverage=dict(cov, rules=[{"rule": "NFR-1", "status": "attacked"}])),
+        dict(good, coverage=dict(cov, rules=[{"rule": "BR-0", "status": "attacked"}])),
+        dict(good, coverage=dict(cov, rules=[{"rule": "AC-2", "status": "not-attacked"}])),
+        dict(good, coverage=dict(cov, rules=[{"rule": "AC-2", "status": "not-attacked", "reason": 3}])),
+        dict(good, coverage=dict(cov, rules=[{"rule": "AC-2", "status": "attacked", "extra": 1}])),
+        dict(good, coverage=dict(cov, lensesSkipped=[{"lens": "plan"}])),
+        dict(good, coverage=dict(cov, lensesRun=[""])),
+        dict(good, coverage=dict(cov, lensesRun=["x"] * 21)),
+        dict(good, coverage=dict(cov, extra=[])),
+        dict(good, findings=[_finding()] * 101),
+    ]
+
+
+def test_workflow_reply_check_parity():
+    """``attackReply`` accepts exactly the replies :func:`check_reply` accepts, and
+    returns them with the same lowercased severity and confidence, so a reply the
+    engine writes is one ``record`` records (ADR-2)."""
+    cases = _reply_cases()
+    got = _engine("const t = JSON.parse(process.argv[3]);"
+                  "process.stdout.write(JSON.stringify(t.map((x) => h.attackReply(x))));", json.dumps(cases))
+    want = [S.check_reply(json.loads(json.dumps(c)))[0] for c in cases]
+    assert [g is not None for g in got] == [w is not None for w in want]
+    assert any(w is not None for w in want) and any(w is None for w in want)
+    for g, w in zip(got, want):
+        if w is not None:
+            assert [(f["severity"], f["confidence"]) for f in g["findings"]] == [
+                (f["severity"], f["confidence"]) for f in w["findings"]]
+
+
+def test_workflow_plan_and_scope_parity():
+    """A plan ``attackPlan`` passes is one :func:`proposal_problems` passes, and
+    ``attackScope`` prints what :func:`scope_entries` prints for the same record."""
+    reply, _ = S.check_reply(_reply(_finding("critical", "BR-2", "a delete has no owner"),
+                                    _finding("major", "BR-1", "STRIPE_API_KEY=abcdefghij leaks <here>"),
+                                    _finding("minor", "AC-1", "a typo")))
+    proposals = [_p("A1", "declined", "BR-2 at line 9 names the operator"),
+                 _p("A2", "declined", "it's covered; see 'Out of Scope' & BR-4"), _p("A3", "deferred", "cosmetic")]
+    findings = [dict(f, ref="A%d" % i) for i, f in enumerate(reply["findings"], 1)]
+    got = _engine("const a = JSON.parse(process.argv[3]);"
+                  "const plan = h.attackPlan(a.findings, a.proposals);"
+                  "process.stdout.write(JSON.stringify({plan, scope: h.attackScope({spec: a.spec, findings: a.findings}, plan.plan)}));",
+                  json.dumps({"findings": findings, "proposals": proposals, "spec": SPEC_REL}))
+    assert got["plan"]["problems"] == []
+    problems, chosen = S.proposal_problems(findings, got["plan"]["plan"])
+    assert problems == []
+    record = {"spec": SPEC_REL, "findings": [dict(f, disposition=chosen[f["ref"]][0], note=chosen[f["ref"]][1])
+                                             for f in findings]}
+    assert got["scope"] == S.scope_entries(record)
+    # A plan propose would refuse is never written: the engine makes the finding fixed.
+    bad = [_p("A1", "deferred", "later"), _p("A3", "declined", "no")]
+    got = _engine("const a = JSON.parse(process.argv[3]);"
+                  "process.stdout.write(JSON.stringify(h.attackPlan(a.findings, a.proposals)));",
+                  json.dumps({"findings": findings, "proposals": bad}))
+    assert S.proposal_problems(findings, bad)[0], "propose refuses these"
+    assert S.proposal_problems(findings, got["plan"])[0] == []
+    assert [p["disposition"] for p in got["plan"]] == ["fixed", "fixed", "fixed"]

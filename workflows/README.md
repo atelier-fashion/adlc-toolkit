@@ -195,6 +195,56 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
      and renders `arbiter.py pr-section` right after the cross-family section.
      `arbiterHold` turns a refused or unreported check into a `blocked` terminal
      (`arbiter-verdicts`) before CI or merge (LESSON-906).
+8. **The spec attack (REQ-740).** After the Phase-1 gate approves the spec, and
+   still inside Phase 1 (the phase meta is unchanged), `attackSpec` has the
+   `adversary` agent attack it with its spec lens before Phase 2 designs
+   anything. The record is `tools/delegate/spec_attack.py`'s, written by shell
+   leaves, so it has the solo run's shape. Every leaf is null-guarded and
+   try/caught:
+   - **Config.** A leaf reads `proceed.adversary.spec` with its file tool. Only
+     the literal `false` turns the step off, and the leaf records `skipped` /
+     `disabled-by-config`; anything else runs the attack (BR-8, ADR-7).
+   - **Attack and record.** `agent(adversaryPrompt(…), {schema: ATTACK,
+     agentType: agentTypeFor('adversary', AGENT_NS)})`. `ATTACK` is the reply
+     `spec_attack.py record` accepts, exactly `{verdict, findings, coverage}`,
+     and `attackReply` re-checks it rule for rule (`null` when it fails). A
+     shell leaf commits the approved spec, writes the reply to
+     `adversary-reply.json` beside the state with its file tool, and runs
+     `record`. A reply that does not record is `skipped` / `invalid-output`, and
+     Phase 1 goes on (BR-9).
+   - **Dispositions.** A plan leaf proposes one disposition per finding
+     (`DISPOSITIONS_PLAN`), and `attackPlan` holds it to `propose`'s rules: a
+     proposal they refuse becomes `fixed`. A shell leaf records it (`propose`).
+     The proposed declines (`attackScope`, `spec_attack.py scope`'s entries) go
+     to the `arbiter` in spec mode (`schema: SPEC_VERDICTS`, `A…` refs), and a
+     shell leaf runs `judge`. A decline stands only when the arbiter refuted it
+     and `judge` kept it (`attackDispositions`, BR-4).
+   - **Fix.** A `task-implementer` leaf edits the spec for every fixed finding,
+     writes each open question into `## Open Questions` tagged `(adversary
+     A<n>)`, renders and commits `adversary-report.md` with the spec, and runs
+     `settle` (BR-10).
+   - **Open questions.** The REQ returns `blocked` / `adversary-questions` with
+     the questions in `detail.questions` (BR-5). Resumed with an answer under
+     that key, an answer leaf writes it into the spec and runs `answer`.
+   - **Re-validation.** A changed spec goes through a second `gate()` whose
+     attempts number on from the first loop's (`attemptBase`: 4 to 6 after a
+     first loop of 3, BR-6). `gate()` returns `{passed: true, attempts}` on a
+     pass. An unchanged spec is not validated again.
+   - **Done.** A leaf runs `check` and `done`. A step that does not complete
+     holds the REQ as `blocked` / `adversary-findings`.
+   - **Resume answers are keyed (ADR-6).** `args.answers[<id>]` may be an object
+     keyed by the halt token it answers (`spec-validation`, `arch-validation`,
+     `adversary-questions`, `reflector-questions`, `close-out`). Each halt site
+     reads only its own key through `answerFor`, so a site with no answer for
+     its key builds today's prompt and replays from the journal. A plain string
+     is read by every site, as before. No leaf before the attack's halt is built
+     from the answer, so a resume never dispatches the adversary twice (BR-2).
+   - **Phase 6.** The PR leaf runs `spec_attack.py check` beside the other two
+     checks, and puts `spec_attack.py pr-section` (`## Adversary`) first in the
+     body, before the cross-family and arbiter sections. `adversaryHold` turns a
+     refused or unreported check into `blocked` / `adversary-findings`.
+   - This engine runs a lite REQ on the full lane, so it never records
+     `lite-lane`.
 
 The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
@@ -264,7 +314,7 @@ copy — the engine degrades gracefully rather than breaking.
 ## The agent namespace (`args.agentNamespace`)
 
 The engine names its specialist agents in code (`feature-tracer`, the six panel
-members, `task-implementer`, `delegate-pre-pass`, `cross-family-reviewer`, `arbiter`). Claude Code registers the
+members, `task-implementer`, `delegate-pre-pass`, `cross-family-reviewer`, `arbiter`, `adversary`). Claude Code registers the
 toolkit's agents by bare name on the symlink route and as `adlc:<name>` on the
 plugin route (REQ-669 `verification.md` row 7). A wrong spelling does not fail
 loudly: on the fork path an unresolved name silently became a generic agent with
