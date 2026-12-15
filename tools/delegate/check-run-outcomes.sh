@@ -26,8 +26,20 @@
 #       `rejected` (REQ-719 BR-20) is the last column, so no earlier one moves.
 #       A rejected run counts in `runs` and in no other terminal column, so in
 #       no failure figure; its retries and findings count as any run's do.
+#       When any of those latest lines carries REQ-740's `adversary` object, an
+#       `Adversary:` block follows the table, after one blank line:
+#           Adversary:
+#           runs ran skipped found_problems critical major minor fixed declined deferred open_questions revalidations skip_reasons
+#       one row over every such line: `runs` lines, the attacks that `ran` and
+#       were `skipped`, `found_problems` the attacks whose verdict was `found
+#       problems`, the summed finding counts by severity and by disposition, the
+#       summed `revalidations` (the Phase-1 /validate attempts after the
+#       attack, inside `mean_validate_retries`), and `skip_reasons` as
+#       reason=count, most first, or `-`. With no such line nothing is added,
+#       so the output for a log written before REQ-740 is byte-identical.
 #       When any of those latest lines carries REQ-722's `crossFamily` object,
-#       a separate block follows the table, after one blank line:
+#       a separate block follows (after the adversary block when there is one),
+#       after one blank line:
 #           Cross-family:
 #           runs reviews ran skipped findings cross_only fixed declined skip_reasons
 #       one row over every such line: `runs` lines, `reviews` repo records
@@ -213,6 +225,50 @@ if [ -z "$out" ]; then
     exit 0
 fi
 
+# The REQ-740 adversary block: one more pass over the same latest lines. The object is
+# flat, every value in it is a quoted string with no `"`, `{` or `}`, and it comes
+# before `crossFamily` and `arbiter`, so adversary() takes the FIRST `"adversary":{`
+# and only when the object opens with `"attack":"`, and reads it up to its first `}`:
+# a crossFamily repo named `adversary` is never read as one.
+adv=$(LC_ALL=C awk -v cutoff="$cutoff" "$PARSE"'
+    function adversary(line,    p, rest, e) {
+        p = index(line, "\"adversary\":{"); if (p == 0) return ""
+        rest = substr(line, p + 13)
+        if (index(rest, "\"attack\":\"") != 1) return ""
+        e = index(rest, "}"); if (e == 0) return ""
+        return substr(rest, 1, e - 1)
+    }
+    { if (!parsed($0)) next
+      ts = val($0, "timestamp"); if (cutoff != "" && ts < cutoff) next
+      line[val($0, "req")] = $0 }
+    END {
+        for (r in line) {
+            A = adversary(line[r]); if (A == "") continue
+            runs++; at = val(A, "attack")
+            if (at == "ran") ran++
+            else if (index(at, "skipped:") == 1) { skipped++; why = substr(at, 9); if (why != "") rk[why]++ }
+            if (val(A, "verdict") == "found problems") found++
+            c += num(val(A, "critical")); j += num(val(A, "major")); m += num(val(A, "minor"))
+            x += num(val(A, "fixed")); d += num(val(A, "declined")); f += num(val(A, "deferred"))
+            q += num(val(A, "openQuestions")); v += num(val(A, "revalidations"))
+        }
+        if (runs == 0) exit
+        top = ""
+        while (1) {
+            best = ""; bk = 0
+            for (k in rk) if (!(k in used) && (rk[k] > bk || (rk[k] == bk && k < best))) { best = k; bk = rk[k] }
+            if (best == "") break
+            used[best] = 1; top = top (top == "" ? "" : ",") best "=" bk
+        }
+        printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\n", runs, ran, skipped, found,
+            c, j, m, x, d, f, q, v, (top == "" ? "-" : top)
+    }' "$LOG")
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "check-run-outcomes: awk failed reading $LOG (rc $rc)" >&2
+    exit 1
+fi
+
 # The REQ-722 cross-family block: a second pass over the same latest lines, so the
 # table's pass above is untouched. The object is the line's last key and every
 # value in it is a quoted string with no `"`, so it is read by scanning, like val().
@@ -304,6 +360,11 @@ fi
 
 printf 'toolkit_version\truns\tmerged\tpr_ready\tblocked\tfailed\tmean_validate_retries\tverify_loop_rate\tcritical\tmajor\tminor\tnit\ttop_classes\trejected\n'
 printf '%s\n' "$out" | LC_ALL=C sort -t "$TAB" -k1,1
+if [ -n "$adv" ]; then
+    printf '\nAdversary:\n'
+    printf 'runs\tran\tskipped\tfound_problems\tcritical\tmajor\tminor\tfixed\tdeclined\tdeferred\topen_questions\trevalidations\tskip_reasons\n'
+    printf '%s\n' "$adv"
+fi
 if [ -n "$cross" ]; then
     printf '\nCross-family:\n'
     printf 'runs\treviews\tran\tskipped\tfindings\tcross_only\tfixed\tdeclined\tskip_reasons\n'

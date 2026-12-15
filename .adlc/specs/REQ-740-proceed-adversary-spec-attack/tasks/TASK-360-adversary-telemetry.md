@@ -1,7 +1,7 @@
 ---
 id: TASK-360
 title: "Run-outcome `adversary` object, the `adversary-questions` token, and the state key's owners"
-status: draft
+status: complete
 parent: REQ-740
 created: 2026-12-15
 updated: 2026-12-15

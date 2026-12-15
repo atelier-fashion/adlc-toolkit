@@ -1017,8 +1017,9 @@ HOSTILE = {"status": "approved", "exec": {"exitClass": "denied", "pid": 1},
            "notes": ["from the close-out"]}
 #: The run-outcome keys the primary path's copy holds before the close-out (REQ-648), written
 #: there by `emit-run-outcome.sh record-*`, and what a close-out's copy sets them to. REQ-722's
-#: `crossFamilyReview` is written there at the event by `record-cross-family`, and REQ-723's
-#: `arbiter` by `arbiter.py` at each verdict.
+#: `crossFamilyReview` is written there at the event by `record-cross-family`, REQ-723's
+#: `arbiter` by `arbiter.py` at each verdict, and REQ-740's `specAttack` by `spec_attack.py` at
+#: each Phase-1 stage.
 PRIMARY_KEPT = {"harness": {"version": "5.4.0", "sha": "c013262"},
                 "validateAttempts": {"phase1": 2}, "verify": {"findings": [], "loops": 1},
                 "lessons": {"acknowledged": {"ids": ["LESSON-012"]}}, "lessonsWritten": [],
@@ -1026,14 +1027,21 @@ PRIMARY_KEPT = {"harness": {"version": "5.4.0", "sha": "c013262"},
                     "status": "ran", "implementerFamily": "anthropic", "reviewerFamily": "moonshot",
                     "findingCount": 1, "droppedCount": 0, "declinedCount": 1}},
                 "arbiter": {"passes": [{"pass": 1, "status": "ran", "counts": {"refuted": 1}}],
-                            "observations": []}}
+                            "observations": []},
+                "specAttack": {"status": "ran", "stage": "done", "spec": "specs/REQ-901/requirement.md",
+                               "base": "0" * 64, "verdict": "found problems", "at": "2026-12-15T00:00:00Z",
+                               "findings": [{"ref": "A1", "severity": "major", "confidence": "high",
+                                             "location": "BR-1", "breakScenario": "b",
+                                             "refutationAttempt": "r", "disposition": "fixed"}]}}
 CLOSE_OUT_SETS = {"harness": {"version": "9.9.9", "sha": "0000000"},
                   "validateAttempts": {"phase1": 9}, "verify": {"findings": [], "loops": 9},
                   "lessons": {"acknowledged": {"ids": ["LESSON-999"]}},
                   "lessonsWritten": ["LESSON-9001"],
                   "crossFamilyReview": {"widgets": {"status": "skipped", "reason": "same-family"}},
                   "arbiter": {"passes": [{"pass": 1, "status": "skipped", "reason": "subagent-mode"}],
-                              "observations": []}}
+                              "observations": []},
+                  "specAttack": {"status": "skipped", "skipReason": "disabled-by-config",
+                                 "at": "2026-12-15T00:00:00Z"}}
 
 
 def test_a_carried_close_out_state_is_data(tmp_path):
@@ -1048,7 +1056,8 @@ def test_a_carried_close_out_state_is_data(tmp_path):
     and the close-out ends failed with the merge standing. A chore PR that commits the copy is
     out of bounds and needs review, never merged. REQ-722: `crossFamilyReview` is kept like
     `verify`, so a close-out cannot rewrite whether Phase 5 had a cross-family reviewer. REQ-723:
-    `arbiter` is kept the same way, so a close-out cannot rewrite the arbiter's verdicts."""
+    `arbiter` is kept the same way, so a close-out cannot rewrite the arbiter's verdicts. REQ-740:
+    so is `specAttack`, so a close-out cannot rewrite what Phase 1's spec attack found."""
     (tmp_path / "hostile").mkdir()
     box = eh.adapter_sandbox(tmp_path / "hostile", "codex")
     box.req(closeout={"state_extra": dict(HOSTILE, **CLOSE_OUT_SETS)})
@@ -1064,12 +1073,13 @@ def test_a_carried_close_out_state_is_data(tmp_path):
     assert state["closeOut"]["status"] == "ok" and state["completed"] is True
     assert state["notes"] == ["from the close-out"]
     assert state["lessonsWritten"] == ["LESSON-9001"]
-    for key in ("lessons", "harness", "validateAttempts", "verify", "crossFamilyReview", "arbiter"):
+    for key in ("lessons", "harness", "validateAttempts", "verify", "crossFamilyReview", "arbiter",
+                "specAttack"):
         assert state[key] == PRIMARY_KEPT[key], key
     [carried] = eh.events(box, run, "close_out_state_carried")
     assert carried["record"] is True
     assert carried["ignored"] == ["approval", "arbiter", "crossFamilyReview", "exec", "harness",
-                                  "lessons", "status", "validateAttempts", "verify"]
+                                  "lessons", "specAttack", "status", "validateAttempts", "verify"]
     assert {"closeOut", "completed", "notes", "lessonsWritten"} <= set(carried["taken"])
     assert merged_count(box) == 2
 
@@ -1121,6 +1131,57 @@ def test_a_carried_close_out_state_is_data(tmp_path):
     assert state["closeOut"]["status"] == "needs-review"
     assert "A %s" % rel in state["closeOut"]["reason"]
     assert merged_count(box) == 1
+
+
+def test_close_out_keeps_spec_attack(tmp_path):
+    """REQ-740 BR-12: the primary path's `specAttack`, which `spec_attack.py` writes there at
+    each Phase-1 stage, is a key that path owns. An exec close-out whose copy of the state sets
+    its own record, a forged one or none at all, leaves the primary path's as it was, and the
+    run-outcome line the engine writes at the merge reads the kept record."""
+    assert "specAttack" in se.PRIMARY_OWNED and "specAttack" in se.CLOSE_OUT_KEEPS
+    kept = PRIMARY_KEPT["specAttack"]
+    for name, forged in (("forged", CLOSE_OUT_SETS["specAttack"]), ("cleared", None)):
+        (tmp_path / name).mkdir()
+        box = eh.adapter_sandbox(tmp_path / name, "codex")
+        box.req(closeout={"state_extra": {"specAttack": forged, "notes": ["from the close-out"]}})
+        orch = box.go(shared=True)
+        run = orch.runs[REQ]
+        run.write_primary_state(dict(run.read_primary_state(), specAttack=kept))
+        assert box.approve(orch) == "approved" and run.status == "merged"
+        state = run.read_primary_state()
+        assert state["specAttack"] == kept, name
+        assert state["notes"] == ["from the close-out"] and state["closeOut"]["status"] == "ok"
+        [carried] = eh.events(box, run, "close_out_state_carried")
+        assert "specAttack" in carried["ignored"] and "specAttack" not in carried["taken"], name
+        lines = [o for o in box.outcomes(REQ) if "adversary" in o]
+        assert lines and lines[-1]["adversary"]["attack"] == "ran", name
+        assert (lines[-1]["adversary"]["major"], lines[-1]["adversary"]["fixed"]) == ("1", "1")
+
+
+def test_halt_token_adversary_questions(tmp_path):
+    """REQ-740 BR-5 / AC-6, ADR-8: an exec run that ends `blocked` on Phase 1's open questions
+    (halt #2, which has no operator on this engine) writes the `adversary-questions` token on
+    its run-outcome line, counted apart from the reflector's questions; the questions stay on
+    the record a person reads. A reason outside the halt tokens is still `other`."""
+    question = {"reason": "adversary-questions",
+                "question": "A1: who may delete a widget? BR-3 never says."}
+    box = eh.Sandbox(tmp_path, reqs=("REQ-901", "REQ-902", "REQ-903"))
+    box.blocked("REQ-901", blockers=[question])
+    box.blocked("REQ-902", blockers=[{"reason": "adversary questions", "question": "which?"}])
+    box.blocked("REQ-903", blockers=[{"reason": "reflector-questions", "question": "which?"}, question])
+    orch = box.go(shared=True)
+    assert {req: orch.runs[req].status for req in orch.runs} == dict.fromkeys(orch.runs, "blocked")
+    assert [(o["terminal"], o["blocked_reason"]) for o in box.outcomes("REQ-901")] == [
+        ("blocked", "adversary-questions")]
+    assert [(o["terminal"], o["blocked_reason"]) for o in box.outcomes("REQ-902")] == [
+        ("blocked", "other")]
+    assert [(o["terminal"], o["blocked_reason"]) for o in box.outcomes("REQ-903")] == [
+        ("blocked", "reflector-questions")], "the first halt token on the record wins"
+    assert orch.runs["REQ-901"].read_primary_state()["blockers"] == [question]
+    assert {o["engine"] for o in box.outcomes()} == {"exec"}
+    for blockers, token in (([question], "adversary-questions"), ([dict(question, reason="adversary")], "other"),
+                            (["adversary-questions"], "other"), (None, "other")):
+        assert se.Orchestrator._halt_token({"blockers": blockers}) == token, blockers
 
 
 def test_a_close_out_state_nested_too_deep_fails_only_the_close_out(tmp_path):

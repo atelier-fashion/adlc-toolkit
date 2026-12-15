@@ -2,9 +2,9 @@
 
 The structural test validates an emitted line against the documented key list
 (BR-9): every key present, every value a string (no nested object, no array),
-every count a quoted decimal or ``-``, every enum in its vocabulary. The one
-exception is REQ-722's optional ``crossFamily`` object, last, whose leaves are
-strings too (BR-13); the REQ-722 cases at the end pin its writer and its counts. The other
+every count a quoted decimal or ``-``, every enum in its vocabulary. The
+exceptions are the optional objects, last: REQ-740's ``adversary``, REQ-722's
+``crossFamily`` and REQ-723's ``arbiter``, whose leaves are strings too (BR-13); the REQ-722 cases at the end pin its writer and its counts. The other
 cases pin the derivation, the tolerance of a state file written before this REQ
 (AC-4), the class tiers (BR-6), the redaction parity with emit-telemetry.sh's
 sed chain (BR-1, LESSON-441) and the state writers (atomic, merge-preserving,
@@ -61,18 +61,22 @@ def _run(*args, stdin=None):
 def assert_structural(line):
     """BR-9: the documented key list, flat scalars, counts quoted, enums closed.
 
-    REQ-722 appends one optional key, `crossFamily`, and REQ-723 another,
-    `arbiter`, after it, both last: every other key is always present and a flat
-    string; each optional one, when present, is an object whose leaves are all
-    strings (REQ-722 BR-13, REQ-723 BR-14)."""
+    REQ-740 puts one optional key, `adversary`, first among the optional keys,
+    REQ-722 appends `crossFamily` and REQ-723 `arbiter` after it, all last: every
+    other key is always present and a flat string; each optional one, when present,
+    is an object whose leaves are all strings (REQ-740 BR-11, REQ-722 BR-13,
+    REQ-723 BR-14)."""
     assert "\n" not in line.strip()
     record = json.loads(line)
-    assert RO.KEYS[-len(RO.OPTIONAL_KEYS):] == RO.OPTIONAL_KEYS == ("crossFamily", "arbiter")
+    assert RO.KEYS[-len(RO.OPTIONAL_KEYS):] == RO.OPTIONAL_KEYS == ("adversary", "crossFamily", "arbiter")
     required = [k for k in RO.KEYS if k not in RO.OPTIONAL_KEYS]
     assert list(record)[:len(required)] == required, "every required key, in order"
-    assert list(record)[len(required):] in ([], ["crossFamily"], ["arbiter"], list(RO.OPTIONAL_KEYS)), \
+    assert list(record)[len(required):] in OPTIONAL_TAILS, \
         "then the optional keys present, in order, nothing else"
     for key, value in record.items():
+        if key == "adversary":
+            assert_adversary_shape(value)
+            continue
         if key == "crossFamily":
             assert_cross_family_shape(value)
             continue
@@ -91,6 +95,31 @@ def assert_structural(line):
     for cls in filter(None, record["finding_classes"].split(",")):
         assert RO.CLASS_RE.match(cls), cls
     return record
+
+
+#: Every tail of optional keys a line may end with: any of them, in KEYS order.
+OPTIONAL_TAILS = ([], ["adversary"], ["crossFamily"], ["arbiter"], ["adversary", "crossFamily"],
+                  ["adversary", "arbiter"], ["crossFamily", "arbiter"],
+                  ["adversary", "crossFamily", "arbiter"])
+#: The `adversary` object's keys, in emission order (REQ-740 BR-11).
+ADVERSARY_KEYS = ("attack", "verdict", "critical", "major", "minor", "fixed", "declined", "deferred",
+                  "openQuestions", "revalidations")
+
+
+def assert_adversary_shape(obj):
+    """The `adversary` object (REQ-740 BR-11): spec_attack.summary's keys, every leaf a
+    string, the counts quoted decimals, `attack` `ran`, `skipped:<reason>` or `-`, no
+    `status` key and no key that is also a top-level key name (ADR-5)."""
+    sa = RO._sibling("spec_attack")
+    assert isinstance(obj, dict)
+    assert tuple(obj) == ADVERSARY_KEYS == sa.SUMMARY_KEYS
+    assert all(isinstance(v, str) for v in obj.values()), obj
+    assert obj["attack"] in ("ran", "-") + tuple("skipped:" + r for r in sa.SKIP_REASONS), obj["attack"]
+    assert obj["verdict"] in sa.VERDICTS + ("-",)
+    for key in ADVERSARY_KEYS[2:]:
+        assert obj[key].isdigit(), (key, obj[key])
+    assert "status" not in obj and not set(obj) & set(RO.KEYS)
+    assert not any(c in v for v in obj.values() for c in '"{}')
 
 
 def assert_cross_family_shape(obj):
@@ -352,6 +381,8 @@ def test_validate_retries_rule():
     ("close-out-failed", "close-out-failed"),
     ("arbiter-dispute", "arbiter-dispute"),
     ("arbiter dispute — F2 is wrong", "arbiter-dispute"),
+    ("adversary-questions", "adversary-questions"),
+    ("adversary questions — which roles may delete?", "adversary-questions"),
     ("lane-check", "other"),
     ("", ""),
 ])
@@ -675,7 +706,9 @@ def test_record_harness_fresh_restamps_and_clears_a_prior_run(tmp_path):
     state = _write(tmp_path, _state(validateAttempts={"phase1": 3}, verify={"findings": [], "loops": 1},
                                     lessonsWritten="NO_ENTRY", lessons={"step0": {}},
                                     crossFamilyReview={"adlc-toolkit": {"status": "ran"}},
-                                    arbiter={"passes": [], "observations": []}))
+                                    arbiter={"passes": [], "observations": []},
+                                    specAttack={"status": "skipped", "skipReason": "lite-lane",
+                                                "at": "2026-12-15T00:00:00Z"}))
     _run("record-harness", "--state", str(state), "--toolkit-root", str(old_root))
     assert json.loads(state.read_text())["harness"]["version"] == "1.0.0"
     # a resume keeps everything
@@ -683,12 +716,15 @@ def test_record_harness_fresh_restamps_and_clears_a_prior_run(tmp_path):
     kept = json.loads(state.read_text())
     assert kept["harness"]["version"] == "1.0.0" and kept["validateAttempts"] == {"phase1": 3}
     assert kept["arbiter"] == {"passes": [], "observations": []}
+    assert kept["specAttack"]["skipReason"] == "lite-lane"
     # a fresh Step 0 re-stamps and clears the earlier run's records, nothing else
     assert _run("record-harness", "--state", str(state), "--toolkit-root", str(new_root), "--fresh").returncode == 0
     fresh = json.loads(state.read_text())
     assert fresh["harness"] == {"version": "2.0.0", "sha": new_sha}
-    for key in ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter"):
+    for key in ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter",
+                "specAttack"):
         assert key not in fresh, key
+    assert RO.RUN_KEYS[-1] == "specAttack", "REQ-740: --fresh clears the spec attack"
     assert fresh["lessons"] == {"step0": {}} and fresh["req"] == "REQ-648"
 
 
@@ -1073,7 +1109,8 @@ def test_cross_family_counts_from_state(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k != "arbiter"], "no arbiter record, no arbiter key"
+    assert list(rec) == [k for k in RO.KEYS if k not in ("adversary", "arbiter")], \
+        "no arbiter or specAttack record, no arbiter or adversary key"
     assert rec["crossFamily"] == {
         "findings": "4", "cross_only": "3", "fixed": "2", "declined": "1",
         "repos": {
@@ -1371,7 +1408,7 @@ def test_arbiter_counts_in_line(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == list(RO.KEYS), "crossFamily, then arbiter, last"
+    assert list(rec) == [k for k in RO.KEYS if k != "adversary"], "crossFamily, then arbiter, last"
     assert rec["arbiter"] == {"passes": "2", "upheld": "3", "downgraded": "1", "refuted": "2",
                               "cannotDecide": "1", "rejected": "1", "skipped": "2:no-blocking-findings", "refutedClasses": "-", "downgradedClasses": "-"}
     assert out.stdout.rstrip("\n").endswith(
@@ -1535,3 +1572,172 @@ def test_arbiter_classes_in_line():
                            "loops": 0})
     got = RO.build_record(state, "merged", "solo", now=NOW)["arbiter"]
     assert (got["refutedClasses"], got["downgradedClasses"]) == ("null-deref,off-by-one", "naming")
+
+
+# --- REQ-740: the spec attack's `adversary` object and its halt token -----------------
+
+_SPEC = ".adlc/specs/REQ-740-x/requirement.md"
+
+
+def _attack(*findings, **extra):
+    """A `specAttack` record that ran, as spec_attack.py writes it (TASK-359)."""
+    record = {"status": "ran", "stage": "done", "spec": _SPEC, "base": "0" * 64,
+              "verdict": "found problems", "at": "2026-12-15T00:00:00Z",
+              "findings": [{"ref": "A%d" % n, "severity": sev, "confidence": "high", "location": "BR-1",
+                            "breakScenario": "b", "refutationAttempt": "r", "disposition": disp}
+                           for n, (sev, disp) in enumerate(findings, 1)]}
+    record.update(extra)
+    return record
+
+
+#: A run whose attack found five problems: one of each disposition, two fixed, and a
+#: fix that changed the spec, validated twice more after attempt 2.
+ATTACKED = _attack(("critical", "fixed"), ("major", "declined"), ("minor", "deferred"),
+                   ("major", "open-question"), ("minor", "fixed"), specChanged=True, revalidateFrom=2)
+ATTACKED_OBJECT = {"attack": "ran", "verdict": "found problems", "critical": "1", "major": "2",
+                   "minor": "2", "fixed": "2", "declined": "1", "deferred": "1", "openQuestions": "1",
+                   "revalidations": "2"}
+
+
+def test_adversary_object_in_line(tmp_path):
+    """REQ-740 BR-11 / AC-11: the line carries `adversary`, spec_attack.summary's object,
+    first among the optional keys and before `crossFamily` and `arbiter` (ADR-5): all
+    strings, no `status`, no top-level key name. Every combination of the three optional
+    objects comes out in KEYS order. With no `specAttack` there is no key."""
+    state = _state(validateAttempts={"phase1": 4, "phase3": 1}, specAttack=ATTACKED,
+                   crossFamilyReview={"adlc-toolkit": {"status": "ran"}},
+                   arbiter={"passes": [_pass_record(1, "skipped", reason="no-blocking-findings")]})
+    out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
+    assert out.returncode == 0, out.stderr
+    rec = assert_structural(out.stdout)
+    assert list(rec) == list(RO.KEYS) and list(rec)[-3:] == ["adversary", "crossFamily", "arbiter"]
+    assert rec["adversary"] == ATTACKED_OBJECT == RO._sibling("spec_attack").summary(state)
+    assert re.search(r',"elapsed_s":"[0-9]+","adversary":\{', out.stdout)
+    assert ',"adversary":{"attack":"ran","verdict":"found problems","critical":"1",' \
+        '"major":"2","minor":"2","fixed":"2","declined":"1","deferred":"1","openQuestions":"1",' \
+        '"revalidations":"2"},"crossFamily":{' in out.stdout
+    # the object's keys name nothing the line names at its top level, and carry no `status`
+    keys = set(ADVERSARY_KEYS)
+    assert "status" not in keys and not keys & set(RO.KEYS)
+    assert not keys & set(RO.COUNT_KEYS) and "adversary" not in RO.ARBITER_KEYS
+    # emit takes no flag for it
+    assert _run("emit", "--state", str(tmp_path / "pipeline-state.json"), "--terminal", "merged",
+                "--engine", "solo", "--adversary", "x").returncode == 2
+
+    # every optional tail, each object present or not
+    parts = {"adversary": {"specAttack": ATTACKED},
+             "crossFamily": {"crossFamilyReview": {"adlc-toolkit": {"status": "ran"}}},
+             "arbiter": {"arbiter": {"passes": []}}}
+    seen = []
+    for mask in range(8):
+        present = [k for i, k in enumerate(RO.OPTIONAL_KEYS) if mask & (1 << i)]
+        extra = {}
+        for key in present:
+            extra.update(parts[key])
+        record = assert_structural(RO.encode(RO.build_record(_state(**extra), "merged", "solo", now=NOW)))
+        tail = [k for k in record if k in RO.OPTIONAL_KEYS]
+        assert tail == present and list(record)[len(record) - len(tail):] == tail
+        seen.append(tail)
+    assert sorted(seen) == sorted(OPTIONAL_TAILS)
+
+    # a skipped attack: its reason, no verdict, zero counts
+    for reason in RO._sibling("spec_attack").SKIP_REASONS:
+        skipped = RO.build_record(_state(specAttack={"status": "skipped", "skipReason": reason,
+                                                     "at": "2026-12-15T00:00:00Z"}), "merged", "solo", now=NOW)
+        assert skipped["adversary"] == dict.fromkeys(ADVERSARY_KEYS, "0") | {
+            "attack": "skipped:" + reason, "verdict": "-"}
+    # a clean attack, and one whose spec never changed: nothing fixed, no revalidation
+    clean = RO.build_record(_state(validateAttempts={"phase1": 2}, specAttack=_attack(
+        verdict="could not find a problem")), "merged", "solo", now=NOW)["adversary"]
+    assert clean == dict.fromkeys(ADVERSARY_KEYS, "0") | {"attack": "ran", "verdict": "could not find a problem"}
+    # a record spec_attack.py would not have written reads `-`, and the line is still emitted
+    for bad in (None, "x", [1], {"status": "ran"}, dict(ATTACKED, verdict="maybe")):
+        got = assert_structural(RO.encode(RO.build_record(_state(specAttack=bad), "blocked", "solo",
+                                                          reason="other", now=NOW)))
+        assert got["adversary"]["attack"] == "-" and got["adversary"]["critical"] == "0", bad
+    # absent: no key, on every terminal
+    for terminal in ("merged", "blocked", "failed"):
+        assert "adversary" not in RO.build_record(_state(), terminal, "solo", now=NOW)
+
+
+def test_adversary_questions_token(tmp_path):
+    """REQ-740 BR-5 / ADR-8: Phase 1's open-question halt (halt #2) records its own token
+    in the closed `blocked_reason` enum, from every engine, so the log counts Phase-1 halts
+    apart from the reflector's. Unknown text still maps to `other`."""
+    assert "adversary-questions" in RO.BLOCKED_REASONS and RO.BLOCKED_REASONS[-1] == "other"
+    assert "adversary-questions" not in RO.EXEC_ONLY_REASONS
+    state = _write(tmp_path, _state(specAttack=dict(ATTACKED, stage="questions")))
+    for engine in RO.ENGINES:
+        out = _run("emit", "--state", str(state), "--terminal", "blocked", "--engine", engine,
+                   "--reason", "adversary-questions")
+        assert out.returncode == 0, out.stderr
+        rec = assert_structural(out.stdout)
+        assert rec["blocked_reason"] == "adversary-questions", engine
+        assert rec["adversary"]["openQuestions"] == "1"
+    # the workflow engine's free text, in either spelling
+    assert RO.normalize_blocked_reason("ADVERSARY-QUESTIONS") == "adversary-questions"
+    assert RO.normalize_blocked_reason("adversary questions: who may delete?") == "adversary-questions"
+    # must-not-fire: a prefix of the token, or other text, is `other`
+    for text in ("adversary", "adversary-question", "questions from the adversary", "lane-check"):
+        assert RO.normalize_blocked_reason(text) == "other", text
+    # a non-halt terminal ignores it, as it ignores every reason
+    assert RO.build_record(_state(), "merged", "solo", reason="adversary-questions", now=NOW)[
+        "blocked_reason"] == ""
+
+
+#: The emitted line for PRE_REQ740_STATE (a REQ-723 state: a cross-family review, an
+#: arbiter pass record and no `specAttack`), captured from run_outcome.py as it stood
+#: before REQ-740 (commit bcbfc10).
+PRE_REQ740_LINE = (
+    '{"timestamp":"2026-10-29T12:00:00Z","skill":"proceed","step":"run-outcome","req":"REQ-723",'
+    '"repo":"adlc-toolkit","engine":"solo","toolkit_version":"5.7.0","toolkit_sha":"5f8db4d",'
+    '"terminal":"merged","blocked_reason":"","validate_retries":"1","verify_loops":"1",'
+    '"findings_critical":"1","findings_major":"0","findings_minor":"0","findings_nit":"0",'
+    '"finding_classes":"a-b","lessons_cited":"LESSON-729","lessons_written":"NO_ENTRY",'
+    '"elapsed_s":"3600","crossFamily":{"findings":"1","cross_only":"1","fixed":"1","declined":"0",'
+    '"repos":{"adlc-toolkit":{"status":"ran","reason":"-"}}},"arbiter":{"passes":"1","upheld":"0",'
+    '"downgraded":"0","refuted":"0","cannotDecide":"0","rejected":"0","skipped":"1:no-blocking-findings",'
+    '"refutedClasses":"-","downgradedClasses":"-"}}'
+)
+PRE_REQ740_STATE = _state(
+    req="REQ-723",
+    repos={"adlc-toolkit": {"primary": True, "path": "/Users/x/GitHub/adlc-toolkit",
+                            "worktree": "/Users/x/GitHub/adlc-toolkit/.worktrees/REQ-723"}},
+    harness={"version": "5.7.0", "sha": "5f8db4d"},
+    validateAttempts={"phase1": 2, "phase3": 1},
+    verify={"findings": [
+        {"severity": "Critical", "file": "src/a.py", "title": "Missing bounds check", "class": "a-b",
+         "fixed": True, "source": ["cross-family"], "disposition": "fixed", "mustFix": True}],
+        "loops": 1, "consolidatedAt": "2026-10-29T11:30:00Z"},
+    crossFamilyReview={"adlc-toolkit": {"status": "ran", "implementerFamily": "anthropic",
+                                        "reviewerFamily": "moonshot", "findingCount": 1,
+                                        "droppedCount": 0, "declinedCount": 0}},
+    arbiter={"passes": [{"pass": 1, "status": "skipped", "reason": "no-blocking-findings"}],
+             "observations": []},
+    lessons={"acknowledged": {"ids": ["LESSON-729"]}},
+    lessonsWritten="NO_ENTRY",
+    closeOut={"status": "ok"},
+)
+
+
+def test_pre_req740_state_line_unchanged(tmp_path, monkeypatch):
+    """REQ-740 AC-11: a state with no `specAttack` emits the line it always did, byte for
+    byte, through the CLI too, and never loads spec_attack.py."""
+    real = RO._sibling
+
+    def no_spec_attack(name):
+        assert name != "spec_attack", "a pre-REQ-740 state loaded spec_attack.py"
+        return real(name)
+
+    monkeypatch.setattr(RO, "_sibling", no_spec_attack)
+    assert RO.encode(RO.build_record(PRE_REQ740_STATE, "merged", "solo", now=NOW)) == PRE_REQ740_LINE
+    assert RO.encode(RO.build_record(PRE_REQ723_STATE, "merged", "solo", now=NOW)) == PRE_REQ723_LINE
+    monkeypatch.undo()
+    out = _run("emit", "--state", str(_write(tmp_path, PRE_REQ740_STATE)), "--terminal", "merged",
+               "--engine", "solo")
+    assert out.returncode == 0, out.stderr
+    line = json.loads(out.stdout)
+    expected = json.loads(PRE_REQ740_LINE)
+    assert {k: v for k, v in line.items() if k not in ("timestamp", "elapsed_s")} == {
+        k: v for k, v in expected.items() if k not in ("timestamp", "elapsed_s")}
+    assert list(line) == list(expected)
