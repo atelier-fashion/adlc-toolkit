@@ -1,7 +1,7 @@
 ---
 id: TASK-392
 title: "partials/tests-diff.sh: run the installed engine from skill fences"
-status: draft
+status: complete
 parent: REQ-743
 created: 2026-12-15
 updated: 2026-12-15
