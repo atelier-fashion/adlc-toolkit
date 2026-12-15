@@ -1,7 +1,7 @@
 ---
 id: TASK-367
 title: "innovate.py: the bake-off record, refusals, brief check, halts, Phase-1 rewind, gate and team worktrees, seeded team state, prompts and the mark"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15
