@@ -455,6 +455,7 @@ created mode 0600. Unlike the delegation tools these need only the system
 `arbiter-dispute` (a solo run's halt #5, the fixer disputing an `upheld` arbiter verdict, REQ-723),
 `arbiter-verdicts` (the workflow engine's Phase-6 hold when `arbiter.py check` refuses, REQ-723),
 `adversary-questions` (halt #2 raised in Phase 1 by the spec attack's open questions, REQ-740),
+`adversary-findings` (the workflow engine's hold when the spec-attack record does not bind, REQ-740),
 `setup-error`, `no-worktree`, `no-pr`, `aborted` and `other`. Only the exec
 engine writes `rejected` (a person declined the PR at its merge gate) and
 `aborted` (its `abort` verb ended the run, with `terminal` `failed`) (REQ-719):

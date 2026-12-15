@@ -90,11 +90,14 @@ REJECTED_ENGINE = "exec"
 # workflow engine's Phase-6 hold when `arbiter.py check` refuses (REQ-723 BR-13).
 # `adversary-questions` is halt #2 raised in Phase 1 by the spec attack's open
 # questions, counted apart from the reflector's (REQ-740 BR-5, ADR-8).
+# `adversary-findings` is the workflow engine's hold when the spec-attack record
+# does not bind: a step that could not complete, or `spec_attack.py check` refusing
+# at Phase 6 (REQ-740, TASK-365).
 BLOCKED_REASONS = (
     "validation-exhausted", "reflector-questions", "merge-conflict",
     "merge-unverified", "close-out-failed", "setup-error", "no-worktree",
     "no-pr", "aborted", "cross-family-dispositions", "arbiter-dispute", "arbiter-verdicts",
-    "adversary-questions", "other",
+    "adversary-questions", "adversary-findings", "other",
 )
 # Reasons only the exec engine writes: its `abort` verb ended the run (REQ-719 BR-19).
 EXEC_ONLY_REASONS = ("aborted",)
@@ -354,6 +357,8 @@ def normalize_blocked_reason(reason):
         return "arbiter-verdicts"
     if text.startswith("adversary-questions") or text.startswith("adversary questions"):
         return "adversary-questions"
+    if text.startswith("adversary-findings") or text.startswith("adversary findings"):
+        return "adversary-findings"
     return "other"
 
 

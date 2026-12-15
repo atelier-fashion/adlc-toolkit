@@ -383,6 +383,8 @@ def test_validate_retries_rule():
     ("arbiter dispute — F2 is wrong", "arbiter-dispute"),
     ("adversary-questions", "adversary-questions"),
     ("adversary questions — which roles may delete?", "adversary-questions"),
+    ("adversary-findings", "adversary-findings"),
+    ("adversary findings: the record does not bind", "adversary-findings"),
     ("lane-check", "other"),
     ("", ""),
 ])
