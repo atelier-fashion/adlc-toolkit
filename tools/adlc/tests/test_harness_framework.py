@@ -669,9 +669,9 @@ def test_render_check_parity(tmp_path, sandbox):
             (lambda: (tk / "harness/claude/rendered/settings.json").write_text(
                 (tk / "harness/claude/rendered/settings.json").read_text().replace(
                     "Bash(wc:*)", "Bash(wc2:*)")), "harness/claude/rendered/settings.json"),
-            (lambda: (tk / "agents/reflector.md").write_text(
-                (tk / "agents/reflector.md").read_text().replace("model: opus", "model: haiku")),
-             "agents/reflector.md"),
+            (lambda: (tk / "agents/correctness-reviewer.md").write_text(
+                (tk / "agents/correctness-reviewer.md").read_text().replace("model: opus", "model: haiku")),
+             "agents/correctness-reviewer.md"),
             (lambda: (tk / ".claude/settings.json").write_text(
                 (tk / ".claude/settings.json").read_text().replace("Bash(ls:*)", "Bash(ls -la:*)")),
              ".claude/settings.json")):
@@ -709,8 +709,8 @@ def test_doctor_render_currency(tmp_path, sandbox):
     same = run_cli(["harness", "doctor", "--harness", "claude"], tmp_path, path=path)
     assert "[PASS] render-currency:claude" in same.stdout
     tk = toolkit_copy(tmp_path)
-    (tk / "agents/reflector.md").write_text(
-        (tk / "agents/reflector.md").read_text().replace("model: opus", "model: haiku"))
+    (tk / "agents/correctness-reviewer.md").write_text(
+        (tk / "agents/correctness-reviewer.md").read_text().replace("model: opus", "model: haiku"))
     cli = [sys.executable, str(tk / "tools/adlc/adlc.py")]
     env = {"HOME": os.environ["HOME"], "ADLC_HOME": os.environ["ADLC_HOME"], "PATH": path}
     bad = subprocess.run(cli + ["doctor", "--checks", "render-currency:claude"], cwd=str(tmp_path),
@@ -840,7 +840,7 @@ def test_harness_tier_column(tmp_path, sandbox):
     assert models["feature-tracer"] == []
     tier = [n for n in notices if "tier_map" in n]
     assert len(tier) == 1 and "haiku" in tier[0] and "unverified" in tier[0]
-    assert models["reflector"] == ["model: fake-large-1"]
+    assert models["correctness-reviewer"] == ["model: fake-large-1"]
     assert agents_render.check_drift(TOOLKIT, cfg) == []        # default column unchanged
     cfgfile.write_text("agents:\n  harness:\n    fake:\n      classes:\n        scanner: fake-x-9\n")
     plans, _n = agents_render.plan_copies(adapter, TOOLKIT,

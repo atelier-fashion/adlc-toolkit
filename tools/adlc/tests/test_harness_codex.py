@@ -226,7 +226,7 @@ def test_model_follows_the_tier_map(tmp_path, sandbox):
     loaded = ha.load_adapter(path, toolkit=TOOLKIT)
     plans, _n = agents_render.plan_copies(loaded, TOOLKIT, {"classes": {}, "overrides": {}})
     by_name = dict((n, t) for n, _p, t in plans)
-    assert 'model = "gpt-test-1"' in by_name["reflector"]
+    assert 'model = "gpt-test-1"' in by_name["correctness-reviewer"]
     assert "\nmodel = " not in by_name["quality-reviewer"]    # sonnet: unverified
 
 
