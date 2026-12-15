@@ -99,11 +99,11 @@ The plugin's design rests on how Claude Code loads plugins. A claim marked **ver
 | `/spec` | Write requirement specs from feature requests. Pass `--intake` (or a source file path, or over 25 lines of input) to run **intake** on unstructured material — a transcript, meeting notes, a ticket dump — producing a draft REQ plus an explicit gap list naming what the source does not answer (REQ-594). Triages every request into the **lite** or **full** lane and records why; `--lite` / `--full` force it (REQ-652) |
 | `/architect` | Design architecture and break requirements into tasks |
 | `/validate` | Validate any ADLC phase output before advancing |
-| `/proceed` | End-to-end pipeline: validate → architect → implement → reflect → review → PR → wrapup. Opens a draft PR early and trial-merge-gates the merge to enforce ordering (REQ-483). On a **lite** REQ it skips validation, architecture and tasks, reviews with one `lite-reviewer` pass, and runs a mechanical lane check of the diff that escalates to the full lane when the change crosses a line; `--full` escalates by hand (REQ-652) |
+| `/proceed` | End-to-end pipeline: validate → adversary → architect → implement → reflect → review → PR → wrapup. After `/validate` approves the spec, the `adversary` agent attacks it; Python checks what its findings may do, the spec is fixed or gains open questions, and the PR body gets an `## Adversary` section (REQ-740; `proceed.adversary.spec: false` turns it off). Opens a draft PR early and trial-merge-gates the merge to enforce ordering (REQ-483). On a **lite** REQ it skips validation, architecture and tasks, reviews with one `lite-reviewer` pass, and runs a mechanical lane check of the diff that escalates to the full lane when the change crosses a line; `--full` escalates by hand (REQ-652) |
 | `/sprint` | Parallel pipeline orchestrator — launch multiple `/proceed` sessions across REQs. Has an exec engine (`--exec`, a program that runs one headless harness per REQ and merges only after an operator approves), a workflow engine (`--workflow`, the deterministic `adlc-sprint` Dynamic Workflows script that restores per-REQ fan-out while keeping cross-REQ concurrency) with the legacy background-runner engine as an always-available fallback. The workflow engine runs lite-lane REQs on the full lane and logs that it did |
 | `/reflect` | Post-implementation self-review before formal review |
 | `/review` | Multi-agent code review (correctness, quality, architecture, tests, security) |
-| `/adversary` | Adversarial review of any artifact (spec, plan, diff/PR, README, or prose claim) — assumes it is wrong and tries to prove it, then reports only findings that survive self-refutation. Read-only; hunts omissions, not just bugs in what was written |
+| `/adversary` | Adversarial review of any artifact (spec, plan, diff/PR, README, or prose claim) — assumes it is wrong and tries to prove it, then reports only findings that survive self-refutation. Read-only; hunts omissions, not just bugs in what was written. `/proceed` runs it on every full-lane spec in Phase 1, after `/validate` approves it (REQ-740) |
 | `/canary` | Canary deployment with smoke tests — deploy zero-traffic revision and promote on success |
 | `/wrapup` | Close out a feature — commit, merge, deploy, update artifacts |
 | `/bugfix` | Streamlined bug fix workflow. With `bugfix.regression_test: required` in `.adlc/config.yml` it writes a regression test that cites the bug id and watches it fail before writing the fix, records the test (or a waiver) in the bug report, and runs `adlc regression-check` on the bug before merging. An absent key means `off` (REQ-691) |
@@ -188,7 +188,7 @@ Single-repo projects without a backend can leave the file absent — every skill
 ## Workflow
 
 ```
-/spec → /validate → /architect → /validate → implement → /reflect → /review → merge → /wrapup
+/spec → /validate → /adversary → /architect → /validate → implement → /reflect → /review → merge → /wrapup
 ```
 
 For bugs: `/bugfix` (report → analyze → fix → verify → ship)

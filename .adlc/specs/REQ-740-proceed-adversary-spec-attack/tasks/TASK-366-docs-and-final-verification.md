@@ -23,7 +23,7 @@ criterion, and run every suite on the final tree (BR-15).
 ## Acceptance Criteria
 
 - [ ] A full-lane `/proceed` dogfood run on a fixture spec whose BRs never say who may perform its one destructive action produces `adversary-report.md` with a finding naming the omission, and the spec gains a rule or an open question before Phase 2; the run is recorded in the PR
-- [ ] The census in this REQ's architecture matches the tree: every site it lists changed or is marked not applicable
+- [x] The census in this REQ's architecture matches the tree: every site it lists changed or is marked not applicable
 - [ ] `tools/lint-skills`, `partials/tests/run.sh`, `node --test workflows/tests`, `tools/adlc/tests`, `tools/delegate/tests` and `tools/lint-skills/tests` pass on the final tree, each reporting a non-zero count of work done
 
 ## Verification

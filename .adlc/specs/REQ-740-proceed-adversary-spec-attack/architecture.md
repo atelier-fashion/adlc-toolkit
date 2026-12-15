@@ -383,6 +383,21 @@ correct, because the skip exists only where Phase 1 is skipped.
 | `proceed/phase-0-setup.md` | no; mentions the five-halt quota only | not applicable: the quota is unchanged |
 | `status/SKILL.md` | reads `currentPhase` only | not applicable: BR-2 keeps phase meaning |
 | `validate/SKILL.md`, `adversary/SKILL.md`, `agents/adversary.md` | called, not changed | not applicable: Out of Scope |
+| `proceed/phases-adversary.md` (new) | holds Phase 1's attack, and Phase 6's binding check and PR section | 14 fences, all routed `runner` under exec |
+| `proceed/phases-state.md`, `proceed/phases-telemetry.md` | no; Phase 1's state and log text | the `specAttack` schema and Gate rule 9; `--fresh` list and the `adversary-questions` token |
+| `proceed/phases-6-8-ship.md` | no; Phase 6 | `## Adversary` in the PR template, before `## Cross-family review`; the binding check in Phase 6's precondition |
+| `agents/arbiter.md` | judges Phase 1's proposed declines | the spec-mode section |
+| `tools/delegate/spec_attack.py` (new), `arbiter.py`, `run_outcome.py`, `check-run-outcomes.sh`, `README.md` | the record every engine writes in Phase 1 | the module; `check_shape`'s ref pattern; the `adversary` object, `RUN_KEYS` and both blocked tokens; the `Adversary:` block; the `blocked_reason` list |
+| `tools/delegate/cross_family.py`, `tools/delegate/_machine_config.py` | no | loader comments say six |
+| `tools/adlc/sprint_exec.py` | no; owns state keys and halt tokens for exec | `PRIMARY_OWNED` and `_halt_token` |
+| `tools/adlc/tests/e2e/claude-exec-live.sh` | no; a live exec run that calls fences by id | the lane check's fence id moves to `phases-lite.md#3` |
+| `templates/config-template.yml` | no; the switch Phase 1 reads | the commented `proceed.adversary.spec` entry |
+| `.gitignore`, `init/SKILL.md` | no | ignore `.adlc/specs/*/adversary-*.json` |
+| `workflows/README.md` | no; documents the engine's Phase 1 | lists the step |
+| `README.md`, `.adlc/specs/REQ-662-*/architecture.md` ADR-21 | no | the runner-fence count a test pins: 36 of the 64 runner fences take `--arg state=` |
+
+The test files the change touched are not sites and are not listed. The branch also
+carries REQ-741's draft spec, which is a separate REQ and changes nothing here.
 
 ## Key decisions
 
@@ -472,3 +487,82 @@ keeps the tests that pin "exactly five" and item text true. A separate R5 token,
   fence needs first.
 - **LESSON-906:** the fixed spec is re-validated, and the Phase-5 confirmation brief is
   unchanged.
+
+## Implementation notes
+
+Deviations from the design above, recorded as Phase 4 found them.
+
+- **`_machine_config.py` is in `tools/delegate/`, not `tools/adlc/` (TASK-359).**
+  `cross_family.py`'s loader comment says six as well.
+- **The record carries `spec` (TASK-359),** the spec's path in the worktree. `scope`
+  names it as each finding's `file`, and `judge`, `settle` and `report` refuse a `--spec`
+  or a `HEAD` that does not hold it.
+- **`spec_attack.py` loads `arbiter.py` alone (TASK-359),** and reuses the
+  `cross_family` and `run_outcome` modules `arbiter.py` has already loaded.
+- **The `coverage` shape is fixed (TASK-359):** `{lensesRun: [str], lensesSkipped:
+  [{lens, reason}], rules: [{rule, status, reason?}]}`, where `rule` is `BR-n` or
+  `AC-n` and `status` is `attacked` or `not-attacked`. The workflow's `ATTACK` schema
+  mirrors it.
+- **`propose` refuses a `declined` `minor` finding (TASK-359).** Only the arbiter can
+  let a decline stand, and it judges only `critical` and `major` findings.
+- **Each verb checks its stage (TASK-359).** `judge --input` exits 2 when the spec at
+  `HEAD` is no longer `base`. A verdicts reply that fails the shape turns every decline
+  into `fixed` and exits 3. `settle` exits 1 when `adversary-report.md` at `HEAD` is not
+  the report rendered from the record, or an open question has no tag. `answer` sets
+  `specChanged` and `revalidateFrom`. `done` refuses unless the stage is `fixed` or
+  `answered`.
+- **Scope severities are capitalised (TASK-359, TASK-361).** `scope` prints
+  `Critical` and `Major`, because `check_shape` accepts only those. `agents/arbiter.md`
+  said lowercase and was aligned in a follow-up commit.
+- **`agents/arbiter.md` names the adversary in plain text (TASK-361).** A backticked or
+  bold agent name made the fence census treat `agents/adversary.md` as invoked before
+  TASK-364 added it to `EXEC_AGENTS`.
+- **`adversary_summary()` loads `spec_attack.py` only when `specAttack` exists
+  (TASK-360),** through `run_outcome._sibling()`. A malformed record gives `attack: -`.
+- **`normalize_blocked_reason` also maps the free text "adversary questions" (TASK-360).**
+- **The `Adversary:` reader takes the first `"adversary":{` that opens with
+  `"attack":"` (TASK-360),** rather than skipping one inside `crossFamily.repos`. A repo
+  named `adversary` cannot match it. Its columns are `runs ran skipped found_problems
+  critical major minor fixed declined deferred open_questions revalidations
+  skip_reasons`.
+- **The workflow engine has a second blocked token, `adversary-findings` (TASK-365).**
+  It ends a run when an attack step cannot complete, and it is the Phase-6 hold
+  (`adversaryHold`). `run_outcome.BLOCKED_REASONS` and `tools/delegate/README.md` learned
+  it in a follow-up commit.
+- **The workflow's plan leaf runs no shell (TASK-365).** `attackPlan` applies
+  `propose`'s rules in the script, and a separate leaf runs `propose` and `scope`.
+- **The workflow writes its reply files beside the state file (TASK-365),** as its
+  arbiter leaves do, not in the spec directory.
+- **The workflow's second gate has its own prompts (TASK-365):**
+  `phase1RevalidatePrompt` and `phase1RefixPrompt`.
+- **A record leaf that reports nothing is followed by a skip leaf (TASK-365),** which
+  records `invalid-output`. A null attack reply still goes to the record leaf, and
+  `record` records it.
+- **The workflow's PR body puts `## Adversary` first (TASK-365),** before the
+  cross-family and arbiter sections.
+- **Halt #5 applies in Phase 1 (TASK-362).** When the fix pass disputes an `upheld`
+  spec-mode verdict, the companion's Step 4 asks the operator, as Phase 5 does.
+- **Gate Protocol rule 9 (TASK-362).** The `specAttack` schema is written inline in
+  `phases-state.md`.
+- **`phases-lite.md` gained two fences (TASK-363):** the skip at `#1` and the reset at
+  `#4`. The lane check is now `#3`.
+- **The lite PR body's `## Adversary` line is literal text (TASK-363),** held equal to
+  what `pr-section` prints for a `lite-lane` skip by a test.
+- **The companion has 14 fences (TASK-362, TASK-363),** all `runner` on every adapter.
+  The delivered text kept the adversary unbackticked and named no `spec_attack.py`
+  command in a code span until TASK-364 admitted them.
+- **Three placeholders are new (TASK-364):** `<adversary-reply>`,
+  `<adversary-dispositions>` and `<adversary-verdicts>`, with the args `adversary_reply`,
+  `adversary_dispositions` and `adversary_verdicts`.
+- **Exec tests that the census reads changed with it (TASK-364).** The fake exec
+  harness resolves `{runner}` on every profile. `test_fence_census.py`'s example agent
+  moved to `agents/latency-scanner.md`. `test_fence_run.py`, `test_req726_runner.py` and
+  `test_req726_outside_fence_commands.py` gained rows for the commands
+  `agents/adversary.md` names: `git show` and `git diff` as read-only, and `gh pr view`.
+- **The pinned runner-fence count moved (TASK-364).** `README.md` and REQ-662's ADR-21
+  now say 36 of the 64 runner fences take `--arg state=`.
+- **The AC-1 dogfood evidence is in `dogfood-spec-attack/` (TASK-366).** It was
+  committed in `dogfood/`, which the dataset export's classifier names neither as a
+  kind nor as an exclusion, so four `tools/dataset` current-tree tests failed.
+  `dogfood-<name>/` is the existing "dogfood capture" exclusion, so the files moved
+  there unchanged.
