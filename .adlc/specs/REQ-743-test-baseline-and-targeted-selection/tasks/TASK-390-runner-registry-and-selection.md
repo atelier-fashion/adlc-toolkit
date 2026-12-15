@@ -1,7 +1,7 @@
 ---
 id: TASK-390
 title: "test_baseline.py: runner registry, suite discovery, TestMap and targeted selection"
-status: draft
+status: complete
 parent: REQ-743
 created: 2026-12-15
 updated: 2026-12-15
