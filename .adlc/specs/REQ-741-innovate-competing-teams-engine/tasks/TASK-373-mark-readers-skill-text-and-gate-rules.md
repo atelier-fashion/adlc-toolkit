@@ -1,7 +1,7 @@
 ---
 id: TASK-373
 title: "Mark readers in skill text: /proceed Step 0, legacy /sprint, /status Bake-offs, and Gate Protocol rules 3b and 3c"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15

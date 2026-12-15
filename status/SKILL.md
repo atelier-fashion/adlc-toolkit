@@ -219,6 +219,57 @@ When no run has a recorded escalation, print `No recorded lane escalations.` rat
 an empty table. A spec with `lane_escalated` but no state file (another machine, or a
 torn-down worktree) still shows in the Requirements Summary's Escalated column.
 
+#### Bake-offs
+Which REQs an `/innovate` run holds, how far each run has got, and where each of its
+competing entries stands (REQ-741 BR-23). Read from the `innovate` object of each spec's
+primary-path `pipeline-state.json` and printed by `innovate.py status`, so this view and
+the bake-off read the same record. Strictly read-only; a state file without an `innovate`
+key is a REQ with no bake-off and contributes nothing.
+
+```bash
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+# One block per state file holding an `innovate` key; nothing when none does. `find`,
+# not a bare glob: zsh aborts on an unmatched glob (LESSON-335). `-I` keeps a stray
+# json.py in the project root off sys.path for the key test.
+find .adlc/specs -mindepth 2 -maxdepth 2 -name pipeline-state.json -type f 2>/dev/null | sort | while IFS= read -r f; do
+  command python3 -I - "$f" <<'PYEOF' || continue
+import json, sys
+try:
+    s = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(1)  # unreadable state is /status Step 1's concern, not this section's
+sys.exit(0 if isinstance(s, dict) and "innovate" in s else 1)
+PYEOF
+  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" status --state "$f"
+done
+```
+
+Each block's first line is `<REQ> <run> <status>, stage <stage>`, with `, pending <halt>`
+appended while a halt waits for the operator. Each line under it is one entry,
+`<stance>: <state>`. Show them as a table, one row per REQ:
+
+| REQ | Run | Status | Stage | Pending | Entries |
+|-----|-----|--------|-------|---------|---------|
+
+- **Run**: the run's number for this REQ (`r1`, then one more for each later run after a
+  stop), or `-` before the first run starts.
+- **Status**: `drafting`, `in-progress`, `stopped`, `released` or `shipped`. Either
+  `in-progress` or `stopped` is the bake-off's mark: while either is there, `/proceed`
+  refuses the REQ and `/sprint` excludes it. A `stopped` row's way forward is
+  `/innovate REQ-xxx` for the next run, or `/innovate REQ-xxx --release` to hand the REQ
+  back to `/proceed`.
+- **Stage**: where the run is, in order `brief`, `setup`, `phase1`, `cost`, `gate`, `teams`,
+  `mechanical`, `attack`, `compare`, `pick`, `ship`, `report`, `done`.
+- **Pending**: the operator halt the run is waiting on (`brief`, `cost`,
+  `phase1-questions`, `gate-refused`, `unfinished-teams`, `req-branch-moved` or `pick`),
+  blank when none; resuming the run asks it again.
+- **Entries**: each stance with its state: `not started`, `building`, `surviving`,
+  `eliminated` (with its reason in parentheses), `winner` or `runner-up`.
+
+When the fence prints nothing, print `No bake-offs recorded.` rather than an empty table.
+A line `<REQ>: the innovate record is not readable` is a state file to repair by hand:
+show it as printed.
+
 #### Recently Completed
 List artifacts completed in the last 7 days (by `updated` date).
 
