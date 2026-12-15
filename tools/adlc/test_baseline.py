@@ -46,17 +46,22 @@ every suite whole: selection never silently shrinks coverage.
 """
 
 import argparse
+import datetime
 import fnmatch
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import adlc_home  # noqa: E402  (sibling, pure stdlib; REQ-654)
 import harness_yaml  # noqa: E402  (sibling, pure stdlib; REQ-657 ADR-1)
 
 CONFIG_RELPATH = ".adlc/config.yml"
@@ -303,8 +308,9 @@ def _python():
 def run_pytest(root, suite, selectors):
     targets = [suite["path"]] if WHOLE in selectors else sorted(selectors)
     try:
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")  # leave the tree as it was
         rc, out, _ = _run([_python(), "-m", "pytest", "-q", "-rA", "-p", "no:cacheprovider",
-                           *targets], root)
+                           *targets], root, env=env)
     except OSError as exc:
         return Result(error=f"pytest could not start: {exc}")
     return parse_pytest(out, rc)
@@ -598,6 +604,305 @@ def select(root, suites, config, changed, full=False):
     return {n: s for n, s in selection.items() if s}, []
 
 
+
+# ---------------------------------------------------------------------------
+# The baseline cache (BR-1, BR-10)
+# ---------------------------------------------------------------------------
+
+#: The engine's own files. Their hash is part of every cache key, read from the
+#: copy that runs, so an engine change never reads an older engine's baseline.
+TOOL_FILES = ("test_baseline.py", "harness_yaml.py", "adlc_home.py")
+LOCK_STALE_S = 1800
+LOCK_WAIT_S = 120
+
+
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def tool_sha():
+    """SHA-256 over the running engine's own files."""
+    digest = hashlib.sha256()
+    for name in TOOL_FILES:
+        with open(os.path.join(HERE, name), "rb") as fh:
+            digest.update(name.encode() + b"\0" + fh.read() + b"\0")
+    return digest.hexdigest()
+
+
+def cache_path(base_sha, tsha):
+    """``<ADLC_HOME>/cache/test-baselines/<baseSha>-<toolSha[:16]>.json``: outside every working copy."""
+    return os.path.join(adlc_home.adlc_home(), "cache", "test-baselines", f"{base_sha}-{tsha[:16]}.json")
+
+
+def load_cache(path, base_sha, tsha):
+    """The cached record, or a new empty one (an unreadable file is rebuilt, never trusted)."""
+    empty = {"baseSha": base_sha, "toolSha": tsha, "suites": {}}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return empty
+    if (not isinstance(rec, dict) or rec.get("baseSha") != base_sha or rec.get("toolSha") != tsha
+            or not isinstance(rec.get("suites"), dict)):
+        return empty
+    return rec
+
+
+def missing(entry, runner, selectors):
+    """The selectors an entry does not cover: a test outside them is never read as passing at base."""
+    if not isinstance(entry, dict) or entry.get("runner") != runner:
+        return set(selectors)
+    covered = set(entry.get("covered") or ())
+    if WHOLE in covered:
+        return set()
+    if WHOLE in selectors:
+        return {WHOLE}
+    return set(selectors) - covered
+
+
+def merge_entry(entry, runner, selectors, result):
+    """An entry covering ``selectors`` too. Coverage and failures only grow, except that a
+    whole-suite build replaces a partial one, which it contains."""
+    fresh = {"runner": runner, "covered": sorted(selectors), "failing": sorted(result.failing),
+             "ran": result.ran, "builtAt": _now()}
+    if WHOLE in selectors or not isinstance(entry, dict) or entry.get("runner") != runner:
+        return fresh
+    if WHOLE in (entry.get("covered") or ()):
+        return entry
+    return {"runner": runner,
+            "covered": sorted(set(entry.get("covered") or ()) | set(selectors)),
+            "failing": sorted(set(entry.get("failing") or ()) | result.failing),
+            "ran": int(entry.get("ran") or 0) + result.ran, "builtAt": _now()}
+
+
+def _lock(path):
+    lock = path + ".lock"
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while True:
+        try:
+            os.mkdir(lock)
+            return True
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(lock) > LOCK_STALE_S:
+                    os.rmdir(lock)
+                    continue
+            except OSError:
+                pass
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.2)
+
+
+def _write_json(path, data):
+    """Write a temporary file beside ``path`` and rename it: a reader never sees half a file."""
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True)
+            fh.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def store(path, base_sha, tsha, name, runner, selectors, result):
+    """Merge one build into the cache file under its lock. False when the lock was not had."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not _lock(path):
+        return False
+    try:
+        rec = load_cache(path, base_sha, tsha)
+        rec["suites"][name] = merge_entry(rec["suites"].get(name), runner, selectors, result)
+        _write_json(path, rec)
+        return True
+    finally:
+        try:
+            os.rmdir(path + ".lock")
+        except OSError:
+            pass
+
+
+def build_at_base(root, base_sha, suite, selectors):
+    """Run ``selectors`` of ``suite`` in a detached worktree at ``base_sha``, never the REQ's.
+
+    A selector whose test file is absent at base is covered with no failures: every
+    failure in it on the branch is new.
+    """
+    work = tempfile.mkdtemp(prefix="adlc-test-baseline-")
+    rc, _ = _git(root, "worktree", "add", "--detach", "--quiet", work, base_sha)
+    if rc != 0:
+        shutil.rmtree(work, ignore_errors=True)
+        return Result(error=f"could not check out {base_sha[:12]} in a worktree")
+    try:
+        if WHOLE in selectors:
+            if suite.get("path") and not os.path.exists(os.path.join(work, suite["path"])):
+                return Result()  # the suite is new on the branch
+            present = {WHOLE}
+        else:
+            present = {s for s in selectors if _selector_exists(work, suite, s)}
+        if not present:
+            return Result()
+        return runner_of(suite)["run"](work, suite, present)
+    finally:
+        _git(root, "worktree", "remove", "--force", work)
+        shutil.rmtree(work, ignore_errors=True)
+        _git(root, "worktree", "prune")
+
+
+def ensure_baseline(root, base_sha, tsha, suites, selection):
+    """``(record, built, unavailable)``: the baseline covering ``selection``, built lazily."""
+    path = cache_path(base_sha, tsha)
+    rec = load_cache(path, base_sha, tsha)
+    built, unavailable, overlay = [], {}, {}
+    for name in sorted(selection):
+        suite = suites[name]
+        need = missing(rec["suites"].get(name), suite["runner"], selection[name])
+        if not need:
+            continue
+        result = build_at_base(root, base_sha, suite, need)
+        if result.error:
+            unavailable[name] = result.error
+            continue
+        built.append(name)
+        if not store(path, base_sha, tsha, name, suite["runner"], need, result):
+            # The lock was held too long: use this build now; the next run builds again.
+            overlay[name] = merge_entry(rec["suites"].get(name), suite["runner"], need, result)
+    if built:
+        rec = load_cache(path, base_sha, tsha)
+        rec["suites"].update(overlay)
+    return rec, built, unavailable
+
+
+# ---------------------------------------------------------------------------
+# Diff (BR-2, BR-3, BR-8, BR-9) and the gate (BR-6, BR-11)
+# ---------------------------------------------------------------------------
+
+EXIT_PASS, EXIT_FAIL, EXIT_ERROR, EXIT_UNJUDGED = 0, 1, 2, 3
+MAX_ID_LINES = 200
+
+
+def diff(p):
+    """Run the selection on the branch and compare it with the baseline, by exact ID."""
+    root, base_sha = p["root"], p["base_sha"]
+    tsha = tool_sha()
+    if base_sha:
+        rec, built, unavailable = ensure_baseline(root, base_sha, tsha, p["suites"], p["selection"])
+    else:
+        rec, built = {"suites": {}}, []
+        unavailable = {name: p["base_why"] for name in p["selection"]}
+    suites_out = []
+    for name in sorted(p["selection"]):
+        suite = p["suites"][name]
+        result = runner_of(suite)["run"](root, suite, p["selection"][name])
+        row = {"name": name, "ran": result.ran, "new": set(), "fixed": set(), "still": set(),
+               "unjudged": set(), "vacuous": False, "error": result.error}
+        if result.error:
+            row["new"] = {f"<{result.error}>"}
+        elif result.ran == 0:
+            row["vacuous"] = True
+        elif not runner_of(suite)["per_test"]:
+            row["new"] = set(result.failing)  # BR-8: a whole-suite failure is never pre-existing
+        elif name in unavailable:
+            row["unjudged"] = set(result.failing)
+        else:
+            base_failing = set((rec["suites"].get(name) or {}).get("failing") or ())
+            row["new"] = result.failing - base_failing
+            row["still"] = result.failing & base_failing
+            row["fixed"] = base_failing & result.passing
+        suites_out.append(row)
+    if any(r["new"] or r["vacuous"] for r in suites_out):
+        verdict, code = "fail", EXIT_FAIL
+    elif any(r["unjudged"] for r in suites_out):
+        verdict, code = "unjudged", EXIT_UNJUDGED
+    else:
+        verdict, code = "pass", EXIT_PASS
+    if not base_sha:
+        base_line = f"base unknown: {p['base_why']}; baseline unavailable"
+    else:
+        where = f"built {len(built)} suite(s)" if built else "cached"
+        if unavailable:
+            where += "; unavailable for " + ", ".join(
+                f"{n} ({unavailable[n]})" for n in sorted(unavailable))
+        base_line = f"base {base_sha[:12]} (merge-base with {p['ref']}); baseline {where}"
+    lines = [base_line]
+    for r in suites_out:
+        lines.append(f"suite {r['name']}: ran={r['ran']} new={len(r['new'])} fixed={len(r['fixed'])} "
+                     f"still={len(r['still'])}" + (f" unjudged={len(r['unjudged'])}" if r["unjudged"] else "")
+                     + (" vacuous" if r["vacuous"] else ""))
+    ids = []
+    for kind, key in (("NEW", "new"), ("UNJUDGED", "unjudged"), ("FIXED", "fixed")):
+        for r in suites_out:
+            ids.extend(f"{kind} {r['name']} {tid}" for tid in sorted(r[key]))
+    for r in suites_out:
+        if r["vacuous"]:
+            ids.append(f"VACUOUS {r['name']} ran zero tests")
+    lines.extend(ids[:MAX_ID_LINES])
+    if len(ids) > MAX_ID_LINES:
+        lines.append(f"(+{len(ids) - MAX_ID_LINES} more)")
+    new_count = sum(len(r["new"]) for r in suites_out) + sum(1 for r in suites_out if r["vacuous"])
+    return {"verdict": verdict, "code": code, "lines": lines, "new": new_count}
+
+
+def cmd_diff(argv):
+    args = _parse("diff", argv)
+    p = plan(args)
+    rep = diff(p)
+    print(f"tests-diff: {rep['verdict']}")
+    for line in rep["lines"]:
+        print(line)
+    return rep["code"]
+
+
+#: How many times the full-suite gate sends the run back to Step C (BR-11).
+GATE_RETURNS = 2
+
+
+def cmd_gate(argv):
+    args = _parse("gate", argv)
+    try:
+        with open(args.state, encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"the state file could not be read: {exc}")
+    if not isinstance(state, dict):
+        raise UsageError("the state file is not a JSON object")
+    root = repo_root(args.root)
+    rc, out = _git(root, "status", "--porcelain")
+    if rc != 0 or out.strip():
+        raise UsageError("the gate runs on the committed tree: commit every change first (LESSON-947)")
+    args.full = True
+    p = plan(args)
+    rep = diff(p)
+    record = state.get("testsGate") if isinstance(state.get("testsGate"), dict) else {}
+    attempts = record.get("attempts") if isinstance(record.get("attempts"), list) else []
+    failures = sum(1 for a in attempts if isinstance(a, dict) and a.get("verdict") == "fail")
+    attempts.append({"at": _now(), "baseSha": p["base_sha"], "verdict": rep["verdict"],
+                     "newFailures": rep["new"]})
+    record["attempts"] = attempts
+    state["testsGate"] = record
+    _write_json(os.path.abspath(args.state), state)
+    if rep["verdict"] == "pass":
+        head, code = "tests-gate: pass", EXIT_PASS
+    elif rep["verdict"] == "unjudged":
+        head, code = ("tests-gate: test failures — no baseline to judge them; ask the operator "
+                      "(solo) or end blocked (/sprint)"), EXIT_UNJUDGED
+    elif failures + 1 <= GATE_RETURNS:
+        head, code = f"tests-gate: back to Step C (failure {failures + 1} of {GATE_RETURNS})", EXIT_FAIL
+    else:
+        head, code = (f"tests-gate: test failures — the gate failed {failures + 1} times; ask the "
+                      "operator (solo) or end blocked (/sprint)"), EXIT_UNJUDGED
+    print(head)
+    print(f"tests-diff: {rep['verdict']}")
+    for line in rep["lines"]:
+        print(line)
+    return code
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -642,12 +947,16 @@ def _selection_lines(suites, selection, unmapped, limit=10):
 def plan(args):
     """Resolve the root, base, config, suites, changed paths and selection."""
     root = repo_root(args.root)
+    engine = os.path.realpath(HERE)
+    if engine == root or engine.startswith(root.rstrip("/") + "/"):
+        raise UsageError("the engine is inside the tree under check; it would judge itself — run the "
+                         "installed toolkit's copy (ToolkitRoot), never the branch's (LESSON-718)")
     base_sha, why = merge_base(root, args.base)
     config = read_base_config(root, base_sha)
     suites = suites_for(root, config)
     changed = changed_paths(root, base_sha) if base_sha else None
     selection, unmapped = select(root, suites, config, changed, full=args.full)
-    return {"root": root, "base_sha": base_sha, "base_why": why, "config": config,
+    return {"root": root, "ref": args.base, "base_sha": base_sha, "base_why": why, "config": config,
             "suites": suites, "changed": changed, "selection": selection, "unmapped": unmapped}
 
 
@@ -665,7 +974,7 @@ def cmd_select(argv):
     return 0
 
 
-VERBS = {"select": cmd_select}
+VERBS = {"select": cmd_select, "diff": cmd_diff, "gate": cmd_gate}
 
 
 def main(argv=None):

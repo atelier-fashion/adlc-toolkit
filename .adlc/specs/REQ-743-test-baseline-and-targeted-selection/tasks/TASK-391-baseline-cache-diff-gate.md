@@ -1,7 +1,7 @@
 ---
 id: TASK-391
 title: "test_baseline.py: baseline cache, diff and the full-suite gate"
-status: draft
+status: complete
 parent: REQ-743
 created: 2026-12-15
 updated: 2026-12-15
