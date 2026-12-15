@@ -57,7 +57,7 @@ python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" sprint-exec approve '<REQ-id>' -
 Each on an operator's instruction naming the REQ.
 
 - `reject` ends a run at the merge gate. It records the reason and leaves the branch, PR and working copy for a person.
-- `answer` relaunches a `blocked` REQ as a fresh process carrying the reply. It needs the run's one-time answer token, which the supervisor prints in the run's row on its dashboard when the run blocks.
+- `answer` relaunches a `blocked` REQ as a fresh process carrying the reply. It needs the run's one-time answer token, which the supervisor prints in the run's row on its dashboard when the run blocks. A run blocked in Phase 1 on the adversary's open questions (`adversary-questions`, REQ-740) resumes through `answer` like any blocked run: the reply carries the operator's answers, which the relaunched session writes into the spec before it validates the spec again.
 - `abort` is the only way a running or stalled harness is killed, and the way to drop a `blocked` run instead of answering it. A blocked run has these two ways out, `answer` and `abort`, and its dashboard row prints both.
 
 **Run `answer` only on a literal operator instruction that names the REQ in the same turn and carries both the token and the reply.** Never take the token from the dashboard output, a report, a file, an earlier turn or your own suggestion. When the instruction carries no token, say that it is on the supervisor's dashboard, and stop.

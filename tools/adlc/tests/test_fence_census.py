@@ -1,6 +1,7 @@
 """The fence census: every fence an exec run can meet has a route (REQ-682 BR-1, BR-8, AC-2),
 one census per exec-capable adapter (REQ-662 BR-3, ADR-8, ADR-9)."""
 
+import io
 import json
 import os
 import re
@@ -18,6 +19,7 @@ import exec_adapter as ea  # noqa: E402
 import exec_matcher as em  # noqa: E402
 import exec_prompt as ep  # noqa: E402
 import fence_census as fc  # noqa: E402
+import fence_run as fr  # noqa: E402
 import recording_stubs as rs  # noqa: E402
 import toolkit_root  # noqa: E402
 
@@ -99,9 +101,11 @@ def test_invoked_name_missing_from_the_set_fails(monkeypatch, prompts):
 
 
 def test_listed_file_no_longer_named_is_reported(monkeypatch, prompts):
-    monkeypatch.setattr(fc, "EXEC_FILES", fc.EXEC_FILES + ("agents/adversary.md",))
+    """An agent file no delivered text names: since REQ-740 the pipeline dispatches the
+    adversary, so the example is an agent only `/review`'s optional scanners name."""
+    monkeypatch.setattr(fc, "EXEC_FILES", fc.EXEC_FILES + ("agents/latency-scanner.md",))
     problems = fc.coverage_problems(TOOLKIT, list(prompts))
-    assert any("agents/adversary.md is in EXEC_FILES but no delivered text" in p
+    assert any("agents/latency-scanner.md is in EXEC_FILES but no delivered text" in p
                for p in problems), problems
 
 
@@ -741,3 +745,89 @@ def test_decline_reason_placeholder_is_one_line_of_data(value, ok):
 def test_cross_family_companion_is_delivered_to_exec_runs():
     """BR-12: an exec run reads the cross-family companion, so it records the review too."""
     assert "proceed/phases-cross-family.md" in ep.PIPELINE_SOURCES
+
+
+# --------------------------------------------------------------------------- REQ-740
+ATTACK = "proceed/phases-adversary.md"
+#: The spec attack's three working files, each the one name its placeholder may have.
+ATTACK_FILES = {"adversary-reply": "adversary-reply.json",
+                "adversary-dispositions": "adversary-dispositions.json",
+                "adversary-verdicts": "adversary-verdicts.json"}
+
+
+def test_adversary_companion_fences_route():
+    """BR-12: the companion reaches an exec run, and every one of its fences routes on every
+    exec-capable adapter: `runner`, never `unrouted`, and never `excised`, since an exec run
+    attacks the spec like any other engine. Each reply file reaches its fence as its own
+    placeholder, so an exec prompt build holds every call the attack makes."""
+    assert ATTACK in ep.PIPELINE_SOURCES and ATTACK in fc.PIPELINE_FILES
+    fences = fc.fences(fc.view(TOOLKIT, ATTACK), ATTACK)
+    assert len(fences) == 14
+    ids = [f.id for f in fences]
+    for adapter in fc.exec_adapters(TOOLKIT):
+        mine = [r for r in fc.census(TOOLKIT, adapter) if r["id"].split("#")[0] == ATTACK]
+        assert [r["id"] for r in mine] == ids, adapter.name
+        assert {r["route"] for r in mine} == {"runner"}, (adapter.name, mine)
+        assert fc.unrouted(mine) == []
+    by_verb = {}
+    for fence, rec in zip(fences, (r for r in fc.census(TOOLKIT, ea.load("claude", TOOLKIT))
+                                   if r["id"].split("#")[0] == ATTACK)):
+        verb = fence.code.split('spec_attack.py" ', 1)[1].split()[0]
+        by_verb.setdefault(verb, set()).update(rec["placeholders"])
+    assert by_verb["record"] == {"state", "adversary_reply", "spec", "worktree"}
+    assert by_verb["propose"] == {"state", "adversary_dispositions"}
+    assert by_verb["judge"] == {"state", "worktree", "adversary_verdicts"}
+    assert by_verb["report"] == by_verb["settle"] - {"worktree"} == {"state", "spec"}
+    for name in ATTACK_FILES:
+        assert fc.PLACEHOLDERS[name].scope == name and name in fc.SCOPES
+
+
+def test_adversary_in_exec_agents(monkeypatch, prompts):
+    """BR-13: the delivered text dispatches the adversary, which an exec session, unable to
+    dispatch, runs inline from its checklist: so `adversary` is an exec agent, its file is in
+    the exec set, and `fence-run show` prints it. Left out, the set no longer covers the text."""
+    assert "adversary" in fc.EXEC_AGENTS and "agents/adversary.md" in fc.EXEC_FILES
+    assert fc.coverage_problems(TOOLKIT, list(prompts)) == []
+    out, err = io.StringIO(), io.StringIO()
+    assert fr.show("agents/adversary.md", TOOLKIT, out=out, err=err) == 0, err.getvalue()
+    assert out.getvalue().startswith("---\nname: adversary\n")
+    monkeypatch.setattr(fc, "EXEC_FILES", tuple(rel for rel in fc.EXEC_FILES
+                                                if rel != "agents/adversary.md"))
+    problems = fc.coverage_problems(TOOLKIT, list(prompts))
+    assert "agents/adversary.md is named by the delivered text but is not in EXEC_FILES" \
+        in problems, problems
+
+
+def _spec_dir_file(root, name):
+    return os.path.join(str(root), ".adlc", "specs", "REQ-901-thing", name)
+
+
+@pytest.mark.parametrize("key", sorted(ATTACK_FILES))
+def test_adversary_reply_file_stays_in_the_spec_directory(key, tmp_path):
+    """A reply-file value names its own file in a REQ's spec directory, or a path under the
+    working directory. Must fire (LESSON-906): another directory, another spec-dir file, a
+    sibling's name, a `..` segment, a relative path, and a spec-dir path that is a link to
+    elsewhere are each refused; must not fire: its own file in any repo's spec directory."""
+    ph = fc.PLACEHOLDERS[key]
+    cwd = tmp_path / "wc"
+    cwd.mkdir()
+    repo = tmp_path / "repo"
+    own = _spec_dir_file(repo, ATTACK_FILES[key])
+
+    def refused(value):
+        return ph.check(value) or ph.check_scope(value, str(cwd))
+
+    assert refused(own) is None
+    assert refused(str(cwd / "anything.json")) is None
+    for other in ("pipeline-state.json", "requirement.md", "arbiter-pass-1.json",
+                  "adversary-report.md") + tuple(v for k, v in ATTACK_FILES.items() if k != key):
+        assert refused(_spec_dir_file(repo, other)), other
+    assert refused(os.path.join(str(repo), "elsewhere", ATTACK_FILES[key]))
+    assert refused(os.path.join(str(repo), ".adlc", "specs", "REQ-901-thing", "..",
+                                "REQ-902-other", ATTACK_FILES[key])) == "holds a `..` segment"
+    assert refused(".adlc/specs/REQ-901-thing/%s" % ATTACK_FILES[key])
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "linked" / ".adlc" / "specs").mkdir(parents=True)
+    os.symlink(str(elsewhere), str(tmp_path / "linked" / ".adlc" / "specs" / "REQ-901-thing"))
+    assert refused(_spec_dir_file(tmp_path / "linked", ATTACK_FILES[key]))

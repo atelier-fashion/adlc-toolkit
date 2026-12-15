@@ -1,7 +1,7 @@
 ---
 id: TASK-364
 title: "Exec engine: deliver the companion, admit the adversary and the reply files, regenerate the fence census"
-status: draft
+status: complete
 parent: REQ-740
 created: 2026-12-15
 updated: 2026-12-15
