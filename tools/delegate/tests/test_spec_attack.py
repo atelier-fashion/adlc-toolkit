@@ -456,12 +456,12 @@ def test_record_redacts_and_cuts_free_text_only(capsys, ctx):
     secret = "sk-" + "b" * 24
     rc, out, _ = _record(capsys, ctx, _reply(_finding(
         location="`BR-1`", scenario="<script>alert(1)</script> token %s\x1b[2J and on" % secret,
-        refutation="x" * 300)))
+        refutation="x" * 2000)))
     assert rc == 0
     finding = _record_of(ctx)["findings"][0]
     assert finding["location"] == "BR-1"
-    assert finding["breakScenario"] == "script alert 1 /script token [REDACTED] 2J and on"
-    assert finding["refutationAttempt"] == "x" * 200
+    assert finding["breakScenario"] == "script alert(1) /script token [REDACTED] 2J and on"
+    assert finding["refutationAttempt"] == "x" * S.PROSE_LIMIT
     assert secret not in out and "\x1b" not in out
 
 
@@ -890,7 +890,7 @@ def test_report_writes_beside_the_spec(capsys, ctx):
     assert "- BR-2: not-attacked (restates BR-1)\n" in text
     assert "- contradictory rules: two rules only\n" in text
     assert ("### A1 critical BR-1 (high confidence)\n\n- Break scenario: nothing says who may delete\n"
-            "- Refutation attempt (survived): looked for a permission rule none\n- Disposition: declined\n"
+            "- Refutation attempt (survived): looked for a permission rule; none\n- Disposition: declined\n"
             "- Note: BR-1 names the operator\n- Arbiter: refuted; the decline stands. Evidence: %s\n"
             % SPEC_CITE) in text
     assert "- Disposition: deferred\n- Note: wording only\n" in text
@@ -912,6 +912,7 @@ def test_report_is_byte_stable(capsys, ctx):
     _commit(ctx["root"], {SPEC_REL: SPEC_TEXT.replace("A deleted record is gone.",
                                                       "A deleted record is gone within one second.")}, "fix")
     assert _settle(capsys, ctx)[0] == 0
+    _set_state(ctx, validateAttempts={"phase1": 3, "phase3": 0})
     assert _main(capsys, "done", "--state", ctx["state"])[0] == 0
     _main(capsys, "report", "--state", ctx["state"], "--spec", ctx["spec"])
     assert path.read_bytes() == first
@@ -998,8 +999,9 @@ def test_arbiter_passes_are_never_read_or_written(capsys, ctx):
     _set_state(ctx, arbiter=arbiter, verify=verify)
     _full_flow(capsys, ctx)
     _main(capsys, "report", "--state", ctx["state"], "--spec", ctx["spec"])
-    _commit(ctx["root"], {}, "report")
+    _commit(ctx["root"], {SPEC_REL: SPEC_TEXT.replace("gone.", "gone within a second.")}, "fix pass")
     assert _settle(capsys, ctx)[0] == 0
+    _set_state(ctx, validateAttempts={"phase1": 3, "phase3": 0})
     assert _main(capsys, "done", "--state", ctx["state"])[0] == 0
     state = _state(ctx)
     assert state["arbiter"] == arbiter and state["verify"] == verify
@@ -1127,3 +1129,89 @@ def test_workflow_plan_and_scope_parity():
     assert S.proposal_problems(findings, bad)[0], "propose refuses these"
     assert S.proposal_problems(findings, got["plan"])[0] == []
     assert [p["disposition"] for p in got["plan"]] == ["fixed", "fixed", "fixed"]
+
+
+# --- Phase-5 review fixes ----------------------------------------------------
+
+def test_settle_refuses_fixed_findings_on_an_unchanged_spec(capsys, ctx):
+    """BR-3: a finding marked fixed is fixed in the spec; settle refuses while the spec
+    at HEAD is still the attacked one, and changes nothing."""
+    _to_judged(capsys, ctx, [_finding("major")], [_p("A1", "fixed", "BR-1 names the role")])
+    _report_and_commit(capsys, ctx)
+    before = _bytes(ctx)
+    rc, out, _ = _settle(capsys, ctx)
+    assert rc == 1 and "A1 is fixed, but the spec at HEAD is the spec the adversary attacked" in out
+    assert _bytes(ctx) == before
+    _commit(ctx["root"], {SPEC_REL: SPEC_TEXT.replace("An operator", "An admin")}, "fix")
+    assert _settle(capsys, ctx)[0] == 0
+
+
+def test_settle_refuses_an_open_question_that_carries_a_secret(capsys, ctx):
+    """An open question is copied from the redacted text settle prints, never from the
+    raw reply: a tagged item the redaction would change is refused."""
+    _to_judged(capsys, ctx, [_finding("major")], [_p("A1", "open-question", "a product choice")])
+    secret = "sk-" + "d" * 24
+    _report_and_commit(capsys, ctx, SPEC_TEXT + "- [ ] Who may delete with %s? (adversary A1)\n" % secret)
+    rc, out, _ = _settle(capsys, ctx)
+    assert rc == 1 and "the open question tagged A1 carries text the redaction removes" in out
+    assert secret not in out
+    _commit(ctx["root"], {SPEC_REL: _with_question("A1")}, "redacted")
+    assert _settle(capsys, ctx)[0] == 0
+
+
+def test_done_refuses_a_changed_spec_not_validated_again(capsys, ctx):
+    """BR-6: when the fix pass changed the spec, Phase 1 ends only after a /validate
+    attempt numbered past revalidateFrom is recorded."""
+    _to_judged(capsys, ctx, [_finding("major")], [_p("A1", "fixed", "BR-1 names the role")])
+    _report_and_commit(capsys, ctx, SPEC_TEXT.replace("An operator", "An admin"))
+    assert _settle(capsys, ctx)[0] == 0
+    before = _bytes(ctx)
+    rc, _, err = _main(capsys, "done", "--state", ctx["state"])
+    assert rc == 2 and "no /validate attempt after 2" in err
+    assert _bytes(ctx) == before
+    _set_state(ctx, validateAttempts={"phase1": 3, "phase3": 0})
+    assert _main(capsys, "done", "--state", ctx["state"])[0] == 0
+
+
+def test_report_keeps_a_long_break_scenario_whole(capsys, ctx):
+    """BR-10: the report is the durable copy, so a 600-character break scenario with
+    sentence punctuation survives into it."""
+    scenario = ("Two owners (Ana and Ben) share a workspace; Ana's purge request isn't checked. " * 8).strip()
+    assert len(scenario) > 600
+    _to_judged(capsys, ctx, [_finding("major", scenario=scenario)], [_p("A1", "fixed")])
+    _main(capsys, "report", "--state", ctx["state"], "--spec", ctx["spec"])
+    text = (ctx["dir"] / "adversary-report.md").read_text(encoding="utf-8")
+    assert "- Break scenario: %s\n" % scenario in text
+
+
+def test_record_lists_rules_the_coverage_left_out(capsys, ctx):
+    """The coverage entity marks every BR and AC; a rule the reply did not list is
+    stored and shown, and the reply is still recorded."""
+    reply = _reply(_finding("major"))
+    reply["coverage"]["rules"] = [{"rule": "BR-1", "status": "attacked"}]
+    assert _record(capsys, ctx, reply)[0] == 0
+    assert _record_of(ctx)["coverage"]["missing"] == ["BR-2"]
+    assert _propose(capsys, ctx, [_p("A1", "fixed")])[0] == 0
+    _main(capsys, "scope", "--state", ctx["state"])
+    _main(capsys, "report", "--state", ctx["state"], "--spec", ctx["spec"])
+    text = (ctx["dir"] / "adversary-report.md").read_text(encoding="utf-8")
+    assert "Rules the attack did not account for: BR-2\n" in text
+    assert "Rules the attack did not account for: BR-2" in _main(capsys, "pr-section", "--state", ctx["state"])[1]
+
+
+def test_a_refutation_must_cite_the_spec(capsys, ctx):
+    """BR-4: evidence that checks out but cites no line of the spec overturns the decline."""
+    _record(capsys, ctx, _reply(_finding("critical")))
+    _propose(capsys, ctx, [_p("A1", "declined", "covered")])
+    _judge(capsys, ctx, {"verdicts": [_v("A1", "refuted", ["src/app.py:3"], severity="Critical")]})
+    finding = _record_of(ctx)["findings"][0]
+    assert finding["disposition"] == "fixed" and "cites no line of %s" % SPEC_REL in finding["rejected"]
+
+
+def test_pr_section_marks_an_answered_question(capsys, ctx):
+    _to_judged(capsys, ctx, [_finding("critical")], [_p("A1", "open-question", "a product choice")])
+    _report_and_commit(capsys, ctx, _with_question("A1"))
+    assert _settle(capsys, ctx)[0] == 0
+    assert "open question." in _main(capsys, "pr-section", "--state", ctx["state"])[1]
+    _main(capsys, "answer", "--state", ctx["state"])
+    assert "open question, answered." in _main(capsys, "pr-section", "--state", ctx["state"])[1]

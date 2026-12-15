@@ -675,6 +675,14 @@ class _Attack(object):
                 "%s/adversary-reply.json" % self.spec_dir: json.dumps(reply),
                 "%s/adversary-dispositions.json" % self.spec_dir: json.dumps(dispositions)}
 
+    def revalidate(self, attempt):
+        """Step 7 in the session: the spec changed, so `/validate` ran again and its attempt
+        is recorded past `revalidateFrom` (the telemetry fence, written here directly), as
+        `done` requires (BR-6)."""
+        code = ("import json, sys; p = sys.argv[1]; d = json.load(open(p)); "
+                "d['validateAttempts']['phase1'] = %d; json.dump(d, open(p, 'w'))" % attempt)
+        return "python3 -c %s %s" % (shlex.quote(code), shlex.quote(self.values["<state>"]))
+
     def edit(self, line):
         """A spec edit, appended, then the spec and the report committed (Step 5 item 4)."""
         spec = "%s/requirement.md" % self.spec_dir
@@ -746,7 +754,8 @@ def test_exec_records_spec_attack(tmp_path):
                 attack.edit("- [ ] BR-2: Only an admin may delete a widget."),
                 attack.fence("report"),
                 attack.commit("requirement.md", "adversary-report.md"),
-                attack.fence("settle"), attack.fence("done"), attack.fence("check")]
+                attack.fence("settle"), attack.revalidate(2), attack.fence("done"),
+                attack.fence("check")]
     box.req("REQ-901", commands=commands, plant=attack.files(_reply(SCENARIO), [
         {"ref": "A1", "disposition": "declined",
          "note": "BR-1 of the spec covers who may delete"}]))
@@ -822,7 +831,8 @@ def test_exec_open_question_blocks(tmp_path):
             "grep -vF -e %s %s > spec.tmp && mv spec.tmp %s" % (shlex.quote(tagged), spec, spec),
             asked.edit("- [ ] BR-2: Only an admin may delete a widget."),
             asked.commit("requirement.md", message="docs: the operator's answers"),
-            asked.fence("answer"), asked.fence("done"), asked.fence("check")]})
+            asked.fence("answer"), asked.revalidate(2), asked.fence("done"),
+            asked.fence("check")]})
     box.answer(orch, "REQ-901", "A1: only an admin may delete a widget")
     box.wait(orch, timeout=600)
     answered = _all_ok(asked, start)

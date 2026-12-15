@@ -578,3 +578,26 @@ Deviations from the design above, recorded as Phase 4 found them.
     `forge` and `plugin-route`.
   `tools/lint-skills` (check and tests), `tools/dataset/tests` and the workflow tests
   pass in full.
+- **The spec's three events** are not separate emits. `spec_attack_ran` is `record`
+  writing `status: ran` and printing the findings. `spec_attack_skipped` is the
+  `/proceed: spec attack skipped: <reason>` stderr line that `skip` and an
+  `invalid-output` `record` print. `spec_attack_fixed` is `settle` moving the record
+  to `fixed` with `specChanged`. All three reach telemetry through the run-outcome
+  line's `adversary` object.
+- **Phase-5 review changes.**
+  - `settle` refuses a finding marked `fixed` while the spec at `HEAD` is still the
+    attacked one (BR-3). It also refuses an open question the credential redaction
+    would change. The open question is copied from the report, which is redacted.
+  - `done` refuses a changed spec until a `/validate` attempt past `revalidateFrom`
+    is recorded (BR-6).
+  - A refutation stands only when its evidence cites the spec (BR-4).
+  - Break scenarios and refutation attempts are stored and reported whole, up to
+    1500 characters, with sentence punctuation (`_prose`), not cut to 200.
+  - `record` stores `coverage.missing`, the spec's BR and AC ids the reply did not
+    list, and the report and PR section print them.
+  - The workflow closes every Phase-1 exit through the done leaf, skips included,
+    and checks the fallback skip leaf. It numbers the second gate from the
+    `revalidateFrom` that `settle` or `answer` printed. It redacts open questions
+    and caps them at 20 of 1500 characters.
+  - `/sprint` says the Phase-6 and Phase-1 holds have no answer site.
+  - The resume table resets a `lite-lane` skip left by an interrupted escalation.

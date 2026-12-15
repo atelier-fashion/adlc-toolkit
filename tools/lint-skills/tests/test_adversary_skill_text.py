@@ -215,9 +215,24 @@ class Run:
         return _run_fence(_fence(last), self.values, self.tmp)
 
     def ok(self, last: str):
+        if last == DONE:
+            self.validated_again()
         proc = self.fence(last)
         assert proc.returncode == 0, (last, proc.stdout, proc.stderr)
         return proc
+
+    def validated_again(self) -> None:
+        """Step 7, which a run does between settle (or answer) and done: when the fix pass
+        changed the spec, `/validate` runs again and records an attempt past
+        `revalidateFrom`, without which `done` refuses (BR-6)."""
+        record = self.record()
+        if not isinstance(record, dict) or record.get("specChanged") is not True:
+            return
+        data = self.data()
+        base = record.get("revalidateFrom", 0)
+        if data["validateAttempts"]["phase1"] <= base:
+            data["validateAttempts"]["phase1"] = base + 1
+            self.state.write_text(json.dumps(data), encoding="utf-8")
 
     def write(self, key: str, value) -> None:
         """What the session's file tool writes: the value as it is, never through a shell."""
@@ -501,7 +516,8 @@ def test_contract_item_two_names_phase1_questions():
                   "Leave `currentPhase` at `1`"):
         assert words in step6, words
     step5 = _flat(_section("## Step 5"))
-    assert "the break scenario copied verbatim from `<adversary-reply>`" in step5
+    assert "the break scenario copied from the finding's" in step5
+    assert "`settle` refuses\n   an item the redaction would change" in _read(COMPANION)
     assert "`- [ ] <break scenario> (adversary A<n>)`" in step5
     # Must fire: an item 2 without the Phase-1 questions, or a sixth item, is caught.
     planted = contract.replace("or the adversary's open questions in Phase 1", "or", 1)
@@ -584,7 +600,9 @@ def test_config_off_records_skip(tmp_path):
     assert run.ok(SKIP) and run.state.read_bytes() == before, "one recorded reason"
     assert run.ok(DONE).stdout.strip() == "spec attack: skipped (disabled-by-config); nothing to finish"
     assert run.ok(CHECK_FENCE).returncode == 0
-    assert _table_rows() and "| `status: skipped` (any reason) | Step 8 |" in _read(COMPANION)
+    assert _table_rows() and "| `status: skipped` (any other case) | Step 8 |" in _read(COMPANION)
+    # A lite-lane skip left by an escalation that stopped before its reset is reset, not finished.
+    assert "| `status: skipped`, `lite-lane`, and `lane.current` is `full` |" in _read(COMPANION)
 
     # Must fire: a skip on an attack that ran is refused, and the record stands.
     ran = Run(tmp_path / "ran")
@@ -640,6 +658,7 @@ def test_phase1_end_requires_check(tmp_path):
     data = run.data()
     data["specAttack"]["findings"][0].update(disposition="declined", note="not real")
     run.state.write_text(json.dumps(data), encoding="utf-8")
+    run.validated_again()
     proc = run.fence(DONE)
     assert proc.returncode == 1 and "declined without an arbiter refutation" in proc.stdout
     assert run.record()["stage"] == "fixed"

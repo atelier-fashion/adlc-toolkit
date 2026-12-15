@@ -55,7 +55,8 @@ the recorded findings and writes nothing.
 | `specAttack` in the state file | Where you resume |
 |---|---|
 | absent, `/validate` approved | Step 1 |
-| `status: skipped` (any reason) | Step 8 |
+| `status: skipped`, `lite-lane`, and `lane.current` is `full` | the lite lane's escalation stopped before its reset: run the reset fence in `proceed/phases-lite.md` (**Escalation**), then Step 1 |
+| `status: skipped` (any other case) | Step 8 |
 | stage `attacked` | Step 3 |
 | stage `proposed` | Step 4, its scope fence first |
 | stage `judged` | Step 5 |
@@ -290,9 +291,11 @@ finding and continue.
    another finding did not name (LESSON-906).
 2. **Write each open question into the spec.** For every `open-question` finding, add one
    item under the spec's `## Open Questions` (add the section if it has none):
-   `- [ ] <break scenario> (adversary A<n>)`, the break scenario copied verbatim from
-   `<adversary-reply>`, not from the recorded line (which is shortened), and tagged with
-   the finding's ref. The tag is what `settle` checks.
+   `- [ ] <break scenario> (adversary A<n>)`, the break scenario copied from the finding's
+   `- Break scenario:` line in `adversary-report.md` (render it with item 3 first), not
+   from `<adversary-reply>`: the report's copy is whole and redacted, and `settle` refuses
+   an item the redaction would change. Tag it with the finding's ref. The tag is what
+   `settle` checks.
 3. **Render the report.** This fence does not run on reading this file. It needs
    `specAttack` at stage `judged` or later (Step 4). It writes `adversary-report.md`
    beside `<spec>`, replacing a report a manual `/adversary` run left there (the earlier

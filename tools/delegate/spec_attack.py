@@ -210,6 +210,24 @@ UsageError = A.UsageError
 _free = A._free
 _encode = A._encode
 
+#: The report's break scenarios and refutation attempts are prose a reviewer reads
+#: whole (BR-10): they keep sentence punctuation and up to this many characters.
+PROSE_LIMIT = 1500
+_PROSE_OUTSIDE = re.compile(r"[^A-Za-z0-9 .,:;/_()'?!%=+-]")
+
+
+def _prose(text, checker=None):
+    """A break scenario or refutation attempt as the record stores it and the report
+    prints it: redacted, reduced to a Markdown-inert charset that keeps sentence
+    punctuation, cut to :data:`PROSE_LIMIT`, and redacted again, as :func:`_free`
+    does with its shorter cut."""
+    if not isinstance(text, str):
+        return ""
+    parts = RO.redact_reason(text, checker).split(RO.REDACTED)
+    joined = RO.REDACTED.join(_PROSE_OUTSIDE.sub(" ", part) for part in parts)
+    joined = CF._SPACE_RUN.sub(" ", joined).strip()[:PROSE_LIMIT].rstrip()
+    return RO.redact_reason(joined, checker)
+
 NOT_RECORDED_CHECK = "spec attack: not recorded (Phase 1 ran before the attack was a step); nothing to check"
 NOT_RECORDED_LINE = "The adversary's spec attack was not recorded for this run."
 UNREADABLE_LINE = "The adversary's spec attack record is not readable."
@@ -425,10 +443,30 @@ def _stored_findings(reply, checker):
             "severity": item["severity"],
             "confidence": item["confidence"],
             "location": _free(item["location"], checker) or "(no location)",
-            "breakScenario": _free(item["breakScenario"], checker) or "(empty)",
-            "refutationAttempt": _free(item["refutationAttempt"], checker) or "(empty)",
+            "breakScenario": _prose(item["breakScenario"], checker) or "(empty)",
+            "refutationAttempt": _prose(item["refutationAttempt"], checker) or "(empty)",
         })
     return findings
+
+
+_SPEC_RULE_RE = re.compile(r"\b(BR|AC)-([0-9]{1,4})\b")
+
+
+def spec_rules(text):
+    """Every ``BR-<n>`` and ``AC-<n>`` the spec names, in order of first mention."""
+    seen = []
+    for match in _SPEC_RULE_RE.finditer(text):
+        rule = "%s-%d" % (match.group(1), int(match.group(2)))
+        if rule not in seen:
+            seen.append(rule)
+    return seen
+
+
+def missing_rules(coverage_rules, spec_text):
+    """The spec's rules the reply's coverage does not list as attacked or not
+    attacked: the omission the coverage entity exists to show (LESSON-330)."""
+    listed = {r["rule"] for r in coverage_rules if isinstance(r, dict) and isinstance(r.get("rule"), str)}
+    return [rule for rule in spec_rules(spec_text) if rule not in listed]
 
 
 def _stored_coverage(coverage, checker):
@@ -537,6 +575,9 @@ def cmd_record(args):
             "coverage": _stored_coverage(reply["coverage"], checker),
             "at": RO._iso_now(),
         }
+        missing = missing_rules(reply["coverage"]["rules"], head.decode("utf-8", "replace"))
+        if missing:
+            data[KEY]["coverage"]["missing"] = missing
 
     try:
         data = RO._update(args.state, mutate)
@@ -709,8 +750,19 @@ def _overturn(finding, verdict, why, evidence=()):
     finding["rejected"] = why
 
 
-def judge_finding(finding, given, checker):
-    """Apply the reply's verdicts for one proposed decline, in place."""
+def _cites_spec(evidence, spec):
+    """True when one evidence token cites a line of ``spec`` (BR-4: a refutation's
+    evidence cites lines it read in the spec)."""
+    for entry in evidence:
+        cite = CF._PATH_CITE_RE.fullmatch(entry) if isinstance(entry, str) else None
+        if cite and cite.group(1) == spec:
+            return True
+    return False
+
+
+def judge_finding(finding, given, checker, spec=None):
+    """Apply the reply's verdicts for one proposed decline, in place. With ``spec``,
+    a refutation stands only when its evidence cites that spec (BR-4)."""
     if not given:
         _overturn(finding, None, A.MISSING_REASON)
         return
@@ -722,6 +774,8 @@ def judge_finding(finding, given, checker):
         _overturn(finding, kind, "the reply gave %d verdicts for this finding" % len(given), kept)
     elif kind == "refuted":
         ok, why = checker.verdict(first["evidence"])
+        if ok and spec is not None and not _cites_spec(kept, spec):
+            ok, why = False, "the refutation's evidence cites no line of %s" % spec
         if ok:
             finding["verdict"] = "refuted"
             finding["evidence"] = kept
@@ -787,7 +841,7 @@ def cmd_judge(args):
                 for item in reply["verdicts"]:
                     by_ref.setdefault(item["ref"], []).append(item)
                 for finding in declines:
-                    judge_finding(finding, by_ref.get(finding["ref"], []), checker)
+                    judge_finding(finding, by_ref.get(finding["ref"], []), checker, record["spec"])
         record["stage"] = "judged"
         result["record"] = record
 
@@ -859,9 +913,19 @@ def cmd_settle(args):
         questions = [f for f in _findings(record) if f.get("disposition") == "open-question"]
         items = open_question_items(head.decode("utf-8", "replace"))
         for finding in questions:
-            if not any(tag(finding["ref"]) in item for item in items):
+            tagged = [item for item in items if tag(finding["ref"]) in item]
+            if not tagged:
                 problems.append("%s is an open question, and the spec's ## Open Questions at HEAD has "
                                 "no item tagged %s" % (finding["ref"], tag(finding["ref"])))
+            elif any(RO.redact_reason(item) != item for item in tagged):
+                problems.append("the open question tagged %s carries text the redaction removes: copy "
+                                "the break scenario settle and the report print, not the adversary's "
+                                "reply" % finding["ref"])
+        fixed = [f["ref"] for f in _findings(record) if f.get("disposition") == "fixed"]
+        if fixed and _sha256(head) == record["base"]:
+            problems.append("%s %s fixed, but the spec at HEAD is the spec the adversary attacked: "
+                            "fix them in the spec and commit it" % (", ".join(fixed),
+                                                                    "is" if len(fixed) == 1 else "are"))
         if problems:
             raise _Unchanged(problems)
         record["specChanged"] = _sha256(head) != record["base"]
@@ -882,7 +946,7 @@ def cmd_settle(args):
         % record["revalidateFrom"] if record["specChanged"] else "is unchanged"))
     for finding in _findings(record):
         if finding.get("disposition") == "open-question":
-            _out("open question %s: %s" % (_label(finding), _free(finding.get("breakScenario")) or "(empty)"))
+            _out("open question %s: %s" % (_label(finding), _prose(finding.get("breakScenario")) or "(empty)"))
     return EXIT_OK
 
 
@@ -952,6 +1016,11 @@ def cmd_done(args):
             raise UsageError("the spec attack is at stage %s: settle it (and answer its open "
                              "questions) first" % record["stage"])
         problems = binding_problems(record)
+        if record.get("specChanged") is True:
+            base = RO.as_int(record.get("revalidateFrom")) or 0
+            if _phase1_attempts(data) <= base:
+                raise UsageError("the fix pass changed the spec, and no /validate attempt after %d is "
+                                 "recorded: validate it again before Phase 1 ends (BR-6)" % base)
         if problems:
             raise _Unchanged(("problems", problems))
         record["stage"] = "done"
@@ -1058,6 +1127,10 @@ def render_report(record):
         reason = _free(rule.get("reason"))
         lines.append("- %s: %s%s" % (rule_id, status, " (%s)" % reason if reason else ""))
     out += lines or ["None enumerated."]
+    missing = [r for r in coverage.get("missing") or [] if isinstance(r, str) and CF._RULE_ID_RE.fullmatch(r)] \
+        if isinstance(coverage.get("missing"), list) else []
+    if missing:
+        out += ["", "Rules the attack did not account for: %s" % ", ".join(missing)]
     out += ["", "## Findings", ""]
     if not findings:
         out.append("None. The adversary could not find a problem; that is a statement about its "
@@ -1069,8 +1142,8 @@ def render_report(record):
         out += [
             "### %s (%s confidence)" % (_label(finding), confidence),
             "",
-            "- Break scenario: %s" % (_free(finding.get("breakScenario")) or "(empty)"),
-            "- Refutation attempt (survived): %s" % (_free(finding.get("refutationAttempt")) or "(empty)"),
+            "- Break scenario: %s" % (_prose(finding.get("breakScenario")) or "(empty)"),
+            "- Refutation attempt (survived): %s" % (_prose(finding.get("refutationAttempt")) or "(empty)"),
             "- Disposition: %s" % disposition,
         ]
         note = _free(finding.get("note"))
@@ -1118,7 +1191,7 @@ def cmd_report(args):
 
 # --- pr-section --------------------------------------------------------------
 
-def _pr_line(finding):
+def _pr_line(finding, stage=None):
     disposition = finding.get("disposition")
     if disposition == "declined":
         what = "declined"
@@ -1127,7 +1200,7 @@ def _pr_line(finding):
         else:
             what += " without an arbiter refutation"
     elif disposition == "open-question":
-        what = "open question"
+        what = "open question, answered" if stage in _ANSWERED else "open question"
     elif disposition in DISPOSITIONS:
         what = disposition
     else:
@@ -1157,9 +1230,14 @@ def pr_section(state):
                 "- By severity: %s" % _severity_counts(findings),
                 "- By disposition: %s" % _disposition_counts(findings),
             ]
-            rest = [_pr_line(f) for f in findings if f.get("disposition") != "fixed"]
+            rest = [_pr_line(f, record.get("stage")) for f in findings if f.get("disposition") != "fixed"]
             if rest:
                 out += ["", "Not fixed:", ""] + rest
+        coverage = record.get("coverage") if isinstance(record.get("coverage"), dict) else {}
+        missing = [r for r in coverage.get("missing") or [] if isinstance(r, str) and CF._RULE_ID_RE.fullmatch(r)] \
+            if isinstance(coverage.get("missing"), list) else []
+        if missing:
+            out += ["", "Rules the attack did not account for: %s" % ", ".join(missing)]
         report = posixpath.join(posixpath.dirname(_spec_shown(record)), REPORT_NAME)
         out += ["", "Report: `%s`" % report]
     return "\n".join(out) + "\n"

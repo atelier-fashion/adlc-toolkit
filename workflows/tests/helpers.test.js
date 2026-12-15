@@ -2560,6 +2560,7 @@ function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = fa
     if (merges && / phase8-merge$/.test(label)) return { merged: true };
     if (merges && / phase8-verify$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, state: 'MERGED' }] };
     if (merges && / phase8-close-out$/.test(label)) return { closeOut: 'ok' };
+    if (/ phase1-adversary-(skip|done)$/.test(label)) return { status: 'ok' };
     if (label === 'preflight-eligibility') return { reqs: [{ id: 'REQ-9', eligible: true, integrationBranch: 'main', touchedRepos: ['api'] }] };
     if (/ phase0-worktree$/.test(label)) return { repos: [{ repo: 'api', worktree: SPRINT_WT, integrationBranch: 'main', primary: true, merged: false }] };
     if (/ phase1-validate-spec /.test(label)) return spec(prompt) ? { pass: true } : { pass: false, reason: 'AC-2 is not testable', detail: 'AC-2' };
@@ -2989,7 +2990,7 @@ test('phase1 records specAttack', async () => {
   assert.equal((await runTo(invalid)).stoppedAt, 'REQ-9 phase2-architect');
   assert.ok(callOf(invalid, /phase1-adversary-record$/).prompt.includes('\nnull\n'));
   assert.ok(invalid.logs.some((l) => /Phase 1 adversary: skipped — invalid-output \(the reply failed its shape\)\./.test(l)));
-  assert.equal(callOf(invalid, /phase1-adversary-done$/), undefined, 'a skipped record needs no done');
+  assert.ok(callOf(invalid, /phase1-adversary-done$/), 'a skip closes through done, as Step 8 does (BR-9)');
   // A record leaf that reports nothing gets a skip leaf, so the attack is recorded.
   const lost = engineRuntime({ answer: script([[/phase1-adversary-record$/, () => { throw new Error('boom'); }]]) });
   assert.equal((await runTo(lost)).stoppedAt, 'REQ-9 phase2-architect');
@@ -3001,7 +3002,7 @@ test('phase1 records specAttack', async () => {
 test('config leaf off records a skip', async () => {
   const off = engineRuntime({ answer: script([[/phase1-adversary-config$/, { attack: 'off' }]]) });
   assert.equal((await runTo(off)).stoppedAt, 'REQ-9 phase2-architect');
-  assert.deepEqual(labelsOf(off).filter((l) => /adversary|phase1-arbiter/.test(l)), ['phase1-adversary-config']);
+  assert.deepEqual(labelsOf(off).filter((l) => /adversary|phase1-arbiter/.test(l)), ['phase1-adversary-config', 'phase1-adversary-done']);
   assert.ok(off.logs.includes('REQ-9 Phase 1 adversary: skipped — disabled-by-config.'));
   const p = callOf(off, /phase1-adversary-config$/).prompt;
   assert.match(p, /With your FILE tool \(never a shell YAML parse\)/);
@@ -3274,4 +3275,73 @@ test('the attack leaves before the halt are built without the resume reply (REQ-
   assert.deepEqual(ATTACK_SKIP_REASONS, ['disabled-by-config', 'lite-lane', 'invalid-output']);
   assert.deepEqual(ATTACK_VERDICTS, ['found problems', 'could not find a problem']);
   assert.deepEqual(ATTACK_SEVERITIES, ['critical', 'major', 'minor']);
+});
+
+// --- REQ-740 Phase-5 review fixes --------------------------------------------
+
+test('every attack step that does not complete holds the REQ as adversary-findings (BR-9, AC-10)', async () => {
+  const withFinding = [[/phase1-adversary$/, attacked(af('major', 'BR-1', 'Who may delete is never said.'))],
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'fixed' }] }]];
+  const cases = [
+    ['propose', [...withFinding, [/phase1-adversary-propose$/, { status: 'refused', outstanding: ['A1 has no disposition'] }]]],
+    ['fix', [...withFinding, [/phase1-adversary-fix$/, { status: 'failed' }]]],
+    ['done', [...withFinding, [/phase1-adversary-done$/, { status: 'refused', outstanding: ['spec attack finding A1: has no disposition'] }]]],
+    // A skip whose record was never written: the fallback skip leaf fails too.
+    ['skip', [[/phase1-adversary-record$/, () => { throw new Error('boom'); }], [/phase1-adversary-skip$/, { status: 'failed' }]]],
+    // A skip path closes through done, and done refuses an absent record.
+    ['done', [[/phase1-adversary-config$/, { attack: 'off' }], [/phase1-adversary-done$/, { status: 'failed' }]]],
+    ['done', [[/phase1-adversary-record$/, { status: 'invalid-output' }], [/phase1-adversary-done$/, null]]],
+  ];
+  for (const [step, over] of cases) {
+    const rt = engineRuntime({ answer: script(over) });
+    const { term } = await runTo(rt);
+    assert.deepEqual([term.state, term.reason], ['blocked', 'adversary-findings'], step);
+    assert.match(term.detail.reason, new RegExp(`the spec attack's ${step} step did not complete`), step);
+    assert.equal(labelsOf(rt).some((l) => /explore|architect/.test(l)), false, `${step}: Phase 1 does not end`);
+  }
+  // The answer step, after the operator answered the open question.
+  const answered = engineRuntime({ answers: { 'REQ-9': { 'adversary-questions': 'Owners only.' } }, answer: script([
+    [/phase1-adversary$/, attacked(af('major', 'BR-1', UNDO_Q))],
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'open-question', note: 'a product choice' }] }],
+    [/phase1-adversary-fix$/, { status: 'questions', specChanged: true }],
+    [/phase1-adversary-answer$/, { status: 'failed' }],
+  ]) });
+  const { term } = await runTo(answered);
+  assert.deepEqual([term.state, term.reason], ['blocked', 'adversary-findings']);
+  assert.match(term.detail.reason, /answer step did not complete/);
+});
+
+test('the second gate numbers on from the revalidateFrom settle or answer reported (BR-6)', async () => {
+  const rt = engineRuntime({ answer: script([
+    [/phase1-adversary$/, attacked(af('major', 'BR-1', 'x'))],
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'fixed' }] }],
+    // The state holds 3 attempts from a run the journal resumed; this run's loop ran 1.
+    [/phase1-adversary-fix$/, { status: 'ok', specChanged: true, revalidateFrom: 3 }],
+  ]) });
+  assert.equal((await runTo(rt)).stoppedAt, 'REQ-9 phase2-architect');
+  const attempt = callOf(rt, /phase1-revalidate-spec \(attempt 1\/3\)$/).prompt.match(/--attempt (\d+)/)[1];
+  assert.equal(attempt, '4');
+  assert.match(callOf(rt, /phase1-adversary-fix$/).prompt, /revalidateFrom the number after `attempts\n?.*numbered on from`/);
+  assert.equal(ATTACK_STEP.properties.revalidateFrom.type, 'integer');
+});
+
+test('an open question is redacted and bounded wherever it goes (REQ-740 Phase 5)', async () => {
+  const secret = 'sk-' + 'e'.repeat(24);
+  const long = `Who may purge with ${secret}? ` + 'x'.repeat(3000);
+  const qs = helpers.attackQuestions([{ ref: 'A1', breakScenario: long }], [{ ref: 'A1', disposition: 'open-question' }]);
+  assert.equal(qs.length, 1);
+  assert.ok(!qs[0].includes(secret) && qs[0].includes('[REDACTED]'));
+  assert.ok(qs[0].length <= helpers.ATTACK_PROSE_LIMIT + ' (adversary A1)'.length);
+  const many = Array.from({ length: 30 }, (_, i) => ({ ref: `A${i + 1}`, breakScenario: 'q' }));
+  assert.equal(helpers.attackQuestions(many, many.map((f) => ({ ref: f.ref, disposition: 'open-question' }))).length,
+    helpers.ATTACK_MAX_QUESTIONS);
+  const rt = engineRuntime({ answer: script([
+    [/phase1-adversary$/, attacked(af('major', 'BR-1', `Who may purge with ${secret}?`))],
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'open-question', note: 'a product choice' }] }],
+    [/phase1-adversary-fix$/, { status: 'questions', specChanged: true }],
+  ]) });
+  const { term } = await runTo(rt);
+  assert.equal(term.reason, 'adversary-questions');
+  assert.ok(!JSON.stringify(term).includes(secret));
+  assert.ok(!callOf(rt, /phase1-adversary-fix$/).prompt.includes(secret));
 });

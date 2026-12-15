@@ -2323,6 +2323,10 @@ const ATTACK_BLOCKING = ['critical', 'major'];
 const ATTACK_MAX_FINDINGS = 100;
 const ATTACK_MAX_LENSES = 20;
 const ATTACK_MAX_RULES = 500;
+// The open questions a halt carries, and the characters of each (spec_attack.py
+// PROSE_LIMIT): a bound on what one REQ's `blocked` value holds. (REQ-740 Phase 5)
+const ATTACK_MAX_QUESTIONS = 20;
+const ATTACK_PROSE_LIMIT = 1500;
 
 // ATTACK — the adversary leaf's reply (REQ-740 ADR-2): the agent's Finding schema,
 // serialised as the one JSON object `spec_attack.py record` accepts, exactly
@@ -2439,6 +2443,7 @@ const ATTACK_STEP = {
     spec: { type: 'string' },
     declined: { type: 'array', maxItems: ATTACK_MAX_FINDINGS, items: { type: 'string', pattern: ATTACK_REF_PATTERN } },
     specChanged: { type: 'boolean' },
+    revalidateFrom: { type: 'integer', minimum: 0 },
     outstanding: { type: 'array', items: { type: 'string' } },
   },
 };
@@ -2579,7 +2584,16 @@ function attackDispositions(findings, plan, scope, judged, reply) {
 // `## Open Questions` item carries. Pure.
 function attackQuestions(findings, final) {
   const open = new Set((final || []).filter((d) => d.disposition === 'open-question').map((d) => d.ref));
-  return (findings || []).filter((f) => open.has(f.ref)).map((f) => `${f.breakScenario.trim()} (adversary ${f.ref})`);
+  return (findings || []).filter((f) => open.has(f.ref)).slice(0, ATTACK_MAX_QUESTIONS)
+    .map((f) => `${attackRedact(f.breakScenario).trim().slice(0, ATTACK_PROSE_LIMIT)} (adversary ${f.ref})`);
+}
+
+// attackRedact(text) — pure JS: the credential chain arbiter.py redacts with
+// (ARBITER_REDACT_RE), with no cut, so an open question written into the spec, shown
+// to the operator or put in a prompt carries no credential, and `settle`, which
+// refuses a tagged item the redaction would change, accepts it. (REQ-740 Phase 5)
+function attackRedact(text) {
+  return typeof text === 'string' ? text.replace(ARBITER_REDACT_RE, ARBITER_REDACTED) : '';
 }
 
 // attackSpecPath(id, spec) — the spec's path relative to the worktree as `record`
@@ -2628,9 +2642,9 @@ if (typeof module !== 'undefined') module.exports = {
   // REQ-740 — the Phase-1 spec attack and keyed resume answers.
   ATTACK_SKIP_REASONS, ATTACK_DISPOSITIONS, ATTACK_SEVERITIES, ATTACK_CONFIDENCES, ATTACK_VERDICTS,
   ATTACK_RULE_STATUSES, ATTACK_STAGES, ATTACK_REF_PATTERN, ATTACK_RULE_PATTERN, ATTACK_BLOCKING,
-  ATTACK_MAX_FINDINGS, ATTACK_MAX_LENSES, ATTACK_MAX_RULES,
+  ATTACK_MAX_FINDINGS, ATTACK_MAX_LENSES, ATTACK_MAX_RULES, ATTACK_MAX_QUESTIONS, ATTACK_PROSE_LIMIT,
   ATTACK, DISPOSITIONS_PLAN, ATTACK_CONFIG, ATTACK_STEP, SPEC_VERDICTS,
-  attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackSpecPath,
+  attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackRedact, attackSpecPath,
   adversaryHold,
 };
 // ==== END PURE ====
@@ -3302,9 +3316,21 @@ async function attackSpec(id, P, worktree, repos, ans, firstAttempts) {
     schema: ATTACK_CONFIG,
     // Default workflow subagent (no agentType) — a generic IO worker.
   });
+  // Every exit, a skip included, closes through the done leaf, as Step 8 does on
+  // the other engines: `done` refuses an absent record, so a skip that was never
+  // written holds the REQ instead of passing silently (BR-9, AC-10).
+  const finish = async () => {
+    const done = await leaf('done', attackDonePrompt(id, worktree, repos), {
+      label: `${id} phase1-adversary-done`,
+      schema: ATTACK_STEP,
+    });
+    if (!done || done.status !== 'ok') return hold('done', done);
+    say('done.');
+    return null;
+  };
   if (config && config.attack === 'off') {
     say('skipped — disabled-by-config.');
-    return null;
+    return finish();
   }
 
   const raw = await leaf('adversary', adversaryPrompt(id, worktree), {
@@ -3320,14 +3346,15 @@ async function attackSpec(id, P, worktree, repos, ans, firstAttempts) {
   });
   if (!recorded) {
     // The leaf never reported, so nothing says a record exists: record the skip.
-    await leaf('skip', attackSkipPrompt(id, worktree, repos, 'invalid-output'), {
+    const skipped = await leaf('skip', attackSkipPrompt(id, worktree, repos, 'invalid-output'), {
       label: `${id} phase1-adversary-skip`,
       schema: ATTACK_STEP,
     });
+    if (!skipped || skipped.status !== 'ok') return hold('skip', skipped);
   }
   if (!reply || !recorded || recorded.status !== 'ok') {
     say(`skipped — invalid-output (${reply ? `the record leaf reported ${recorded ? recorded.status : 'nothing'}` : 'the reply failed its shape'}).`);
-    return null;
+    return finish();
   }
 
   const findings = attackFindings(reply);
@@ -3378,6 +3405,9 @@ async function attackSpec(id, P, worktree, repos, ans, firstAttempts) {
   if (!settled || (settled.status !== 'ok' && settled.status !== 'questions')) return hold('fix', settled);
   // An unreported change is read as a change: validating again is the safe side.
   let specChanged = settled.specChanged !== false;
+  // The second loop numbers on from the state's count, as `settle` and `answer`
+  // printed it, not from this run's loop counter, which restarts on a resume (BR-6).
+  let revalidateFrom = Number.isInteger(settled.revalidateFrom) ? settled.revalidateFrom : null;
 
   const questions = attackQuestions(findings, final);
   if (questions.length > 0) {
@@ -3393,6 +3423,7 @@ async function attackSpec(id, P, worktree, repos, ans, firstAttempts) {
     });
     if (!answered || answered.status !== 'ok') return hold('answer', answered);
     specChanged = true;
+    if (Number.isInteger(answered.revalidateFrom)) revalidateFrom = answered.revalidateFrom;
   }
 
   if (specChanged) {
@@ -3410,18 +3441,12 @@ async function attackSpec(id, P, worktree, repos, ans, firstAttempts) {
         fixPrompt: phase1RefixPrompt(id, worktree),
       },
       ans, // the gate reads only its `spec-validation` answer
-      firstAttempts,
+      revalidateFrom !== null ? revalidateFrom : firstAttempts,
     );
     if (again.passed !== true) return again;
   }
 
-  const done = await leaf('done', attackDonePrompt(id, worktree, repos), {
-    label: `${id} phase1-adversary-done`,
-    schema: ATTACK_STEP,
-  });
-  if (!done || done.status !== 'ok') return hold('done', done);
-  say('done.');
-  return null;
+  return finish();
 }
 
 // ===========================================================================
@@ -3766,7 +3791,7 @@ function attackFixPrompt(id, worktree, repos, findings, final) {
     severity: f.severity,
     disposition: (byRef.get(f.ref) || {}).disposition || 'fixed',
     location: f.location,
-    breakScenario: f.breakScenario,
+    breakScenario: attackRedact(f.breakScenario),
   }));
   const edits = rows.some((r) => r.disposition === 'fixed' || r.disposition === 'open-question');
   return [
@@ -3796,14 +3821,15 @@ function attackFixPrompt(id, worktree, repos, findings, final) {
     `    --spec "<requirement.md, absolute>" --worktree "${worktree}"`,
     '   - Exit 0: status "ok" when it printed `stage fixed`, "questions" when it printed',
     '     `stage questions`; specChanged true when it printed `the spec changed`, false when',
-    '     it printed `the spec is unchanged`.',
+    '     it printed `the spec is unchanged`; revalidateFrom the number after `attempts',
+    '     numbered on from` when it printed one.',
     '   - Exit 1: fix what each printed line names (render the report again, tag an open',
-    '     question), commit, and run settle again, at most twice more. Still exit 1: status',
-    '     "refused", outstanding: every line it printed, verbatim.',
+    '     question, fix a `fixed` finding in the spec), commit, and run settle again, at most',
+    '     twice more. Still exit 1: status "refused", outstanding: every line it printed, verbatim.',
     '   - Any other exit, a missing interpreter included: status "failed".',
     '   Never edit the state file.',
     '',
-    'Return {"status", "specChanged", "outstanding"}.',
+    'Return {"status", "specChanged", "revalidateFrom", "outstanding"}.',
   ].join('\n');
 }
 
@@ -3825,10 +3851,11 @@ function attackAnswerPrompt(id, worktree, repos, questions, answer) {
     `   \`git -C "${worktree}" commit -m "docs(${id}): the operator's answers to the adversary's questions"\`.`,
     `3. ${attackFence(worktree)}`,
     `  ${attackPy()} answer --state ${attackStateArg(id, worktree, repos)}`,
-    '   Exit 0: status "ok". Any other exit, a missing interpreter included: status "failed".',
+    '   Exit 0: status "ok", and revalidateFrom the number after `attempts numbered on from`.',
+    '   Any other exit, a missing interpreter included: status "failed".',
     '   Run it once and never edit the state file.',
     '',
-    'Return {"status"}.',
+    'Return {"status", "revalidateFrom"}.',
   ].join('\n');
 }
 
