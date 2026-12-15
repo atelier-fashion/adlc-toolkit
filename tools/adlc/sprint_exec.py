@@ -48,7 +48,7 @@ import fence_run as fr  # noqa: E402
 import harness_adapter as ha  # noqa: E402
 import launch_record as lr  # noqa: E402
 import sandbox_roots as sr  # noqa: E402
-import session_record as srec
+import session_record as srec  # noqa: E402
 import usage_record as ur  # noqa: E402
 import toolkit_root  # noqa: E402
 
