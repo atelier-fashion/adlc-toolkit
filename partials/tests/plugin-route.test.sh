@@ -318,7 +318,8 @@ no_skills_reads intake
 
 # --- id-alloc: allocation with no install.sh state --------------------------
 R="$SANDBOX/work/alloc"
-git init -q --bare "$R.git" && git clone -q "$R.git" "$R" 2>/dev/null
+# BUG-338: -b main, so the origin's HEAD names main whatever init.defaultBranch is.
+git init -q --bare -b main "$R.git" && git clone -q "$R.git" "$R" 2>/dev/null
 git -C "$R" config user.email t@t && git -C "$R" config user.name t \
   && git -C "$R" commit -q --allow-empty -m init && git -C "$R" push -q origin HEAD:main 2>/dev/null
 run_case id-alloc "$R" "$CACHE"
@@ -586,7 +587,8 @@ cat "$SANDBOX/td-step0a.fence" "$SANDBOX/td-report.suffix" > "$SANDBOX/cases/td-
 
 # A toolkit checkout with an origin, behind the skills symlink of its own HOME.
 TDO="$SANDBOX/td-origin.git"; TDC="$SANDBOX/td-checkout"; TDHOME="$SANDBOX/td-symhome"
-git init -q --bare "$TDO" 2>/dev/null \
+# BUG-338: -b main, so the origin's HEAD names main whatever init.defaultBranch is.
+git init -q --bare -b main "$TDO" 2>/dev/null \
   && git init -q -b main "$TDC" && git -C "$TDC" config user.email t@t && git -C "$TDC" config user.name t \
   && mkdir -p "$TDC/partials" "$TDC/templates" "$TDC/.claude-plugin" \
   && printf 'x\n' > "$TDC/partials/x.sh" && cp "$TOOLKIT/templates/requirement-template.md" "$TDC/templates/" \

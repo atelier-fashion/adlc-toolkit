@@ -43,13 +43,17 @@ new_sandbox() {
   # so it is not itself a participating repo. Cases that don't cd into a scenario repo run
   # HERE, so their reservation pushes land on a throwaway local bare — NEVER the
   # developer's real origin (which cwd would otherwise resolve to under run.sh).
-  CWDBARE="$SBX/cwd.git"; git init -q --bare "$CWDBARE"
+  # BUG-338: every bare remote in this harness is made with `-b main` (git 2.28), so its
+  # HEAD names the branch the cases push, as a forge remote's HEAD names its default
+  # branch. Without it HEAD follows init.defaultBranch (master when unset), dangles, and
+  # the git-transport scan's `ls-remote origin HEAD` finds no tip on such machines.
+  CWDBARE="$SBX/cwd.git"; git init -q --bare -b main "$CWDBARE"
   CWDREPO="$SBX/cwd"; git clone -q "$CWDBARE" "$CWDREPO" 2>/dev/null
   ( cd "$CWDREPO" && git config user.email t@t && git config user.name t \
       && git commit -q --allow-empty -m init && git push -q origin HEAD:main 2>/dev/null )
 }
 make_remote_with_branch() { # make_remote_with_branch <branch> [<branch>...]
-  BARE="$SBX/remote.git"; git init -q --bare "$BARE"
+  BARE="$SBX/remote.git"; git init -q --bare -b main "$BARE"
   CLONE="$ADLC_REPOS_ROOT/proj"; git clone -q "$BARE" "$CLONE" 2>/dev/null
   ( cd "$CLONE" && git config user.email t@t && git config user.name t \
       && git commit -q --allow-empty -m init && git push -q origin HEAD:main 2>/dev/null \
@@ -66,6 +70,21 @@ echo 500 > "$HOME/.claude/.global-next-req"
 N=$( cd "$CWDREPO"; . "$PARTIALS/id-alloc.sh"; adlc_alloc_id req 2>/dev/null )
 check "local-ahead allocates local value" "500" "$N"
 check "local-ahead fast-forwards counter" "501" "$(cat "$HOME/.claude/.global-next-req")"
+cleanup
+
+# --- case: BUG-338 — the harness's remotes do not depend on init.defaultBranch --------
+# Built with git's default branch pinned to master: the remote's HEAD still names main,
+# so `ls-remote origin HEAD` (the git-transport scan's tip) finds the seed commit.
+new_sandbox
+( GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=master
+  export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+  make_remote_with_branch )
+# The subshell's BARE and CLONE are gone; the helper's paths are fixed.
+check "BUG-338: bare remote HEAD names main under init.defaultBranch=master" \
+  "refs/heads/main" "$(git -C "$SBX/remote.git" symbolic-ref HEAD 2>/dev/null)"
+check "BUG-338: ls-remote origin HEAD finds the remote tip" \
+  "$(git -C "$SBX/remote.git" rev-parse --verify -q refs/heads/main || echo no-main-branch)" \
+  "$(git -C "$ADLC_REPOS_ROOT/proj" ls-remote origin HEAD 2>/dev/null | awk '{print $1; exit}')"
 cleanup
 
 # --- case: empty-counter refusal — counter file empty => no allocation --------------
@@ -380,7 +399,7 @@ cleanup
 # NO gh. <kind-path> e.g. .adlc/specs; names are passed as the remaining args.
 make_remote_with_artifacts() { # make_remote_with_artifacts <artifact-path> <name> [<name>...]
   MRA_PATH=$1; shift
-  BARE="$SBX/remote.git"; git init -q --bare "$BARE"
+  BARE="$SBX/remote.git"; git init -q --bare -b main "$BARE"
   SEED="$SBX/seed"; git clone -q "$BARE" "$SEED" 2>/dev/null
   ( cd "$SEED" && git config user.email t@t && git config user.name t
     for MRA_N in "$@"; do mkdir -p "$MRA_PATH/$MRA_N"; echo x > "$MRA_PATH/$MRA_N/f.md"; done
@@ -527,7 +546,7 @@ cleanup
 # home's .claude, so the two race for real (a shared home would serialize them). Sets:
 # SHARED_BARE, RA/RB (repo A/B), HA/HB (home A/B), ROOTA/ROOTB (repos roots).
 two_machines() {
-  SHARED_BARE="$SBX/shared.git"; git init -q --bare "$SHARED_BARE"
+  SHARED_BARE="$SBX/shared.git"; git init -q --bare -b main "$SHARED_BARE"
   HA="$SBX/homeA"; HB="$SBX/homeB"; mkdir -p "$HA/.claude" "$HB/.claude"
   # Same canonical-sibling link as new_sandbox, per machine home (dash has no BASH_SOURCE — REQ-610).
   mkdir -p "$HA/.claude/skills/partials" "$HB/.claude/skills/partials"
@@ -624,7 +643,7 @@ cleanup
 
 # --- namespace-rejecting remote (pre-receive) => degrades loudly, no fail-loop (BR-4) -
 new_sandbox
-git init -q --bare "$SBX/ro.git"
+git init -q --bare -b main "$SBX/ro.git"
 printf '#!/bin/sh\necho "reservation namespace forbidden by policy" >&2\nexit 1\n' > "$SBX/ro.git/hooks/pre-receive"
 chmod +x "$SBX/ro.git/hooks/pre-receive"
 RREPO="$ADLC_REPOS_ROOT/ro"; git clone -q "$SBX/ro.git" "$RREPO" 2>/dev/null
@@ -647,7 +666,7 @@ mkdir -p "$RA/.adlc" "$RB/.adlc"
 # A sibling repo UNDER machine A's repos root, carrying a HIGHER assume reservation. If
 # assume derivation wrongly scanned the root (like the global kinds), A would jump to
 # 1000 — it must NOT (BR-12 per-repo scope).
-git init -q --bare "$SBX/sib.git"
+git init -q --bare -b main "$SBX/sib.git"
 SIB="$ROOTA/sibling"; git clone -q "$SBX/sib.git" "$SIB" 2>/dev/null
 ( cd "$SIB" && git config user.email s@s && git config user.name s \
     && git commit -q --allow-empty -m i && git push -q origin HEAD:main 2>/dev/null )
@@ -679,7 +698,7 @@ cleanup
 new_sandbox
 two_machines
 mkdir -p "$RA/.adlc"
-git init -q --bare "$SBX/sibr.git"
+git init -q --bare -b main "$SBX/sibr.git"
 SIB="$ROOTA/sibling"; git clone -q "$SBX/sibr.git" "$SIB" 2>/dev/null
 ( cd "$SIB" && git config user.email s@s && git config user.name s \
     && git commit -q --allow-empty -m i && git push -q origin HEAD:main 2>/dev/null )
@@ -708,7 +727,7 @@ cleanup
 
 # --- ASSUME historical high-water: merged ASSUME-040 + stale counter=5 => >= 41 (BR-12)
 new_sandbox
-git init -q --bare "$SBX/ah.git"
+git init -q --bare -b main "$SBX/ah.git"
 AHSEED="$SBX/ahseed"; git clone -q "$SBX/ah.git" "$AHSEED" 2>/dev/null
 ( cd "$AHSEED" && git config user.email t@t && git config user.name t
   mkdir -p .adlc/knowledge/assumptions && echo x > .adlc/knowledge/assumptions/ASSUME-040-foo.md
@@ -756,7 +775,7 @@ cleanup
 # with a DIFFERENT slug (a colleague's duplicate) must still halt; omitting the arg
 # keeps the historical conservative halt.
 new_sandbox
-git init -q --bare "$SBX/art.git"
+git init -q --bare -b main "$SBX/art.git"
 ARTSEED="$SBX/artseed"; git clone -q "$SBX/art.git" "$ARTSEED" 2>/dev/null
 ( cd "$ARTSEED" && git config user.email t@t && git config user.name t
   mkdir -p .adlc/specs/REQ-777-own-slug && echo x > .adlc/specs/REQ-777-own-slug/requirement.md
