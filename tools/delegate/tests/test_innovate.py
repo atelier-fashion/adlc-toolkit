@@ -1177,6 +1177,9 @@ def test_team_prompt_names_only_its_own_team(capsys, ctx):
         assert "BRANCH (mandatory): %s\n" % entry["branch"] in prompt
         assert "STATE FILE (mandatory): %s\n" % entry["statePath"] in prompt
         assert 'Team mode (REQ-741)' in prompt
+        # The JUnit goes to the team worktree's own git directory, never a shared /tmp name.
+        git_dir = _git(entry["worktree"], "rev-parse", "--absolute-git-dir").strip()
+        assert os.path.join(git_dir, "innovate-junit.xml") in prompt and "adlc-innovate-" not in prompt
         # The agent file is named by its absolute path, on a line of its own, and exists.
         assert "AGENT FILE: %s\n" % I.TEAM_AGENT_FILE in prompt
         assert os.path.isabs(I.TEAM_AGENT_FILE) and os.path.isfile(I.TEAM_AGENT_FILE)

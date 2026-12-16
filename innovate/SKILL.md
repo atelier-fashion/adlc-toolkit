@@ -149,7 +149,7 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" preflight --r
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" brief --spec '<spec>' --config '<repo>/.adlc/config.yml'
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" brief --spec '<spec>' --repo '<repo>'
 ```
 
 - Exit 0 (`brief: complete`, `teams:`, `stances:`): the spec carries a complete brief, so

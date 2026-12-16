@@ -193,12 +193,13 @@ function refusal(reasons) {
 //   - `halted` → `{stance, outcome: 'halted'}` with its `reason` when it gave one.
 // The `stance` returned is always the dispatched one.
 function normalizeResult(stance, value) {
+  const [NO_RESULT, STANCE_MISMATCH, BAD_OUTCOME] = TEAM_ERROR_REASONS;
   const error = (reason) => ({ stance, outcome: TEAM_ERROR_OUTCOME, reason });
   if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) {
-    return error('no-result');
+    return error(NO_RESULT);
   }
-  if (value.stance !== stance) return error('stance-mismatch');
-  if (!TEAM_OUTCOMES.includes(value.outcome)) return error('bad-outcome');
+  if (value.stance !== stance) return error(STANCE_MISMATCH);
+  if (!TEAM_OUTCOMES.includes(value.outcome)) return error(BAD_OUTCOME);
   if (value.outcome === 'halted' && typeof value.reason === 'string' && value.reason !== '') {
     return { stance, outcome: 'halted', reason: value.reason };
   }

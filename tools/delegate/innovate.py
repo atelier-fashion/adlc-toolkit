@@ -1087,8 +1087,8 @@ def cmd_brief(args):
         raise UsageError("cannot read --spec %s: %s" % (args.spec, exc)) from exc
     problems = []
     configured = None
-    if args.config:
-        configured, config_problems = _config_teams_checked(args.config)
+    if args.config or args.repo:
+        configured, config_problems = _config_teams_checked(_config_path(args.config, args.repo))
         problems += config_problems
     brief, brief_problems = parse_brief(text)
     problems += brief_problems
@@ -1245,7 +1245,7 @@ def cmd_halt(args):
             raise _Unchanged(record)
         if pending is not None:
             raise UsageError("the %s halt is pending: answer it with answer --key %s first" % (pending, pending))
-        record.setdefault("halts", {})[args.key] = {"question": question, "at": RO._iso_now()}
+        record.setdefault("halts", {})[args.key] = {"question": question, "at": _iso()}
         record["pending"] = args.key
         result["record"] = record
 
@@ -1283,7 +1283,7 @@ def cmd_answer(args):
             cost = record.get("cost")
             if not isinstance(cost, dict):
                 raise UsageError("no cost estimate is recorded: run cost before the cost halt")
-            cost["confirmedAt"] = RO._iso_now()
+            cost["confirmedAt"] = _iso()
             if record["stage"] == "cost":
                 record["stage"] = "gate"
         if args.key == "gate-refused" and value == "retry":
@@ -1291,9 +1291,9 @@ def cmd_answer(args):
             if not isinstance(gate, dict):
                 raise UsageError("no gate is recorded: there is nothing to retry")
             gate["round"] = (RO.as_int(gate.get("round")) or 1) + 1
-        halt = record.setdefault("halts", {}).setdefault(args.key, {"question": "", "at": RO._iso_now()})
+        halt = record.setdefault("halts", {}).setdefault(args.key, {"question": "", "at": _iso()})
         halt["answer"] = value
-        halt["answeredAt"] = RO._iso_now()
+        halt["answeredAt"] = _iso()
         record["pending"] = None
         result["value"] = value
         result["record"] = record
@@ -1350,7 +1350,7 @@ def _archive(record):
         entries[stance] = kept
     outcome = record.get("outcome") if record.get("outcome") in ("stopped", "released", "shipped") \
         else record["status"]
-    return {"run": record["run"], "outcome": outcome, "entries": entries, "at": RO._iso_now()}
+    return {"run": record["run"], "outcome": outcome, "entries": entries, "at": _iso()}
 
 
 def cmd_start(args):
@@ -1384,7 +1384,7 @@ def cmd_start(args):
         record["status"] = "in-progress"
         record["stage"] = "setup"
         record["run"] = record["run"] + 1
-        record["startedAt"] = RO._iso_now()
+        record["startedAt"] = _iso()
         result["record"] = record
 
     try:
@@ -1428,7 +1428,7 @@ def cmd_rewind(args):
         raise UsageError("a rewind is written only while the run is in-progress (it is %s)" % record["status"])
     phase_path = _phase_state_path(args, primary)
     same = _same_file(phase_path, args.state)
-    at = RO._iso_now()
+    at = _iso()
     result = {}
 
     def rewind_phases(data):
@@ -1548,7 +1548,7 @@ def cmd_phase1_done(args):
     def mutate(data):
         record = _need(data, "in-progress")
         new = {"specSha": _sha256(head_bytes), "stancesSha": stances_sha(stances), "head": head,
-               "at": RO._iso_now()}
+               "at": _iso()}
         # After a rewind the fingerprint is on the last rewind entry: the cost is
         # dropped only if the stances changed (BR-10).
         rewinds = record.get("rewinds") if isinstance(record.get("rewinds"), list) else []
@@ -1690,6 +1690,8 @@ def cmd_prepare_gate(args):
             raise UsageError("the gate was cut from %s and the REQ head is now %s, with no gate "
                              "passed: run prepare-gate --recut" % (str(gate.get("base"))[:12], base[:12]))
         # A resume: the gate and its base stand, and a removed worktree is added back.
+        if not (isinstance(gate.get("base"), str) and _SHA_RE.fullmatch(gate["base"])):
+            raise UsageError("the recorded gate base is not a commit id: run prepare-gate --recut")
         _out("gate: %s (%s)" % (branch, "kept" if _add_worktree(repo, path, branch, gate["base"]) == "kept"
                                 else "worktree added back"))
         _out("worktree: %s" % path)
@@ -1849,13 +1851,19 @@ def _manifest(repo, commit, rel):
     return value if isinstance(value, dict) else None
 
 
-def _gate_command(manifest, req, run, stance):
+def _gate_command(manifest, worktree):
+    """The acceptance command for one team, its JUnit in that worktree's own git
+    directory: private to the team, never a tracked or untracked file, and not a
+    shared /tmp name another user could plant first."""
     acceptance = manifest.get("acceptance") if isinstance(manifest, dict) else None
     command = acceptance.get("command") if isinstance(acceptance, dict) else None
     if not (isinstance(command, list) and command and all(isinstance(a, str) for a in command)
             and sum("{junit}" in a for a in command) == 1):
         return None
-    junit = os.path.join(tempfile.gettempdir(), "adlc-innovate-%s-r%d-%s" % (req, run, stance), "junit.xml")
+    proc = _git(worktree, "rev-parse", "--absolute-git-dir", check=False)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        raise UsageError("cannot read the git directory of the team worktree %s" % worktree)
+    junit = os.path.join(proc.stdout.strip(), "innovate-junit.xml")
     return shlex.join(a.replace("{junit}", junit) for a in command)
 
 
@@ -1865,7 +1873,7 @@ def render_prompt(record, req, rel, stance, manifest):
     directive = next((s["directive"] for s in record.get("stances") or [] if s["name"] == stance), None)
     if entry is None or directive is None:
         raise UsageError("no team %s is recorded: run prepare-teams first" % _shown(stance, 40))
-    command = _gate_command(manifest, req, record["run"], stance)
+    command = _gate_command(manifest, entry["worktree"])
     if command is None:
         raise UsageError("the gate manifest at gate.commit has no acceptance command with one {junit}")
     paths = (record.get("gate") or {}).get("paths")
@@ -1991,11 +1999,11 @@ def cmd_team_done(args):
     reason = _text_arg(args, "reason")
     if reason is not None and args.outcome != "halted":
         raise UsageError("--reason goes with --outcome halted")
-    gate_commit = (record.get("gate") or {}).get("commit")
+    gate_commit = _gate_commit(record)
     head = _rev(repo, "refs/heads/" + entry["branch"]) if _INNOVATE_BRANCH_RE.fullmatch(entry["branch"]) else None
     past = 0
-    if head and gate_commit:
-        count = _git(repo, "rev-list", "--count", "%s..%s" % (gate_commit, head), check=False)
+    if head and _SHA_RE.fullmatch(head):
+        count = _git(repo, "rev-list", "--count", "--end-of-options", "%s..%s" % (gate_commit, head), check=False)
         past = int(count.stdout.strip()) if count.returncode == 0 and count.stdout.strip().isdigit() else 0
     result = {}
 
@@ -2013,7 +2021,7 @@ def cmd_team_done(args):
             entry.update(state="eliminated", eliminationReason="no-output")
         if head:
             entry["head"] = head
-        entry["finishedAt"] = RO._iso_now()
+        entry["finishedAt"] = _iso()
         if not _unfinished(record):
             record["stage"] = "mechanical"
         result["entry"] = entry
@@ -2111,7 +2119,7 @@ def cmd_mechanical_done(args):
         _err("innovate: the mechanical gate's outcome is recorded already")
     record = result["record"]
     entries = record.get("entries") or {}
-    eliminated = [s for s in _stance_names(record) if (entries.get(s) or {}).get("state") == "eliminated"]
+    eliminated = mechanical_outcome(record)[2]
     if result["what"] == "stopped":
         _out("mechanical gate: no entry survives")
         for stance in eliminated:
@@ -2237,7 +2245,7 @@ def cmd_attack(args):
         raise UsageError("the worktree of entry %s is not at its judged head %s" % (args.stance, head))
     SA = _sibling("spec_attack")
     reply, problem = SA.parse_reply(_read_reply(args.input))
-    at = RO._iso_now()
+    at = _iso()
     tries = (RO.as_int(entry.get("attackTries")) or 0) + 1
     if reply is None and tries < ATTACK_TRIES:
         # Not the last try: count it, record no attack, and have the adversary sent the
@@ -2559,7 +2567,7 @@ def build_scorecard(criteria, survivors, reply, checker):
     recommendation, tie = recommend(totals, survivors)
     scorecard = {"criteria": [{"name": c["name"], "weight": c["weight"]} for c in criteria],
                  "values": values, "order": order, "totals": totals, "recommendation": recommendation,
-                 "at": RO._iso_now()}
+                 "at": _iso()}
     if recommendation == "tie":
         scorecard["tie"] = tie
     return scorecard
@@ -2802,7 +2810,7 @@ def cmd_pick(args):
             match = "no-recommendation"
         else:
             match = "matched" if choice is not None and recommendation == choice else "overridden"
-        at = RO._iso_now()
+        at = _iso()
         halt = record.setdefault("halts", {}).setdefault("pick", {"question": "", "at": at})
         halt.update(answer=choice or "none", answeredAt=at)
         record["pending"] = None
@@ -2855,6 +2863,42 @@ def ship_phase_keys(data, attribution, winner_state, at):
         data["phase4"] = json.loads(json.dumps(winner_state["phase4"]))
 
 
+_TASK_ID_RE = re.compile(r"^TASK-[0-9]{1,6}$")
+_LESSON_ID_RE = re.compile(r"^[A-Z]{2,12}-[0-9]{1,6}$")
+
+
+def winner_state_problems(winner_state):
+    """The keys the ship copies from the team's own state file, which a team agent
+    wrote: their shape is checked before any of them reaches the REQ's state."""
+    problems = []
+    phase4 = winner_state.get("phase4")
+    if phase4 is not None:
+        if not isinstance(phase4, dict):
+            problems.append("phase4 is not an object")
+        else:
+            for key in ("completedTasks", "failedTasks"):
+                tasks = phase4.get(key, [])
+                if not (isinstance(tasks, list) and all(isinstance(t, str) and _TASK_ID_RE.fullmatch(t)
+                                                        for t in tasks)):
+                    problems.append("phase4.%s is not a list of TASK ids" % key)
+            current = phase4.get("currentTask")
+            if current is not None and not (isinstance(current, str) and _TASK_ID_RE.fullmatch(current)):
+                problems.append("phase4.currentTask is not null or a TASK id")
+    attempts = winner_state.get("validateAttempts")
+    if isinstance(attempts, dict) and "phase3" in attempts and not (
+            _is_int(attempts["phase3"]) and 0 <= attempts["phase3"] <= 100):
+        problems.append("validateAttempts.phase3 is not a small count")
+    lessons = winner_state.get("lessons")
+    if isinstance(lessons, dict) and "tasks" in lessons:
+        tasks = lessons["tasks"]
+        if not (isinstance(tasks, dict) and all(
+                _TASK_ID_RE.fullmatch(k) and isinstance(v, list)
+                and all(isinstance(i, str) and _LESSON_ID_RE.fullmatch(i) for i in v)
+                for k, v in tasks.items())):
+            problems.append("lessons.tasks is not TASK ids mapped to lists of lesson ids")
+    return problems
+
+
 def ship_primary_keys(data, winner_state):
     """The winner's ``validateAttempts.phase3`` and ``lessons.tasks``, carried into
     the REQ's primary-owned keys."""
@@ -2893,6 +2937,11 @@ def cmd_ship(args):
     branch = _check_branch_name(repo, entry.get("branch"))
     state_path = os.path.join(worktree_path(repo, req, record["run"], winner), rel, STATE_NAME)
     winner_state = RO.read_state(state_path)
+    shape = winner_state_problems(winner_state)
+    if shape:
+        for problem in shape:
+            _out("innovate ship refused: the winner's state: %s: nothing was merged" % problem)
+        return EXIT_FAIL
     phase_path = _phase_state_path(args, primary)
     phase_data = primary if _same_file(phase_path, args.state) else RO.read_state(phase_path)
     req_worktree = _req_worktree(args, phase_data, phase_path)
@@ -2915,7 +2964,7 @@ def cmd_ship(args):
         if _rev(req_worktree, "HEAD") != head:
             raise UsageError("the fast-forward did not reach %s" % head)
     attribution = {"run": record["run"], "stance": winner, "head": head}
-    at = RO._iso_now()
+    at = _iso()
     same = _same_file(phase_path, args.state)
     if not same:
         _update(phase_path, lambda data: ship_phase_keys(data, attribution, winner_state, at))
@@ -3076,9 +3125,8 @@ def cmd_report(args):
     if not (shipping or record["status"] == "stopped"):
         raise UsageError("the report is written after the ship, or after a stop (%s, stage %s)" % (
             record["status"], record["stage"]))
-    spec = os.path.abspath(args.spec)
-    if not (os.path.realpath(spec).replace(os.sep, "/").endswith("/%s/%s" % (rel, SPEC_NAME))
-            and os.path.isfile(spec)):
+    spec = os.path.realpath(args.spec)  # the path checked is the path written beside
+    if not (spec.replace(os.sep, "/").endswith("/%s/%s" % (rel, SPEC_NAME)) and os.path.isfile(spec)):
         raise UsageError("--spec is not %s/%s in a checkout" % (rel, SPEC_NAME))
     commit = (record.get("gate") or {}).get("commit")
     manifest = _manifest(repo, commit, rel) if isinstance(commit, str) and _SHA_RE.fullmatch(commit) else None
@@ -3177,7 +3225,7 @@ def cmd_finish(args):
             raise UsageError("finish follows the report (stage %s)" % record["stage"])
         if not isinstance(record.get("ship"), dict) or not (record.get("pick") or {}).get("stance"):
             raise UsageError("no ship is recorded")
-        record.update(status="shipped", outcome="shipped", stage="done", shippedAt=RO._iso_now())
+        record.update(status="shipped", outcome="shipped", stage="done", shippedAt=_iso())
         result["record"] = record
 
     try:
@@ -3222,7 +3270,7 @@ def cmd_guard(args):
 
 def _stop(record, reason):
     """BR-15's stop: the stopped mark, and nothing else changed (every branch is kept)."""
-    record.update(status="stopped", outcome="stopped", stopReason=reason, stoppedAt=RO._iso_now())
+    record.update(status="stopped", outcome="stopped", stopReason=reason, stoppedAt=_iso())
 
 
 def cmd_stop(args):
@@ -3250,16 +3298,13 @@ def cmd_stop(args):
 
 
 def cmd_release(args):
-    result = {}
-
     def mutate(data):
         record = _need(data)
         if record["status"] == "released":
             raise _Unchanged(record)
         if record["status"] != "stopped":
             raise UsageError("only a stopped run is released (it is %s)" % record["status"])
-        record.update(status="released", outcome="released", releasedAt=RO._iso_now())
-        result["record"] = record
+        record.update(status="released", outcome="released", releasedAt=_iso())
 
     try:
         _update(args.state, mutate)
@@ -3412,6 +3457,7 @@ def _parser():
     c = command("brief", state=False)
     c.add_argument("--spec", required=True)
     c.add_argument("--config")
+    c.add_argument("--repo")
     c = command("roster", state=False)
     c.add_argument("--config")
     c.add_argument("--repo")

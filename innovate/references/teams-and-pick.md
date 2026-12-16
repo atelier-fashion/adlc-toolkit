@@ -77,7 +77,6 @@ innovate_plugin_root="${CLAUDE_PLUGIN_ROOT}"
 if [ -n "$innovate_plugin_root" ]; then innovate_ns="adlc:"; else innovate_ns=""; fi
 innovate_script=missing
 if [ -f .adlc/workflows/adlc-innovate.workflow.js ]; then innovate_script=.adlc/workflows/adlc-innovate.workflow.js; fi
-if [ "$innovate_script" != missing ] && [ -n "$innovate_ns" ] && ! command grep -q agentTypeFor "$innovate_script"; then echo "WARNING: stale workflow script: .adlc/workflows/adlc-innovate.workflow.js has no agentTypeFor; this run uses the plugin's copy instead."; innovate_script=missing; fi
 if [ "$innovate_script" = missing ] && [ -f "$ADLC_TOOLKIT_ROOT/workflows/adlc-innovate.workflow.js" ]; then innovate_script="$ADLC_TOOLKIT_ROOT/workflows/adlc-innovate.workflow.js"; fi
 echo "SCRIPT_PATH=$innovate_script"
 echo "AGENT_NAMESPACE=$innovate_ns"

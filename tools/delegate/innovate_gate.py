@@ -144,6 +144,7 @@ _INTEGER_RE = re.compile(r"[-+]?[0-9]{1,18}")
 _PRINTABLE_OUTSIDE = re.compile(r"[^\x20-\x7e]")
 #: How a duplicate id's statuses merge in an entry's run: the worst one wins.
 _WORST = {"errored": 3, "failed": 2, "skipped": 1, "passed": 0}
+assert set(_WORST) == set(STATUSES)
 TEXT_LIMIT = 200
 
 
@@ -619,7 +620,7 @@ def _record(data):
     record = data.get(KEY)
     if not isinstance(record, dict):
         raise UsageError("no bake-off is recorded (state has no '%s' object)" % KEY)
-    if record.get("status", "in-progress") != "in-progress":
+    if record.get("status") != "in-progress":
         raise UsageError("the bake-off is %s, not in-progress" % _clip(str(record.get("status"))))
     return record
 

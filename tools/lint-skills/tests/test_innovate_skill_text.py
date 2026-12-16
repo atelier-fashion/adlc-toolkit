@@ -743,3 +743,11 @@ def test_brief_fields_match_code(tmp_path):
     example = re.search(r"## The manifest contract.*?```json\n(.*?)\n```", tester, re.S)
     assert example
     assert tuple(json.loads(example.group(1))) == tuple(G.MANIFEST_KEYS)
+
+
+def test_a_resume_dispatches_only_the_unfinished_teams():
+    """BR-23: on a resume at stage teams, only the teams `teams-todo` lists and the
+    operator sends again are dispatched; a finished entry is never rebuilt."""
+    section = _flat(_section(_text(TEAMS), "### The `unfinished-teams` halt"))
+    assert "teams-todo" in section
+    assert "for the teams to send again, and only those: a finished entry is never rebuilt (BR-23)" in section

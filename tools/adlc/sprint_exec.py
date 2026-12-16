@@ -1305,7 +1305,7 @@ class Orchestrator(object):
             return
         except OSError as exc:
             raise Refused("%s: its state file %s cannot be read (%s), so whether an innovate run "
-                          "holds it is unknown and it is not launched (REQ-741 BR-3)"
+                          "holds it is unknown and it is not launched (the /innovate hold)"
                           % (req, path, exc.strerror or exc))
         try:
             doc = json.loads(data.decode("utf-8"))
@@ -1314,15 +1314,15 @@ class Orchestrator(object):
         if not isinstance(doc, dict):
             raise Refused("%s: its state file %s does not parse as one JSON object, so whether an "
                           "innovate run holds it is unknown and it is not launched: repair the "
-                          "file by hand (REQ-741 BR-3)" % (req, path))
+                          "file by hand (the /innovate hold)" % (req, path))
         if "innovate" not in doc:
             return
         record = doc["innovate"]
         status = record.get("status") if isinstance(record, dict) else None
         if not isinstance(status, str):
             raise Refused("%s: the innovate record in %s is not one the innovate skill writes, so "
-                          "the REQ is held and not launched: repair the state by hand (REQ-741 "
-                          "BR-3)" % (req, path))
+                          "the REQ is held and not launched: repair the state by hand (the "
+                          "/innovate hold)" % (req, path))
         if status not in INNOVATE_MARKS:
             return
         if status == "in-progress":
@@ -1333,7 +1333,7 @@ class Orchestrator(object):
                        "the mark with /innovate %s --release, after which /proceed %s continues "
                        "from Phase 2" % (req, req, req))
         raise Refused("%s is held by an innovate run, innovate.status %s, whatever its status and "
-                      "however long its phase has not moved, so it is not launched (REQ-741 BR-3): "
+                      "however long its phase has not moved, so it is not launched (the /innovate hold): "
                       "%s" % (req, status, forward))
 
     def _prompt_refused(self, req, exc):
