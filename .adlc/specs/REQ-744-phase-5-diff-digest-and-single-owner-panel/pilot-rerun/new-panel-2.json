@@ -1,0 +1,415 @@
+{
+  "panel": "new-2",
+  "req": "REQ-740",
+  "base": "f5b98055d9b9e6e8516b663fdb4d199d9433f48f",
+  "agents": [
+    {
+      "name": "reflector",
+      "model": "sonnet",
+      "totalTokens": 207115,
+      "toolUses": 18,
+      "durationMs": 472888
+    },
+    {
+      "name": "correctness-reviewer",
+      "model": "opus",
+      "totalTokens": 188522,
+      "toolUses": 24,
+      "durationMs": 217076
+    },
+    {
+      "name": "security-auditor",
+      "model": "opus",
+      "totalTokens": 183439,
+      "toolUses": 20,
+      "durationMs": 99883
+    },
+    {
+      "name": "quality-reviewer",
+      "model": "sonnet",
+      "totalTokens": 127758,
+      "toolUses": 11,
+      "durationMs": 42924
+    },
+    {
+      "name": "architecture-reviewer",
+      "model": "sonnet",
+      "totalTokens": 139047,
+      "toolUses": 19,
+      "durationMs": 82041
+    },
+    {
+      "name": "test-auditor",
+      "model": "sonnet",
+      "totalTokens": 98350,
+      "toolUses": 9,
+      "durationMs": 35798
+    }
+  ],
+  "digestLeaves": [
+    {
+      "name": "surfaces-explorer (Explore)",
+      "model": "haiku",
+      "totalTokens": 155768,
+      "toolUses": 31,
+      "note": "The Agent tool's foreground result carried no usage block (the report came back as a hand-back message). Tokens are the final turn's input+cache+output from the subagent transcript. 280 surfaces kept, 51 dropped."
+    }
+  ],
+  "notes": {
+    "sixReviewerSumIncludesReflector": true,
+    "sixReviewerTokenSum": 944231,
+    "usageSource": "Each reviewer's totalTokens, toolUses and durationMs are copied from the <usage> block of its Agent task-notification.",
+    "coverage": "The reflector marked BR-15 and AC-13 partial, with every other BR and AC met. The two partial rows are merged into F2 (mustFix).",
+    "escalation": "One escalation, F3, matched LESSON-917 (confidence high). The superseded lookup found nothing, and no lesson file is in the diff. The security-auditor named LESSON-917 as the closest lesson and the consolidator applied the match. No other finding matched a LessonSet lesson.",
+    "lessonSet": "adlc_lessons select --set phase5 over the worktree loaded 15 lessons: LESSON-891, 917, 890, 732, 751, 934, 900, 712, 945, 920, 921, 925, 903, 906, 902.",
+    "digest": "diff_digest.py build: 70 files, 18 components, 28 rules mapped. The explorer surfaces kept 280 and dropped 51. validate passed. verify.panel was not recorded because there is no pipeline state file in this measurement.",
+    "arbiter": "not run",
+    "reflectorQuestions": [
+      "AC-13 and BR-15: is the record of environmental failures acceptable evidence, or should CI be attached?",
+      "Should answer verify the spec edit?",
+      "Should ACs get ids for the coverage check?"
+    ]
+  },
+  "findings": [
+    {
+      "ref": "F1",
+      "severity": "Major",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3436,
+      "title": "The re-validation gate after the adversary's fix pass reuses the `spec-validation` halt token. An answer to it also re-steers the first Phase-1 gate and replays it on the changed spec.",
+      "class": "shared-halt-token-across-sites",
+      "mustFix": true,
+      "raisedBy": [
+        "correctness-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F2",
+      "severity": "Major",
+      "file": ".adlc/specs/REQ-740-proceed-adversary-spec-attack/architecture.md",
+      "line": null,
+      "title": "BR-15 and AC-13 are partial: the final tree is not shown green. The architecture records failing suites (18, 96, 1 and 124 failures) as environmental, with no clean-environment or CI run.",
+      "class": "suites-not-verified-green",
+      "mustFix": true,
+      "raisedBy": [
+        "reflector"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F3",
+      "severity": "Major",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3641,
+      "title": "The workflow engine puts the adversary's unredacted, unbounded reply and findings into the prompts of the shell-capable record and plan leaves. The solo path redacts and cuts the same fields, and only the open questions go through `attackRedact`.",
+      "class": "unredacted-untrusted-text-in-leaf-prompt",
+      "mustFix": true,
+      "raisedBy": [
+        "security-auditor"
+      ],
+      "escalatedFrom": "Minor",
+      "lesson": "LESSON-917"
+    },
+    {
+      "ref": "F4",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 777,
+      "title": "`_cites_spec` checks `path in spec_text` as a plain substring, so evidence from an unrelated file (`a.py`, `README.md`) counts as 'a file the spec names' and lets a refutation stand.",
+      "class": "substring-path-match",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer",
+        "reflector",
+        "security-auditor"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F5",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 973,
+      "title": "`answer` moves to `answered` without checking that the spec at HEAD changed or that the `(adversary A<n>)` open-question items were removed, so BR-5 is enforced by prose only.",
+      "class": "answer-unverified",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F6",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": null,
+      "title": "The open-question halt and the answer prompt carry at most 20 questions (`ATTACK_MAX_QUESTIONS`), but `answer` and `binding_problems` treat every open question as answered.",
+      "class": "truncated-list-treated-as-complete",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F7",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 228,
+      "title": "`_prose` and `attackRedact` join the redacted parts and then cut to 1500 characters, so a `[REDACTED]` marker can be cut to `[REDAC\u2026`.",
+      "class": "cut-through-redaction-marker",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F8",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 472,
+      "title": "`answerFor` lets a legacy plain-string answer also answer the new `adversary-questions` site, so unrelated guidance can be written into the spec as decisions.",
+      "class": "legacy-wildcard-answer-new-site",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F9",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": null,
+      "title": "`attackRecordPrompt` records every non-zero `record` exit, including exit-2 setup failures, as `skipped / invalid-output`, which hides pipeline faults as adversary bad output.",
+      "class": "infra-failure-misclassified-skip",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F10",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 455,
+      "title": "`spec_rules` and `missing_rules` detect only `BR-n` and `AC-n` ids. Unnumbered ordinal acceptance criteria are never reported missing, and reply AC ordinals are not bounds-checked.",
+      "class": "ac-ids-not-detected",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F11",
+      "severity": "Minor",
+      "file": ".adlc/specs/REQ-740-proceed-adversary-spec-attack/dogfood-spec-attack/README.md",
+      "line": null,
+      "title": "The AC-1 dogfood ran Phase 1 only, at 4c149cb, through a general agent, before the later settle, done and refutation changes. The PR-body record is not in the diff.",
+      "class": "dogfood-differs-from-final-tree",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F12",
+      "severity": "Minor",
+      "file": "proceed/phases-adversary.md",
+      "line": 69,
+      "title": "`disabled-by-config` is self-attested: the session reads `proceed.adversary.spec` and `skip` records it with no code check. The workflow engine checks the config, and the solo, runner and exec paths do not.",
+      "class": "model-decided-config-gate",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F13",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 121,
+      "title": "`spec_attack.py` depends on underscore-private helpers of arbiter, cross_family and run_outcome (`_free`, `_encode`, `_SPACE_RUN` and others) through by-path loaders, with no declared contract or existence test.",
+      "class": "cross-module-private-coupling",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F14",
+      "severity": "Minor",
+      "file": "tools/delegate/arbiter.py",
+      "line": 667,
+      "title": "`check_shape` builds its ref-prefix letter from `ref_re.pattern.lstrip('^')[:1]`, which breaks silently for a pattern that does not start with a literal letter. It is untested for other shapes.",
+      "class": "derived-message-from-regex-source",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer",
+        "architecture-reviewer",
+        "test-auditor"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F15",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 179,
+      "title": "The ref pattern is written twice in one module (`REF_PATTERN` and `_REF_RE`), with different anchoring.",
+      "class": "duplicated-pattern-constant",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F16",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1181,
+      "title": "`_write_text` has no test for its refusal branches: a missing report directory, and an OSError with temp-file cleanup.",
+      "class": "untested-error-path",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F17",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 327,
+      "title": "`_spec_at_head` has no test for its branches: not a directory, not a git checkout, not a plain path, and cannot read `--spec`.",
+      "class": "untested-error-path",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F18",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": null,
+      "title": "The `cmd_report` 'declines are not judged' refusal has no test.",
+      "class": "untested-error-path",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F19",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1171,
+      "title": "`cmd_report` checks `--spec` by realpath but writes beside its abspath, so a symlinked `--spec` writes the report outside the worktree.",
+      "class": "realpath-check-abspath-write",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F20",
+      "severity": "Nit",
+      "file": "tools/delegate/tests/test_arbiter.py",
+      "line": 1623,
+      "title": "The test asserts `check_shape.__defaults__`, which is an implementation detail.",
+      "class": "implementation-detail-assertion",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F21",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 195,
+      "title": "`_SHA256_RE` hard-codes `{64}`.",
+      "class": "magic-number-in-regex",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F22",
+      "severity": "Nit",
+      "file": "proceed/phases-adversary.md",
+      "line": null,
+      "title": "The new companion is 501 lines, over the 500-line reading figure.",
+      "class": "companion-over-line-budget",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F23",
+      "severity": "Nit",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": null,
+      "title": "About 10 `ATTACK_*` constants mirror Python values. Parity for `ATTACK_MAX_QUESTIONS` and `ATTACK_PROSE_LIMIT` was not confirmed.",
+      "class": "mirrored-constants-parity-only",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    },
+    {
+      "ref": "F24",
+      "severity": "Nit",
+      "file": ".adlc/context/architecture.md",
+      "line": 139,
+      "title": "The stale count 'the exception among the four' undercounts the companions, which now number six.",
+      "class": "stale-count-in-prose",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ],
+      "escalatedFrom": null,
+      "lesson": null
+    }
+  ]
+}
