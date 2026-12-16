@@ -166,6 +166,19 @@ a resume deciding from `stage` and never from whether a reply file exists.
 `record-harness --fresh` clears `specAttack` with the other run-outcome keys, and the
 exec engine's close-out keeps the primary path's copy.
 
+`agentUsage` is optional and additive (REQ-742): a list of `{ phase, agent, tokens, at }`,
+`phase` 0–8, `agent` a constrained name (`^[a-z0-9][a-z0-9._-]{0,63}$`), `tokens` a
+non-negative integer or `null`, `at` the writer's stamp. It is written only by code, through
+`run_outcome.py record-agent-usage`, from a usage figure the harness itself returned: the
+workflow engine writes one entry per `agent()` leaf (its `tokens` `null`, because the runtime
+returns no per-leaf usage), and the exec engine one `session` entry per phase from the
+session transcript an adapter declares (`exec.usage_transcript`). A solo `/proceed` and a
+`/sprint` subagent-mode runner write none: the Agent tool hands no usage back, and nothing
+the model relays is recorded. The workflow engine also writes `phaseHistory` through
+`record-phase`, and `startedAt` through `record-phase --start`. Absent means not recorded;
+the emitter derives the line's `phaseAgents` from it and nothing reads it for control flow.
+`record-harness --fresh` clears it with the other run-outcome keys.
+
 `testsGate` is optional and additive (REQ-743): `{ attempts: [{ at, baseSha, verdict, newFailures }] }`, one entry per run of the full-suite gate (`proceed/phases-tests.md`), appended by `tools/adlc/test_baseline.py gate` to the primary-path copy as `verify` is. `verdict` is `pass`, `fail` or `unjudged`; the gate counts the `fail` entries to decide the next one: back to Step C for the first two, the "test failures" error handling for the third, and at once for `unjudged`. Absent means the gate has not run (a run before REQ-743, or one still in Phase 4 or 5); `/status`, resume and the emitter read a file without it unchanged, and only the gate reads it for control flow.
 
 `innovate` is optional and additive (REQ-741): the record of a bake-off, in which the

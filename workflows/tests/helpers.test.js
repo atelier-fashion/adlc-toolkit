@@ -1593,7 +1593,7 @@ test('the cross-family leaf runs once per run, before the panel, and its output 
   // BR-7 forbids a panel member seeing these findings BEFORE consolidation; the
   // Step D re-check runs after, so it alone may carry the confirm list (BR-1).
   // The first-pass call passes seven arguments; the re-check passes the eighth.
-  const calls = [...verifyBody.matchAll(/agent\(reviewPrompt\(([\s\S]*?)\), \{/g)].map((m) =>
+  const calls = [...verifyBody.matchAll(/reqLeaf\(reviewPrompt\(([\s\S]*?)\), \{/g)].map((m) =>
     m[1].split('\n').map((l) => l.replace(/\/\/.*$/, '').trim()).filter(Boolean).join(' '));
   assert.equal(calls.length, 2, 'one first-pass and one re-check dispatch');
   assert.ok(calls[0].endsWith('lessonSet,'), `first pass carries no confirm list: ${calls[0]}`);
@@ -2379,8 +2379,9 @@ function arbitrateWith(answer) {
     return answer(opts.label, prompt);
   };
   // eslint-disable-next-line no-new-func
-  const run = new Function(...scope, 'agent', 'log', 'AGENT_NS', `${src}\nreturn arbitrate;`)(
-    ...scope.map((k) => helpers[k]), agent, (line) => logs.push(line), '');
+  // REQ-742: the engine's REQ leaves go through reqLeaf(); here it is the same scripted agent.
+  const run = new Function(...scope, 'agent', 'reqLeaf', 'log', 'AGENT_NS', `${src}\nreturn arbitrate;`)(
+    ...scope.map((k) => helpers[k]), agent, agent, (line) => logs.push(line), '');
   return { run, calls, logs };
 }
 const ARB_REPOS = [{ repo: 'r', worktree: '/root/.worktrees/REQ-9', integrationBranch: 'main', primary: true }];
@@ -2493,7 +2494,7 @@ test('arbiter wiring: pass 1 after the first consolidation, pass 2 after the re-
     'const pass1 = await arbitrate(',
     'consolidated = recomputeBlocking(firstConsolidation, [pass1]);',
     "markWorkflowFixed(firstConsolidation, null, { passes: [pass1] }), 0, 'consolidated');",
-    'await agent(fixFindingsPrompt(id, worktree, consolidated.blocking)',
+    'await reqLeaf(fixFindingsPrompt(id, worktree, consolidated.blocking)',
     'const second = dedupeAndRank(escalateByLessons(merged, lessonSet));',
     'const pass2 = await arbitrate(',
     'consolidated = recomputeBlocking(second, [pass1, pass2]);',
@@ -2512,8 +2513,8 @@ test('arbiter wiring: pass 1 after the first consolidation, pass 2 after the re-
   assert.match(a, /const reply = arbiterReply\(value\);/);
   assert.doesNotMatch(a, /\bvalue\.\w/, 'never reads a field of the raw result (unlike gate())');
   assert.equal((a.match(/try \{/g) || []).length, 3, 'every leaf is try/caught');
-  assert.ok(a.indexOf('if (!scopeAgrees(scope, scoped))') < a.indexOf('agent(arbiterPrompt('));
-  assert.ok(a.indexOf('} else if (scope.length === 0) {') < a.indexOf('agent(arbiterPrompt('));
+  assert.ok(a.indexOf('if (!scopeAgrees(scope, scoped))') < a.indexOf('reqLeaf(arbiterPrompt('));
+  assert.ok(a.indexOf('} else if (scope.length === 0) {') < a.indexOf('reqLeaf(arbiterPrompt('));
   // Phase 6: the arbiter hold sits beside the disposition hold, before CI.
   const pipe = ENGINE_SRC.slice(ENGINE_SRC.indexOf('const PR_STATE = await openPRs(id, P, repos, worktree);'));
   assert.ok(pipe.indexOf('const dispositionLines = dispositionHold(PR_STATE);') < pipe.indexOf('const arbiterLines = arbiterHold(PR_STATE);'));
@@ -3403,6 +3404,108 @@ test('an open question is redacted and bounded wherever it goes (REQ-740 Phase 5
   assert.equal(term.reason, 'adversary-questions');
   assert.ok(!JSON.stringify(term).includes(secret));
   assert.ok(!callOf(rt, /phase1-adversary-fix$/).prompt.includes(secret));
+});
+
+// ===========================================================================
+// REQ-742 — per-phase leaves: phase marks, the leaf tally and agentUsage.
+// ===========================================================================
+const { USAGE_AGENT_NAME_RE, PHASE_NAMES, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally,
+  usageEntries } = helpers;
+
+test('REQ-742 agentNameOf always gives a name run_outcome.py accepts, and the patterns are equal', () => {
+  const py = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', '..', 'tools', 'delegate',
+    'run_outcome.py'), 'utf8');
+  const m = py.match(/^AGENT_NAME_RE = re\.compile\(r"\^(.*)\\Z"\)$/m);
+  assert.ok(m, 'run_outcome.py defines AGENT_NAME_RE');
+  assert.equal(USAGE_AGENT_NAME_RE.source, `^${m[1]}$`);
+  assert.equal(agentNameOf('REQ-9', 'REQ-9 phase5-api-correctness-reviewer'), 'phase5-api-correctness-reviewer');
+  assert.equal(agentNameOf('REQ-9', 'REQ-9 phase1-validate-spec (attempt 2/3)'), 'phase1-validate-spec--attempt-2-3-');
+  for (const label of ['', undefined, '---', 'REQ-9 ', 'Ünïcode label', 'x'.repeat(200), 'REQ-10 other']) {
+    assert.match(agentNameOf('REQ-9', label), USAGE_AGENT_NAME_RE, String(label));
+  }
+});
+
+test('REQ-742 usageEntries gives one entry per leaf with null tokens', () => {
+  // BR-4, AC-10: one entry per tallied leaf, in dispatch order; tokens is never an
+  // estimate. The runtime returns no per-leaf usage, so a string, a schema object, or
+  // anything else gives null (must-not-fire: no figure is invented from a result).
+  for (const result of ['text', { usage: 12345 }, { tokens: 9 }, null, 42]) {
+    assert.equal(leafTokens(result), null, JSON.stringify(result));
+  }
+  const tally = new Map();
+  assert.equal(tallyLeaf(tally, 'REQ-9', 'REQ-9 outside'), null, 'no tally: nothing recorded');
+  startTally(tally, 'REQ-9', 5);
+  tallyLeaf(tally, 'REQ-9', 'REQ-9 phase5-api-reflector');
+  tallyLeaf(tally, 'REQ-9', 'REQ-9 phase5-api-correctness-reviewer');
+  const taken = takeTally(tally, 'REQ-9', 6);
+  assert.equal(taken.phase, 5);
+  assert.deepEqual(usageEntries(taken.phase, taken.leaves), [
+    { phase: 5, agent: 'phase5-api-reflector', tokens: null },
+    { phase: 5, agent: 'phase5-api-correctness-reviewer', tokens: null },
+  ]);
+  assert.deepEqual(tally.get('REQ-9'), { phase: 6, leaves: [] });
+  assert.deepEqual(takeTally(tally, 'REQ-9', null), { phase: 6, leaves: [] });
+  assert.equal(tally.has('REQ-9'), false);
+  assert.deepEqual(takeTally(tally, 'REQ-9', 1), { phase: null, leaves: [] });
+});
+
+test('REQ-742 every REQ leaf goes through reqLeaf; agent() is called bare only where no REQ phase applies', () => {
+  const code = ENGINE_SRC.split('\n').filter((line) => !/^\s*\/\//.test(line)).join('\n');
+  const bare = code.split('\n').filter((l) => /(^|[^A-Za-z_.])agent\(/.test(l) && !/function /.test(l)).map((l) => l.trim());
+  assert.deepEqual(bare, [
+    'const result = await agent(prompt, opts);',
+    'const ELIGIBILITY = await agent(',
+    'const heldScan = await agent(findHeldPrompt(Array.from(clearedBlockers), todo), {',
+    'await agent(markPhasePrompt(id, worktree, repos, phase, usageEntries(phase, taken.leaves)), {',
+    'await agent(emitRunOutcomePrompt(t.id, t, (ev && ev.repos) || [], entries), {',
+  ], 'reqLeaf itself, the preflight, the unblock scan, the mark and the post-terminal emit');
+  assert.deepEqual(PHASE_NAMES.length, 8);
+});
+
+test('REQ-742 runReq marks phases 0 to 7, and Phase 5 records one entry per leaf it dispatched', async () => {
+  // BR-9, AC-11 and AC-10, through the whole engine as the runtime runs it.
+  const run = await runEngine({ reqs: ['REQ-9'], answers: {} }, sprintLeaves({ merges: true }));
+  assert.equal(run.results[0].state, 'merged');
+  const labels = run.calls.map((c) => c.label);
+  const marks = labels.filter((l) => / phase\d-mark$/.test(l));
+  assert.deepEqual(marks, [0, 1, 2, 3, 4, 5, 6, 7].map((n) => `REQ-9 phase${n}-mark`));
+  // Each mark comes after its phase's last leaf and before the next phase's first.
+  const at = (re) => labels.findIndex((l) => re.test(l));
+  assert.ok(at(/ phase0-mark$/) > at(/ phase0-worktree$/) && at(/ phase0-mark$/) < at(/ phase1-validate-spec /));
+  assert.ok(at(/ phase5-mark$/) < at(/ phase6-open-prs$/) && at(/ phase7-mark$/) < at(/ phase8-merge$/));
+  for (let n = 0; n <= 7; n++) {
+    const prompt = run.prompt(new RegExp(` phase${n}-mark$`));
+    assert.match(prompt, new RegExp(`record-phase --phase ${n} --name '${PHASE_NAMES[n]}'`));
+  }
+  // Phase 5: the entries name every leaf dispatched between the phase-4 and phase-5 marks,
+  // the mark itself included, each with tokens null.
+  const between = labels.slice(at(/ phase4-mark$/) + 1, at(/ phase5-mark$/) + 1);
+  const p5 = run.prompt(/ phase5-mark$/);
+  const json = JSON.parse(p5.split('\n')[p5.split('\n').indexOf(p5.split('\n').find((l) => l.endsWith("<<'ADLC_USAGE_JSON'"))) + 1]);
+  assert.equal(json.length, between.length);
+  assert.deepEqual(json.map((e) => e.agent), between.map((l) => agentNameOf('REQ-9', l)));
+  assert.ok(json.every((e) => e.phase === 5 && e.tokens === null));
+  // record-agent-usage runs before record-phase in the one fence.
+  assert.ok(p5.indexOf('record-agent-usage') < p5.indexOf('record-phase'));
+  // The step-0 lessons leaf stamps the start, and the emit leaf flushes phase 8's leaves.
+  const starts = run.calls.filter((c) => /record-phase --start --fresh/.test(c.prompt)).map((c) => c.label);
+  assert.equal(starts.length, 1);
+  assert.ok(labels.indexOf(starts[0]) < at(/ phase0-mark$/), `the start is stamped inside Phase 0: ${starts[0]}`);
+  const emit = run.prompt(/ run-outcome$/);
+  const rest = JSON.parse(emit.split('\n')[emit.split('\n').findIndex((l) => l.endsWith("<<'ADLC_USAGE_JSON'")) + 1]);
+  assert.ok(rest.length > 0 && rest.every((e) => e.phase === 8), JSON.stringify(rest));
+  assert.ok(rest.some((e) => e.agent === 'phase8-merge') && !rest.some((e) => e.agent === 'run-outcome'));
+});
+
+test('REQ-742 a halted REQ gets no mark for the phase it halted in, and the emit leaf flushes its leaves', async () => {
+  // BR-2: the phase in progress at a halt has no completion entry.
+  const run = await runEngine({ reqs: ['REQ-9'], answers: {} }, sprintLeaves({ reflectorAsks: true }));
+  assert.equal(run.results[0].reason, 'reflector-questions');
+  const marks = run.calls.map((c) => c.label).filter((l) => / phase\d-mark$/.test(l));
+  assert.deepEqual(marks, [0, 1, 2, 3, 4].map((n) => `REQ-9 phase${n}-mark`));
+  const emit = run.prompt(/ run-outcome$/);
+  const rest = JSON.parse(emit.split('\n')[emit.split('\n').findIndex((l) => l.endsWith("<<'ADLC_USAGE_JSON'")) + 1]);
+  assert.ok(rest.length > 0 && rest.every((e) => e.phase === 5));
 });
 
 // ---------------------------------------------------------------------------

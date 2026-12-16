@@ -22,15 +22,22 @@ Subcommands::
         ``crossFamily``, present only when the state recorded a cross-family
         review (REQ-722 BR-13), then ``arbiter``, present only when the state
         has an ``arbiter`` record (REQ-723 BR-14). A line for a state written
-        before any of them is unchanged.
+        before any of them is unchanged. Before those four, two derived objects
+        (REQ-742): ``phaseSeconds``, the wall-clock seconds of each completed
+        phase, derived from ``startedAt`` and ``phaseHistory`` (read from the
+        worktree copy named in ``repos`` when this copy has no history, so an
+        early terminal carries them too), and ``phaseAgents``, the agent count
+        and token total per phase from ``agentUsage``. Each is present only when
+        non-empty; a timestamp that cannot be used drops one contribution with
+        one ``run-outcome:`` stderr line, and never fails the emit.
     record-harness --state S --toolkit-root DIR [--fresh]
         Write ``harness: {version, sha}`` once; on a resume an existing one is
         kept (BR-10, never re-read). ``--fresh`` — a fresh Step 0, decided from
         the progress record exactly as ``adlc_lessons --fresh`` is (LESSON-719),
         never from whether the key exists — re-stamps it and clears the
         ``validateAttempts``, ``verify``, ``lessonsWritten``,
-        ``crossFamilyReview``, ``arbiter`` and ``specAttack`` an earlier run of
-        the same REQ left in the primary-path copy.
+        ``crossFamilyReview``, ``arbiter``, ``specAttack`` and ``agentUsage`` an
+        earlier run of the same REQ left in the primary-path copy.
     record-validate --state S --phase 1|3 --attempt N
         Set ``validateAttempts.phase<N>`` to max(existing, N): absolute and
         monotone, so a replay or a repeated call never double-counts.
@@ -56,6 +63,21 @@ Subcommands::
         or a count, validated and never redacted (LESSON-744).
     record-lessons-written --state S (--ids LESSON-a,LESSON-b | --no-entry)
         Record ``/wrapup``'s ``### Lessons captured`` outcome.
+    record-phase --state S (--phase N --name NAME | --start)
+        Append one ``phaseHistory`` completion entry ``{phase, name,
+        completedAt}``, stamped by this code (REQ-742 BR-9): the writer for an
+        engine that has no Gate Protocol of its own (the workflow engine).
+        ``--start`` instead sets ``startedAt`` to now when the state has none, and
+        keeps one that is there (a resume): the start of Phase 0's interval.
+        ``--start --fresh`` is a fresh run's: it sets ``startedAt`` to now and clears
+        the ``phaseHistory`` and ``agentUsage`` an earlier run of the REQ left behind
+        (BR-10), for an engine whose fresh run reuses the state file.
+    record-agent-usage --state S --entries FILE|- [--replace AGENT]
+        Append ``agentUsage`` entries, each ``{phase, agent, tokens}`` in the
+        input and stamped ``at`` here (REQ-742 BR-4). Any invalid entry refuses
+        the whole input (exit 2, nothing written). ``--replace AGENT`` first
+        removes every entry with that agent name, so a writer that re-reads a
+        whole session transcript at each terminal never doubles it.
     record-carry --state S --from W
         Copy every top-level key of W (the worktree copy) that S (the
         primary-path copy) lacks into S, before teardown deletes W. S's own keys
@@ -119,15 +141,28 @@ SEVERITY_MAP = {
 # REQ-740 ADR-5): check-run-outcomes.sh reads the first `"adversary":{`, reads
 # `arbiter` as the last `"arbiter":{` with no `{` after it and the cross-family block
 # by scanning `"status":"` to the end of the line, and an object after either would
-# break both.
+# break both. REQ-742's `phaseSeconds` and `phaseAgents` come before all four (below).
 KEYS = (
     "timestamp", "skill", "step", "req", "repo", "engine", "toolkit_version",
     "toolkit_sha", "terminal", "blocked_reason", "validate_retries",
     "verify_loops", "findings_critical", "findings_major", "findings_minor",
     "findings_nit", "finding_classes", "lessons_cited", "lessons_written",
-    "elapsed_s", "innovate", "adversary", "crossFamily", "arbiter",
+    "elapsed_s", "phaseSeconds", "phaseAgents", "innovate", "adversary", "crossFamily", "arbiter",
 )
-OPTIONAL_KEYS = ("innovate", "adversary", "crossFamily", "arbiter")
+# `phaseSeconds` and `phaseAgents` (REQ-742) go first among the optional objects, before
+# `innovate`: the readers find a flat key by its first occurrence, the arbiter object as
+# the last `"arbiter":{`, and the cross-family block by scanning `"status":"` to the end
+# of the line, so an object placed before all of them, with no `status` key and no inner
+# key a flat reader or the innovate object names, changes nothing any of them reads
+# (REQ-742 BR-11, ADR-1).
+OPTIONAL_KEYS = ("phaseSeconds", "phaseAgents", "innovate", "adversary", "crossFamily", "arbiter")
+#: The phases a `phaseHistory` completion entry or an `agentUsage` entry may name.
+PHASES = tuple(range(9))
+#: An `agentUsage` agent name: a constrained id, validated, never redacted (LESSON-744).
+AGENT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}\Z")
+#: What a `record-phase` name is cut to.
+PHASE_NAME_CUT_RE = re.compile(r"[^A-Za-z0-9 ._()-]")
+PHASE_NAME_MAX = 64
 # The counts inside `crossFamily`, in emission order, before its `repos` map.
 CROSS_FAMILY_COUNTS = ("findings", "cross_only", "fixed", "declined")
 # The keys of the `arbiter` object, in emission order: `passes` (the passes with an
@@ -828,8 +863,145 @@ def cross_family_summary(state):
     return summary
 
 
-def build_record(state, terminal, engine, reason="", req=None, now=None):
-    """The RunOutcome dict for ``state`` — every value a string, keys in KEYS order."""
+def _phase_of(entry):
+    phase = entry.get("phase")
+    if isinstance(phase, bool) or not isinstance(phase, int) or phase not in PHASES:
+        return None
+    return phase
+
+
+def _whole(when):
+    """``when`` to the whole second, or None."""
+    return when.replace(microsecond=0) if when is not None else None
+
+
+def phase_intervals(started_at, history, warnings=None):
+    """``[(phase, start, end)]`` for the completed, non-skipped phases of ``history``, as
+    timezone-aware datetimes, in history order (REQ-742 BR-2, BR-3).
+
+    The history is read in its written order, with a cursor that starts at
+    ``started_at``. A completion entry (a ``phase`` 0–8 and a ``completedAt``) yields
+    ``(phase, cursor, completedAt)`` unless it is ``"skipped": "lite"``, and moves the
+    cursor to its ``completedAt``; an ``{"event": "escalated"}`` entry moves the cursor
+    to its ``at`` and yields nothing. Intervals are wall-clock: idle time between
+    sessions is in them, once. A timestamp that does not parse, or an end before the
+    cursor, yields nothing and appends one line to ``warnings`` (BR-6); a backwards end
+    still moves the cursor, an unparseable one does not. A ``started_at`` that is
+    absent or does not parse drops only the first interval: the first usable entry
+    sets the cursor and yields nothing (BR-6), with one warning when it was given but
+    malformed. Every timestamp is taken to the whole second, so the seconds summed per
+    phase add up to the run's whole-second span exactly (AC-1). The one interval rule:
+    :func:`phase_seconds` sums it, and the exec engine's transcript reader
+    (``tools/adlc/usage_record.py``) attributes usage by it."""
+    warnings = warnings if warnings is not None else []
+    if not isinstance(history, list):
+        return []
+    cursor = _whole(_parse_iso(started_at))
+    if cursor is None and started_at is not None and history:
+        warnings.append("phaseSeconds: startedAt is not a timestamp; the first interval is dropped")
+    out = []
+    for index, entry in enumerate(history):
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("event") == "escalated":
+            at = _whole(_parse_iso(entry.get("at")))
+            if at is None:
+                warnings.append(f"phaseSeconds: history entry {index} (escalated) has no usable 'at'")
+            else:
+                cursor = at
+            continue
+        phase = _phase_of(entry)
+        if phase is None or "completedAt" not in entry:
+            continue
+        end = _whole(_parse_iso(entry.get("completedAt")))
+        if end is None:
+            warnings.append(f"phaseSeconds: history entry {index} (phase {phase}) "
+                            "has a completedAt that is not a timestamp; dropped")
+            continue
+        if cursor is None:
+            pass  # no start: this entry only starts the next interval (BR-6)
+        elif end < cursor:
+            warnings.append(f"phaseSeconds: history entry {index} (phase {phase}) "
+                            "ends before the entry before it; dropped")
+        elif entry.get("skipped") != "lite":
+            out.append((phase, cursor, end))
+        cursor = end
+    return out
+
+
+def phase_seconds(started_at, history, warnings=None):
+    """``{phase: seconds}``: :func:`phase_intervals` summed per phase, so a phase
+    completed twice (a resume, an escalation) reports one total. Seconds are whole,
+    truncated."""
+    seconds = {}
+    for phase, start, end in phase_intervals(started_at, history, warnings):
+        seconds[phase] = seconds.get(phase, 0) + int((end - start).total_seconds())
+    return seconds
+
+
+def _history_source(state, state_path=None):
+    """``(startedAt, phaseHistory)`` for :func:`phase_seconds` (REQ-742 BR-1, ADR-3).
+
+    This copy's own when it holds a ``phaseHistory`` list. Otherwise the worktree
+    copy's: in a solo run both keys reach the primary-path copy only through R4 at
+    Phase 8, so a ``pr-ready``, ``blocked`` or ``failed`` line would carry none. The
+    worktree copy is ``repos[<primary>].worktree`` (an absolute path) joined with
+    ``.adlc/specs/<this file's directory name>/pipeline-state.json``, read and never
+    written; one that is absent or unreadable gives ``(None, None)``."""
+    if isinstance(state.get("phaseHistory"), list):
+        return state.get("startedAt"), state["phaseHistory"]
+    if not state_path:
+        return None, None
+    entry = _primary_repo(state)
+    worktree = entry.get("worktree") if isinstance(entry, dict) else None
+    if not isinstance(worktree, str) or not os.path.isabs(worktree):
+        return None, None
+    spec_dir = os.path.basename(os.path.dirname(os.path.abspath(state_path)))
+    other = os.path.join(worktree, ".adlc", "specs", spec_dir, "pipeline-state.json")
+    if os.path.abspath(other) == os.path.abspath(state_path):
+        return None, None
+    try:
+        copy = read_state(other, missing_ok=True)
+    except RunOutcomeError:
+        return None, None
+    if not isinstance(copy, dict) or not isinstance(copy.get("phaseHistory"), list):
+        return None, None
+    return copy.get("startedAt"), copy["phaseHistory"]
+
+
+def valid_usage_entry(entry):
+    """True when ``entry`` is an ``agentUsage`` entry as REQ-742 defines it."""
+    if not isinstance(entry, dict) or _phase_of(entry) is None:
+        return False
+    if not isinstance(entry.get("agent"), str) or not AGENT_NAME_RE.match(entry["agent"]):
+        return False
+    tokens = entry.get("tokens")
+    return tokens is None or (isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0)
+
+
+def phase_agents(usage):
+    """``{phase: (agents, tokens|None)}`` from ``agentUsage`` (REQ-742 BR-4): the
+    number of valid entries per phase and their token sum, ``None`` when any entry
+    of that phase has ``tokens: null``. Invalid entries are skipped."""
+    out = {}
+    for entry in usage if isinstance(usage, list) else []:
+        if not valid_usage_entry(entry):
+            continue
+        phase = entry["phase"]
+        agents, tokens = out.get(phase, (0, 0))
+        add = entry.get("tokens")
+        tokens = None if tokens is None or add is None else tokens + add
+        out[phase] = (agents + 1, tokens)
+    return out
+
+
+def build_record(state, terminal, engine, reason="", req=None, now=None, state_path=None,
+                 warnings=None):
+    """The RunOutcome dict for ``state`` — every value a string, keys in KEYS order.
+
+    ``state_path`` is where ``state`` was read from, so :func:`_history_source` can
+    find the worktree copy; ``warnings`` collects the ``phaseSeconds`` lines for
+    stderr (REQ-742 BR-6)."""
     if terminal not in TERMINALS:
         raise UsageError(f"--terminal must be one of {', '.join(TERMINALS)}")
     if engine not in ENGINES:
@@ -903,6 +1075,16 @@ def build_record(state, terminal, engine, reason="", req=None, now=None):
         "lessons_written": lessons_written,
         "elapsed_s": elapsed,
     }
+    hist_started, history = _history_source(state, state_path)
+    seconds = phase_seconds(hist_started, history, warnings)
+    if seconds:
+        record["phaseSeconds"] = {str(p): str(seconds[p]) for p in sorted(seconds)}
+    agents = phase_agents(state.get("agentUsage"))
+    if agents:
+        record["phaseAgents"] = {
+            str(p): {"agents": str(agents[p][0]),
+                     "tokens": "-" if agents[p][1] is None else str(agents[p][1])}
+            for p in sorted(agents)}
     innovate = innovate_summary(state)
     if innovate is not None:
         record["innovate"] = innovate
@@ -1034,11 +1216,17 @@ def cmd_emit(args):
     state = read_state(args.state, missing_ok=bool(args.req))
     if state is None:
         state = {}
-    print(encode(build_record(state, args.terminal, args.engine, args.reason or "", args.req)))
+    warnings = []
+    line = encode(build_record(state, args.terminal, args.engine, args.reason or "", args.req,
+                               state_path=args.state, warnings=warnings))
+    for warning in warnings:
+        print(f"run-outcome: {warning}", file=sys.stderr)
+    print(line)
     return 0
 
 
-RUN_KEYS = ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter", "specAttack")
+RUN_KEYS = ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter", "specAttack",
+            "agentUsage")
 
 
 def cmd_record_harness(args):
@@ -1170,6 +1358,81 @@ def cmd_record_cross_family(args):
     return 0
 
 
+def cmd_record_phase(args):
+    if args.fresh and not args.start:
+        raise UsageError("--fresh goes with --start")
+    if args.start:
+        if args.phase is not None or args.name is not None:
+            raise UsageError("--start takes no --phase or --name")
+        result = {}
+
+        def start(data):
+            if args.fresh:
+                data.pop("phaseHistory", None)
+                data.pop("agentUsage", None)
+            if args.fresh or _parse_iso(data.get("startedAt")) is None:
+                data["startedAt"] = _iso_now()
+            result["at"] = data["startedAt"]
+
+        _update(args.state, start)
+        print(f"startedAt: {result['at']}")
+        return 0
+    if args.phase is None or args.name is None:
+        raise UsageError("record-phase needs --phase and --name, or --start")
+    phase = as_int(args.phase)
+    if phase is None or phase not in PHASES:
+        raise UsageError("--phase must be a phase number, 0 to 8")
+    name = PHASE_NAME_CUT_RE.sub(" ", args.name or "").strip()[:PHASE_NAME_MAX]
+    if not name:
+        raise UsageError("--name must name the phase")
+    entry = {"phase": phase, "name": name, "completedAt": _iso_now()}
+
+    def mutate(data):
+        history = data.get("phaseHistory")
+        data["phaseHistory"] = (history if isinstance(history, list) else []) + [entry]
+
+    _update(args.state, mutate)
+    print(f"phaseHistory: phase {phase} ({name}) completed at {entry['completedAt']}")
+    return 0
+
+
+def cmd_record_agent_usage(args):
+    try:
+        if args.entries == "-":
+            raw = json.load(sys.stdin)
+        else:
+            with open(args.entries, encoding="utf-8") as handle:
+                raw = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"--entries is not readable JSON: {exc}") from exc
+    if not isinstance(raw, list):
+        raise UsageError("--entries must be a JSON array of {phase, agent, tokens} objects")
+    for index, entry in enumerate(raw):
+        if not valid_usage_entry(entry):
+            raise UsageError(f"--entries item {index} is not {{phase: 0-8, agent: "
+                             "[a-z0-9][a-z0-9._-]{0,63}, tokens: a non-negative integer or null}; "
+                             "nothing recorded")
+    if args.replace is not None and not AGENT_NAME_RE.match(args.replace):
+        raise UsageError("--replace must be an agent name: [a-z0-9][a-z0-9._-]{0,63}")
+    at = _iso_now()
+    entries = [{"phase": e["phase"], "agent": e["agent"], "tokens": e.get("tokens"), "at": at}
+               for e in raw]
+    result = {}
+
+    def mutate(data):
+        usage = data.get("agentUsage")
+        usage = usage if isinstance(usage, list) else []
+        if args.replace is not None:
+            usage = [u for u in usage if not (isinstance(u, dict) and u.get("agent") == args.replace)]
+        data["agentUsage"] = usage + entries
+        result["total"] = len(data["agentUsage"])
+
+    _update(args.state, mutate)
+    print(f"agentUsage: {len(entries)} entr{'y' if len(entries) == 1 else 'ies'} recorded, "
+          f"{result['total']} in all")
+    return 0
+
+
 def cmd_record_carry(args):
     source = read_state(args.source)
     carried = []
@@ -1233,6 +1496,16 @@ def _parser():
     group = w.add_mutually_exclusive_group(required=True)
     group.add_argument("--ids")
     group.add_argument("--no-entry", action="store_true")
+    ph = sub.add_parser("record-phase", add_help=False)
+    ph.add_argument("--state", required=True)
+    ph.add_argument("--phase")
+    ph.add_argument("--name")
+    ph.add_argument("--start", action="store_true")
+    ph.add_argument("--fresh", action="store_true")
+    au = sub.add_parser("record-agent-usage", add_help=False)
+    au.add_argument("--state", required=True)
+    au.add_argument("--entries", required=True)
+    au.add_argument("--replace")
     c = sub.add_parser("record-carry", add_help=False)
     c.add_argument("--state", required=True)
     c.add_argument("--from", dest="source", required=True)
@@ -1254,6 +1527,8 @@ COMMANDS = {
     "record-validate": cmd_record_validate,
     "record-verify": cmd_record_verify,
     "record-lessons-written": cmd_record_lessons_written,
+    "record-phase": cmd_record_phase,
+    "record-agent-usage": cmd_record_agent_usage,
     "record-carry": cmd_record_carry,
     "record-cross-family": cmd_record_cross_family,
 }
@@ -1264,8 +1539,8 @@ def main(argv=None):
         args = _parser().parse_args(argv)
         if args.command not in COMMANDS:
             raise UsageError("usage: run_outcome.py emit|record-harness|record-validate|"
-                             "record-verify|record-lessons-written|record-carry|"
-                             "record-cross-family …")
+                             "record-verify|record-lessons-written|record-phase|"
+                             "record-agent-usage|record-carry|record-cross-family …")
         return COMMANDS[args.command](args)
     except UsageError as exc:
         print(f"run-outcome: {exc}", file=sys.stderr)

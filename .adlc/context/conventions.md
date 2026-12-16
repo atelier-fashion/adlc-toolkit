@@ -349,7 +349,7 @@ Skills that span multiple phases (`/proceed`) write a `pipeline-state.json` next
 
 New state keys are **additive and optional**, and each one defines what its absence means, so an older state file parses and runs unchanged (`conflictsResolved`: none resolved; `closeOut`: not recorded). The `lane` object (REQ-652) follows the same rule: it is written only when the spec carries a `lane` key, and a state file without it is a full-lane run. The spec frontmatter, not the state file, is the authority on a REQ's lane.
 
-A key whose value is a fact for a later reader is written by code, at the moment the fact occurs, never by hand at close-out (LESSON-626, LESSON-012). REQ-648's `harness`, `validateAttempts`, `verify` and `lessonsWritten` are written by `tools/delegate/emit-run-outcome.sh record-*` into the primary-path copy, and absent means `-` or `0` in the run-outcome line built from them.
+A key whose value is a fact for a later reader is written by code, at the moment the fact occurs, never by hand at close-out (LESSON-626, LESSON-012). REQ-648's `harness`, `validateAttempts`, `verify` and `lessonsWritten` are written by `tools/delegate/emit-run-outcome.sh record-*` into the primary-path copy, and absent means `-` or `0` in the run-outcome line built from them. REQ-742's `agentUsage`, and the workflow engine's `phaseHistory` and `startedAt`, are written the same way (`record-agent-usage`, `record-phase`), only from a figure the harness or the code itself produced; absent means the line carries no `phaseAgents` (or no `phaseSeconds`).
 
 ## Commits and branches
 

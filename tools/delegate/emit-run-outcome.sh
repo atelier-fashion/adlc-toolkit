@@ -43,7 +43,7 @@ if [ -z "$PY" ]; then
 fi
 
 case "${1-}" in
-  record-harness|record-validate|record-verify|record-lessons-written|record-carry|record-cross-family)
+  record-harness|record-validate|record-verify|record-lessons-written|record-phase|record-agent-usage|record-carry|record-cross-family)
     "$PY" "$MODULE" "$@" || echo "run-outcome: $1 failed (rc $?) — state not updated; telemetry never halts the pipeline, so carry on" >&2
     exit 0
     ;;

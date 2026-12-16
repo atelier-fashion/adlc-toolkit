@@ -18,6 +18,19 @@
 #           <REQ>\tno-record
 #       A missing log makes every listed REQ no-record.
 #
+#   --cost [--window <N>d]   (REQ-742; default 7d)
+#       Per phase 0-8, over the latest line per REQ inside the window, from each
+#       line's `phaseSeconds` and `phaseAgents` objects:
+#           phase runs median_s p90_s median_tokens
+#       `runs` the lines that carry seconds for the phase; the median of an even
+#       count is the floor of the mean of the two middle values; p90 is the
+#       nearest-rank value, the ceil(0.9*n)-th smallest; `median_tokens` over the
+#       lines whose token total for the phase is known, else `-`. A phase no line
+#       records prints `<phase>\tno data`, never 0. The exit contract is the
+#       summary's: log absent -> rc 0, no output; nothing in the window -> rc 0,
+#       `no runs in <N>d window`; a corrupt log -> rc 1. Every other mode ignores
+#       both objects, so its output is the same with or without them (BR-11).
+#
 #   [--window <N>d]          (default 7d; the /analyze Step 1.10 summary)
 #       The latest line per REQ within the window, grouped by toolkit_version:
 #           toolkit_version runs merged pr_ready blocked failed
@@ -79,7 +92,7 @@ window_days=7
 reqs=""
 
 usage() {
-    echo "usage: check-run-outcomes.sh [--window <N>d] | --recurrence --reqs REQ-a,REQ-b,..." >&2
+    echo "usage: check-run-outcomes.sh [--window <N>d] | --cost [--window <N>d] | --recurrence --reqs REQ-a,REQ-b,..." >&2
     exit 2
 }
 
@@ -91,6 +104,7 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --recurrence) mode=recurrence; shift ;;
+        --cost) mode=cost; shift ;;
         --reqs)
             [ "$#" -ge 2 ] || usage
             reqs=$2
@@ -164,7 +178,7 @@ if [ "$mode" = recurrence ]; then
     exit 0
 fi
 
-# --- summary mode -------------------------------------------------------------
+# --- summary and cost modes ---------------------------------------------------
 [ -f "$LOG" ] || exit 0
 
 now_epoch=$(date -u +%s)
@@ -172,6 +186,92 @@ cutoff_epoch=$((now_epoch - window_days * 86400))
 cutoff=$(date -u -r "$cutoff_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) \
     || cutoff=$(date -u -d "@$cutoff_epoch" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) \
     || cutoff=""
+
+if [ "$mode" = cost ]; then
+    # REQ-742. secs() takes the FIRST `"phaseSeconds":{` and only when it opens with
+    # `"<digit>":"`, up to its first `}`; agents() the first `"phaseAgents":{` only when
+    # it opens with `"<digit>":{"agents":"`, up to its first `}}`. Both objects come
+    # before `adversary`, `crossFamily` and `arbiter`, so a cross-family repo with one
+    # of these names is never read as one. sorted() is an insertion sort: n is the REQ
+    # count, small.
+    cost=$(LC_ALL=C awk -v cutoff="$cutoff" "$PARSE"'
+        function secs(line,    p, rest, e) {
+            p = index(line, "\"phaseSeconds\":{"); if (p == 0) return ""
+            rest = substr(line, p + 16)
+            if (rest !~ /^"[0-8]":"/) return ""
+            e = index(rest, "}"); if (e == 0) return ""
+            return substr(rest, 1, e - 1)
+        }
+        function agents(line,    p, rest, e) {
+            p = index(line, "\"phaseAgents\":{"); if (p == 0) return ""
+            rest = substr(line, p + 15)
+            if (rest !~ /^"[0-8]":\{"agents":"/) return ""
+            e = index(rest, "}}"); if (e == 0) return ""
+            return substr(rest, 1, e)
+        }
+        function tokens(obj, ph,    p, rest, e) {
+            p = index(obj, "\"" ph "\":{"); if (p == 0) return "\001"
+            rest = substr(obj, p); e = index(rest, "}"); if (e == 0) return "\001"
+            return val(substr(rest, 1, e), "tokens")
+        }
+        function sorted(arr, n,    i, j, t) {
+            for (i = 2; i <= n; i++) { t = arr[i]; j = i - 1
+                while (j >= 1 && arr[j] > t) { arr[j + 1] = arr[j]; j-- }
+                arr[j + 1] = t }
+        }
+        function median(arr, n) {
+            sorted(arr, n)
+            if (n % 2) return arr[(n + 1) / 2]
+            return int((arr[n / 2] + arr[n / 2 + 1]) / 2)
+        }
+        function p90(arr, n) { sorted(arr, n); return arr[int((9 * n + 9) / 10)] }
+        { if ($0 ~ /^[ \t\r]*$/) next; nonempty++
+          if (!parsed($0)) next; ok++
+          ts = val($0, "timestamp"); if (cutoff != "" && ts < cutoff) next
+          line[val($0, "req")] = $0; any = 1 }
+        END {
+            if (nonempty > 0 && ok == 0) { print "CORRUPT"; exit }
+            if (!any) exit
+            for (r in line) {
+                S = secs(line[r]); A = agents(line[r])
+                for (ph = 0; ph <= 8; ph++) {
+                    v = val(S, ph)
+                    if (S != "" && v ~ /^[0-9]+$/) { ns[ph]++; sv[ph, ns[ph]] = v + 0 }
+                    t = (A == "") ? "\001" : tokens(A, ph)
+                    if (t ~ /^[0-9]+$/) { nt[ph]++; tv[ph, nt[ph]] = t + 0 }
+                }
+            }
+            printf "phase\truns\tmedian_s\tp90_s\tmedian_tokens\n"
+            for (ph = 0; ph <= 8; ph++) {
+                if (!ns[ph] && !nt[ph]) { printf "%d\tno data\n", ph; continue }
+                ms = "-"; ps = "-"; mt = "-"
+                if (ns[ph]) {
+                    split("", a); for (i = 1; i <= ns[ph]; i++) a[i] = sv[ph, i]
+                    ms = median(a, ns[ph]); ps = p90(a, ns[ph])
+                }
+                if (nt[ph]) {
+                    split("", a); for (i = 1; i <= nt[ph]; i++) a[i] = tv[ph, i]
+                    mt = median(a, nt[ph])
+                }
+                printf "%d\t%d\t%s\t%s\t%s\n", ph, ns[ph], ms, ps, mt
+            }
+        }' "$LOG")
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "check-run-outcomes: awk failed reading $LOG (rc $rc)" >&2
+        exit 1
+    fi
+    if [ "$cost" = CORRUPT ]; then
+        echo "check-run-outcomes: $LOG holds no parseable run-outcome line" >&2
+        exit 1
+    fi
+    if [ -z "$cost" ]; then
+        echo "no runs in ${window_days}d window"
+        exit 0
+    fi
+    printf '%s\n' "$cost"
+    exit 0
+fi
 
 out=$(LC_ALL=C awk -v cutoff="$cutoff" "$PARSE"'
     { if ($0 ~ /^[ \t\r]*$/) next; nonempty++

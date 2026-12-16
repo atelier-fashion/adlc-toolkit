@@ -222,6 +222,22 @@ exec:
     num_turns: num_turns
     cost: total_cost_usd
     denials: permission_denials
+  # REQ-742 ADR-6: the session's own token usage, per message, from its transcript, read after
+  # the harness exits and attributed to the phase whose interval holds each record's time.
+  # Claude Code 2.1.348 (read on a cloud session, 2026-12-15) writes
+  # $HOME/.claude/projects/<project dir>/<session id>.jsonl, each `assistant` record with a
+  # `timestamp` and `message.usage`, and repeats one message's usage on every record of that
+  # message (one `message.id`), which the reader counts once. Subagent transcripts are not read
+  # (a declared residual: no committed fixture shows where this version writes them).
+  usage_transcript:
+    root: $HOME/.claude/projects
+    dir: "*"
+    name: "{session_id}.jsonl"
+    record: {key: type, equals: assistant}
+    id: message.id
+    timestamp: timestamp
+    usage: message.usage
+    fields: [input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens]
   env_passthrough: [HOME, PATH, ADLC_HOME, ADLC_RUN_OUTCOMES_LOG, ADLC_TELEMETRY_LOG, ADLC_DISABLE_DELEGATE, ADLC_FORGE_MOCK, ADLC_FORGE_MOCK_STORE, ADLC_FORGE_MOCK_SCENARIO, ADLC_FORGE_MOCK_PROVIDER, SSH_AUTH_SOCK, GIT_SSH_COMMAND, XDG_CONFIG_HOME, TMPDIR, LANG, TERM]
   # USER reaches the macOS keychain item a stored login lives in.
   auth_env: [ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN, USER]

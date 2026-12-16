@@ -103,14 +103,17 @@ an `arbiter` object after it (REQ-723 BR-14). When the state holds a `specAttack
 record, the line carries the adversary's object of counts, before `crossFamily`
 (REQ-740 BR-11). When the state holds an `innovate` object, a bake-off's record
 (REQ-741 BR-21), the line carries the emitter's `innovate` object first among the
-optional objects, before the adversary's: its keys are `run` (`r<n>`), `stances`,
+bake-off and review objects, before the adversary's: its keys are `run` (`r<n>`), `stances`,
 `entries` (`<stance>:<state>[:<reason>]`, `;`-joined), `recommendation`, `pick`,
 `match` and `outcome` (`in-progress`, `shipped`, `stopped` or `released`), every
 value is a string (`-` for what is not recorded yet), and it has no `status` key, so
 `check-run-outcomes.sh` reads the line as it would without it. The winner's line is
 this run's own Phase-8 line, whose `outcome` reads `shipped`, and a stopped bake-off
-writes one `failed` line from the solo engine whose `outcome` reads `stopped`. You
-pass nothing more.
+writes one `failed` line from the solo engine whose `outcome` reads `stopped`.
+Before all four, the line carries `phaseSeconds`, the wall-clock seconds of each completed
+phase derived from `startedAt` and `phaseHistory` (the worktree copy's when the
+primary-path copy has none yet, so a line written before Phase 8 has them too), and
+`phaseAgents` when the state holds `agentUsage` (REQ-742). You pass nothing more.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"

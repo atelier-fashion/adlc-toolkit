@@ -37,6 +37,21 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ### Added
 
+- **The run-outcome line says how long each `/proceed` phase took, and what each phase's
+  agents spent where the harness reports it (REQ-742).** `run_outcome.py` derives
+  `phaseSeconds` from `startedAt` and `phaseHistory` at every terminal (reading the
+  worktree copy when the primary-path copy has no history yet, so a `pr-ready` or
+  `blocked` line carries it too), and `phaseAgents` (agent count and token total per
+  phase) from a new optional `agentUsage` state key. Both are derived by code, placed
+  before `innovate` and `adversary`, and absent when there is nothing to report; a timestamp that cannot
+  be used drops one contribution with one stderr line. The workflow engine now writes a
+  `phaseHistory` entry at each phase transition (one low-effort leaf) and one
+  `agentUsage` entry per leaf, with `tokens` `null` because its runtime reports no
+  per-leaf usage; the exec engine reads its session's own usage from the transcript an
+  adapter declares in the new optional `exec.usage_transcript` (Claude Code), per phase.
+  A solo `/proceed` records seconds only. `check-run-outcomes.sh --cost` prints the
+  median and p90 seconds and the median tokens per phase. New: `run_outcome.py
+  record-phase` and `record-agent-usage`, `tools/adlc/usage_record.py`.
 - **`/innovate REQ-xxx`: a competing-teams bake-off for one validated spec (REQ-741).**
   For a REQ whose best design is uncertain, two to four teams build the same spec in
   their own worktrees, each under a different stance (the roster is `minimal`,

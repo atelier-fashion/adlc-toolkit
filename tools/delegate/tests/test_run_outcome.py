@@ -69,12 +69,18 @@ def assert_structural(line):
     assert "\n" not in line.strip()
     record = json.loads(line)
     assert RO.KEYS[-len(RO.OPTIONAL_KEYS):] == RO.OPTIONAL_KEYS == (
-        "innovate", "adversary", "crossFamily", "arbiter")
+        "phaseSeconds", "phaseAgents", "innovate", "adversary", "crossFamily", "arbiter")
     required = [k for k in RO.KEYS if k not in RO.OPTIONAL_KEYS]
     assert list(record)[:len(required)] == required, "every required key, in order"
     assert list(record)[len(required):] in OPTIONAL_TAILS, \
         "then the optional keys present, in order, nothing else"
     for key, value in record.items():
+        if key == "phaseSeconds":
+            assert_phase_seconds_shape(value)
+            continue
+        if key == "phaseAgents":
+            assert_phase_agents_shape(value)
+            continue
         if key == "innovate":
             assert_innovate_shape(value)
             continue
@@ -102,10 +108,26 @@ def assert_structural(line):
 
 
 #: Every tail of optional keys a line may end with: any of them, in KEYS order.
-OPTIONAL_TAILS = tuple([k for i, k in enumerate(("innovate", "adversary", "crossFamily", "arbiter"))
-                        if mask & (1 << i)] for mask in range(16))
+OPTIONAL_TAILS = [[k for i, k in enumerate(RO.OPTIONAL_KEYS) if mask & (1 << i)]
+                  for mask in range(1 << len(RO.OPTIONAL_KEYS))]
 #: The `innovate` object's keys, in emission order (REQ-741 BR-21, ADR-10).
 INNOVATE_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
+
+
+def assert_phase_seconds_shape(obj):
+    """REQ-742's `phaseSeconds`: phase-number keys in numeric order, decimal-string values."""
+    assert obj and isinstance(obj, dict)
+    assert list(obj) == sorted(obj, key=int) and all(k in [str(p) for p in RO.PHASES] for k in obj)
+    assert all(isinstance(v, str) and v.isdigit() for v in obj.values())
+
+
+def assert_phase_agents_shape(obj):
+    """REQ-742's `phaseAgents`: phase-number keys, each `{agents, tokens}` of strings, no `status`."""
+    assert obj and isinstance(obj, dict)
+    assert list(obj) == sorted(obj, key=int) and all(k in [str(p) for p in RO.PHASES] for k in obj)
+    for value in obj.values():
+        assert list(value) == ["agents", "tokens"]
+        assert value["agents"].isdigit() and (value["tokens"] == "-" or value["tokens"].isdigit())
 #: The `adversary` object's keys, in emission order (REQ-740 BR-11).
 ADVERSARY_KEYS = ("attack", "verdict", "critical", "major", "minor", "fixed", "declined", "deferred",
                   "openQuestions", "revalidations")
@@ -747,7 +769,7 @@ def test_record_harness_fresh_restamps_and_clears_a_prior_run(tmp_path):
     for key in ("validateAttempts", "verify", "lessonsWritten", "crossFamilyReview", "arbiter",
                 "specAttack"):
         assert key not in fresh, key
-    assert RO.RUN_KEYS[-1] == "specAttack", "REQ-740: --fresh clears the spec attack"
+    assert "specAttack" in RO.RUN_KEYS, "REQ-740: --fresh clears the spec attack"
     assert fresh["lessons"] == {"step0": {}} and fresh["req"] == "REQ-648"
 
 
@@ -1132,7 +1154,7 @@ def test_cross_family_counts_from_state(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("innovate", "adversary", "arbiter")], \
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate", "adversary", "arbiter")], \
         "no arbiter or specAttack record, no arbiter or adversary key"
     assert rec["crossFamily"] == {
         "findings": "4", "cross_only": "3", "fixed": "2", "declined": "1",
@@ -1431,7 +1453,8 @@ def test_arbiter_counts_in_line(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("innovate", "adversary")], "crossFamily, then arbiter, last"
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate", "adversary")], \
+        "crossFamily, then arbiter, last"
     assert rec["arbiter"] == {"passes": "2", "upheld": "3", "downgraded": "1", "refuted": "2",
                               "cannotDecide": "1", "rejected": "1", "skipped": "2:no-blocking-findings", "refutedClasses": "-", "downgradedClasses": "-"}
     assert out.stdout.rstrip("\n").endswith(
@@ -1633,7 +1656,7 @@ def test_adversary_object_in_line(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k != "innovate"]
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate")]
     assert list(rec)[-3:] == ["adversary", "crossFamily", "arbiter"]
     assert rec["adversary"] == ATTACKED_OBJECT == RO._sibling("spec_attack").summary(state)
     assert re.search(r',"elapsed_s":"[0-9]+","adversary":\{', out.stdout)
@@ -1648,8 +1671,10 @@ def test_adversary_object_in_line(tmp_path):
     assert _run("emit", "--state", str(tmp_path / "pipeline-state.json"), "--terminal", "merged",
                 "--engine", "solo", "--adversary", "x").returncode == 2
 
-    # every optional tail, each object present or not: REQ-741's `innovate` among them
-    parts = {"innovate": {"innovate": SHIPPED_RUN},
+    # every optional tail, each object present or not: REQ-741's `innovate` and REQ-742's objects among them
+    parts = {"phaseSeconds": {"phaseHistory": [{"phase": 0, "completedAt": "2026-10-29T11:01:00Z"}]},
+             "phaseAgents": {"agentUsage": [{"phase": 5, "agent": "x", "tokens": None}]},
+             "innovate": {"innovate": SHIPPED_RUN},
              "adversary": {"specAttack": ATTACKED},
              "crossFamily": {"crossFamilyReview": {"adlc-toolkit": {"status": "ran"}}},
              "arbiter": {"arbiter": {"passes": []}}}
@@ -1769,6 +1794,239 @@ def test_pre_req740_state_line_unchanged(tmp_path, monkeypatch):
     assert list(line) == list(expected)
 
 
+# --- REQ-742: per-phase seconds and agents ------------------------------------
+
+def _hist(*entries):
+    """`phaseHistory` from (phase, completedAt) pairs, or dicts passed through."""
+    return [e if isinstance(e, dict) else {"phase": e[0], "name": f"p{e[0]}", "completedAt": e[1]}
+            for e in entries]
+
+
+def _ts(minutes):
+    return (datetime.datetime(2026, 10, 29, 11, 0, 0, tzinfo=datetime.timezone.utc)
+            + datetime.timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class TestPhaseSeconds:
+    def test_nine_phases_sum_to_the_run(self):
+        """AC-1, BR-8: phases 0-8 in order give 9 keys summing to completedAt(8) - startedAt;
+        Phase 1's interval is everything up to its completion, the spec attack included."""
+        history = _hist(*[(p, _ts(5 * (p + 1) + p)) for p in range(9)])
+        rec = RO.build_record(_state(phaseHistory=history), "merged", "solo", now=NOW)
+        assert_structural(RO.encode(rec))
+        seconds = rec["phaseSeconds"]
+        assert list(seconds) == [str(p) for p in range(9)]
+        total = sum(int(v) for v in seconds.values())
+        end = RO._parse_iso(history[-1]["completedAt"]) - RO._parse_iso("2026-10-29T11:00:00Z")
+        assert abs(total - end.total_seconds()) <= 1
+        assert seconds["1"] == str(11 * 60 - 5 * 60)
+
+    def test_lite_skips_and_escalation(self):
+        """AC-2, BR-2: a lite run's skipped 1-3 give no keys and still end the next interval;
+        an escalation restarts the cursor at its `at`. Must-not-fire: neither yields a key."""
+        lite = _hist((0, _ts(1)),
+                     {"phase": 1, "completedAt": _ts(1), "skipped": "lite"},
+                     {"phase": 2, "completedAt": _ts(1), "skipped": "lite"},
+                     {"phase": 3, "completedAt": _ts(1), "skipped": "lite"},
+                     (4, _ts(11)))
+        assert RO.phase_seconds("2026-10-29T11:00:00Z", lite) == {0: 60, 4: 600}
+        escalated = lite + [{"event": "escalated", "phase": 5, "at": _ts(20), "trigger": "x"},
+                            (1, _ts(22))]
+        escalated[-1] = {"phase": 1, "completedAt": _ts(22)}
+        warnings = []
+        assert RO.phase_seconds("2026-10-29T11:00:00Z", escalated, warnings) == {0: 60, 4: 600, 1: 120}
+        assert warnings == []
+
+    def test_repeated_completion_is_summed(self):
+        """AC-8, BR-3: a resumed run with two Phase-4 completions reports one summed key, and an
+        idle gap inside an interval is wall-clock, counted once."""
+        history = _hist((0, _ts(1)), (1, _ts(2)), (2, _ts(3)), (3, _ts(4)),
+                        (4, _ts(10)), (4, _ts(70)))
+        rec = RO.build_record(_state(phaseHistory=history), "blocked", "solo", reason="other", now=NOW)
+        assert rec["phaseSeconds"]["4"] == str(6 * 60 + 60 * 60)
+        assert list(rec["phaseSeconds"]).count("4") == 1
+
+    def test_bad_timestamps_drop_one_contribution(self, tmp_path):
+        """AC-5, BR-6: a backwards interval and an unparseable timestamp each drop only their
+        contribution, with one stderr line each, and the emit still exits 0. Must-not-fire: a
+        well-ordered history prints nothing on stderr."""
+        history = _hist((0, _ts(10)), (1, _ts(5)), (2, "not-a-time"), (3, _ts(15)))
+        out = _run("emit", "--state", str(_write(tmp_path, _state(phaseHistory=history))),
+                   "--terminal", "blocked", "--engine", "solo", "--reason", "other")
+        assert out.returncode == 0
+        rec = assert_structural(out.stdout)
+        assert rec["phaseSeconds"] == {"0": "600", "3": "600"}
+        lines = [l for l in out.stderr.splitlines() if l.startswith("run-outcome:")]
+        assert len(lines) == 2 and "phase 1" in lines[0] and "phase 2" in lines[1]
+        clean = _run("emit", "--state", str(_write(tmp_path, _state(phaseHistory=_hist((0, _ts(1)))))),
+                     "--terminal", "merged", "--engine", "solo")
+        assert clean.returncode == 0 and clean.stderr == ""
+
+    def test_no_history_line_is_unchanged(self):
+        """AC-3, BR-5: a state with no phaseHistory and no agentUsage emits exactly the line the
+        emitter wrote before REQ-742, at a fixed time: no new key, elapsed_s as before."""
+        state = _state(validateAttempts={"phase1": 2, "phase3": 1})
+        rec = RO.build_record(state, "merged", "solo", now=NOW)
+        assert "phaseSeconds" not in rec and "phaseAgents" not in rec
+        assert list(rec) == [k for k in RO.KEYS if k not in RO.OPTIONAL_KEYS]
+        assert rec["elapsed_s"] == "3600"
+        assert RO.encode(rec).endswith(',"elapsed_s":"3600"}')
+
+    def test_pr_ready_reads_the_worktree_copy(self, tmp_path):
+        """AC-4, BR-1: the primary-path copy has no phaseHistory (R4 has not run); the worktree
+        copy named in `repos` has phases 0-7, so a pr-ready line carries 8 keys. Must-not-fire:
+        a relative worktree path, or a missing copy, is never read and gives no key."""
+        worktree = tmp_path / "wt"
+        spec = worktree / ".adlc" / "specs" / "REQ-648-x"
+        spec.mkdir(parents=True)
+        (spec / "pipeline-state.json").write_text(json.dumps(
+            {"startedAt": "2026-10-29T11:00:00Z",
+             "phaseHistory": _hist(*[(p, _ts(p + 1)) for p in range(8)])}), encoding="utf-8")
+        primary = tmp_path / "primary" / ".adlc" / "specs" / "REQ-648-x"
+        primary.mkdir(parents=True)
+        state = _state()
+        state["repos"]["adlc-toolkit"]["worktree"] = str(worktree)
+        path = primary / "pipeline-state.json"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        out = _run("emit", "--state", str(path), "--terminal", "pr-ready", "--engine", "solo")
+        rec = assert_structural(out.stdout)
+        assert list(rec["phaseSeconds"]) == [str(p) for p in range(8)]
+        assert rec["elapsed_s"] != "-"
+        state["repos"]["adlc-toolkit"]["worktree"] = "wt"
+        path.write_text(json.dumps(state), encoding="utf-8")
+        rel = assert_structural(_run("emit", "--state", str(path), "--terminal", "pr-ready",
+                                     "--engine", "solo").stdout)
+        assert "phaseSeconds" not in rel
+        state["repos"]["adlc-toolkit"]["worktree"] = str(tmp_path / "gone")
+        path.write_text(json.dumps(state), encoding="utf-8")
+        gone = _run("emit", "--state", str(path), "--terminal", "pr-ready", "--engine", "solo")
+        assert gone.returncode == 0 and "phaseSeconds" not in json.loads(gone.stdout)
+
+
+class TestAgentUsage:
+    def test_phase_agents_encoding(self, tmp_path):
+        """BR-4, BR-11: per phase the entry count and token sum, `-` when any entry's tokens
+        is null, every value a string; invalid entries in state are skipped."""
+        usage = [{"phase": 5, "agent": "review-correctness", "tokens": 100, "at": _ts(1)},
+                 {"phase": 5, "agent": "review-quality", "tokens": 50, "at": _ts(1)},
+                 {"phase": 4, "agent": "implement", "tokens": None, "at": _ts(1)},
+                 {"phase": 4, "agent": "implement", "tokens": 9, "at": _ts(1)},
+                 {"phase": 9, "agent": "x", "tokens": 1}, {"phase": 5, "agent": "Bad Name", "tokens": 1},
+                 {"phase": True, "agent": "x", "tokens": 1}]
+        rec = assert_structural(RO.encode(RO.build_record(_state(agentUsage=usage), "merged", "workflow",
+                                                          now=NOW)))
+        assert rec["phaseAgents"] == {"4": {"agents": "2", "tokens": "-"},
+                                      "5": {"agents": "2", "tokens": "150"}}
+        line = RO.encode(RO.build_record(_state(agentUsage=usage, phaseHistory=_hist((0, _ts(1)))),
+                                         "merged", "workflow", now=NOW))
+        assert re.search(r',"elapsed_s":"[0-9]+","phaseSeconds":\{"0":"60"\},"phaseAgents":\{"4":', line)
+
+    def test_record_agent_usage_validates_and_replaces(self, tmp_path):
+        """The writer refuses any invalid entry and writes nothing; --replace drops one agent's
+        earlier entries first, so a whole-transcript re-read never doubles."""
+        path = _write(tmp_path, _state())
+        good = json.dumps([{"phase": 5, "agent": "session", "tokens": 10}])
+        assert _run("record-agent-usage", "--state", str(path), "--entries", "-", stdin=good).returncode == 0
+        for bad in ([{"phase": 9, "agent": "a", "tokens": 1}], [{"phase": 1, "agent": "A", "tokens": 1}],
+                    [{"phase": 1, "agent": "a", "tokens": -1}], [{"phase": 1, "agent": "a", "tokens": True}],
+                    {"phase": 1}):
+            out = _run("record-agent-usage", "--state", str(path), "--entries", "-", stdin=json.dumps(bad))
+            assert out.returncode == 2, out.stderr
+            assert ("nothing recorded" in out.stderr) or ("JSON array" in out.stderr), out.stderr
+        assert len(json.loads(path.read_text())["agentUsage"]) == 1
+        again = json.dumps([{"phase": 4, "agent": "session", "tokens": 3},
+                            {"phase": 5, "agent": "session", "tokens": 12}])
+        assert _run("record-agent-usage", "--state", str(path), "--entries", "-", "--replace", "session",
+                    stdin=again).returncode == 0
+        usage = json.loads(path.read_text())["agentUsage"]
+        assert [(u["phase"], u["tokens"]) for u in usage] == [(4, 3), (5, 12)]
+        assert all(RO.ISO_Z_RE.match(u["at"]) for u in usage)
+
+    def test_record_phase_appends_a_stamped_entry(self, tmp_path):
+        """BR-9's writer: one completion entry, stamped by the code; a bad phase is refused."""
+        path = _write(tmp_path, _state(phaseHistory=_hist((0, _ts(1)))))
+        out = _run("record-phase", "--state", str(path), "--phase", "1", "--name", "Validate `spec`;")
+        assert out.returncode == 0, out.stderr
+        history = json.loads(path.read_text())["phaseHistory"]
+        assert history[-1]["phase"] == 1 and history[-1]["name"] == "Validate  spec"
+        assert RO.ISO_Z_RE.match(history[-1]["completedAt"])
+        assert _run("record-phase", "--state", str(path), "--phase", "9", "--name", "x").returncode == 2
+        assert len(json.loads(path.read_text())["phaseHistory"]) == 2
+
+    def test_fresh_clears_agent_usage(self, tmp_path):
+        """AC-6, BR-10: record-harness --fresh clears agentUsage; a resume (no --fresh) keeps it."""
+        path = _write(tmp_path, _state(agentUsage=[{"phase": 5, "agent": "a", "tokens": 1, "at": _ts(1)}]))
+        assert _run("record-harness", "--state", str(path), "--toolkit-root", str(tmp_path)).returncode == 0
+        assert "agentUsage" in json.loads(path.read_text())
+        assert _run("record-harness", "--state", str(path), "--toolkit-root", str(tmp_path),
+                    "--fresh").returncode == 0
+        assert "agentUsage" not in json.loads(path.read_text())
+
+    def test_wrapper_passes_the_writers_through(self, tmp_path):
+        """emit-run-outcome.sh hands record-phase and record-agent-usage to the module, and still
+        exits 0 when one is refused."""
+        path = _write(tmp_path, _state())
+        sh = DELEGATE_DIR / "emit-run-outcome.sh"
+        ok = subprocess.run(["sh", str(sh), "record-phase", "--state", str(path), "--phase", "0",
+                             "--name", "Step 0"], capture_output=True, text=True)
+        assert ok.returncode == 0 and "phaseHistory: phase 0" in ok.stdout
+        bad = subprocess.run(["sh", str(sh), "record-agent-usage", "--state", str(path), "--entries", "-"],
+                             input="[1]", capture_output=True, text=True)
+        assert bad.returncode == 0 and "state not updated" in bad.stderr
+
+
+def test_req742_record_phase_start_sets_started_at_once(tmp_path):
+    """record-phase --start sets startedAt when absent and keeps it on a resume; it takes no
+    --phase or --name."""
+    path = _write(tmp_path, {"req": "REQ-742"})
+    assert _run("record-phase", "--state", str(path), "--start").returncode == 0
+    first = json.loads(path.read_text())["startedAt"]
+    assert RO.ISO_Z_RE.match(first)
+    state = json.loads(path.read_text()); state["startedAt"] = "2026-01-01T00:00:00Z"
+    path.write_text(json.dumps(state))
+    assert _run("record-phase", "--state", str(path), "--start").returncode == 0
+    assert json.loads(path.read_text())["startedAt"] == "2026-01-01T00:00:00Z"
+    assert _run("record-phase", "--state", str(path), "--start", "--phase", "0").returncode == 2
+    assert _run("record-phase", "--state", str(path), "--phase", "0").returncode == 2
+
+
+def test_req742_a_missing_start_drops_only_the_first_interval():
+    """Phase-5 fix (BR-6): an absent or malformed startedAt drops phase 0's contribution only;
+    every later phase still has its seconds, and only a malformed one warns."""
+    history = _hist((0, _ts(1)), (1, _ts(4)), (2, _ts(10)))
+    warnings = []
+    assert RO.phase_seconds(None, history, warnings) == {1: 180, 2: 360} and warnings == []
+    assert RO.phase_seconds("garbage", history, warnings) == {1: 180, 2: 360}
+    assert len(warnings) == 1 and "startedAt" in warnings[0]
+    assert RO.phase_seconds(None, [{"event": "escalated", "at": _ts(2)}, (lambda e: e)(
+        {"phase": 1, "completedAt": _ts(5)})]) == {1: 180}
+
+
+def test_req742_fractional_timestamps_sum_to_the_run():
+    """Phase-5 fix (AC-1): with sub-second timestamps the per-phase seconds still sum exactly to
+    the run's whole-second span."""
+    start = "2026-10-29T11:00:00.900Z"
+    stamps = ["2026-10-29T11:00:01.100Z", "2026-10-29T11:00:02.950Z", "2026-10-29T11:00:04.050Z",
+              "2026-10-29T11:00:05.990Z"]
+    seconds = RO.phase_seconds(start, [{"phase": p, "completedAt": t} for p, t in enumerate(stamps)])
+    assert sum(seconds.values()) == 5
+
+
+def test_req742_record_phase_start_fresh_resets_the_run(tmp_path):
+    """Phase-5 fix (BR-10): --start --fresh restamps startedAt and clears phaseHistory and
+    agentUsage; plain --start keeps all three; --fresh alone is refused."""
+    old = {"req": "REQ-742", "startedAt": "2026-01-01T00:00:00Z", "phaseHistory": _hist((0, _ts(1))),
+           "agentUsage": [{"phase": 0, "agent": "a", "tokens": None, "at": _ts(1)}]}
+    path = _write(tmp_path, old)
+    assert _run("record-phase", "--state", str(path), "--start").returncode == 0
+    assert json.loads(path.read_text()) == old
+    assert _run("record-phase", "--state", str(path), "--fresh").returncode == 2
+    assert _run("record-phase", "--state", str(path), "--start", "--fresh").returncode == 0
+    fresh = json.loads(path.read_text())
+    assert "phaseHistory" not in fresh and "agentUsage" not in fresh
+    assert fresh["startedAt"] != old["startedAt"] and RO.ISO_Z_RE.match(fresh["startedAt"])
+
+
 # --- REQ-741 BR-21 / ADR-10: the innovate object ---------------------------------------
 
 def _innovate(status, stage="done", run=1, entries=None, **extra):
@@ -1836,7 +2094,8 @@ def test_innovate_object_on_line(tmp_path, monkeypatch):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == list(RO.KEYS)
+    # No phaseHistory or agentUsage here, so REQ-742's two objects are absent.
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents")]
     assert rec["innovate"] == SHIPPED_OBJECT == inn.summary(state)
     assert re.search(r',"elapsed_s":"[0-9]+","innovate":\{"run":"r2","stances":"minimal,ideal,invert",'
                      r'"entries":"minimal:runner-up;ideal:winner;invert:eliminated:gate-files-changed",'
