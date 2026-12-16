@@ -10,8 +10,8 @@ domain: "adlc"
 stack: ["shell", "git"]
 concerns: ["test-reliability", "portability"]
 tags: [id-alloc, id-recheck, test-harness, init-defaultbranch, ls-remote, cloud-session]
-introduced_by: []
-attribution: none
+introduced_by: [REQ-518]
+attribution: manual
 regression_tests: []
 regression_waiver: ""
 ---
@@ -75,8 +75,10 @@ such an environment.
   REQ-518 (`id-alloc.test.sh:52`, `make_remote_with_branch`, 5b69837), REQ-523
   (`:383`, `make_remote_with_artifacts`, 3e31cb5) and REQ-546 (`:46`, `:530`, `:711`,
   18fbb36); `id-recheck-rewrite.test.sh:43` (34a0525, BUG-294) and `id-alloc.test.sh:759`
-  (ee64205) carry no REQ. With 2+ candidates the operator selects; nothing is written
-  until then, so the frontmatter still reads `attribution: none`.
+  (ee64205) carry no REQ. With 2+ candidates the operator selects.
+- Operator selection (2026-12-16): REQ-518, whose `make_remote_with_branch` set up
+  the first bare remote without naming its branch; REQ-523's and REQ-546's remotes
+  repeat that pattern. Recorded as `attribution: manual`.
 
 ## Root Cause
 
