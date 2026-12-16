@@ -789,6 +789,86 @@
       ]
     },
     {
+      "id": "proceed/phases-base-check.md#1:dd771b0b",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "spec",
+        "tasks",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-base-check.md#2:70b58144",
+      "route": "runner",
+      "placeholders": [
+        "ahead_path",
+        "base_phase",
+        "context",
+        "integrationBranch",
+        "state",
+        "tier",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-base-check.md#3:6d38ba49",
+      "route": "runner",
+      "placeholders": [
+        "base_phase",
+        "file",
+        "integrationBranch",
+        "resolved_by",
+        "state",
+        "strategy",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-base-check.md#4:28e73db9",
+      "route": "excised",
+      "reason": "the bounded keep-both fence sources `partials/conflict-bound.sh`, which no exec allow admits: under --exec a base-check conflict is aborted with the abort fence and the run ends `blocked`, `merge-conflict`; the orchestrator trial-merges the PR head itself before its own merge"
+    },
+    {
+      "id": "proceed/phases-base-check.md#5:40c3e3ad",
+      "route": "runner",
+      "placeholders": [
+        "base_phase",
+        "file",
+        "integrationBranch",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
       "id": "wrapup/SKILL.md#1:7e155d18",
       "route": "runner",
       "reach": [

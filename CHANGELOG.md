@@ -37,6 +37,19 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ### Added
 
+- **`/proceed` re-checks its base after each Phase-4 tier, at Phase 5 entry and at Phase 7
+  entry, and merges in work that already landed before review (REQ-747).** A new engine,
+  `tools/adlc/base_check.py`, fetches the integration branch, trial-merges it with
+  `adlc_trial_merge`, and merges a base commit that touches a path the REQ changed, so
+  the panel reviews the code that will ship (LESSON-960). A conflict with merged work is
+  resolved by the run (solo: at most two attempts, checked for markers; `/sprint`: only
+  the bounded keep-both rule) or is halt #3, which now names these points; a conflict
+  with an in-flight REQ ranked ahead stays `blocked`, and one at Phase 7 is never
+  resolved unreviewed. Each check appends a `baseChecks` entry, written by the engine,
+  and Step 0 prints an advisory list of base commits since the spec's date that touch
+  its paths. The fences live in a new companion, `proceed/phases-base-check.md`; the
+  workflow engine runs the same checks, and the exec engine delivers them (no fetch on a
+  sandboxing harness). Phase 8's trial merge is unchanged.
 - **The run-outcome line says how long each `/proceed` phase took, and what each phase's
   agents spent where the harness reports it (REQ-742).** `run_outcome.py` derives
   `phaseSeconds` from `startedAt` and `phaseHistory` at every terminal (reading the

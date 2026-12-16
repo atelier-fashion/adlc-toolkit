@@ -25,7 +25,7 @@ PIPELINE_SOURCES = ("proceed/phases-state.md", "proceed/phases-telemetry.md",
                     "proceed/phase-4-implementation.md", "proceed/phases-6-8-ship.md",
                     "proceed/phases-lite.md", "proceed/phases-cross-family.md",
                     "proceed/phases-arbiter.md", "proceed/phases-adversary.md",
-                    "proceed/phases-tests.md")
+                    "proceed/phases-tests.md", "proceed/phases-base-check.md")
 
 #: Tokens no prompt may hold, with an empty allowlist (BR-24).
 EMPTY_ALLOWLIST = ("adlc_forge_pr_merge", "gh pr merge", "az repos pr", "you own the merge",
@@ -676,6 +676,15 @@ ENGINE_FETCH_FAILED_NOTE = ("The orchestrator's fetch of `origin/<integrationBra
                             "sandbox a fetch has no network and cannot write `FETCH_HEAD`, so "
                             "it fails.")
 
+#: REQ-747 BR-11: the rolling base check on such a harness. Its fetch cannot run in the
+#: sandbox, so the check uses the ref the orchestrator fetched before the launch (when that
+#: fetch succeeded) and records that it fetched nothing. Not :data:`ENGINE_FETCH_NOTE`: this
+#: pair replaces no `git fetch` the text asks for, the fence's own fetch is the engine's.
+BASE_CHECK_SANDBOX_NOTE = ("`<context>` is `exec-sandboxed` in this run: inside the harness's "
+                           "sandbox a fetch has no network, so the check fetches nothing and "
+                           "trial-merges `origin/<integrationBranch>` as the orchestrator "
+                           "fetched it before this launch, and its entry records "
+                           "`fetched: false`.")
 #: BUG-311: what a session on such a harness reads in place of Phase 4's early overlap gate.
 #: The gate sources a partial, which no exec allow admits, and its one use, an early `blocked`,
 #: is the engine's: it trial-merges the PR's head before its own merge (``sprint_exec._trial``),
@@ -730,6 +739,11 @@ SANDBOX_PAIRS = {
          "that resumes in Phase 5\n  fetches it first with `git -C <worktree> fetch origin "
          "<integrationBranch>`.",
          "(LESSON-391).\n  " + ENGINE_FETCH_NOTE),),
+    # REQ-747 BR-11: the base check's own fetch becomes the engine's, made before the launch;
+    # the entry then records `fetched: false`.
+    "proceed/phases-base-check.md": (
+        ("`<context>` is `solo` in a solo run, and `unattended` in subagent mode or an exec run.",
+         BASE_CHECK_SANDBOX_NOTE),),
     "agents/pipeline-runner.md": (
         ("you MUST first `git fetch origin` and re-check against", "you MUST first re-check "
                                                                    "against"),

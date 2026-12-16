@@ -127,6 +127,8 @@ that file's resume table names, and is not a halt point of its own.
 
 Do all the steps below **for every touched repo's PR**:
 
+0. **Base check (REQ-747).** Before anything else, read `proceed/phases-base-check.md` and run its check with `--phase 7`. `none` continues; `merged-base` merges a clean overlap, which you push before step 1 so CI runs on the code that will ship; a conflict is not resolved here in a solo run (legitimate halt #3, R5 `merge-conflict`), and a `/sprint` runner applies only the bounded keep-both rule, else `blocked`; `setup-error` is recorded and continues.
+
 1. Review the full PR diff, read from the local repository: the PR merges the pushed branch into the integration branch, so its diff is the three-dot, rename-aware diff from `origin/<integrationBranch>` to `HEAD`, once both refs are fetched and `HEAD` is the pushed head. Run this fence from that repo's worktree, with the literal values from state (`<worktree>` is `repos[<id>].worktree`, `<branch>` its branch). They sit inside single quotes, so write any `'` in a value as `'\''`:
    ```sh
    wt='<worktree>'; ib='<integrationBranch>'; br='<branch>'

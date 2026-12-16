@@ -215,7 +215,7 @@ If you encounter a blocker that genuinely requires human input:
 
 | Field | Meaning |
 |---|---|
-| `phase` | the phase in which the conflict was resolved (`7` or `8` for a runner's own rebase/merge; the resumed phase for a post-halt resolution). |
+| `phase` | the phase in which the conflict was resolved (`7` or `8` for a runner's own rebase/merge; `4`, `5` or `7` for a rolling base check, REQ-747, whose entry the base-check engine's resolved verb writes; the resumed phase for a post-halt resolution). |
 | `files` | the conflicting paths, as reported by git. |
 | `resolvedBy` | `runner` \| `user` \| `orchestrator`. `orchestrator` is reserved — the `/sprint` unblock pass never resolves (REQ-485 BR-4), so today it is never written; a clean auto-rebase is not a resolution and appends nothing. |
 | `strategy` | how it was resolved. Use `both-sides-append` when every hunk was two sides adding lines at one point and both were kept; otherwise describe it (`manual`, `took-ours`, …). This is what makes a later decision to restrict runner resolution *measurable*. |
@@ -255,7 +255,7 @@ else
 fi
 ```
 
-The reason the bound is this narrow: one of REQ-594's conflicts on 2026-08-31 was a both-sides-append on `run.sh`'s harness list. Had the resolution taken one side, a whole test harness would have stopped running with every downstream check still green — a harness that is no longer enumerated does not fail, it ceases to exist. Keep-both with verification is the only resolution that cannot do that; anything needing judgment about *which* side is right is a human's call. The `/sprint` orchestrator's own unblock pass is unchanged and still never resolves (BR-4) — this rule is about **your** branch in **your** Phase 7/8, and nothing else.
+The reason the bound is this narrow: one of REQ-594's conflicts on 2026-08-31 was a both-sides-append on `run.sh`'s harness list. Had the resolution taken one side, a whole test harness would have stopped running with every downstream check still green — a harness that is no longer enumerated does not fail, it ceases to exist. Keep-both with verification is the only resolution that cannot do that; anything needing judgment about *which* side is right is a human's call. The `/sprint` orchestrator's own unblock pass is unchanged and still never resolves (BR-4) — this rule is about **your** branch in **your** Phase 7/8, and nothing else. The same bound governs a conflict the rolling base check (REQ-747) reports after a Phase-4 tier or at Phase 5 or 7 entry: run its check with `--unattended`, and resolve only as `proceed/phases-base-check.md` "A conflict" says for a `/sprint` runner.
 
 ## Input
 
