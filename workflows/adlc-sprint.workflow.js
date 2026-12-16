@@ -5003,7 +5003,7 @@ function tierCheckFixPrompt(id, worktree, failures) {
 
 // tierCheck — REQ-746 BR-8, BR-9. Returns true when the tier passes; otherwise a `blocked`
 // terminal ('tier-check'). At most TIER_CHECK_MAX_LEAVES check leaves; a fix leaf between.
-async function tierCheck(id, P, worktree, repos, group, index) {
+async function tierCheck(id, P, worktree, repos, group, tier) {
   let lastFailures = [];
   for (let round = 1; round <= TIER_CHECK_MAX_LEAVES; round++) {
     let report = null;
@@ -5019,7 +5019,7 @@ async function tierCheck(id, P, worktree, repos, group, index) {
     }
     lastFailures = report && Array.isArray(report.failures) ? report.failures : [];
     const next = tierCheckNext(report);
-    log(`${id} Phase 4: tier ${index} check round ${round} — ${next}`);
+    log(`${id} Phase 4: tier ${tier} check round ${round} — ${next}`);
     if (next === 'pass') return true;
     if (next !== 'fix' || round === TIER_CHECK_MAX_LEAVES) break;
     try {
@@ -5321,7 +5321,8 @@ async function implement(id, P, worktree, tasks, taskLessonSets, repos) {
         // Default subagent (no agentType) — a generic state-write IO worker.
       });
     }
-    const tierOk = await tierCheck(id, P, worktree, repos, groups[g], g);
+    const tierNo = typeof groups[g][0].tier === 'number' ? groups[g][0].tier : 0;
+    const tierOk = await tierCheck(id, P, worktree, repos, groups[g], tierNo);
     if (tierOk !== true) return tierOk; // a `blocked` terminal: the next tier never starts
   }
 
