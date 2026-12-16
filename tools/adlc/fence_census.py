@@ -135,6 +135,12 @@ EXCISED = {
     "proceed/phases-telemetry.md#3": (
         "the findings record is your own JSON, and the runner binds no here-document: carry "
         "the Phase-5 findings in your final report instead"),
+    # REQ-747: the bounded keep-both fence sources a partial, which no exec allow admits.
+    "proceed/phases-base-check.md#4": (
+        "the bounded keep-both fence sources `partials/conflict-bound.sh`, which no exec allow "
+        "admits: under --exec a base-check conflict is aborted with the abort fence and the run "
+        "ends `blocked`, `merge-conflict`; the orchestrator trial-merges the PR head itself "
+        "before its own merge"),
     "manifest/SKILL.md#2": (
         "the in-flight manifest is advisory, and the /sprint orchestrator ranked this batch "
         "before launch, as Step 0 item 4 says for a sprint run; an absent verdict never blocks"),
@@ -300,6 +306,17 @@ PLACEHOLDERS = dict([
         scope="adversary-dispositions"),
     _ph("adversary-verdicts", "adversary_verdicts", _PATH, path=True,
         scope="adversary-verdicts"),
+    # REQ-747 (proceed/phases-base-check.md): the check point, the Phase-4 tier (empty at
+    # Phase 5 and 7), who is present, the in-flight footprint globs of REQs ranked ahead (none
+    # is no flag), each conflicted path, and how a conflict was resolved. The engine
+    # validates each again; none reaches a shell.
+    _ph("phase", "base_phase", r"[457]"),
+    _ph("tier", "tier", r"(?:[0-9]{1,3})?"),
+    _ph("context", "context", r"solo|unattended|exec-sandboxed"),
+    _ph("ahead-path", "ahead_path", r"[A-Za-z0-9_*?\[\]./-]{1,300}", multi=True, path=True),
+    _ph("path", "file", _REL_OR_ABS, multi=True, path=True),
+    _ph("runner|user", "resolved_by", r"runner|user"),
+    _ph("strategy", "strategy", r"manual|both-sides-append"),
 ])
 #: Literal tokens the text tells the model to replace, treated as placeholders.
 LITERAL_PLACEHOLDERS = dict([
@@ -1324,6 +1341,8 @@ TOOLKIT_EXECUTABLES = {
 #: (REQ-743: the full-suite gate runs git and the suites' runners).
 TOOLKIT_SCRIPTS_BY_PATH = {
     "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
+    # REQ-747: the rolling base check runs git and the toolkit's own trial-merge partial.
+    "tools/adlc/base_check.py": ("tools/adlc/base_check.py", "partials/trial-merge.sh"),
     # REQ-746: the task lint and the Phase-4 tier check (`git merge-base`, `git diff`).
     "tools/adlc/task_lint.py": ("tools/adlc/task_lint.py",),
 }

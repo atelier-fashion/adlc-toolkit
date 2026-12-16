@@ -260,7 +260,19 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    then `blocked(id, 'test-failures', …)`. The engine itself counts the attempts in the
    state file's `testsGate`. The implement and fix prompts run targeted mode.
 
-10. **The tier check (REQ-746).** `implement()` splits its tier-ordered tasks into tier
+10. **The rolling base check (REQ-747).** `baseCheck()` runs one shell leaf per touched
+   repo (`BASE_CHECK`) with `base_check.py check --unattended`
+   (`proceed/phases-base-check.md`): after each Phase-4 tier but the last
+   (`tierBoundaries`, so never mid-tier), before the Phase-5 LessonSet, and before
+   `cleanupAndWatchCI` at Phase 7. The pure `baseCheckNext` reads `continue` only from
+   exit 0 with `base-check: none` or `merged-base`, `resolve` from exit 1 with
+   `base-check: conflict`, `setup-error` from exit 3 (logged; the run continues), and
+   everything else as blocked. A conflict runs one leaf with the bounded keep-both rule,
+   then `resolved` or `abort`; anything but a `merged-base` from it is
+   `blocked(id, 'merge-conflict', …)`. A merged base runs one `task-implementer` leaf in
+   targeted mode. The engine writes every `baseChecks` record.
+
+11. **The tier check (REQ-746).** `implement()` splits its tier-ordered tasks into tier
    groups (`tierGroups`) and, after the last task of each, `tierCheck()` runs one shell
    leaf (`TIER_CHECK`) with two fences from ToolkitRoot: `task_lint.py tier-check`
    (spelling variants of the `## Shared Contracts` values) and `test_baseline.py diff`

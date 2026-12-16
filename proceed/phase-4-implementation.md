@@ -62,7 +62,7 @@ acceptance criteria, after a fresh retrieval: `proceed/phases-lite.md`
    - **`tests-diff: fail`**: fix each `NEW` and `VACUOUS` line as targeted mode says, commit, and run both checks again.
    - **`tier-check: error`** (exit 2), or `tests-diff: unjudged` or `error`: correct what the line names and run it again. It is never a pass.
 
-   A violation is fixed before the next tier starts. When two fix attempts have not cleared it, it is the "test failures" error handling (`proceed/SKILL.md` Error Handling), not a new halt point. Log one line per tier: `Tier <n> check: <the tier-check verdict line>; <the tests-diff verdict line>`.
+   A violation is fixed before the next tier starts. When two fix attempts have not cleared it, it is the "test failures" error handling (`proceed/SKILL.md` Error Handling), not a new halt point. Log one line per tier: `Tier <n> check: <the tier-check verdict line>; <the tests-diff verdict line>`. The tier check runs before the rolling base check below (REQ-747), so it judges the tier against the base the tier was built on.
 7. **A value Shared Contracts does not list (REQ-746 BR-7).** An implementer never invents a value another task shares: it reports the value it needed. Before the next tier starts, add the entry to `architecture.md`'s `## Shared Contracts` table with its exact spelling, kind, producers and consumers, add its name to `contracts:` in the tasks that use it, and commit both in the primary worktree as `docs(REQ-xxx): shared contract <name>`. Log one line, `Shared Contracts: added <name> for <TASK-xxx>`, and continue: this is a log step, not a halt point. The tier check reads the amended section, and Phase 5 reviews the entry with the rest of the diff.
 
 **Main conversation mode** — parallel execution:
@@ -78,6 +78,8 @@ If this harness can run subagents, dispatch these agents in parallel; if it cann
 - Execute tasks one at a time in cross-repo dependency order
 - Implement each task directly in your own context (do not dispatch agents), cd-ing into the target worktree for each task
 - Compute each task's LessonSet before implementing it, exactly as in main mode, and follow the implementer's acknowledgement rule yourself
+
+**Rolling base check (REQ-747).** After each tier completes, once every agent of the tier has returned and before the next tier starts (subagent mode: after each task's commit), run the check in `proceed/phases-base-check.md` with `--phase 4` and that tier. Read that file and follow it. It merges base work that touches this REQ's paths between tiers only, never while an implementer runs (BR-6), and a conflict there is resolved or halts as that file says.
 
 **End-of-phase log**: After each tier completes, emit one line listing finished tasks with their target repos (e.g., `TASK-003 [api] ✓`) and any task-level failures (failed tasks are also written to `phase4.failedTasks`), then each finished task's lessons line (REQ-647 BR-10), recomputed from the state record so it says whether lessons landed while the task ran:
 

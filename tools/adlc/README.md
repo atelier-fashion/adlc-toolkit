@@ -2053,6 +2053,43 @@ base. A stuck test never stalls the gate and never passes it.
 `tmp_path`, `ADLC_HOME` sandboxed), and `partials/tests/tests-diff.test.sh` for the
 wrapper.
 
+## `base_check.py` (REQ-747)
+
+The rolling base check. Skill fences run the installed toolkit's copy directly
+(`proceed/phases-base-check.md`); the workflow engine's leaves run the same command.
+Standard library only; the trial merge is the toolkit's own `partials/trial-merge.sh`.
+
+```bash
+python3 tools/adlc/base_check.py check     --root WT --integration-branch IB --state FILE --phase {4,5,7} [--tier N] [--context solo|unattended|exec-sandboxed] [--ahead-path GLOB]...
+python3 tools/adlc/base_check.py resolved  --root WT --integration-branch IB --state FILE --phase P --file PATH... --resolved-by runner|user --strategy manual|both-sides-append
+python3 tools/adlc/base_check.py abort     --root WT --integration-branch IB --state FILE --phase P --file PATH...
+python3 tools/adlc/base_check.py footprint --root WT --integration-branch IB --spec FILE [--tasks-dir DIR]
+```
+
+`check` fetches `origin/IB` (not under `exec-sandboxed` or `--no-fetch`), trial-merges
+it, and computes the overlap: the paths changed by both `merge-base..origin/IB` and
+`merge-base..HEAD`. A clean overlap is merged with a merge commit. A conflict on an
+`--ahead-path` (an in-flight REQ ranked ahead), or at Phase 7 in a solo run, is
+`blocked` with nothing merged; any other conflict is left in progress for the caller.
+
+| Verb | First line | rc |
+|---|---|---|
+| `check` | `base-check: none` / `merged-base` | 0 |
+| `check` | `base-check: conflict` (one `CONFLICT <path>` line each) | 1 |
+| `check` | `base-check: setup-error — …` (a failed fetch, a dirty tree, a merge that cannot start) | 3 |
+| `check` | `base-check: blocked — in-flight` / `phase-7-conflict` | 4 |
+| `resolved` | `base-check: merged-base` / `not resolved` (one `PROBLEM` line each) | 0 / 1 |
+| `abort` | `base-check: blocked — unresolved` | 0 |
+| `footprint` | `base footprint: …` (advisory; `BASE-MOVED <sha> <subject>` lines) | 0 |
+| any but `footprint` | `base-check: error`, then one reason line | 2 |
+
+Every outcome but `conflict` appends one `baseChecks` entry to `--state`; `resolved`
+also appends the `conflictsResolved` entry, in the same atomic write.
+
+**Tests.** `tools/adlc/tests/test_base_check.py` (a bare origin and a clone under
+`tmp_path`, real fetches and merges) and `tools/adlc/tests/test_req747_base_check_exec.py`
+(the exec delivery).
+
 ## `task_lint.py` (REQ-746)
 
 One stdlib engine for two pipeline questions, run from ToolkitRoot (never a copy in the

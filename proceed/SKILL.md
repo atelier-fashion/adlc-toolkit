@@ -23,7 +23,7 @@ You are in subagent mode if you were explicitly told so in your launch prompt.
 
 1. **Validation fails 3 times at any gate** (Phase 1 or Phase 3) — surface blockers.
 2. **Reflector surfaces user-facing questions** (Phase 5, Step C item 4), or the adversary's open questions in Phase 1 (`proceed/phases-adversary.md` "Step 6", R5 token `adversary-questions`), or on the lite lane a non-empty `questions:` section from `lite-reviewer` — surface as a numbered list and wait. A `/sprint` runner or an exec run has no operator: it ends `blocked` with the Phase-1 questions (REQ-740 BR-5).
-3. **Merge conflicts during rebase** (Phase 8 / wrapup) — surface conflicts and wait.
+3. **Merge conflicts during rebase** (Phase 8 / wrapup) — surface conflicts and wait. The same halt covers a conflict merging the integration branch at a Phase-4 tier boundary, at Phase 5 entry or at Phase 7 entry (`proceed/phases-base-check.md`, REQ-747), with the same R5 token `merge-conflict`; a solo run halts on a Phase-4 or Phase-5 one only when it cannot be resolved.
 4. **The lane check fails on a forced-lite REQ in a solo run** (lite lane, `proceed/phases-lite.md` "The lane check") — list the failing rules as a numbered question: escalate, or keep lite. In subagent mode (a `/sprint` runner, with no operator present) the same failure escalates instead and never halts (REQ-652 BR-8).
 5. **The fixer disputes an `upheld` arbiter verdict in a solo run** (Phase 5 Step C, `proceed/phases-arbiter.md` "Step C") — name the finding and ask the operator; R5 token `arbiter-dispute`. A `/sprint` runner or an exec run has no operator: it fixes the finding and never halts (REQ-723 BR-7).
 
@@ -170,6 +170,8 @@ End-of-phase log: "Architecture and tasks validated."
 
 **Precise overlap gate (REQ-483, early / best-effort).** Before implementing, `git -C <worktree> fetch origin <integrationBranch>` (refresh the base — the Step-0 fetch is stale by now), then source `partials/trial-merge.sh` (the guarded spelling from conventions.md "Bash in skills") and run `adlc_trial_merge "<worktree>" origin/<integrationBranch>`. On **rc=1** (real conflict) with an in-flight REQ ranked **ahead** in `/manifest`'s verdict → return the `blocked` terminal now, rather than sinking implementation effort into a branch that must rebase (BR-9). **rc=0** (clean — including a footprint overlap that merges clean) does NOT block (BR-7); **rc=2/3** (precondition / unfetched ref) is a setup error, not a conflict — surface it, never as `blocked`. This early gate is best-effort (an overlapping branch may not have code yet); the **authoritative** gate is Phase 8 pre-merge. If the Step-0 `/manifest` verdict isn't in context (post-compression), re-run `/manifest` with `MANIFEST_SKIP_FETCH=1` first — a stale/absent verdict must not block.
 
+**Rolling base check (REQ-747).** After each tier (subagent mode: after each task), with no implementer running, run the check in `proceed/phases-base-check.md`: it re-fetches the base, trial-merges it, and merges in base work that touches this REQ's paths, so later tiers and the panel build on the code that will ship. Read `proceed/phases-base-check.md` and follow it before you continue. It holds the check's fences and what each verdict does, at every check point. Nothing in this file replaces it.
+
 Execute the task graph across all touched-repo worktrees. Each task runs in
 `repos[<task.repo>].worktree`. Track per-task progress in `phase4.currentTask`
 / `completedTasks` / `failedTasks` so a mid-phase compression resumes exactly.
@@ -202,6 +204,8 @@ escalates (trigger `implementer`). See `proceed/phases-lite.md` "Phase 4 (lite)"
 **Gate**: `currentPhase` must be `5`. After completion: append `5`, set `currentPhase=6`.
 
 **Goal**: Self-assess AND multi-agent review the implementation, then fix all findings in a single consolidated pass.
+
+**Base check at entry (REQ-747), full lane:** before the diffs are gathered, run the check in `proceed/phases-base-check.md` with `--phase 5`, so the panel never reviews against a base older than this fetch.
 
 **Lite lane:** none of the rest of this phase runs: no delegate pre-pass, no skill flag or telemetry, no reflector, no panel. Run `proceed/phases-lite.md` "Phase 5 (lite)" instead (its findings are recorded with R3 too): one `lite-reviewer` pass over the diff against `origin/<integrationBranch>` with the fresh retrieval set, one fix pass, then the lane check on the fixed, pushed diff. A non-empty `reversals:` section escalates (trigger `reversal`), and so does a non-empty `out_of_lane:` (trigger `implementer`); `unmet` and `partial` rows in `coverage` are must-fix findings; a non-empty `questions:` is legitimate halt #2.
 
@@ -437,6 +441,7 @@ Architecture or Reflection sections (`proceed/phases-lite.md`, BR-13).
 <!-- companion: proceed/phases-6-8-ship.md -->
 **Gate**: `currentPhase` must be `7`. After completion: append `7`, set `currentPhase=8`.
 
+First run the base check (`proceed/phases-base-check.md`, `--phase 7`): a clean overlap is merged and pushed; a conflict here is halt #3 (solo).
 Lightweight per-PR sanity check — review already ran in Phase 5, do NOT
 re-run `/review` (`/adlc:review` on the plugin install). For every PR: review
 the local diff from `origin/<integrationBranch>` to the pushed `HEAD`, catch
