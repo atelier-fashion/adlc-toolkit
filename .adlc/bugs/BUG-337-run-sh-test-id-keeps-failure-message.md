@@ -1,7 +1,7 @@
 ---
 id: BUG-337
 title: "test_baseline.py's run-sh parser keeps a check's whole FAIL text as its test ID, so a check whose message carries a random path reads NEW on every run"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-16
 updated: 2026-12-16
@@ -184,3 +184,15 @@ when regression tests are off for the project)
   A failure shared with the base reads `still` (exit 0), and one that starts passing reads
   `fixed`.
 - `tools/adlc/README.md`: the run-sh ID format and how the cache is invalidated.
+
+## Deployment
+
+- Merged: PR #470, squash commit `0f0f553`, on 2026-12-16.
+- No deploy target. The toolkit is not deployed through Cloud Run or iOS, so the fix
+  takes effect when an installed toolkit updates to `0f0f553` or later. Baselines
+  cached under the old engine hash are not reused.
+- Lesson: `.adlc/knowledge/lessons/LESSON-973-a-test-id-names-the-test-not-its-output.md`.
+- Follow-ups, left to harness owners because `partials/tests/` was out of scope:
+  `id-alloc.test.sh`'s two-clone race check prints different names on a pass and on a
+  failure, `hooks.test.sh` puts a timing in a check's name (`ended in 3s`), and
+  `tests-diff.test.sh`'s two `select|0` rows print the same check names.
