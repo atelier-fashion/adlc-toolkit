@@ -60,6 +60,34 @@ def test_exclusions_carry_a_reason(path):
     assert isinstance(result, classify.Excluded) and result.reason
 
 
+def test_innovate_files_excluded():
+    """REQ-741 BR-24: an `/innovate` run leaves `innovation-report.md` and
+    `gate-manifest.json` beside the spec. Each is excluded with its own reason, and a
+    spec directory that holds them classifies every other file exactly as before."""
+    spec = ".adlc/specs/REQ-741-innovate-competing-teams-engine/"
+    report = classify.classify(spec + "innovation-report.md")
+    manifest = classify.classify(spec + "gate-manifest.json")
+    assert isinstance(report, classify.Excluded) and "innovation report" in report.reason
+    assert isinstance(manifest, classify.Excluded) and "gate manifest" in manifest.reason
+    # Benign: the other files of the same directory keep their kinds and reasons.
+    assert tuple(classify.classify(spec + "requirement.md")) == ("requirement", "REQ-741", "")
+    assert tuple(classify.classify(spec + "architecture.md")) == \
+        ("architecture", "REQ-741/architecture", "REQ-741")
+    assert tuple(classify.classify(spec + "tasks/TASK-375-census-docs-and-dogfood.md")) == \
+        ("task", "REQ-741/TASK-375", "REQ-741")
+    assert classify.classify(spec + "adversary-report.md").reason == "adversary report"
+    assert classify.classify(spec + "pipeline-state.json").reason == \
+        "pipeline state (machine-local)"
+    # The evidence a dogfood run keeps is a dogfood capture, whatever file it copies.
+    assert classify.classify(spec + "dogfood-innovate/innovation-report.md").reason == \
+        "dogfood capture (another project's artifacts, kept as evidence)"
+    # Must not fire on neighbours: these stay unmapped, so the export still refuses them.
+    for path in (spec + "innovation-report.md.bak", spec + "tasks/innovation-report.md",
+                 spec + "tasks/gate-manifest.json", ".adlc/gate-manifest.json",
+                 spec + "innovate-comparator.json", spec + "gate-manifest.json.orig"):
+        assert classify.classify(path) is None, path
+
+
 def test_context_architecture_is_never_an_architecture_record():
     assert isinstance(classify.classify(".adlc/context/architecture.md"), classify.Excluded)
 

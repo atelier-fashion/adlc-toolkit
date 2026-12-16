@@ -837,6 +837,9 @@ LANE_SITES = (
     "templates/requirement-template.md",
     "agents/lite-reviewer.md",
     "architect/SKILL.md",
+    # REQ-741: /innovate runs a lite spec's Phase 0 as `--full`; its companions are
+    # scanned with it.
+    "innovate/SKILL.md",
 )
 # A value is a quoted string or a bare lowercase token. Anything else after the
 # key (`{`, `<`, a backtick) is a placeholder or a structure, not a value, and is

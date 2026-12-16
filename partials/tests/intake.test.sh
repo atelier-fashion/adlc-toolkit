@@ -592,7 +592,7 @@ done
 # Excluded because they are OUTPUTS of intake, not inputs to it. Provenance and
 # Retrieved Context genuinely appear as '## ' headings in the template's guidance
 # comments, so these exclusions are load-bearing, not defensive.
-for skip in "Description" "Assumptions" "Open Questions" "Retrieved Context" "Provenance"; do
+for skip in "Description" "Assumptions" "Open Questions" "Retrieved Context" "Provenance" "Innovation Brief"; do
   absent "sections exclude '$skip'" "$skip" "$SECTIONS"
 done
 check "sections count" "5" "$(printf '%s\n' "$SECTIONS" | grep -c .)"

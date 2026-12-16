@@ -37,6 +37,33 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ### Added
 
+- **`/innovate REQ-xxx`: a competing-teams bake-off for one validated spec (REQ-741).**
+  For a REQ whose best design is uncertain, two to four teams build the same spec in
+  their own worktrees, each under a different stance (the roster is `minimal`,
+  `ideal` and `invert`; the spec's new optional `## Innovation Brief` section names
+  the fixed interface, the open axes, the weighted criteria, any benchmarks and the
+  stances, and `/validate` checks it when present). Phase 0 and Phase 1 run as
+  `/proceed` runs them, the spec attack included. Before any team starts, a new
+  `tester` agent that belongs to no team writes the gate suite and the interface
+  stubs, and `tools/delegate/innovate_gate.py gate-check` refuses the suite as a gate
+  if any acceptance test passes or fails to load on the gate commit. Each finished
+  entry then runs the gate (`entry-check`), and code eliminates what fails, with a
+  reason from a closed vocabulary. The adversary attacks each survivor's diff, a new
+  read-only `comparator` agent returns a cited value per entry and criterion, and
+  `tools/delegate/innovate.py` checks every citation (a value that does not check out
+  is shown `unverified`), computes the totals and recommends an entry or declares a
+  tie. The operator picks; the REQ branch is fast-forwarded to the winner, which
+  continues at `/proceed` Phase 5, and every losing branch is kept and recorded in
+  `innovation-report.md`. While a bake-off is in progress or stopped, `/proceed`,
+  every `/sprint` engine and the exec engine refuse the REQ, and `/status` shows it
+  under **Bake-offs**. The run-outcome line gains an `innovate` object. Teams run in
+  parallel through the new `workflows/adlc-innovate.workflow.js` when the Workflow
+  tool is invocable, else through the Agent tool; `/innovate` is interactive only and
+  refuses a harness that cannot dispatch subagents. Each team is a `pipeline-runner`
+  in its new Team mode. New: `innovate/`, `agents/tester.md`, `agents/comparator.md`,
+  `tools/delegate/innovate.py`, `tools/delegate/innovate_gate.py`,
+  `workflows/adlc-innovate.workflow.js`. Re-run `/init` to vendor the new workflow
+  and agents and to gitignore `.adlc/specs/*/innovate-*.json`.
 - **`/proceed` attacks every validated spec with the adversary (REQ-740).** On the full
   lane, once `/validate` approves a spec in Phase 1, the `adversary` agent attacks it
   with its spec lens before `/architect` runs. Its reply is one JSON object in the

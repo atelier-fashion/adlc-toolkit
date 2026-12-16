@@ -1,7 +1,9 @@
 # `workflows/` — Dynamic Workflow scripts
 
-This directory holds the deterministic **Workflow scripts** the toolkit's
-workflow engine runs (the `adlc-sprint` engine). A Workflow script owns control
+This directory holds the deterministic **Workflow scripts** the toolkit runs
+through the Workflow tool: the `adlc-sprint` engine behind `/sprint --workflow`,
+and the `adlc-innovate` team fan-out behind `/innovate` (see
+[below](#adlc-innovateworkflowjs--the-innovate-team-fan-out-req-741)). A Workflow script owns control
 flow — sequence, fan-out, loops, merge ordering — and dispatches agents as
 leaves; it carries no business prose. See REQ-474 (`/sprint` two-engine
 re-platform) and the spec's ADR-2 / ADR-7.
@@ -250,13 +252,58 @@ The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
 the sentinel-delimited section with the runtime globals absent.
 
+## `adlc-innovate.workflow.js` — the `/innovate` team fan-out (REQ-741)
+
+`/innovate` runs its competing teams through this script when the Workflow tool is
+invocable, and through one Agent-tool dispatch per team otherwise (BR-22). It has the
+same shape as the engine: `export const meta` first (name `adlc-innovate`, one phase,
+"Teams — Phases 2 to 4 per stance"), a PURE block behind the same sentinels ending in
+the same guarded export, then the orchestration. It dispatches only `pipeline-runner`
+leaves, and does no git, file or state work: `/innovate` cuts every entry branch and
+worktree before it runs, and records each result after it with `innovate.py team-done`.
+
+- **Args.** `args.teams` is `[{stance, worktree, branch, prompt}]`, one entry per team to
+  dispatch, each `prompt` rendered by `innovate.py team-prompt`, the one prompt builder
+  (ADR-9: the runtime has no shell or filesystem, so it cannot build one). A resume passes
+  only the unfinished teams, so a run given one team dispatches one leaf (BR-23).
+  `args.agentNamespace` is the engine's (see [below](#the-agent-namespace-argsagentnamespace)),
+  read once and validated by the same `normalizeAgentNamespace`.
+- **The isolation check.** Before any `agent()`, the pure `checkIsolation(teams)` checks
+  the prompts again: a second guard, not a second builder (BR-11, AC-12). It refuses when
+  any team's prompt names another team's `worktree` or `branch`, matched only at a
+  boundary (followed by `/`, whitespace, a quote or the end), as `innovate.py
+  check-prompts` matches, so stances `ideal` and `ideal-x` both pass. It also refuses a
+  team list that is empty or longer than four, a team missing a field, a stance that
+  fails `^[a-z][a-z0-9-]{1,30}$`, is reserved (`gate`) or repeats, and two teams sharing a
+  worktree or a branch. A reason names a team by its stance only once the stance passed
+  the slug check. On a refusal the script dispatches nothing and returns
+  `{refused: <reason>}`.
+- **The fan-out.** One `parallel()` over the teams, each leaf
+  `agent(prompt, {agentType: agentTypeFor('pipeline-runner', AGENT_NS), schema:
+  TEAM_RESULT, label: 'team-' + stance})`. `TEAM_RESULT` is closed: `stance`, `outcome`
+  (`built` or `halted`) and an optional `reason`, the Team-mode runner's `TEAM RESULT:`
+  line. Each leaf is wrapped in its own `try`, so one team's throw or `halted` never
+  stops another (BR-11, AC-6).
+- **The return.** `{results}`, one per team in the order of `args.teams`, through
+  `normalizeResult(stance, value)`: `built`, or `halted` with its reason; a leaf that
+  threw or returned null is `{stance, outcome: 'error', reason: 'no-result'}`, a result
+  naming another stance is `error` / `stance-mismatch`, and any other outcome is `error`
+  / `bad-outcome`. `innovate.py team-done --outcome error` records `error` as
+  `no-output`.
+- **`agentTypeFor`, `normalizeAgentNamespace` and `AGENT_NAMESPACES`** are copies of the
+  engine's, and `tests/innovate.test.js` holds all three byte-identical.
+- **Vendoring.** `/init` copies `workflows/*.workflow.js`, so the existing glob vendors
+  this file into `.adlc/workflows/` with no change of its own.
+
 ## Contents
 
 | File | Role |
 |------|------|
 | `adlc-sprint.workflow.js` | The `adlc-sprint` engine — ONE self-contained file: `meta` first, the inlined PURE block (schemas + helpers behind the sentinels), then the control-flow orchestration that dispatches `agent()` leaves for all I/O. Runs only inside the Workflow runtime. |
+| `adlc-innovate.workflow.js` | The `adlc-innovate` team fan-out behind `/innovate` (REQ-741): `meta` first, the PURE block (`TEAM_RESULT`, `checkIsolation`, `normalizeResult`, the engine's `agentTypeFor`), then one `pipeline-runner` leaf per team in `parallel()`. Refuses with `{refused}` before any dispatch when a prompt names another team; otherwise returns `{results}`. |
 | `tests/_load-pure.js` | Reusable `vm` loader: reads the `// ==== BEGIN/END PURE ====` section of a self-contained workflow script and evaluates it with the runtime globals absent, returning its `module.exports` so `node:test` can cover the pure logic with no build step. |
 | `tests/helpers.test.js` | `node:test` unit tests for the inlined pure helpers (the LESSON-008 citation boundary, the BR-7 consolidation gate, the BR-12 max-5 bound, cross-REQ merge grouping), loaded via `_load-pure.js`. Run: `node --test 'workflows/tests/*.test.js'`. See [`tests/README.md`](tests/README.md). |
+| `tests/innovate.test.js` | `node:test` tests for `adlc-innovate.workflow.js`: its pure section through `_load-pure.js`, and its orchestration run from source with a scripted `agent` and `parallel`. |
 
 ## How `workflows/` is reached on both install routes (REQ-669)
 
@@ -293,7 +340,8 @@ Why the local copy? Claude Code's sandbox blocks `Read` from paths outside the
 current working directory. When the engine runs inside a git worktree (e.g.
 `.worktrees/REQ-xxx/`), `$ADLC_TOOLKIT_ROOT/workflows/*` is outside it on either
 route, so it is unreadable by subagents and any mid-skill `Read`. `/init` therefore vendors the **runtime
-files only** — `adlc-sprint.workflow.js` and this `README.md` — into the
+files only** — every `*.workflow.js` (by glob: `adlc-sprint.workflow.js`,
+`adlc-innovate.workflow.js`) and this `README.md` — into the
 consumer's `.adlc/workflows/` (alongside `templates/` and `partials/`) so the
 engine works identically in a main checkout and in a worktree.
 
@@ -330,7 +378,8 @@ So `/sprint` decides, and passes it in:
   off its own text: Claude Code substitutes `${CLAUDE_PLUGIN_ROOT}` in a plugin
   skill before the fence runs, so a non-empty value means plugin. Keep it
   identical on every `resumeFromRunId` relaunch, like `reqs` and
-  `integrationBranch`.
+  `integrationBranch`. `/innovate` passes the same argument to
+  `adlc-innovate.workflow.js`, by the same rule.
 - The script reads it **once**, at the top of the orchestration, through the
   pure `normalizeAgentNamespace`. Only the frozen `AGENT_NAMESPACES` values, `""`
   (or an absent value) and `"adlc:"`, are accepted. Anything else, a well-shaped
