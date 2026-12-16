@@ -1,7 +1,7 @@
 ---
 id: BUG-333
 title: "Under /sprint --workflow, a REQ re-run after an adversary-findings hold restarts the spec attack from the top instead of the recorded stage, so it cannot leave Phase 1"
-status: open
+status: resolved
 severity: high
 created: 2026-12-16
 updated: 2026-12-16
@@ -133,3 +133,15 @@ when regression tests are off for the project)
   the stage leaf (`absent`) in the shared answerers and two label lists.
 - `sprint/SKILL.md`: step 4 says an `adversary-findings` re-run goes on from the recorded
   stage.
+
+## Deployment
+
+- Merged: #456, squash `ffe477a`, 2026-12-16.
+- No deploy target: the toolkit has no staging, production or iOS deploy. It ships when
+  `main` moves.
+- Regression tests: off for this project. Set `bugfix.regression_test: required` in
+  `.adlc/config.yml` to turn them on. The BUG-333 tests in `workflows/tests/helpers.test.js`
+  were added anyway.
+- Lesson: `.adlc/knowledge/lessons/LESSON-968-journal-replay-is-not-a-resume.md`. A journal
+  replay is not a resume: a hold with no answer site is cleared by a fresh run, so the engine
+  reads the recorded stage first.
