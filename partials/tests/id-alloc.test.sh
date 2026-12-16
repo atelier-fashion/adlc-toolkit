@@ -575,14 +575,14 @@ echo 100 > "$HB/.claude/.global-next-req"
 wait
 RAV=$(cat "$SBX/ra"); RBV=$(cat "$SBX/rb")
 if { [ "$RAV" = 100 ] && [ "$RBV" = 101 ]; } || { [ "$RAV" = 101 ] && [ "$RBV" = 100 ]; }; then
-  pass "two-clone race: one wins 100, the other transparently gets 101 ($RAV, $RBV)"
+  pass "two-clone race: one wins 100, the other transparently gets 101 (got $RAV, $RBV)"
 else
-  fail "two-clone race distinct 100/101 (got '$RAV','$RBV')"
+  fail "two-clone race: one wins 100, the other transparently gets 101 (got '$RAV','$RBV')"
 fi
 RREFS=$(git ls-remote "$SHARED_BARE" 'refs/adlc/ids/req/*' | grep -oE 'req/[0-9]+' | sort | tr '\n' ' ')
 case "$RREFS" in
-  *req/100*) case "$RREFS" in *req/101*) pass "two-clone race: both reservation refs on remote ($RREFS)";; *) fail "missing req/101 ref (got: $RREFS)";; esac ;;
-  *) fail "missing req/100 ref (got: $RREFS)" ;;
+  *req/100*) case "$RREFS" in *req/101*) pass "two-clone race: both reservation refs on remote (got: $RREFS)";; *) fail "two-clone race: both reservation refs on remote (got: $RREFS)";; esac ;;
+  *) fail "two-clone race: both reservation refs on remote (got: $RREFS)" ;;
 esac
 cleanup
 
@@ -680,9 +680,9 @@ git -C "$SIB" push origin "${SOBJ}:refs/adlc/ids/assume/999" >/dev/null 2>&1
 wait
 AAV=$(cat "$SBX/aa"); ABV=$(cat "$SBX/ab")
 if { [ "$AAV" = 1 ] && [ "$ABV" = 2 ]; } || { [ "$AAV" = 2 ] && [ "$ABV" = 1 ]; }; then
-  pass "ASSUME two-clone race: one wins 1, the other gets 2 ($AAV, $ABV)"
+  pass "ASSUME two-clone race: one wins 1, the other gets 2 (got $AAV, $ABV)"
 else
-  fail "ASSUME two-clone race 1/2 (got '$AAV','$ABV')"
+  fail "ASSUME two-clone race: one wins 1, the other gets 2 (got '$AAV','$ABV')"
 fi
 if [ -n "$AAV" ] && [ -n "$ABV" ] && [ "$AAV" -lt 999 ] && [ "$ABV" -lt 999 ]; then
   pass "ASSUME per-repo scope: the sibling's assume/999 is never consulted (BR-12)"

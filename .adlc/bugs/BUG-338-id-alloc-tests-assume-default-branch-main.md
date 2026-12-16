@@ -168,7 +168,7 @@ with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=
 
 | Harness | Before (unset) | After (unset and master, both shells) |
 |---|---|---|
-| `id-alloc.test.sh` | 21 FAIL | only the two-clone race checks (3 FAIL; one `sh` run hit 1) |
+| `id-alloc.test.sh` | 21 FAIL | only the two-clone race checks (3 FAIL; one `sh` run hit 1; 3 in each of the four runs after the rename) |
 | `id-recheck-rewrite.test.sh` | 19 FAIL | 0 FAIL (42 PASS) |
 | `forge.test.sh` | 1 FAIL | the same 1 FAIL (`rm: command not found` with no `gh` on PATH; not this bug) |
 | `plugin-route.test.sh` | 2 FAIL | the same 2 FAIL (template-drift plugin baseline; not this bug) |
@@ -183,7 +183,10 @@ when regression tests are off for the project)
 ## Files Changed
 
 - `partials/tests/id-alloc.test.sh` — `-b main` on all 9 bare remotes; new BUG-338 case
-  checking the remote's `HEAD` under `init.defaultBranch=master`
+  checking the remote's `HEAD` under `init.defaultBranch=master`; the three two-clone race
+  checks now print the same name on their PASS and FAIL lines, so both outcomes get one
+  test ID under BUG-337's rule (they were `two-clone race distinct 100/101`,
+  `missing req/101 ref` and `ASSUME two-clone race 1/2` on failure)
 - `partials/tests/id-recheck-rewrite.test.sh` — `-b main` on its bare remote
 - `partials/tests/forge.test.sh` — `-b main` on the BUG-252 origin
 - `partials/tests/plugin-route.test.sh` — `-b main` on the id-alloc and template-drift
