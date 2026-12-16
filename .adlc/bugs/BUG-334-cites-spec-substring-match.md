@@ -1,7 +1,7 @@
 ---
 id: BUG-334
 title: "spec_attack.py's `_cites_spec` treats any substring of the spec text as a file the spec names, so a refutation citing an unrelated file can stand"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-16
 updated: 2026-12-16
@@ -116,3 +116,14 @@ when regression tests are off for the project)
 - `tools/delegate/spec_attack.py` — `_NAMED_PATH_RE`, `_named_paths`; `_cites_spec` matches whole path tokens
 - `tools/delegate/tests/test_spec_attack.py` — two BUG-334 tests
 - `.adlc/bugs/BUG-334-cites-spec-substring-match.md` — root cause and resolution
+
+## Deployment
+
+- Merged: #462, squash `f6ccb1b`, 2026-12-16.
+- No deploy target: the toolkit has no staging, production or iOS deploy. It ships when
+  `main` moves.
+- Regression tests: off for this project. Set `bugfix.regression_test: required` in
+  `.adlc/config.yml` to turn them on. The BUG-334 tests in
+  `tools/delegate/tests/test_spec_attack.py` were added anyway.
+- Lesson: `.adlc/knowledge/lessons/LESSON-971-a-named-path-is-a-whole-token-not-a-substring.md`.
+  A check that free text names a path must match whole path tokens, not substrings.
