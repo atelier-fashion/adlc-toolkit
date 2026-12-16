@@ -25,7 +25,7 @@ def _section(text, heading):
 
 
 def test_phase_5_reads_the_digest_companion_before_step_a():
-    pointer = SKILL.index("Read `proceed/phases-digest.md` and follow it before you continue")
+    pointer = SKILL.index("Read `proceed/phases-digest.md` and follow it before you continue.")
     assert SKILL.index("**Phase-5 LessonSet (REQ-647 BR-3)") < pointer
     assert pointer < SKILL.index("**Step A — Single-gate parallel dispatch**")
 
@@ -91,3 +91,17 @@ def test_step_d_never_uses_the_digest():
 
 def test_skill_stays_inside_its_line_budget():
     assert len(SKILL.splitlines()) < 500
+
+
+def test_pipeline_runner_runs_the_digest_and_the_owner_checklists():
+    """BR-9: the /sprint runner's inline review uses the same digest and owners."""
+    runner = (ROOT / "agents" / "pipeline-runner.md").read_text(encoding="utf-8")
+    section = runner[runner.index("## Phase 5 Inline Review Checklists"):runner.index("## Phase 8")]
+    assert "`proceed/phases-digest.md`" in section and "`subagent-mode`" in section
+    assert "one owner per concern" in section
+    for agent in ("reflector", "correctness-reviewer", "quality-reviewer",
+                  "architecture-reviewer", "test-auditor", "security-auditor"):
+        assert f"**{agent}**" in section, agent
+    # the old overlapping summary is gone: security only under security-auditor
+    assert "Security issues (injection" not in section
+    assert "Test coverage for new code" not in section

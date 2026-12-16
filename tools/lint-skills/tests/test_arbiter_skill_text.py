@@ -309,7 +309,7 @@ def test_subagent_mode_records_skip(tmp_path):
             "fixes every Critical and must-fix Major") in sub
     runner = _read("agents/pipeline-runner.md")
     checklists = _flat(_between(runner, "## Phase 5 Inline Review Checklists",
-                                "### Reflection Checklist"))
+                                "**Then the diff digest (REQ-744"))
     for words in ('`proceed/phases-arbiter.md` "Subagent mode" once',
                   "`skipped` / `subagent-mode` for pass 1", "So you decline nothing",
                   "there is no dispute halt"):

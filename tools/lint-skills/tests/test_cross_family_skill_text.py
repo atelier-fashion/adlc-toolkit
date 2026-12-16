@@ -215,8 +215,8 @@ def test_no_panel_dispatch_sees_findings():
 
     # The detector fires: the same text with the block planted in one prompt.
     planted = skill.replace(
-        '3. **quality-reviewer** agent — same inputs.',
-        '3. **quality-reviewer** agent — same inputs, plus the <cross-family-findings> block.')
+        '3. **quality-reviewer** agent — repo id, worktree path, its digest block and slice, conventions.md.',
+        '3. **quality-reviewer** agent — repo id, worktree path, its digest block and slice, conventions.md, plus the <cross-family-findings> block.')
     assert planted != skill
     assert len(_leaks(_panel_prompts(planted))) == 1
 
@@ -386,7 +386,7 @@ def test_subagent_mode_records_skip(tmp_path):
     assert ('run the record-only fence in `proceed/phases-cross-family.md` "Subagent mode" '
             "once per touched repo") in para
     runner = _read("agents/pipeline-runner.md")
-    checklists = _between(runner, "## Phase 5 Inline Review Checklists", "### Reflection Checklist")
+    checklists = _between(runner, "## Phase 5 Inline Review Checklists", "**Then the diff digest (REQ-744")
     assert '`proceed/phases-cross-family.md` "Subagent mode" once per touched repo' in checklists
     assert "`skipped` / `subagent-mode`" in checklists
 

@@ -324,7 +324,7 @@ adlc_lessons select --set phase5 --root "<worktree>" --spec "<spec>" --state-out
 
 Emit the first stdout line (`Lessons loaded (phase5): …`, BR-10). The loaded text below it — at most 15 lessons of at most 40 lines, the frontmatter, `## Lesson` and `## Applies When` of each — is what every Step A agent receives as its lessons, replacing `/review` Step 1 item 7d's "read their bodies in full" inside this pipeline only (BR-1b); an agent that cites a lesson may read its full file. A return of 2 is logged and the panel runs without a set, the reflector then falling back to its own grep.
 
-**Diff digest and slices (REQ-744), both modes, once per REQ.** Read `proceed/phases-digest.md` and follow it before you continue: it builds the digest of every touched repo's diff in code, has a Haiku explorer name the public surfaces (or records them skipped), records `verify.panel`, and prints each panel member's block, which Step A hands it. A failed build is not a halt: the panel then runs on the full diff, with the failure recorded.
+**Diff digest and slices (REQ-744), both modes, once per REQ.** Read `proceed/phases-digest.md` and follow it before you continue. It builds the digest of every touched repo's diff in code, has a Haiku explorer name the public surfaces (or records them skipped), records `verify.panel`, and prints each panel member's block, which Step A hands it. A failed build is not a halt: the panel then runs on the full diff, with the failure recorded.
 
 Then continue with **Step A — Single-gate parallel dispatch**.
 

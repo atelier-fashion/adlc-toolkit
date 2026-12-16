@@ -38,7 +38,6 @@ Evaluate all changed files against these criteria:
 - Swallowed errors (empty catch blocks)
 - Error types not propagated correctly (wrapping loses context)
 - Cleanup/finally blocks missing for resource management
-- Error responses not following project patterns
 
 ### Edge Cases
 - Empty inputs (empty strings, empty arrays, null objects)

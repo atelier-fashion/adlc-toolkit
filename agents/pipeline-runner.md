@@ -72,32 +72,18 @@ Since you cannot dispatch review agents, run these checklists yourself:
 
 **Then the arbiter record (REQ-723, full lane).** You cannot dispatch the arbiter, and you never judge your own findings in its place: an inline arbiter is the session judging its own work (BR-17). Before the checklists, run the record-only fence in `proceed/phases-arbiter.md` "Subagent mode" once, with `<state>` the primary-path `pipeline-state.json`: it records the arbiter `skipped` / `subagent-mode` for pass 1 and sends nothing. So you decline nothing: every Critical and must-fix Major is fixed, whatever you believe about it, and there is no dispute halt, because no operator is present (BUG-207). At Phase 6, run that file's "Phase 6" section too, beside the cross-family one.
 
-### Reflection Checklist
-- Does the code do what the requirement specifies?
-- Are all acceptance criteria met?
-- Are edge cases handled?
-- Follows naming conventions? Uses logger? Config centralized?
-- Proper layering (routes -> services -> repositories)?
-- New code has tests? Tests cover error paths?
-- No TODOs, commented-out code, or debug logging left behind?
-- Use the LessonSets recorded in `pipeline-state.json.lessons` — the Phase-5 set, computed before this checklist, with the Step-0 and per-task sets behind it (REQ-647) — for applicable pitfalls, instead of grepping the lessons directory yourself
+**Then the diff digest (REQ-744, full lane).** Run `proceed/phases-digest.md` as its "Subagent mode" says: build the digest (Step 1), record the explorer skipped with `subagent-mode` (Step 2's skip fence: you cannot dispatch it, and you do not list the surfaces yourself), record `verify.panel` and render each member's block (Step 3). A failed build is not a halt: run that file's "A failed build" fence and review the full diff. Each checklist below starts from its member's block: its slice, a starting set and never a limit, or every hunk for correctness-reviewer.
 
-### Correctness Review
-- Logic errors, off-by-one, null handling
-- Race conditions, async/await issues
-- Error handling gaps
-- Security issues (injection, auth bypass, data exposure)
+### The six checklists, one owner per concern
 
-### Quality Review
-- Convention compliance (naming, logging, config)
-- Code duplication
-- Input validation
+Run each agent's full checklist from `.adlc/agents/<name>.md` (`$ADLC_TOOLKIT_ROOT/agents/<name>.md` when `.adlc/agents/` is absent), in this order. Each concern has exactly one owner (the concern-owner table in `.adlc/context/conventions.md`), so a checklist covers only its owner's concern:
 
-### Architecture Review
-- Layered architecture compliance
-- Test coverage for new code
-- Mock completeness
-- API response format compliance
+1. **reflector** — BR/AC completeness and intent: a `coverage:` row for every numbered BR and AC (`met`, `partial` or `unmet` with evidence; `unmet` is Critical and `partial` Major), what the change leaves out, and leftovers (TODOs, commented-out code, debug logging). Use the LessonSets recorded in `pipeline-state.json.lessons` — the Phase-5 set, computed before this checklist, with the Step-0 and per-task sets behind it (REQ-647) — for applicable pitfalls, instead of grepping the lessons directory yourself.
+2. **correctness-reviewer** — logic errors, async and concurrency, error handling and edge cases, over every hunk.
+3. **quality-reviewer** — conventions: naming, logging, configuration, duplication, validation consistency, response format, import style.
+4. **architecture-reviewer** — layering, separation of concerns, contracts and backward compatibility, with the cross-repo summary.
+5. **test-auditor** — test coverage, mocks, test quality and determinism, integration tests.
+6. **security-auditor** — input validation, authentication and authorization, data exposure, rate limiting, error leakage, dependencies.
 
 After running all checklists, run `/proceed` Phase 5 Step B's acknowledgement check (`adlc_lessons ack-check`) and list its lines as Info findings; they never block. Then fix every Critical and must-fix Major inline (none is declined: the arbiter did not run), and record each disposition with R3. Commit fixes with `fix(scope): address verify finding [REQ-xxx]`.
 
