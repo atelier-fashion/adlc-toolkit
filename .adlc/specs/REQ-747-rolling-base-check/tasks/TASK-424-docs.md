@@ -1,7 +1,7 @@
 ---
 id: TASK-424
 title: "Docs: CHANGELOG, architecture context, the CLI and workflow READMEs"
-status: draft
+status: complete
 parent: REQ-747
 created: 2026-12-16
 updated: 2026-12-16
