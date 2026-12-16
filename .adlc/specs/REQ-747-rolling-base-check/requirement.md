@@ -1,7 +1,7 @@
 ---
 id: REQ-747
 title: "A /proceed run re-fetches and trial-merges its integration branch after each Phase-4 tier and before Phase 5, and merges in work that has already landed before review"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-15
 updated: 2026-12-16
