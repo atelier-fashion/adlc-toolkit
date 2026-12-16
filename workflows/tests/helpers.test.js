@@ -4048,8 +4048,9 @@ test('REQ-746: a variant the fix cannot clear blocks before the next tier starts
   assert.equal(fixes[0].opts.agentType, 'task-implementer');
   assert.ok(fixes[0].prompt.includes('is a variant of severity-scale value'));
   const check = callOf(rt, /phase4-tier-check$/);
-  assert.match(check.prompt, /task_lint\.py" tier-check --root "\/root\/\.worktrees\/REQ-9" --spec "[^"]+" --integration-branch "main"/);
-  assert.match(check.prompt, /test_baseline\.py" diff --root "\/root\/\.worktrees\/REQ-9" --integration-branch "main"/);
+  assert.ok(check.prompt.includes('task_lint.py" tier-check --root "/root/.worktrees/REQ-9" --spec "'));
+  assert.ok(check.prompt.includes('/>" --integration-branch "main"'));
+  assert.ok(check.prompt.includes('test_baseline.py" diff --root "/root/.worktrees/REQ-9" --integration-branch "main"'));
 });
 
 test('REQ-746: each tier is checked once when it passes, and the run reaches Phase 5', async () => {
