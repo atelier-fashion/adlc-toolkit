@@ -43,6 +43,9 @@ SAMPLES = {
     "adversary_reply": "{cwd}/adversary-reply.json",
     "adversary_dispositions": "{cwd}/adversary-dispositions.json",
     "adversary_verdicts": "{cwd}/adversary-verdicts.json",
+    # REQ-747: the rolling base check.
+    "base_phase": "4", "tier": "0", "context": "solo", "ahead_path": "docs/*.md", "file": "a.md",
+    "resolved_by": "runner", "strategy": "manual",
 }
 FILE_SAMPLES = {"NEW_BODY": "A body.\n", "lane_escalated": "a reason", "MAPPER_PATHS": "a/b.py\n"}
 HOSTILE = ("$(touch {s})", "`touch {s}`", "x;touch {s}", "x\ntouch {s}", "--force", "main",
