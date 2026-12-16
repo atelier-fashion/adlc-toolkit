@@ -1,0 +1,519 @@
+{
+  "panel": "old",
+  "req": "REQ-740",
+  "base": "a4220b28d051a778d3ad13141f199e383794e47f",
+  "agents": [
+    {
+      "name": "reflector",
+      "model": "opus",
+      "totalTokens": 296252,
+      "toolUses": 25,
+      "durationMs": 229596
+    },
+    {
+      "name": "correctness-reviewer",
+      "model": "opus",
+      "totalTokens": 256762,
+      "toolUses": 31,
+      "durationMs": 339830
+    },
+    {
+      "name": "quality-reviewer",
+      "model": "sonnet",
+      "totalTokens": 147934,
+      "toolUses": 10,
+      "durationMs": 52640
+    },
+    {
+      "name": "architecture-reviewer",
+      "model": "sonnet",
+      "totalTokens": 204851,
+      "toolUses": 28,
+      "durationMs": 559908
+    },
+    {
+      "name": "test-auditor",
+      "model": "sonnet",
+      "totalTokens": 162678,
+      "toolUses": 30,
+      "durationMs": 1550215
+    },
+    {
+      "name": "security-auditor",
+      "model": "opus",
+      "totalTokens": 230553,
+      "toolUses": 20,
+      "durationMs": 142826
+    }
+  ],
+  "arbiter": {
+    "model": "opus",
+    "totalTokens": 143383,
+    "toolUses": 17,
+    "durationMs": 85110
+  },
+  "findings": [
+    {
+      "ref": "F1",
+      "severity": "Major",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3311,
+      "title": "attackSpec ignores the recorded specAttack.stage: a re-run after an adversary-findings hold re-dispatches the adversary and propose exits 2 past judged, so the REQ cannot leave Phase 1",
+      "class": "resume-ignores-recorded-stage",
+      "mustFix": true,
+      "raisedBy": [
+        "reflector",
+        "correctness-reviewer"
+      ],
+      "verdict": "upheld"
+    },
+    {
+      "ref": "F2",
+      "severity": "Major",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 772,
+      "title": "_cites_spec uses a substring test (`path in spec_text`), so a refutation may cite a file the spec never names (escalated from Minor: LESSON-906)",
+      "class": "substring-path-membership",
+      "mustFix": true,
+      "raisedBy": [
+        "reflector",
+        "correctness-reviewer",
+        "security-auditor"
+      ],
+      "verdict": "upheld"
+    },
+    {
+      "ref": "F3",
+      "severity": "Major",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3799,
+      "title": "Adversary free text reaches the fix and plan leaf prompts unredacted and unbounded; the ATTACK schema has no maxLength (escalated from Minor: LESSON-917)",
+      "class": "unsanitized-free-text-in-prompt",
+      "mustFix": true,
+      "raisedBy": [
+        "security-auditor"
+      ],
+      "verdict": "upheld"
+    },
+    {
+      "ref": "F4",
+      "severity": "Major",
+      "file": ".adlc/specs/REQ-740-proceed-adversary-spec-attack/dogfood-spec-attack/README.md",
+      "line": 56,
+      "title": "Dogfood ran Phase 1 only with a general agent; the workflow and exec paths ran only against scripted doubles (escalated from Minor: LESSON-891; process follow-up, not a code defect)",
+      "class": "LESSON-891",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F5",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 455,
+      "title": "coverage.missing never finds ACs: spec_rules only matches explicit AC-n labels, and template ACs are unnumbered ordinals; BR matching is not limited to ## Business Rules",
+      "class": "coverage-check-misses-ordinal-acs",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector",
+        "correctness-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F6",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3219,
+      "title": "The post-attack re-validation gate shares the spec-validation halt token and answer key with the first Phase-1 gate, so answering it re-runs the first gate",
+      "class": "shared-answer-key-across-gates",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer",
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F7",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 940,
+      "title": "settle redacts the open-question item including the appended (adversary A<n>) tag, so a scenario ending in an assignment prefix (MY_TOKEN:) is always refused",
+      "class": "redaction-check-spans-appended-tag",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F8",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 973,
+      "title": "answer checks nothing at HEAD: a spec still carrying an (adversary A<n>) open question passes done, check and the Phase 6 check",
+      "class": "unverified-operator-answer",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F9",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1024,
+      "title": "done accepts any /validate attempt (even NEEDS REVISION) as re-validation passed; check never looks at stage",
+      "class": "binding-check-ignores-stage",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F10",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3420,
+      "title": "A legacy plain-string answer now also answers adversary-questions and is written into the spec as rules",
+      "class": "legacy-answer-misapplied",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F11",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3434,
+      "title": "The fix leaf works from the engine's re-derived dispositions, not the specAttack record judge wrote",
+      "class": "engine-rederives-recorded-outcome",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F12",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 705,
+      "title": "scope_entries cuts breakScenario and proposedDecline to 200 characters with _free, so the arbiter judges truncated scenarios",
+      "class": "truncated-arbiter-scope",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F13",
+      "severity": "Minor",
+      "file": "CHANGELOG.md",
+      "line": 52,
+      "title": "CHANGELOG says solo runs run the checklist inline and fix every proposed decline; solo dispatches the adversary and the arbiter",
+      "class": "doc-misstates-engine-behavior",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F14",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 507,
+      "title": "skip --reason disabled-by-config|lite-lane|invalid-output is taken on the session's word, and check exits 0 on any skipped record",
+      "class": "unverified-skip-reason-passes-gate",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F15",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1219,
+      "title": "The missing-rules filter and its report line are copy-pasted between render_report and pr_section",
+      "class": "duplicated-rule-id-filter",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F16",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1171,
+      "title": "The report path is derived three different ways (cmd_report, pr_section, cmd_settle)",
+      "class": "duplicated-report-path-derivation",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F17",
+      "severity": "Minor",
+      "file": "tools/delegate/arbiter.py",
+      "line": 667,
+      "title": "The shape-error message recovers the ref letter by slicing the regex source (ref_re.pattern.lstrip('^')[:1])",
+      "class": "regex-source-parsed-for-message",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer",
+        "architecture-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F18",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 159,
+      "title": "spec_attack binds many underscore-private names of arbiter, cross_family and run_outcome, and no test pins them",
+      "class": "private-sibling-coupling",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F19",
+      "severity": "Minor",
+      "file": "proceed/phases-adversary.md",
+      "line": null,
+      "title": "Whether the attack runs is decided by a model reading .adlc/config.yml, not by stdlib code (harness_yaml)",
+      "class": "model-read-config-switch",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F20",
+      "severity": "Minor",
+      "file": ".adlc/specs/REQ-741-innovate-competing-teams-engine/requirement.md",
+      "line": null,
+      "title": "An unrelated draft spec for REQ-741 ships in REQ-740's change",
+      "class": "unrelated-artifact-in-diff",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer",
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F21",
+      "severity": "Minor",
+      "file": "tools/adlc/tests/e2e/claude-exec-live.sh",
+      "line": 259,
+      "title": "Hard-coded fence ordinal phases-lite.md#3: bumped by hand; only the live E2E reads it",
+      "class": "hardcoded-fence-ordinal",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F22",
+      "severity": "Minor",
+      "file": "tools/delegate/tests/test_spec_attack.py",
+      "line": 1020,
+      "title": "The JS-parity tests pytest.skip when node is absent, silently dropping the only Python-to-JS drift guard",
+      "class": "silent-skip-parity-gate",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F23",
+      "severity": "Nit",
+      "file": ".adlc/specs/REQ-740-proceed-adversary-spec-attack/requirement.md",
+      "line": 4,
+      "title": "The feature commit sets the spec to status: complete before /wrapup",
+      "class": "premature-spec-status",
+      "mustFix": false,
+      "raisedBy": [
+        "reflector"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F24",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1065,
+      "title": "check trusts the state's verdict/evidence for declined findings and re-checks nothing at HEAD",
+      "class": "state-trusted-without-recheck",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F25",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 610,
+      "title": "_read_json (propose --input) reads the whole file with no size cap, unlike INPUT_LIMIT",
+      "class": "unbounded-input-read",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F26",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1203,
+      "title": "report checks realpath(--spec) but writes into dirname(abspath(--spec)); a symlink splits them",
+      "class": "realpath-abspath-mismatch",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F27",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 213,
+      "title": "Constants and _prose sit mid-module, away from the vocabularies block",
+      "class": "constants-mid-module",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F28",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 245,
+      "title": "_out is a trivial print wrapper, and stderr output style is mixed",
+      "class": "trivial-wrapper",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F29",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 179,
+      "title": "REF_PATTERN duplicates _REF_RE and is used only by tests",
+      "class": "constant-used-only-by-tests",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F30",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 148,
+      "title": "The 'one of six by-path loaders' comment is hand-copied into five files, and harness_adapter.py may be stale",
+      "class": "hand-maintained-parallel-comment",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F31",
+      "severity": "Nit",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": null,
+      "title": "ATTACK_PROSE_LIMIT is not in the parity set, and ATTACK_MAX_QUESTIONS has no Python counterpart",
+      "class": "copied-vocabulary-without-single-source",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F32",
+      "severity": "Nit",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 2595,
+      "title": "attackRedact's charset step is not parity-pinned to spec_attack._prose",
+      "class": "unpinned-twin-implementation",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F33",
+      "severity": "Nit",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3842,
+      "title": "attackAnswerPrompt has no direct test",
+      "class": "untested-prompt-builder",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F34",
+      "severity": "Nit",
+      "file": "tools/lint-skills/tests/test_adversary_skill_text.py",
+      "line": 61,
+      "title": "FENCE_LAST_LINES pins fence text byte-for-byte (brittle, deliberate under LESSON-404)",
+      "class": "prose-pinning-brittle",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ],
+      "verdict": null
+    },
+    {
+      "ref": "F35",
+      "severity": "Nit",
+      "file": ".adlc/context/architecture.md",
+      "line": 46,
+      "title": "The read-and-follow companion roster omits phases-adversary.md (and cross-family/arbiter); 'among the four' at :139 is stale",
+      "class": "stale-companion-roster",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ],
+      "verdict": null
+    }
+  ]
+}
