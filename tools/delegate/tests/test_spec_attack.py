@@ -1267,6 +1267,51 @@ def test_a_refutation_must_cite_the_spec_or_a_file_it_names(capsys, ctx, tmp_pat
     assert not S._cites_spec(["README.md:1"], SPEC_REL, "src/app.py")
 
 
+def test_bug_334_a_refutation_citing_part_of_a_named_path_does_not_stand(capsys, ctx):
+    """BUG-334: the BR-4 check matched a cited path anywhere in the spec text, so
+    ``r.py:10``, or ``arbiter.py:5`` from another directory, counted as a file a spec
+    naming ``tools/delegate/arbiter.py`` names. Only the whole path counts."""
+    body = "".join("line %d\n" % i for i in range(1, 11))
+    spec = SPEC_TEXT + "\nThe arbiter lives in `tools/delegate/arbiter.py`.\n"
+    _commit(ctx["root"], {SPEC_REL: spec, "r.py": body, "arbiter.py": body,
+                          "tools/delegate/arbiter.py": body}, "name the arbiter")
+    _record(capsys, ctx, _reply(_finding("critical"), _finding("critical"), _finding("critical")))
+    _propose(capsys, ctx, [_p("A1", "declined", "covered"), _p("A2", "declined", "covered"),
+                           _p("A3", "declined", "covered")])
+    _judge(capsys, ctx, {"verdicts": [
+        _v("A1", "refuted", ["r.py:10"], severity="Critical"),
+        _v("A2", "refuted", ["arbiter.py:5"], severity="Critical"),
+        _v("A3", "refuted", ["tools/delegate/arbiter.py:5"], severity="Critical")]})
+    findings = _record_of(ctx)["findings"]
+    assert [f["disposition"] for f in findings] == ["fixed", "fixed", "declined"]
+    for finding in findings[:2]:
+        assert "cites neither %s nor a file it names" % SPEC_REL in finding["rejected"]
+
+
+def test_bug_334_a_named_path_is_a_whole_path_token():
+    """BUG-334: a path the spec names is a whole run of path characters, bounded by
+    anything else (whitespace, backticks, brackets, a ``:line``), with a leading
+    ``./`` and a sentence's closing period dropped. A substring of a longer path or
+    word is not one, and neither is a shorter or longer path of the same file name."""
+    spec = "tools/delegate/arbiter.py"
+    for cited in ("r.py:10", "arbiter.py:5", "delegate/arbiter.py:5", "test:arbiter.py::test_x",
+                  "s/delegate/arbiter.py:1", "tools/delegate/arbiter.p:1"):
+        assert not S._cites_spec([cited], SPEC_REL, spec), cited
+    assert not S._cites_spec(["a.py:1"], SPEC_REL, "see data.py")
+    assert not S._cites_spec(["README.md:1"], SPEC_REL, "see docs/README.md")
+    assert not S._cites_spec(["run.sh:1"], SPEC_REL, "partials/tests/run.sh")
+    assert not S._cites_spec(["dir/file.py:1"], SPEC_REL, "other/dir/file.py")
+    assert not S._cites_spec(["other/dir/file.py:1"], SPEC_REL, "dir/file.py")
+    for text in ("`tools/delegate/arbiter.py`", "see tools/delegate/arbiter.py.",
+                 "(tools/delegate/arbiter.py)", "tools/delegate/arbiter.py:12",
+                 "./tools/delegate/arbiter.py, and more", "[x](./tools/delegate/arbiter.py)",
+                 '"tools/delegate/arbiter.py"', "tools/delegate/arbiter.py\n"):
+        assert S._cites_spec(["tools/delegate/arbiter.py:5"], SPEC_REL, text), text
+        assert S._cites_spec(["./tools/delegate/arbiter.py:5"], SPEC_REL, text), text
+        assert S._cites_spec(["test:tools/delegate/arbiter.py::test_x"], SPEC_REL, text), text
+    assert S._cites_spec(["%s:3" % SPEC_REL], SPEC_REL, "")
+
+
 def test_pr_section_marks_an_answered_question(capsys, ctx):
     _to_judged(capsys, ctx, [_finding("critical")], [_p("A1", "open-question", "a product choice")])
     _report_and_commit(capsys, ctx, _with_question("A1"))

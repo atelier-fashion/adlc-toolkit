@@ -775,12 +775,41 @@ def _cited_path(entry):
     return path or None
 
 
+#: A path the spec text names: a whole run of the characters a cited path may hold
+#: (CF._PATH_CITE_RE's), so backticks, whitespace, brackets, quotes, commas and a
+#: ``:line`` suffix all end it (BUG-334).
+_NAMED_PATH_RE = re.compile(r"[A-Za-z0-9_./-]+")
+
+
+def _named_paths(spec_text):
+    """The paths the spec text names, each a whole token: a leading ``./`` and a
+    sentence's closing period are dropped, and nothing else is, so ``dir/file`` and
+    ``other/dir/file`` stay two different paths (BUG-334)."""
+    named = set()
+    for token in _NAMED_PATH_RE.findall(spec_text or ""):
+        while token.startswith("./"):
+            token = token[2:]
+        token = token.rstrip(".")
+        if token:
+            named.add(token)
+    return named
+
+
 def _cites_spec(evidence, spec, spec_text):
     """True when one evidence token cites the spec or a file the spec names (BR-4:
-    "lines it read in the spec or the files the spec names")."""
+    "lines it read in the spec or the files the spec names"). A file the spec names
+    is a whole path token in its text, never a substring of a longer path or word
+    (BUG-334)."""
+    named = None
     for entry in evidence:
         path = _cited_path(entry)
-        if path and (path == spec or path in spec_text):
+        if not path:
+            continue
+        if path == spec:
+            return True
+        if named is None:
+            named = _named_paths(spec_text)
+        if path in named:
             return True
     return False
 
