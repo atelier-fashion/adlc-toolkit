@@ -764,6 +764,31 @@
       ]
     },
     {
+      "id": "proceed/phases-tests.md#1:4266808f",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-tests.md#2:96161012",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
       "id": "wrapup/SKILL.md#1:7e155d18",
       "route": "runner",
       "reach": [

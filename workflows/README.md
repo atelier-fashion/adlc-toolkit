@@ -248,6 +248,16 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    - This engine runs a lite REQ on the full lane, so it never records
      `lite-lane`.
 
+9. **The full-suite gate (REQ-743).** After `verify()` and before `openPRs()`,
+   `fullSuiteGate()` runs one shell leaf per touched repo (`TESTS_GATE`), which runs
+   `test_baseline.py gate` (`proceed/phases-tests.md`) and reports its exit code and first
+   line. The pure `testsGateNext` / `testsGateCombine` read a pass only from exit 0
+   with `tests-gate: pass`, a fix only from exit 1 with `tests-gate: back to Step C`,
+   and everything else as blocked. A fix runs one `task-implementer` leaf with the
+   `NEW` lines, then the gate again; at most `TESTS_GATE_MAX_LEAVES` (3) gate rounds,
+   then `blocked(id, 'test-failures', …)`. The engine itself counts the attempts in the
+   state file's `testsGate`. The implement and fix prompts run targeted mode.
+
 The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
 the sentinel-delimited section with the runtime globals absent.

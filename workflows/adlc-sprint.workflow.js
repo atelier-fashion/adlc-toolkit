@@ -2624,6 +2624,54 @@ function attackSpecPath(id, spec) {
   return `${prefix}*/requirement.md`;
 }
 
+// ---------------------------------------------------------------------------
+// REQ-743 — the full-suite gate before Phase 6 (proceed/phases-tests.md). The
+// engine (tools/adlc/test_baseline.py, through partials/tests-diff.sh) decides the
+// verdict and counts the gate's attempts in the state file; the script only maps
+// each leaf's reported exit code and verdict line to what happens next.
+// ---------------------------------------------------------------------------
+
+// TESTS_GATE — one gate leaf's report: the fence's exit code, its first line
+// verbatim, and the NEW / UNJUDGED / VACUOUS lines it printed.
+const TESTS_GATE = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['exit', 'verdict'],
+  properties: {
+    exit: { type: 'integer' },
+    verdict: { type: 'string', maxLength: 400 },
+    failures: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 600 } },
+  },
+};
+
+// The most gate leaves one REQ runs: the engine sends the run back to Step C at most
+// twice (BR-11), so the third leaf is the last. The cap holds even if a leaf never
+// reaches the engine, so the loop cannot spin.
+const TESTS_GATE_MAX_LEAVES = 3;
+
+// testsGateNext(report) — pure, REQ-743 BR-6/BR-9/BR-11: 'pass' | 'fix' | 'blocked'.
+// Only an exit code AND a verdict line that agree count: 0 with `tests-gate: pass` is a
+// pass, 1 with `tests-gate: back to Step C` is a fix; everything else (3, 2, a missing or
+// thrown leaf, a code whose line disagrees) is blocked. A report is never read as a pass
+// by default (LESSON-581).
+function testsGateNext(report) {
+  if (!report || typeof report !== 'object' || !Number.isInteger(report.exit)) return 'blocked';
+  const head = typeof report.verdict === 'string' ? report.verdict.trim() : '';
+  if (report.exit === 0 && head === 'tests-gate: pass') return 'pass';
+  if (report.exit === 1 && head.startsWith('tests-gate: back to Step C')) return 'fix';
+  return 'blocked';
+}
+
+// testsGateCombine(reports) — pure: one verdict across the touched repos' gate leaves.
+// Any blocked repo blocks; else any repo to fix fixes; an empty list blocks (no gate ran).
+function testsGateCombine(reports) {
+  if (!Array.isArray(reports) || reports.length === 0) return 'blocked';
+  const each = reports.map(testsGateNext);
+  if (each.includes('blocked')) return 'blocked';
+  if (each.includes('fix')) return 'fix';
+  return 'pass';
+}
+
 // Guarded export — load-bearing (see the BEGIN PURE banner): in the Workflow
 // runtime `module` is undefined so this line is SKIPPED (a bare module.exports
 // would throw); under the test loader `module` is defined so the pure logic is
@@ -2664,6 +2712,8 @@ if (typeof module !== 'undefined') module.exports = {
   ATTACK, DISPOSITIONS_PLAN, ATTACK_CONFIG, ATTACK_STEP, SPEC_VERDICTS,
   attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackRedact, attackSpecPath,
   adversaryHold,
+  // REQ-743 — the full-suite gate.
+  TESTS_GATE, TESTS_GATE_MAX_LEAVES, testsGateNext, testsGateCombine,
 };
 // ==== END PURE ====
 
@@ -3162,6 +3212,9 @@ async function runReq(id) {
   log(`${id} ${lessonsLogLine('phase5', PHASE5_LESSONS)}`);
   const verifyResult = await verify(id, P, worktree, repos, ans, PHASE5_LESSONS); // Phase 5 — panel
   if (verifyResult !== true) return verifyResult;    // reflector-question halt
+  // REQ-743 BR-6: the full suite once, on the committed tree, before any PR is readied.
+  const gateResult = await fullSuiteGate(id, P, worktree, repos);
+  if (gateResult !== true) return gateResult;        // test failures: blocked (BR-11)
   const PR_STATE = await openPRs(id, P, repos, worktree); // Phase 6 — open PR(s)
   // REQ-722 BR-8: a cross-family finding with no disposition stops the REQ here,
   // before CI or merge; the leaf opened nothing. Never a silent continue.
@@ -3965,9 +4018,10 @@ function implementPrompt(id, worktree, task, lessonSet) {
     'You are the SOLE writer in this shared worktree right now (the engine runs',
     'Phase-4 tasks serially — never assume a concurrent writer). Implement this',
     'ONE task end-to-end: code + tests, following conventions.md and',
-    'architecture.md, then run the test suite and ensure it passes. Commit your',
-    'work in the worktree with the conventional message for this task. Operate',
-    'entirely within the absolute worktree path.',
+    'architecture.md, then run TARGETED MODE (proceed/phases-tests.md "Targeted mode":',
+    'test_baseline.py diff, REQ-743) and commit only on `tests-diff: pass`; fix every NEW and',
+    'VACUOUS line first. Commit your work in the worktree with the conventional',
+    'message for this task. Operate entirely within the absolute worktree path.',
     task.repo ? `Target repo for this task: ${task.repo}.` : '',
     // REQ-647 BR-2: '' when the task has no set, so the prompt is unchanged.
     lessonsBlock(lessonSet, `Lessons for ${task.id}, selected for the files it touches (REQ-647). Read them before writing code. When one applies to a change you make, acknowledge it where the Phase-5 check looks: a \`Lessons: LESSON-xxx\` commit trailer (comma-separate several), or the id in the task's ## Verification block. A mention only in your report is not seen.`),
@@ -4240,7 +4294,8 @@ function fixFindingsPrompt(id, worktree, blocking) {
     `Phase 5 fix for ${id} in worktree ${worktree}: the review panel surfaced`,
     'blocking findings (Critical or mustFix). You are the SOLE writer (serial).',
     'Apply the minimal targeted fixes to resolve EVERY blocking finding below,',
-    'keep the test suite green, and commit in the worktree. Then stop — the',
+    'run TARGETED MODE (proceed/phases-tests.md, test_baseline.py diff, REQ-743) and commit',
+    'in the worktree only on `tests-diff: pass`. Then stop — the',
     'engine re-verifies the affected reviewer dimensions (≤1 loop).',
     '',
     'Blocking findings (JSON):',
@@ -4400,8 +4455,9 @@ function fixPassTwoPrompt(id, worktree, blocking) {
   return [
     `Phase 5 pass-2 fix for ${id} in worktree ${worktree} (REQ-723 BR-10): after the`,
     're-verify, the arbiter\'s pass 2 held the blocking findings below. You are the SOLE',
-    'writer (serial). Apply the minimal targeted fix for each, keep the test suite green,',
-    'and commit in the worktree. This is the one fix pass after pass 2: no re-verify',
+    'writer (serial). Apply the minimal targeted fix for each, run TARGETED MODE',
+    '(proceed/phases-tests.md, test_baseline.py diff, REQ-743) and commit in the worktree only on',
+    '`tests-diff: pass`. This is the one fix pass after pass 2: no re-verify',
     'follows and there is no pass 3. The verdicts bind, so never skip a finding because',
     'you think it is wrong; one you do not fix is recorded unresolved for the PR body.',
     '',
@@ -4410,6 +4466,84 @@ function fixPassTwoPrompt(id, worktree, blocking) {
     '',
     'Return {"fixed": [the ref of each finding whose fix you committed]}.',
   ].join('\n');
+}
+
+// --- REQ-743: the full-suite gate (proceed/phases-tests.md) -----------------
+
+function testsGatePrompt(id, repo, statePath) {
+  const base = repo.integrationBranch || '<resolve: the integration branch recorded for this repo>';
+  return [
+    `Phase 5 full-suite gate for ${id}, repo ${repo.repo} in worktree ${repo.worktree}`,
+    '(REQ-743, proceed/phases-tests.md "The full-suite gate"). Every suite runs once, whole,',
+    'on the committed tree. Run ONE shell fence from the worktree: the ToolkitRoot root',
+    'line, then, in the SAME fence, the installed engine from ToolkitRoot ONLY (never a copy',
+    'in the worktree or under .adlc/partials/: a gate loads nothing the change can edit,',
+    'LESSON-718):',
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/test_baseline.py" gate --root "${repo.worktree}" --integration-branch "${base}" --state "<${statePath} resolved; the worktree's copy when that spec directory does not exist>"`,
+    'Do not edit, commit or fix anything. Report `exit` (the fence\'s exit code), `verdict`',
+    '(its FIRST stdout line, verbatim) and `failures` (every NEW, UNJUDGED and VACUOUS line,',
+    'verbatim, at most 200). The engine counts the attempts; never re-run it to get a',
+    'different answer.',
+  ].join('\n');
+}
+
+function testsGateFixPrompt(id, worktree, failures) {
+  return [
+    `Phase 5 Step C for ${id} in worktree ${worktree}: the full-suite gate (REQ-743) found`,
+    'test failures that do not fail at the base commit. You are the SOLE writer (serial).',
+    'Fix each one in the code (never by skipping, deleting or weakening a test), run',
+    'TARGETED MODE (proceed/phases-tests.md, test_baseline.py diff) and commit in the worktree',
+    'only on `tests-diff: pass`. Then stop — the engine runs the gate again.',
+    '',
+    'Failures (verbatim from the gate):',
+    JSON.stringify(failures || []),
+  ].join('\n');
+}
+
+// fullSuiteGate — REQ-743 BR-6, BR-9, BR-11. Returns true on a pass; otherwise a
+// `blocked` terminal ('test-failures'), the /sprint form of the "test failures"
+// error handling. At most TESTS_GATE_MAX_LEAVES gate rounds; a fix leaf runs between.
+async function fullSuiteGate(id, P, worktree, repos) {
+  const statePath = lessonsStatePath(id, worktree, repos);
+  const touched = (repos || []).filter((r) => r && r.worktree);
+  const targets = touched.length ? touched : [{ repo: id, worktree }];
+  let lastFailures = [];
+  for (let round = 1; round <= TESTS_GATE_MAX_LEAVES; round++) {
+    const reports = [];
+    for (const repo of targets) {
+      let report = null;
+      try {
+        report = await agent(testsGatePrompt(id, repo, statePath), {
+          ...P,
+          label: `${id} phase5-tests-gate`,
+          schema: TESTS_GATE,
+          // Default workflow subagent: a generic shell I/O worker, not a specialist.
+        });
+      } catch (e) {
+        log(`${id} Phase 5: full-suite gate leaf threw — ${e && e.message ? e.message : String(e)}`);
+      }
+      reports.push(report);
+    }
+    lastFailures = reports.flatMap((r) => (r && Array.isArray(r.failures) ? r.failures : []));
+    const next = testsGateCombine(reports);
+    log(`${id} Phase 5: full-suite gate round ${round} — ${next}`);
+    if (next === 'pass') return true;
+    if (next !== 'fix' || round === TESTS_GATE_MAX_LEAVES) break;
+    try {
+      await agent(testsGateFixPrompt(id, worktree, lastFailures), {
+        ...P,
+        label: `${id} phase5-tests-gate-fix`,
+        agentType: agentTypeFor('task-implementer', AGENT_NS),
+      });
+    } catch (e) {
+      log(`${id} Phase 5: full-suite gate fix leaf threw — ${e && e.message ? e.message : String(e)}`);
+    }
+  }
+  return blocked(id, 'test-failures', {
+    reason: 'the full-suite gate found test failures it could not clear, or could not judge them '
+      + 'without a baseline, so no PR was readied (REQ-743 BR-9, BR-11)',
+    detail: lastFailures.slice(0, 50).join('\n') || 'the gate reported no failure lines',
+  });
 }
 
 // --- Phase 6 prompt builder (open PR(s)) ------------------------------------

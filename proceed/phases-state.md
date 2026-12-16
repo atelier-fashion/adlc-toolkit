@@ -166,6 +166,8 @@ a resume deciding from `stage` and never from whether a reply file exists.
 `record-harness --fresh` clears `specAttack` with the other run-outcome keys, and the
 exec engine's close-out keeps the primary path's copy.
 
+`testsGate` is optional and additive (REQ-743): `{ attempts: [{ at, baseSha, verdict, newFailures }] }`, one entry per run of the full-suite gate (`proceed/phases-tests.md`), appended by `tools/adlc/test_baseline.py gate` to the primary-path copy as `verify` is. `verdict` is `pass`, `fail` or `unjudged`; the gate counts the `fail` entries to decide the next one: back to Step C for the first two, the "test failures" error handling for the third, and at once for `unjudged`. Absent means the gate has not run (a run before REQ-743, or one still in Phase 4 or 5); `/status`, resume and the emitter read a file without it unchanged, and only the gate reads it for control flow.
+
 `innovate` is optional and additive (REQ-741): the record of a bake-off, in which the
 innovate skill has competing teams build one validated spec and the operator picks the
 entry that ships. It lives only in the primary-path copy, as `verify` does; the REQ

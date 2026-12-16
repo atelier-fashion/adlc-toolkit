@@ -313,6 +313,36 @@ verification run that exits 0 having scanned zero files or executed zero cases i
 a failure, not a pass. Promotion of the advisory checks to blocking is a separate
 follow-up REQ, taken once the corpus carries obligations.
 
+## Test runs in the pipeline
+
+`/proceed` asks one engine, `tools/adlc/test_baseline.py` (`adlc tests`; its fences run
+the installed copy from ToolkitRoot, never a copy the branch can edit, LESSON-718), every
+test question (REQ-743). While building (Phase 4,
+`task-implementer`, Phase 5 Step C) it runs **targeted mode**: only the tests the changed
+paths map to, and only failures that are new against a baseline of what already fails at
+the branch's merge-base with `origin/<integrationBranch>`, compared by exact test ID. The
+whole suite runs once, at the **full-suite gate** after Step C and Step D, before Phase 6
+(`proceed/phases-tests.md`). LESSON-616 is the reason.
+
+- **TestMap is derived from names.** A test file named after its module (`test_<stem>.py`,
+  `test_<stem>_*.py`, `<stem>.test.js`, `<stem>.test.sh` in the `tests/` directory beside
+  it) is that module's test. A path no rule covers runs **every** suite: a new layout
+  costs time, never coverage. Paths that no test reads, or tests the names do not reveal,
+  go in `.adlc/config.yml` `tests.map` (`path` glob, `select` suite or `suite:selector`
+  list); a runner the discovery does not find goes in `tests.suites`. Both are read at the
+  base commit, so a branch never remaps its own changes.
+- **Every suite run has a time budget** (`tests.timeout`, or `timeout` on a `tests.suites`
+  entry; 3600 seconds when unset). A suite out of time is a failure naming it, never a
+  pass: give a slow suite a bigger budget in config, never a smaller selection.
+- **A failure is pre-existing only when that exact ID fails at the base.** Never argue from
+  message text or counts, and never fix a `still` failure in passing: file it (ETHOS #6).
+- **The baseline is the engine's, outside the tree.** It lives in
+  `<ADLC_HOME>/cache/test-baselines/`, keyed by the base SHA and the engine's hash, and is
+  never committed, edited or chosen by a branch.
+- **A new runner is a row in `RUNNERS`**, with its selector shape and ID format, never a
+  branch on a suite name in a caller. A runner the registry does not know is a
+  whole-suite pass/fail, and its failure is always new.
+
 ## Pipeline state
 
 Skills that span multiple phases (`/proceed`) write a `pipeline-state.json` next to the REQ spec. This lets a long-running pipeline resume from interruption without replaying phases. Every phase update writes the state file atomically.

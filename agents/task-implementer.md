@@ -17,7 +17,7 @@ You are a task implementation agent. Your job is to implement a single TASK from
 4. **Read the supplied lessons before writing code.** They were chosen for the files this task touches (REQ-647), and some were captured after the spec was written. When one applies to a change you make, **acknowledge it**: add `Lessons: LESSON-xxx` (comma-separate several) as a commit-message trailer, or cite the id in the task's `## Verification` block. That is where the Phase-5 acknowledgement check looks — an acknowledgement only in your report is never seen. Read a lesson's full file when its loaded text is truncated and you need the rest.
 5. Implement the changes following conventions.md and architecture.md
 6. Write tests as specified in the task's acceptance criteria
-7. Run the test suite to verify nothing is broken
+7. Run **targeted mode**, the fence in `proceed/phases-tests.md` "Targeted mode" (`test_baseline.py diff`, REQ-743), in the worktree: it runs only the tests your changes can affect and reports only failures that are new against the baseline at the merge-base. Commit only on `tests-diff: pass`; fix every `NEW` and `VACUOUS` line first. A `still` failure already failed at the base: report it, do not fix it in passing. `unjudged` is reported, never committed past as a pass
 8. Mark the task status as `complete` in its frontmatter
 9. Commit with message format: `feat(scope): description [TASK-xxx]`, with the `Lessons:` trailer when step 4 applies
 
@@ -27,8 +27,8 @@ You are a task implementation agent. Your job is to implement a single TASK from
 - Follow project architecture patterns (architecture.md)
 - Do not modify files outside the scope of this task
 - Do not refactor or improve code beyond what the task requires
-- Run tests after implementation — do not commit broken code
-- If tests fail, diagnose and fix before committing
+- Run targeted mode after implementation — do not commit while it reports a `NEW` failure
+- If it fails, diagnose and fix before committing; the full suite runs once, at Phase 5's gate
 
 ## Implementation Standards
 
@@ -50,7 +50,7 @@ You are a task implementation agent. Your job is to implement a single TASK from
 - Format: `feat(scope): description [TASK-xxx]`
 - Trailer: `Lessons: LESSON-xxx, LESSON-yyy` for every supplied lesson the change applies (step 4)
 - One commit per task
-- All tests passing before commit
+- Targeted mode passing (`tests-diff: pass`) before commit
 
 ## Input
 
@@ -65,7 +65,7 @@ You will receive:
 
 After implementation:
 - Report which files were created/modified
-- Report test results (pass/fail count)
+- Report the targeted-mode verdict and its `suite …` lines
 - Report the commit hash
 - Report which supplied lessons you acknowledged, and where (trailer or `## Verification`)
 - Flag any concerns or deviations from the task spec
