@@ -89,6 +89,13 @@ def _cmd_regression_check(argv):
     return regression_check.main(argv)
 
 
+def _cmd_tests(argv):
+    """Lazy-import the test baseline and delegate to its main() (REQ-743)."""
+    import test_baseline  # noqa: E402  (lazy so --version works even if it breaks)
+
+    return test_baseline.main(argv)
+
+
 # Data-driven subcommand registry. Adding a command = appending one entry;
 # dispatch below never changes. Each handler takes the remaining argv (the
 # args AFTER the subcommand name) and returns an int exit code.
@@ -120,6 +127,11 @@ SUBCOMMANDS = {
         "handler": _cmd_regression_check,
         "help": "bug regression tests: mode | check [--require-recorded] [--base REF] "
                 "[BUG-nnn ...] (REQ-691)",
+    },
+    "tests": {
+        "handler": _cmd_tests,
+        "help": "test baseline and targeted selection: select | diff | gate --base REF "
+                "[--full] [--state FILE] (REQ-743)",
     },
 }
 

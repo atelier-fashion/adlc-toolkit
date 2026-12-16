@@ -53,6 +53,16 @@ Before proceeding, verify that `.adlc/specs/` exists. If it doesn't, stop and te
 - [ ] External dependencies are identified
 - [ ] No duplicate or overlapping requirements with existing specs
 
+**Only when the spec has an `## Innovation Brief` section** (a bake-off brief, REQ-741), check the brief too. A spec without the section skips this block and is validated exactly as above. The brief must hold every required field:
+
+- [ ] **Fixed interface** (`fixedInterface`): a `**Fixed interface:**` line that names the entry points, signatures, commands or file formats every entry must expose. One that reads `none`, or names no interface, fails: entries with different interfaces cannot share one test suite.
+- [ ] **Open axes** (`openAxes`): at least one axis listed under `**Open axes:**`.
+- [ ] **Criteria** (`criteria`): at least one row in the `| Criterion | Weight | Measure |` table, each with a name unique among the criteria, a weight that is a positive integer and a measure that starts `test:`, `benchmark:` or `review:`. A `benchmark: <name>` measure names a row of the Benchmarks table.
+- [ ] **Benchmarks** (`benchmarks`, optional): when the `| Benchmark | Command | Direction |` table is present, each row has a name unique among the benchmarks, a command, and a direction of `lower-is-better` or `higher-is-better`.
+- [ ] **Stances** (`stances`): between two and four rows in the `| Stance | Directive |` table, each with a directive and a name that is a slug (`^[a-z][a-z0-9-]{1,30}$`), unique among the stances, and not `gate`, which is reserved.
+
+A brief that fails any item fails validation, and the report names each missing or bad field, one per line, by the names above.
+
 #### Validating Architecture
 - [ ] Architecture follows existing patterns from `.adlc/context/architecture.md`
 - [ ] New ADRs include rationale (not just decisions)

@@ -1802,9 +1802,10 @@ REQ719_UNCHANGED_RENDERS = {
     "harness/codex/rendered/adlc.rules":
         "acd2cbef84224570fe9f69ee9bfc86bfba62e39eb78e5f3c4da16f4269f0e19e",
     # REQ-722 TASK-284 added agents/cross-family-reviewer.md, one more manifest row;
-    # REQ-723 TASK-307 added agents/arbiter.md, one more.
+    # REQ-723 TASK-307 added agents/arbiter.md, one more; REQ-741 TASK-369 added
+    # agents/tester.md and agents/comparator.md, two more.
     "harness/codex/rendered/agents.json":
-        "bf7ec012e71b307b9068b846cc1e76e699c33a7d2b27b5b2ce93dbe2ba0be540",
+        "61771f05d10e01a4076886601aa5f3cccc47b41f8ab5cc462ff7663ac89bc0c0",
     "harness/codex/rendered/config.toml":
         "c73e8bece7ee8c99689e2c62932ffeb52126a24b55782659b5d9811bfdd253f7",
     "harness/codex/rendered/hooks.json":

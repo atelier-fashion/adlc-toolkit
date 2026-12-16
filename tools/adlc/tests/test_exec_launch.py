@@ -1095,6 +1095,85 @@ def test_draft_spec_refused_lite_draft_runs(tmp_path):
         box.start(shared=True)
 
 
+def _held_state(box, innovate=None, raw=None, req="REQ-901"):
+    """Write the primary path's state for ``req`` (gitignored, never on origin): a run long
+    stalled at Phase 2, with ``innovate`` when given, or the bytes ``raw``."""
+    path = box.repo / box.spec_dirs[req] / "pipeline-state.json"
+    if raw is not None:
+        path.write_bytes(raw)
+        return path
+    doc = {"req": req, "status": "running", "startedAt": "2020-01-01T00:00:00Z",
+           "completedPhases": [0, 1], "currentPhase": 2,
+           "phaseTimestamps": {"0": "2020-01-01T00:00:00Z", "1": "2020-01-01T01:00:00Z"}}
+    if innovate is not None:
+        doc["innovate"] = innovate
+    path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    return path
+
+
+def _launched_nothing(box, req="REQ-901"):
+    assert not (box.repo / ".worktrees" / req).exists(), "a working copy was added"
+    assert eh.git(box.repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert not box.argvs(req), "a harness process was started"
+    assert el.run_dirs(box.environ) == []
+
+
+def test_innovate_mark_refuses_before_launch(tmp_path):
+    """REQ-741 BR-3 / AC-14 (exec half), ADR-7: a REQ whose primary-path state carries
+    `innovate.status` `in-progress` or `stopped` is refused before any working copy is added or
+    any harness process starts, however long its phase has stood still, naming the status and
+    the way forward. A state file that exists and does not parse is refused the same way (fail
+    closed). Benign: `released`, `shipped`, a state with no `innovate` object and no state file
+    at all launch as before, and a close-out never carries a working copy's `innovate` over the
+    primary path's (PRIMARY_OWNED)."""
+    assert se.INNOVATE_MARKS == ("in-progress", "stopped")
+    assert "innovate" in se.PRIMARY_OWNED and "innovate" in se.CLOSE_OUT_KEEPS
+    held = tmp_path / "held"
+    held.mkdir()
+    box = eh.Sandbox(held)
+    ways = {"in-progress": r"resume the bake-off with the innovate skill \(/innovate REQ-901\)",
+            "stopped": r"/innovate REQ-901 --release, after which /proceed REQ-901 continues"}
+    for status in se.INNOVATE_MARKS:
+        _held_state(box, {"version": 1, "status": status, "stage": "teams", "run": 1})
+        with pytest.raises(se.Refused, match=r"^REQ-901 is held by an innovate run, innovate\.status "
+                           + re.escape(status) + r", whatever its status") as caught:
+            box.start(shared=True)
+        assert re.search(ways[status], str(caught.value)), str(caught.value)
+        _launched_nothing(box)
+    # fail closed: a state file that exists and does not parse, or is not one object
+    for raw in (b"{not json", b"", b"[1, 2]", b"\xff\xfe"):
+        _held_state(box, raw=raw)
+        with pytest.raises(se.Refused, match="does not parse as one JSON object"):
+            box.start(shared=True)
+        _launched_nothing(box)
+    # an innovate record no innovate run writes is held too
+    for record in ("in-progress", ["stopped"], {"stage": "teams"}, {"status": 1}):
+        _held_state(box, record)
+        with pytest.raises(se.Refused, match="is not one the innovate skill writes"):
+            box.start(shared=True)
+        _launched_nothing(box)
+
+    # benign: each launches as before, with the primary path's state kept
+    for name, innovate in (("released", {"version": 1, "status": "released", "stage": "done", "run": 1}),
+                           ("shipped", {"version": 1, "status": "shipped", "stage": "done", "run": 2}),
+                           ("no-object", None), ("no-file", None)):
+        root = tmp_path / name
+        root.mkdir()
+        sandbox = eh.Sandbox(root)
+        if name != "no-file":
+            _held_state(sandbox, innovate)
+        orch = sandbox.go(shared=True)
+        run = orch.runs["REQ-901"]
+        assert run.status == "awaiting_approval", name
+        assert os.path.isdir(run.wc) and sandbox.argvs(), name
+        state = run.read_primary_state()
+        assert state.get("innovate") == innovate, name
+        if innovate is not None:
+            # a close-out's carried copy never sets the primary path's `innovate`
+            orch._carry(run, {"innovate": {"status": "in-progress", "stage": "teams", "run": 9}})
+            assert run.read_primary_state()["innovate"] == innovate, name
+
+
 def test_exec_prompt_refused_launches_nothing(box, monkeypatch):
     """REQ-682 BR-8, BR-9: an unrouted fence in the delivered text stops the launch, said as
     `exec_prompt_refused` with the fence and the statement, and no harness process starts."""

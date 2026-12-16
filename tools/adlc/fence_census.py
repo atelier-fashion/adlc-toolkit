@@ -1298,6 +1298,7 @@ EXTERNAL = frozenset((
     "$DELEGATE_TOOLS/emit-run-outcome.sh", "$DELEGATE_TOOLS/check-delegation.sh",
     "$ADLC_READ_BIN", "$adlc_fp_py", "$adlc_ls_py", "$adlc_lc_py", "$adlc_rgc_py",
     "$adlc_dg_bin", "$_adlc_bin", "$_t", "$_timeout", "$adlc_fpy_exe", "$adlc_mkp_py",
+    "$adlc_tst_py",
     "which", "setopt", "unsetopt", "emulate",
 ))
 #: The toolkit executables a fence or a partial runs through a variable, with every file each
@@ -1316,13 +1317,25 @@ TOOLKIT_EXECUTABLES = {
     "$adlc_ls_py": ("tools/adlc/lessons.py",),
     "$adlc_lc_py": ("tools/adlc/lane_check.py",),
     "$adlc_rgc_py": ("tools/adlc/regression_check.py",),
+    "$adlc_tst_py": ("tools/adlc/test_baseline.py",),
 }
+#: Toolkit Python scripts a fence runs by path, ``python3 -E "$ADLC_TOOLKIT_ROOT/<rel>"``,
+#: with every file each one runs: their reach is read too, as TOOLKIT_EXECUTABLES' is
+#: (REQ-743: the full-suite gate runs git and the suites' runners).
+TOOLKIT_SCRIPTS_BY_PATH = {
+    "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
+}
+_TOOLKIT_SCRIPT_WORD = re.compile(r'^"?\$\{?ADLC_TOOLKIT_ROOT\}?/([A-Za-z0-9_./-]+)"?$')
 #: A deny-tier spelling in a toolkit executable that is reach, with why: the exact command,
 #: so an edit to it is a finding again.
 DECLARED_REACH = {
     ("tools/delegate/skill-flag.sh", 'rm -f "$2" "$2.state"'): (
         "`skill-flag.sh clear` removes the flag file it created and its sidecar; the runner "
         "binds `flag` only to an adlc-skill-flag.* path"),
+    ("tools/adlc/test_baseline.py", "git worktree remove"): (
+        "`build_at_base` removes the detached worktree it added at the base commit, in the "
+        "directory its own `tempfile.mkdtemp(prefix=\"adlc-test-baseline-\")` made, and no "
+        "other (REQ-743 BR-1)"),
 }
 _PY_LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'')
 _SH_FUNC = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\(\)", re.M)
@@ -1366,6 +1379,8 @@ def script_reach(root, rel, deny_texts):
     externals = {c for c in ("git", "gh", "az", "curl") if c in literals}
     for deny in deny_texts:
         if all(tok in literals for tok in deny.split()):
+            if (rel, deny) in DECLARED_REACH:
+                continue
             problems.append("%s: holds every token of deny-tier `%s`" % (rel, deny))
     return sorted(externals), problems
 
@@ -1965,6 +1980,15 @@ def reach(code, index, adapters, root, denies=None):
                 externals.update(scripts[rel][0])
                 problems.extend(scripts[rel][1])
             return
+        if cmd in ("python3", "python"):
+            for w in words[1:]:
+                m = _TOOLKIT_SCRIPT_WORD.match(w)
+                if m and m.group(1) in TOOLKIT_SCRIPTS_BY_PATH:
+                    for rel in TOOLKIT_SCRIPTS_BY_PATH[m.group(1)]:
+                        if rel not in scripts:
+                            scripts[rel] = script_reach(root, rel, deny_texts)
+                        externals.update(scripts[rel][0])
+                        problems.extend(scripts[rel][1])
         if cmd in EXTERNAL:
             shape = _external_shape(words)
             if shape == "git push" and push_kind(words, func) is None:

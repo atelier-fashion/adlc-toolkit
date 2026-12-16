@@ -3,8 +3,8 @@
 The structural test validates an emitted line against the documented key list
 (BR-9): every key present, every value a string (no nested object, no array),
 every count a quoted decimal or ``-``, every enum in its vocabulary. The
-exceptions are the optional objects, last: REQ-740's ``adversary``, REQ-722's
-``crossFamily`` and REQ-723's ``arbiter``, whose leaves are strings too (BR-13); the REQ-722 cases at the end pin its writer and its counts. The other
+exceptions are the optional objects, last: REQ-741's ``innovate``, REQ-740's
+``adversary``, REQ-722's ``crossFamily`` and REQ-723's ``arbiter``, whose leaves are strings too (BR-13); the REQ-722 cases at the end pin its writer and its counts. The other
 cases pin the derivation, the tolerance of a state file written before this REQ
 (AC-4), the class tiers (BR-6), the redaction parity with emit-telemetry.sh's
 sed chain (BR-1, LESSON-441) and the state writers (atomic, merge-preserving,
@@ -61,15 +61,15 @@ def _run(*args, stdin=None):
 def assert_structural(line):
     """BR-9: the documented key list, flat scalars, counts quoted, enums closed.
 
-    REQ-740 puts one optional key, `adversary`, first among the optional keys,
-    REQ-722 appends `crossFamily` and REQ-723 `arbiter` after it, all last: every
-    other key is always present and a flat string; each optional one, when present,
-    is an object whose leaves are all strings (REQ-740 BR-11, REQ-722 BR-13,
-    REQ-723 BR-14)."""
+    REQ-741 puts `innovate` first among the optional keys, then REQ-740's
+    `adversary`; REQ-722 appends `crossFamily` and REQ-723 `arbiter` after them, all
+    last: every other key is always present and a flat string; each optional one,
+    when present, is an object whose leaves are all strings (REQ-741 BR-21, REQ-740
+    BR-11, REQ-722 BR-13, REQ-723 BR-14)."""
     assert "\n" not in line.strip()
     record = json.loads(line)
     assert RO.KEYS[-len(RO.OPTIONAL_KEYS):] == RO.OPTIONAL_KEYS == (
-        "phaseSeconds", "phaseAgents", "adversary", "crossFamily", "arbiter")
+        "phaseSeconds", "phaseAgents", "innovate", "adversary", "crossFamily", "arbiter")
     required = [k for k in RO.KEYS if k not in RO.OPTIONAL_KEYS]
     assert list(record)[:len(required)] == required, "every required key, in order"
     assert list(record)[len(required):] in OPTIONAL_TAILS, \
@@ -80,6 +80,9 @@ def assert_structural(line):
             continue
         if key == "phaseAgents":
             assert_phase_agents_shape(value)
+            continue
+        if key == "innovate":
+            assert_innovate_shape(value)
             continue
         if key == "adversary":
             assert_adversary_shape(value)
@@ -107,6 +110,8 @@ def assert_structural(line):
 #: Every tail of optional keys a line may end with: any of them, in KEYS order.
 OPTIONAL_TAILS = [[k for i, k in enumerate(RO.OPTIONAL_KEYS) if mask & (1 << i)]
                   for mask in range(1 << len(RO.OPTIONAL_KEYS))]
+#: The `innovate` object's keys, in emission order (REQ-741 BR-21, ADR-10).
+INNOVATE_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
 
 
 def assert_phase_seconds_shape(obj):
@@ -141,6 +146,22 @@ def assert_adversary_shape(obj):
     for key in ADVERSARY_KEYS[2:]:
         assert obj[key].isdigit(), (key, obj[key])
     assert "status" not in obj and not set(obj) & set(RO.KEYS)
+    assert not any(c in v for v in obj.values() for c in '"{}')
+
+
+def assert_innovate_shape(obj):
+    """The `innovate` object (REQ-741 BR-21, ADR-10): innovate.summary's keys, every leaf a
+    string with no `"`, `{` or `}`, `outcome` one of the four run outcomes or `-`, no `status`
+    key and no key the line names anywhere else."""
+    inn = RO._sibling("innovate")
+    assert isinstance(obj, dict)
+    assert tuple(obj) == INNOVATE_KEYS == inn.SUMMARY_KEYS
+    assert all(isinstance(v, str) for v in obj.values()), obj
+    assert obj["outcome"] in ("in-progress", "shipped", "stopped", "released", "-"), obj["outcome"]
+    assert obj["match"] in inn.PICK_MATCHES + ("-",), obj["match"]
+    assert obj["run"] == "-" or re.match(r"^r[0-9]+\Z", obj["run"]), obj["run"]
+    assert "status" not in obj and not set(obj) & set(RO.KEYS)
+    assert not set(obj) & (set(ADVERSARY_KEYS) | set(RO.CROSS_FAMILY_COUNTS) | set(RO.ARBITER_KEYS))
     assert not any(c in v for v in obj.values() for c in '"{}')
 
 
@@ -1133,7 +1154,7 @@ def test_cross_family_counts_from_state(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "adversary", "arbiter")], \
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate", "adversary", "arbiter")], \
         "no arbiter or specAttack record, no arbiter or adversary key"
     assert rec["crossFamily"] == {
         "findings": "4", "cross_only": "3", "fixed": "2", "declined": "1",
@@ -1432,7 +1453,7 @@ def test_arbiter_counts_in_line(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "adversary")], \
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate", "adversary")], \
         "crossFamily, then arbiter, last"
     assert rec["arbiter"] == {"passes": "2", "upheld": "3", "downgraded": "1", "refuted": "2",
                               "cannotDecide": "1", "rejected": "1", "skipped": "2:no-blocking-findings", "refutedClasses": "-", "downgradedClasses": "-"}
@@ -1635,8 +1656,8 @@ def test_adversary_object_in_line(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents")] \
-        and list(rec)[-3:] == ["adversary", "crossFamily", "arbiter"]
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate")]
+    assert list(rec)[-3:] == ["adversary", "crossFamily", "arbiter"]
     assert rec["adversary"] == ATTACKED_OBJECT == RO._sibling("spec_attack").summary(state)
     assert re.search(r',"elapsed_s":"[0-9]+","adversary":\{', out.stdout)
     assert ',"adversary":{"attack":"ran","verdict":"found problems","critical":"1",' \
@@ -1650,12 +1671,14 @@ def test_adversary_object_in_line(tmp_path):
     assert _run("emit", "--state", str(tmp_path / "pipeline-state.json"), "--terminal", "merged",
                 "--engine", "solo", "--adversary", "x").returncode == 2
 
-    # every optional tail, each object present or not
+    # every optional tail, each object present or not: REQ-741's `innovate` and REQ-742's objects among them
     parts = {"phaseSeconds": {"phaseHistory": [{"phase": 0, "completedAt": "2026-10-29T11:01:00Z"}]},
              "phaseAgents": {"agentUsage": [{"phase": 5, "agent": "x", "tokens": None}]},
+             "innovate": {"innovate": SHIPPED_RUN},
              "adversary": {"specAttack": ATTACKED},
              "crossFamily": {"crossFamilyReview": {"adlc-toolkit": {"status": "ran"}}},
              "arbiter": {"arbiter": {"passes": []}}}
+    assert set(parts) == set(RO.OPTIONAL_KEYS)
     seen = []
     for mask in range(1 << len(RO.OPTIONAL_KEYS)):
         present = [k for i, k in enumerate(RO.OPTIONAL_KEYS) if mask & (1 << i)]
@@ -2002,3 +2025,129 @@ def test_req742_record_phase_start_fresh_resets_the_run(tmp_path):
     fresh = json.loads(path.read_text())
     assert "phaseHistory" not in fresh and "agentUsage" not in fresh
     assert fresh["startedAt"] != old["startedAt"] and RO.ISO_Z_RE.match(fresh["startedAt"])
+
+
+# --- REQ-741 BR-21 / ADR-10: the innovate object ---------------------------------------
+
+def _innovate(status, stage="done", run=1, entries=None, **extra):
+    """An `innovate` record as innovate.py writes it: three stances, the given entries."""
+    record = {"version": 1, "status": status, "stage": stage, "run": run, "slug": "thing",
+              "reqBranch": "feat/REQ-741-thing", "pending": None, "halts": {},
+              "stances": [{"name": name, "directive": "d"} for name in ("minimal", "ideal", "invert")],
+              "entries": entries or {}, "history": []}
+    record.update(extra)
+    return record
+
+
+#: A run whose operator picked the recommended entry and shipped it: the winner's line.
+SHIPPED_RUN = _innovate(
+    "shipped", run=2,
+    entries={"minimal": {"state": "runner-up"}, "ideal": {"state": "winner"},
+             "invert": {"state": "eliminated", "eliminationReason": "gate-files-changed"}},
+    scorecard={"recommendation": "ideal"}, pick={"stance": "ideal", "match": "matched",
+                                                 "at": "2026-12-15T00:00:00Z"})
+SHIPPED_OBJECT = {"run": "r2", "stances": "minimal,ideal,invert",
+                  "entries": "minimal:runner-up;ideal:winner;invert:eliminated:gate-files-changed",
+                  "recommendation": "ideal", "pick": "ideal", "match": "matched", "outcome": "shipped"}
+#: A run no entry survived: every entry eliminated, no recommendation, no pick.
+STOPPED_RUN = _innovate(
+    "stopped", stage="mechanical", run=1, stopReason="no-survivors", outcome="stopped",
+    entries={"minimal": {"state": "eliminated", "eliminationReason": "build-failed"},
+             "ideal": {"state": "eliminated", "eliminationReason": "acceptance-failed"},
+             "invert": {"state": "eliminated", "eliminationReason": "existing-tests-failed"}})
+STOPPED_OBJECT = {"run": "r1", "stances": "minimal,ideal,invert",
+                  "entries": "minimal:eliminated:build-failed;ideal:eliminated:acceptance-failed;"
+                             "invert:eliminated:existing-tests-failed",
+                  "recommendation": "-", "pick": "-", "match": "-", "outcome": "stopped"}
+
+#: The line for a REQ-740 state with every optional object but `innovate`, captured from
+#: run_outcome.py as it stood before REQ-741 (commit 5a8ce6a).
+PRE_REQ741_LINE = (
+    '{"timestamp":"2026-10-29T12:00:00Z","skill":"proceed","step":"run-outcome","req":"REQ-723",'
+    '"repo":"adlc-toolkit","engine":"solo","toolkit_version":"5.7.0","toolkit_sha":"5f8db4d",'
+    '"terminal":"merged","blocked_reason":"","validate_retries":"1","verify_loops":"1",'
+    '"findings_critical":"1","findings_major":"0","findings_minor":"0","findings_nit":"0",'
+    '"finding_classes":"a-b","lessons_cited":"LESSON-729","lessons_written":"NO_ENTRY",'
+    '"elapsed_s":"3600","adversary":{"attack":"ran","verdict":"found problems","critical":"1",'
+    '"major":"2","minor":"2","fixed":"2","declined":"1","deferred":"1","openQuestions":"1",'
+    '"revalidations":"0"},"crossFamily":{"findings":"1","cross_only":"1","fixed":"1","declined":"0",'
+    '"repos":{"adlc-toolkit":{"status":"ran","reason":"-"}}},"arbiter":{"passes":"1","upheld":"0",'
+    '"downgraded":"0","refuted":"0","cannotDecide":"0","rejected":"0","skipped":"1:no-blocking-findings",'
+    '"refutedClasses":"-","downgradedClasses":"-"}}'
+)
+
+
+def test_innovate_object_on_line(tmp_path, monkeypatch):
+    """REQ-741 BR-21 / AC-20 / ADR-10: the line carries `innovate`, innovate.summary's object,
+    first among the optional keys and before the adversary's: the keys `run`, `stances`,
+    `entries`, `recommendation`, `pick`, `match` and `outcome`, all strings, no `status`. A
+    stop is `--terminal failed --engine solo` with `outcome: stopped`. Benign: a state with
+    no `innovate` key gives the line it gave before REQ-741, byte for byte, and never loads
+    innovate.py."""
+    inn = RO._sibling("innovate")
+    assert INNOVATE_KEYS == inn.SUMMARY_KEYS and "status" not in INNOVATE_KEYS
+    assert "innovate" not in RO.RUN_KEYS, "record-harness --fresh never clears the run number"
+    base = dict(PRE_REQ740_STATE, specAttack=ATTACKED)
+
+    # the winner's line: every optional object, `innovate` first
+    state = dict(base, innovate=SHIPPED_RUN)
+    out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
+    assert out.returncode == 0, out.stderr
+    rec = assert_structural(out.stdout)
+    # No phaseHistory or agentUsage here, so REQ-742's two objects are absent.
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents")]
+    assert rec["innovate"] == SHIPPED_OBJECT == inn.summary(state)
+    assert re.search(r',"elapsed_s":"[0-9]+","innovate":\{"run":"r2","stances":"minimal,ideal,invert",'
+                     r'"entries":"minimal:runner-up;ideal:winner;invert:eliminated:gate-files-changed",'
+                     r'"recommendation":"ideal","pick":"ideal","match":"matched","outcome":"shipped"\},'
+                     r'"adversary":\{', out.stdout)
+    # the rest of the line is the line without the object
+    built = RO.build_record(state, "merged", "solo", now=NOW)
+    assert RO.encode({k: v for k, v in built.items() if k != "innovate"}) == PRE_REQ741_LINE
+
+    # a stop: one line, failed from the solo engine, outcome stopped
+    stopped = _write(tmp_path, dict(base, innovate=STOPPED_RUN))
+    out = _run("emit", "--state", str(stopped), "--terminal", "failed", "--engine", "solo")
+    assert out.returncode == 0, out.stderr
+    rec = assert_structural(out.stdout)
+    assert (rec["terminal"], rec["engine"]) == ("failed", "solo")
+    assert rec["innovate"] == STOPPED_OBJECT and rec["innovate"]["outcome"] == "stopped"
+    assert "stopped" not in RO.TERMINALS, "a stop is not a terminal of its own (ADR-10)"
+
+    # every outcome the record can carry, and a pick the operator overrode or declined
+    for status, outcome in (("in-progress", "in-progress"), ("released", "released"),
+                            ("drafting", "-")):
+        got = RO.build_record(_state(innovate=_innovate(status, stage="teams")), "blocked", "solo",
+                              reason="other", now=NOW)["innovate"]
+        assert got["outcome"] == outcome and got["run"] == "r1", (status, got)
+    tie = _innovate("shipped", scorecard={"recommendation": "tie", "tie": ["minimal", "ideal"]},
+                    pick={"stance": "invert", "match": "overridden"},
+                    entries={"invert": {"state": "winner"}})
+    got = RO.build_record(_state(innovate=tie), "merged", "solo", now=NOW)["innovate"]
+    assert (got["recommendation"], got["pick"], got["match"], got["entries"]) == (
+        "tie:minimal,ideal", "invert", "overridden", "invert:winner")
+    declined = _innovate("stopped", pick={"stance": None, "match": "no-recommendation"})
+    got = RO.build_record(_state(innovate=declined), "failed", "solo", now=NOW)["innovate"]
+    assert (got["pick"], got["match"], got["entries"]) == ("none", "no-recommendation", "-")
+
+    # a record innovate.py would not have written reads `-` throughout, and the line is emitted
+    for bad in (None, "x", [1], {"status": "stopped"}, dict(SHIPPED_RUN, status="maybe")):
+        got = assert_structural(RO.encode(RO.build_record(_state(innovate=bad), "failed", "solo", now=NOW)))
+        assert got["innovate"] == dict.fromkeys(INNOVATE_KEYS, "-"), bad
+    # emit takes no flag for it
+    assert _run("emit", "--state", str(stopped), "--terminal", "failed", "--engine", "solo",
+                "--innovate", "x").returncode == 2
+
+    # benign: no `innovate` key, the line of today, and innovate.py is never loaded
+    real = RO._sibling
+
+    def no_innovate(name):
+        assert name != "innovate", "a state with no innovate key loaded innovate.py"
+        return real(name)
+
+    monkeypatch.setattr(RO, "_sibling", no_innovate)
+    assert RO.encode(RO.build_record(base, "merged", "solo", now=NOW)) == PRE_REQ741_LINE
+    assert RO.encode(RO.build_record(PRE_REQ740_STATE, "merged", "solo", now=NOW)) == PRE_REQ740_LINE
+    assert RO.encode(RO.build_record(PRE_REQ723_STATE, "merged", "solo", now=NOW)) == PRE_REQ723_LINE
+    for terminal in ("merged", "blocked", "failed"):
+        assert "innovate" not in RO.build_record(_state(), terminal, "solo", now=NOW)

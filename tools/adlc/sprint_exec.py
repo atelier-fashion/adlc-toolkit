@@ -112,10 +112,11 @@ TERMINAL = ("merged", "rejected", "failed")
 #: Keys the primary-path copy keeps over a working copy's (REQ-647, REQ-648). REQ-722's
 #: ``crossFamilyReview`` is written there at the event by ``run_outcome.py
 #: record-cross-family``, REQ-723's ``arbiter`` by ``arbiter.py`` at each verdict
-#: (BR-11), and REQ-740's ``specAttack`` by ``spec_attack.py`` at each Phase-1 stage, so all
-#: three are among them.
+#: (BR-11), REQ-740's ``specAttack`` by ``spec_attack.py`` at each Phase-1 stage, and
+#: REQ-741's ``innovate`` by ``innovate.py`` at each step of a bake-off (ADR-2), so all four
+#: are among them: a close-out never carries a working copy's ``innovate`` over the primary's.
 PRIMARY_OWNED = ("lessons", "harness", "validateAttempts", "verify", "lessonsWritten",
-                 "crossFamilyReview", "arbiter", "specAttack")
+                 "crossFamilyReview", "arbiter", "specAttack", "innovate")
 #: Keys a close-out's carried state file never sets in the primary path's: the engine writes
 #: them (REQ-662 ADR-7).
 CLOSE_OUT_ENGINE_OWNED = ("status", "exec", "approval")
@@ -180,6 +181,11 @@ SWEPT = TERMINAL + ("blocked",)
 #: engine owns, as `reject` does, for a blocked run whose session has long exited (REQ-719 BR-2).
 CARRY_WORKING_COPY = "working-copy"
 CARRY_ENGINE_OWNED = "engine-owned"
+#: The ``innovate.status`` values that hold a REQ for its bake-off (REQ-741 BR-3, ADR-7): the
+#: engine refuses to launch it under either, whatever its status and however old its phase.
+#: ``tools/delegate/innovate.py``'s ``MARK_STATUSES`` and the workflow engine's
+#: ``INNOVATE_MARKS`` are the same set; ``test_innovate_mark_parity.py`` holds the three equal.
+INNOVATE_MARKS = ("in-progress", "stopped")
 
 
 class Refused(Exception):
@@ -1206,6 +1212,7 @@ class Orchestrator(object):
                                  spec_dir + "/requirement.md") or ""
         spec_status = eg.frontmatter_flag(spec_text, "status")
         lane = eg.frontmatter_flag(spec_text, "lane") or "full"
+        self._innovate_hold(req, spec_dir)
         if spec_status == "complete" or (spec_status == "draft" and lane != "lite"):
             raise Refused("%s is %s on origin/%s, not approved" % (req, spec_status, ibs[rid]))
         for repo_id, spec in repos.items():
@@ -1283,6 +1290,52 @@ class Orchestrator(object):
         self.boxes[req] = box
         self.adapters[batch.adapter.name] = batch.adapter
         return run
+
+    def _innovate_hold(self, req, spec_dir):
+        """Refuse ``req`` while a bake-off holds it (REQ-741 BR-3, ADR-7): the primary path's
+        ``<spec dir>/pipeline-state.json``, read from disk, whose ``innovate.status`` is one of
+        :data:`INNOVATE_MARKS`. Read strictly, never through :meth:`Run.read_primary_state`,
+        which reads a file that does not parse as no state: a state file that exists and
+        cannot be read or parsed, or an ``innovate`` value that is not an object with a string
+        ``status``, is refused too (fail closed). A missing file holds nothing."""
+        path = os.path.join(self.primary, spec_dir, "pipeline-state.json")
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise Refused("%s: its state file %s cannot be read (%s), so whether an innovate run "
+                          "holds it is unknown and it is not launched (the /innovate hold)"
+                          % (req, path, exc.strerror or exc))
+        try:
+            doc = json.loads(data.decode("utf-8"))
+        except (ValueError, RecursionError):
+            doc = None
+        if not isinstance(doc, dict):
+            raise Refused("%s: its state file %s does not parse as one JSON object, so whether an "
+                          "innovate run holds it is unknown and it is not launched: repair the "
+                          "file by hand (the /innovate hold)" % (req, path))
+        if "innovate" not in doc:
+            return
+        record = doc["innovate"]
+        status = record.get("status") if isinstance(record, dict) else None
+        if not isinstance(status, str):
+            raise Refused("%s: the innovate record in %s is not one the innovate skill writes, so "
+                          "the REQ is held and not launched: repair the state by hand (the "
+                          "/innovate hold)" % (req, path))
+        if status not in INNOVATE_MARKS:
+            return
+        if status == "in-progress":
+            forward = ("resume the bake-off with the innovate skill (/innovate %s); it alone "
+                       "clears the mark, at the pick" % req)
+        else:
+            forward = ("start the next bake-off with the innovate skill (/innovate %s), or clear "
+                       "the mark with /innovate %s --release, after which /proceed %s continues "
+                       "from Phase 2" % (req, req, req))
+        raise Refused("%s is held by an innovate run, innovate.status %s, whatever its status and "
+                      "however long its phase has not moved, so it is not launched (the /innovate hold): "
+                      "%s" % (req, status, forward))
 
     def _prompt_refused(self, req, exc):
         """Say a prompt refusal; an unrouted fence is ``exec_prompt_refused`` (REQ-682 BR-8)."""

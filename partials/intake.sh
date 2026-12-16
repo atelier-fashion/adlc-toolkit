@@ -441,10 +441,11 @@ adlc_intake_redact() {
 # --- Gap-checklist sections -----------------------------------------------------
 # Derived from the requirement template, never hardcoded, so a future template section
 # is gap-checked automatically (the requirement's own Assumptions section commits to
-# this). Four headings are excluded because they are OUTPUTS of intake rather than
-# inputs to it: Description is written from the source, Assumptions and Open Questions
-# are where gaps land, Retrieved Context is produced by Step 1.6, and Provenance is the
-# intake record itself.
+# this). These headings are excluded. Five are OUTPUTS of intake rather than inputs to
+# it: Description is written from the source, Assumptions and Open Questions are where
+# gaps land, Retrieved Context is produced by Step 1.6, and Provenance is the intake
+# record itself. Innovation Brief is optional and only for a bake-off (REQ-741), so a
+# source that does not mention one has no gap there.
 #
 # Resolution order is repo-local first (LESSON-441): a worktree must read its own
 # template copy, not the installed toolkit's, or a template change under test is invisible.
@@ -481,5 +482,6 @@ adlc_intake_sections() {
         | grep -vxF 'Assumptions' \
         | grep -vxF 'Open Questions' \
         | grep -vxF 'Retrieved Context' \
-        | grep -vxF 'Provenance'
+        | grep -vxF 'Provenance' \
+        | grep -vxF 'Innovation Brief'
 }

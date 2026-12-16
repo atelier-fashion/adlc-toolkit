@@ -200,13 +200,13 @@ def test_agent_render_restraint_and_ethos(sandbox):
         assert text.startswith('name = "%s"\n' % name[:-5])
         paras = _instructions(text).split("\n\n")
         assert paras[0] == hr.ETHOS_LINE
-        if name in ("pipeline-runner.toml", "task-implementer.toml"):
+        if name in ("pipeline-runner.toml", "task-implementer.toml", "tester.toml"):
             assert hr.RESTRAINT_SENTENCE not in text
         else:
             assert paras[1] == hr.RESTRAINT_SENTENCE
             restrained += 1
         assert "\nmodel = " not in text        # tier_map is unverified
-    assert restrained == 19                # REQ-723 added agents/arbiter.md
+    assert restrained == len(names) - 3    # every agent but the three that may write
     again = run_cli(["agents", "render", "--harness", "codex"], project)
     assert "0 changed" in again.stdout
     assert not os.path.exists(os.path.join(str(project), ".codex", "agents"))

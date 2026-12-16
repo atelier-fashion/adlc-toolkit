@@ -95,6 +95,43 @@ valid without migration.
 -->
 
 <!--
+OPTIONAL — a bake-off brief (REQ-741). Add an `## Innovation Brief` section here only
+for a spec that `/innovate` will build with competing teams. `/innovate` drafts it when
+it is missing, and `/validate` checks it only when it is present. The format is fixed,
+because code parses it: the fixed interface every entry must expose, the open axes where
+entries may differ, the weighted criteria with a measure each, the optional benchmark
+table, and two to four stances with unique slug names (`gate` is reserved):
+
+## Innovation Brief
+
+**Fixed interface:** `rank(items: list[Item]) -> list[Item]` in `pkg/ranker.py`
+
+**Open axes:**
+- the ranking algorithm
+- the data structures behind it
+
+| Criterion | Weight | Measure |
+|---|---|---|
+| correctness | 3 | test: AC-1 |
+| speed | 2 | benchmark: rank-10k |
+| clarity | 1 | review: one obvious place to change the scoring rule |
+
+| Benchmark | Command | Direction |
+|---|---|---|
+| rank-10k | `python3 bench/rank.py` | lower-is-better |
+
+| Stance | Directive |
+|---|---|
+| minimal | The smallest change that meets every criterion. |
+| ideal | The best design if no constraint but the brief applied. |
+| invert | Remove the need for the work, or attack the problem from the opposite end. |
+
+OMIT this section entirely for a spec that will not run a bake-off — do not emit an
+empty heading or a placeholder. The section is additive, which is why existing specs
+stay valid without migration.
+-->
+
+<!--
 OPTIONAL — appended by /spec Step 1.6. Lists every retrieved prior-art document as
 `ID (corpus, score): title`. Omitted only when the skill has not run retrieval.
 

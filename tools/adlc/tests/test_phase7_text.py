@@ -343,9 +343,13 @@ VERDICT_STATEMENTS = (
     "first `none`: unless it is `pass` or a second `none` in a row, it ends the wait as its "
     "own answer does (`pending` as `ci-pending`, `fail` as `ci-failed`, a forge error as "
     "`ci-unread`).",
+    # BUG-332: `api-refused` is a refusal by policy; one such read ends the wait.
+    "The one exception is `error_class=api-refused` (BUG-332): the forge refused the read by "
+    "policy, no later read gets past it, so it ends the wait at once, on that read, as "
+    "`ci-unread`, by the rule below.",
     "**One rule ends the wait without green:** when the reads run out, or a forge error "
-    "answers twice in a row, with no `pass` and no second `none`, the phase never reports "
-    "green and the run does not leave Phase 7.",
+    "answers twice in a row (or `api-refused` once), with no `pass` and no second `none`, the "
+    "phase never reports green and the run does not leave Phase 7.",
     "A solo run asks the operator whether to keep waiting, naming the checks: the pending "
     "ones, the failing ones, or the error class.",
     "With no operator present (subagent mode: a `/sprint` runner, legacy or `--exec`) the run "
@@ -357,7 +361,8 @@ VERDICT_STATEMENTS = (
     '- checks still failing on the last read: `{"reason": "ci-failed", "failingChecks": '
     '[<the name on each check=fail line>], "reads": <reads made>, "detail": "CI checks still '
     'failing after <reads made> reads: <names>"}`',
-    '- a forge error on two reads in a row, or on the one read past the last: `{"reason": '
+    '- a forge error on two reads in a row, `api-refused` on one, or a forge error on the one '
+    'read past the last: `{"reason": '
     '"ci-unread", "reads": <reads made>, '
     '"detail": "<the error_class read>"}`',
     '"<repo-id>: clean, CI green" on `pass`',

@@ -21,6 +21,7 @@ implemented, self-reviewed with `/reflect`, reviewed, and closed out with
 - `/bugfix`
 - `/canary`
 - `/init`
+- `/innovate`
 - `/manifest`
 - `/optimize`
 - `/proceed`

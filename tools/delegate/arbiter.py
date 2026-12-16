@@ -95,9 +95,10 @@ import sys
 def _sibling(name):
     """``tools/delegate/<name>.py``, loaded by path, never by ``import``, so
     nothing on ``sys.path`` can shadow it (``cross_family._load_sibling``'s
-    reason). One of six by-path loaders, kept alike: cross_family._load_sibling,
+    reason). One of the by-path loaders, kept alike: cross_family._load_sibling,
     _machine_config._model_family, run_outcome._sibling, this one,
-    spec_attack._sibling and tools/adlc/harness_adapter.py's model_families."""
+    spec_attack._sibling, innovate._sibling, innovate_gate._sibling and
+    tools/adlc/harness_adapter.py's model_families."""
     path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
     spec = importlib.util.spec_from_file_location("adlc_arbiter_" + name, path)
     module = importlib.util.module_from_spec(spec)
@@ -689,15 +690,24 @@ def parse_reply(text, ref_re=_REF_RE):
     """``(reply, None)`` or ``(None, problem)`` for the reply file's text. One
     enclosing code fence is read through; duplicate keys, ``NaN`` and
     ``Infinity`` are not JSON here. ``ref_re`` is :func:`check_shape`'s."""
+    value, problem = parse_json(text)
+    if problem is not None:
+        return None, problem
+    return check_shape(value, ref_re)
+
+
+def parse_json(text):
+    """``(value, None)`` or ``(None, problem)``: one JSON value of any shape, read
+    through one enclosing code fence; duplicate keys, ``NaN`` and ``Infinity`` are not
+    JSON here. :func:`parse_reply` and ``innovate.py``'s comparator reply share it."""
     if text is None:
         return None, "the reply is larger than %d bytes or not UTF-8" % INPUT_LIMIT
     fenced = _FENCE_RE.match(text)
     body = fenced.group(1) if fenced else text
     try:
-        value = json.loads(body, object_pairs_hook=_strict_pairs, parse_constant=_no_constant)
+        return json.loads(body, object_pairs_hook=_strict_pairs, parse_constant=_no_constant), None
     except (ValueError, RecursionError):
         return None, "the reply is not JSON"
-    return check_shape(value, ref_re)
 
 
 def primary_repo(state):

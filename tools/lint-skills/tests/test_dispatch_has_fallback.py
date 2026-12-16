@@ -129,10 +129,14 @@ def test_repo_clean_and_non_vacuous():
                          capture_output=True, text=True, check=False)
     assert [ln for ln in out.stdout.splitlines() if f": {NAME}:" in ln] == [], out.stdout
     names = _check.load_agent_names(REPO_ROOT)
-    owed = {"sprint/SKILL.md": _stop()}
+    innovate = ("innovate/SKILL.md", "innovate/references/setup-and-gate.md",
+                "innovate/references/teams-and-pick.md")
+    # /sprint and /innovate (REQ-741 BR-22) cannot run without subagents: no inline arm.
+    owed = {"sprint/SKILL.md": _stop(), **{rel: _stop() for rel in innovate}}
     for rel in ("architect/SKILL.md", "review/SKILL.md", "optimize/SKILL.md", "reflect/SKILL.md",
                 "analyze/SKILL.md", "adversary/SKILL.md", "proceed/SKILL.md",
-                "proceed/phase-4-implementation.md", "proceed/phases-lite.md", "sprint/SKILL.md"):
+                "proceed/phase-4-implementation.md", "proceed/phases-lite.md", "sprint/SKILL.md",
+                *innovate):
         text = (REPO_ROOT / rel).read_text(encoding="utf-8")
         mentions, _ = _check.dispatch_mentions(text, names, _paragraph(), _stop())
         assert any(m.agent for m in mentions), rel

@@ -1,0 +1,15 @@
+# ADLC project config for the toolkit itself. Every other setting is at its default.
+
+# REQ-743: TestMap entries the naming rules cannot derive (tools/adlc/test_baseline.py).
+# A REQ's spec, architecture and task files are read by no test suite, only by the
+# lint, so a change to them runs the lint instead of every suite. Read at the base
+# commit, so an edit here applies to branches cut after it merges.
+tests:
+  map:
+    - path: ".adlc/specs/*"
+      select: [lint-skills]
+  # Each suite run has a time budget (default 3600s). tools/adlc alone runs for
+  # about 70 minutes here, so it gets two hours; a stuck test still ends the run.
+  suites:
+    "tools/adlc":
+      timeout: 7200

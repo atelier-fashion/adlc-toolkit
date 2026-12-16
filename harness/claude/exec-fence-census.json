@@ -84,7 +84,17 @@
       ]
     },
     {
-      "id": "proceed/SKILL.md#6:e9a79242",
+      "id": "proceed/SKILL.md#6:3f362cf5",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/SKILL.md#7:e9a79242",
       "route": "runner",
       "placeholders": [
         "integrationBranch",
@@ -225,13 +235,16 @@
         "cat",
         "find",
         "gh",
+        "gh api",
         "gh pr create",
         "gh pr list",
         "git",
         "git remote",
+        "git rev-parse",
         "mktemp",
         "python3",
-        "rm"
+        "rm",
+        "sed"
       ]
     },
     {
@@ -291,11 +304,13 @@
         "cat",
         "find",
         "gh",
+        "gh api",
         "gh pr edit",
         "gh pr ready",
         "gh pr view",
         "git",
         "git remote",
+        "git rev-parse",
         "mktemp",
         "python3",
         "rm",
@@ -336,13 +351,16 @@
         "cat",
         "find",
         "gh",
+        "gh api",
         "gh pr checks",
         "gh pr view",
         "git",
         "git remote",
+        "git rev-parse",
         "mktemp",
         "python3",
         "rm",
+        "sed",
         "sleep"
       ]
     },
@@ -411,13 +429,16 @@
         "cat",
         "find",
         "gh",
+        "gh api",
         "gh pr edit",
         "gh pr view",
         "git",
         "git remote",
+        "git rev-parse",
         "mktemp",
         "python3",
-        "rm"
+        "rm",
+        "sed"
       ]
     },
     {
@@ -732,6 +753,31 @@
       ]
     },
     {
+      "id": "proceed/phases-tests.md#1:4266808f",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-tests.md#2:96161012",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
       "id": "wrapup/SKILL.md#1:7e155d18",
       "route": "runner",
       "reach": [
@@ -977,10 +1023,12 @@
         "dirname",
         "find",
         "gh",
+        "gh api",
         "gh pr edit",
         "gh pr view",
         "git",
         "git remote",
+        "git rev-parse",
         "grep",
         "head",
         "mktemp",

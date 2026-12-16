@@ -14,6 +14,8 @@
 .adlc/specs/*/arbiter-*.json
 # REQ-740: the adversary's spec-attack reply, proposed dispositions and arbiter verdicts, kept beside the state file for a resume
 .adlc/specs/*/adversary-*.json
+# REQ-741: /innovate's tester notes, attack replies and comparator reply, kept beside the state file for a resume
+.adlc/specs/*/innovate-*.json
 
 # ADLC session sidecars (per-session transcript pointers written by a hook, per-worktree)
 .adlc/.session/

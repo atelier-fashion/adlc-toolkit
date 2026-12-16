@@ -37,6 +37,7 @@ const {
   candidatesByDimension,
   dedupeAndRank,
   selectEligible,
+  INNOVATE_MARKS,
   liteFallbackNotice,
   orderByTier,
   groupCrossRepoReqs,
@@ -455,6 +456,62 @@ test('selectEligible: ineligible REQs never count against the max-5 bound', () =
 test('selectEligible: empty input yields empty selection (never throws)', () => {
   assert.deepEqual(selectEligible([], 5), { todo: [], dropped: [], ineligible: [] });
   assert.deepEqual(selectEligible(null, 5), { todo: [], dropped: [], ineligible: [] });
+});
+
+// REQ-741 BR-3 / AC-14 (workflow half), ADR-7: the Preflight agent copies a bake-off's
+// mark from the primary-path state into `innovate`, and the pure selection enforces it.
+test('selectEligible excludes an innovate-held REQ', () => {
+  assert.deepEqual([...INNOVATE_MARKS], ['in-progress', 'stopped']);
+  assert.ok(Object.isFrozen(INNOVATE_MARKS));
+  for (const mark of INNOVATE_MARKS) {
+    const reqs = [
+      { id: 'A', eligible: true },
+      { id: 'H', eligible: true, reason: 'approved', innovate: mark },
+      { id: 'B', eligible: true },
+    ];
+    const before = JSON.stringify(reqs);
+    const { todo, dropped, ineligible } = selectEligible(reqs, 5);
+    assert.deepEqual(todo.map((r) => r.id), ['A', 'B'], mark);
+    assert.deepEqual(dropped, []);
+    assert.deepEqual(ineligible, [{ id: 'H', eligible: false, reason: `innovate run ${mark}`, innovate: mark }]);
+    assert.equal(JSON.stringify(reqs), before, 'the agent\'s records are not mutated');
+    // an ineligible held REQ keeps the mark's reason, not the agent's
+    const off = selectEligible([{ id: 'H', eligible: false, reason: 'no tasks', innovate: mark }], 5);
+    assert.deepEqual(off.ineligible.map((r) => r.reason), [`innovate run ${mark}`]);
+  }
+  // benign: no field, or a status that is no mark, leaves the record as the agent wrote it
+  const plain = [
+    { id: 'A', eligible: true },
+    { id: 'R', eligible: true, innovate: 'released' },
+    { id: 'S', eligible: true, innovate: 'shipped' },
+    { id: 'X', eligible: false, reason: 'not approved' },
+  ];
+  const kept = selectEligible(plain, 5);
+  assert.deepEqual(kept.todo, plain.slice(0, 3));
+  assert.equal(kept.todo[0], plain[0], 'an unmarked record is passed through untouched');
+  assert.deepEqual(kept.ineligible, [plain[3]]);
+  // the max cap counts only eligible records: two held REQs crowd out none of five
+  const many = ['A', 'B', 'C', 'D', 'E', 'F'].map((id) => ({ id, eligible: true }));
+  many.splice(1, 0, { id: 'H1', eligible: true, innovate: 'in-progress' });
+  many.splice(4, 0, { id: 'H2', eligible: true, innovate: 'stopped' });
+  const capped = selectEligible(many, 5);
+  assert.deepEqual(capped.todo.map((r) => r.id), ['A', 'B', 'C', 'D', 'E']);
+  assert.deepEqual(capped.dropped, ['F']);
+  assert.deepEqual(capped.ineligible.map((r) => r.id), ['H1', 'H2']);
+});
+
+test('the Preflight schema and prompt carry the innovate mark (REQ-741 ADR-7)', () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'adlc-sprint.workflow.js'), 'utf8');
+  const end = src.indexOf('// ==== END PURE ====');
+  const schema = src.indexOf('const ELIGIBILITY_SCHEMA = {');
+  assert.ok(end > 0 && schema > end, 'ELIGIBILITY_SCHEMA sits after END PURE');
+  assert.match(src.slice(schema, src.indexOf('};', schema)),
+    /innovate: \{ type: 'string', enum: \[\.\.\.INNOVATE_MARKS\] \},/);
+  const prompt = src.slice(src.indexOf('function preflightPrompt('), src.indexOf('function phase0Prompt('));
+  assert.match(prompt, /innovate \(optional\)/);
+  assert.match(prompt, /INNOVATE_MARKS\.map/);
+  assert.match(prompt, /primary/);
 });
 
 // ===========================================================================
@@ -2567,6 +2624,7 @@ function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = fa
     if (/ phase1-validate-spec /.test(label)) return spec(prompt) ? { pass: true } : { pass: false, reason: 'AC-2 is not testable', detail: 'AC-2' };
     if (/ phase3-validate-arch /.test(label)) return arch(prompt) ? { pass: true } : { pass: false, reason: 'TASK-1 has no AC', detail: 'TASK-1' };
     if (/ phase2-architect$| phase5-manifest$/.test(label)) return { tasks: [] };
+    if (/ phase5-tests-gate$/.test(label)) return { exit: 0, verdict: 'tests-gate: pass' }; // REQ-743
     const panel = label.match(/ phase5-api-([a-z-]+)$/);
     if (panel) {
       const asks = panel[1] === 'reflector' && reflectorAsks;
@@ -2795,6 +2853,7 @@ function script(over = [], stopAt = /phase2-architect$/) {
     [/phase4-completed-read$/, { completedTasks: [] }],
     [/phase5-manifest$/, { tasks: [] }],
     [/phase5-r-(\w[\w-]*)$/, (label) => fset(label.match(/phase5-r-(\w[\w-]*)$/)[1], [])],
+    [/phase5-tests-gate$/, { exit: 0, verdict: 'tests-gate: pass' }], // REQ-743
   ];
   return async (label, prompt, opts) => {
     if (stopAt && stopAt.test(label)) throw new StopRun(label);
@@ -3447,4 +3506,93 @@ test('REQ-742 a halted REQ gets no mark for the phase it halted in, and the emit
   const emit = run.prompt(/ run-outcome$/);
   const rest = JSON.parse(emit.split('\n')[emit.split('\n').findIndex((l) => l.endsWith("<<'ADLC_USAGE_JSON'")) + 1]);
   assert.ok(rest.length > 0 && rest.every((e) => e.phase === 5));
+});
+
+// ---------------------------------------------------------------------------
+// REQ-743 — the full-suite gate before Phase 6.
+// ---------------------------------------------------------------------------
+
+test('REQ-743: testsGateNext needs an exit code and a verdict line that agree', () => {
+  const { testsGateNext } = helpers;
+  assert.equal(testsGateNext({ exit: 0, verdict: 'tests-gate: pass' }), 'pass');
+  assert.equal(testsGateNext({ exit: 1, verdict: 'tests-gate: back to Step C (failure 1 of 2)' }), 'fix');
+  assert.equal(testsGateNext({ exit: 3, verdict: 'tests-gate: test failures — the gate failed 3 times' }), 'blocked');
+  assert.equal(testsGateNext({ exit: 3, verdict: 'tests-gate: test failures — no baseline to judge them' }), 'blocked');
+  assert.equal(testsGateNext({ exit: 2, verdict: 'tests-gate: error' }), 'blocked');
+  // A code whose line disagrees, a missing leaf, or a non-integer code is never a pass.
+  assert.equal(testsGateNext({ exit: 0, verdict: 'tests-gate: back to Step C (failure 1 of 2)' }), 'blocked');
+  assert.equal(testsGateNext({ exit: 1, verdict: 'tests-gate: pass' }), 'blocked');
+  assert.equal(testsGateNext(null), 'blocked');
+  assert.equal(testsGateNext({ verdict: 'tests-gate: pass' }), 'blocked');
+  assert.equal(testsGateNext({ exit: '0', verdict: 'tests-gate: pass' }), 'blocked');
+});
+
+test('REQ-743: testsGateCombine across touched repos', () => {
+  const { testsGateCombine } = helpers;
+  const pass = { exit: 0, verdict: 'tests-gate: pass' };
+  const fix = { exit: 1, verdict: 'tests-gate: back to Step C (failure 2 of 2)' };
+  assert.equal(testsGateCombine([pass, pass]), 'pass');
+  assert.equal(testsGateCombine([pass, fix]), 'fix');
+  assert.equal(testsGateCombine([fix, null]), 'blocked');
+  assert.equal(testsGateCombine([]), 'blocked');
+  assert.equal(testsGateCombine(undefined), 'blocked');
+  assert.equal(helpers.TESTS_GATE_MAX_LEAVES, 3);
+});
+
+test('REQ-743: the full-suite gate runs between verify and openPRs', () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'adlc-sprint.workflow.js'), 'utf8');
+  const verifyAt = src.indexOf('const verifyResult = await verify(');
+  const gateAt = src.indexOf('const gateResult = await fullSuiteGate(');
+  const prsAt = src.indexOf('const PR_STATE = await openPRs(');
+  assert.ok(verifyAt > 0 && gateAt > verifyAt && prsAt > gateAt, 'verify, then the gate, then openPRs');
+  assert.match(src, /if \(gateResult !== true\) return gateResult;/);
+  assert.match(src, /return blocked\(id, 'test-failures'/);
+  assert.match(src, /tools\/adlc\/test_baseline\.py" gate --root/);
+});
+
+test('REQ-743: implement and fix prompts name targeted mode', () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'adlc-sprint.workflow.js'), 'utf8');
+  for (const fn of ['function implementPrompt(', 'function fixFindingsPrompt(', 'function fixPassTwoPrompt(']) {
+    const at = src.indexOf(fn);
+    assert.ok(at > 0, fn);
+    const body = src.slice(at, src.indexOf('\n}\n', at));
+    assert.match(body, /TARGETED MODE/, fn);
+    assert.doesNotMatch(body, /keep the test suite green|run the test suite/, fn);
+  }
+});
+
+test('REQ-743: the gate sends the run back to Step C twice, then ends blocked', async () => {
+  let gates = 0;
+  const over = [[/phase5-tests-gate$/, () => {
+    gates += 1;
+    return gates < 3
+      ? { exit: 1, verdict: `tests-gate: back to Step C (failure ${gates} of 2)`, failures: ['NEW pkg t.py::test_x'] }
+      : { exit: 3, verdict: 'tests-gate: test failures — the gate failed 3 times', failures: ['NEW pkg t.py::test_x'] };
+  }]];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  const { term, stoppedAt } = await runTo(rt);
+  assert.equal(stoppedAt, null, 'no PR is opened');
+  assert.equal(term.state, 'blocked');
+  assert.equal(term.reason, 'test-failures');
+  assert.match(term.detail.detail, /NEW pkg t\.py::test_x/);
+  const labels = rt.calls.map((c) => c.label);
+  assert.equal(labels.filter((l) => / phase5-tests-gate$/.test(l)).length, 3);
+  const fixes = rt.calls.filter((c) => / phase5-tests-gate-fix$/.test(c.label));
+  assert.equal(fixes.length, 2);
+  assert.equal(fixes[0].opts.agentType, 'task-implementer');
+  assert.ok(fixes[0].prompt.includes('NEW pkg t.py::test_x'));
+});
+
+test('REQ-743: an unjudged gate blocks at once, and a passing gate reaches Phase 6', async () => {
+  const unjudged = [[/phase5-tests-gate$/, { exit: 3, verdict: 'tests-gate: test failures — no baseline to judge them' }]];
+  const rt = engineRuntime({ answer: script(unjudged, /phase6-open-prs$/) });
+  const { term } = await runTo(rt);
+  assert.equal(term.reason, 'test-failures');
+  assert.ok(!rt.calls.some((c) => / phase5-tests-gate-fix$/.test(c.label)), 'Step C cannot supply a baseline');
+  const ok = engineRuntime({ answer: script([], /phase6-open-prs$/) });
+  assert.equal((await runTo(ok)).stoppedAt, 'REQ-9 phase6-open-prs');
+  const gate = ok.calls.find((c) => / phase5-tests-gate$/.test(c.label));
+  assert.match(gate.prompt, /test_baseline\.py" gate --root "[^"]+" --integration-branch "main" --state/);
 });
