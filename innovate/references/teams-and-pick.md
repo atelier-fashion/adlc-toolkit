@@ -216,7 +216,10 @@ finding) or `could not find a problem` (none); each finding is exactly `{"severi
 `critical`, `major` or `minor`, `confidence` `high`, `medium` or `low`, `location` a
 `path:line`, a `path` or a rule id, and the last two non-empty text; `coverage` is exactly
 `{"lensesRun", "lensesSkipped", "rules"}`, with one `rules` entry per numbered BR and
-acceptance criterion, `attacked`, or `not-attacked` with its reason. For example:
+acceptance criterion, `attacked`, or `not-attacked` with its reason. Every object holds
+exactly the keys listed here and no other, at every level: a reply with any other key,
+such as a note on a coverage rule, is refused, the attack is recorded skipped, and it is
+never sent again. Put what you checked in `refutationAttempt`. For example:
 
 ```json
 {"verdict": "found problems",

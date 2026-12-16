@@ -58,15 +58,20 @@ files.
 - **The run-outcome line was emitted by hand** with `--terminal blocked`, because the run
   stopped at the Phase 5 hand-off and no terminal was reached. Its `innovate` object
   (`outcome: shipped`) is what the run recorded.
-- **`record-harness --fresh` exited 2** on the fixture. It was ignored, since telemetry
-  never halts a run.
-- **Team prompt path.** The team prompt names `agents/pipeline-runner.md` by a path
-  relative to the toolkit. In a project where the agent is not registered, the operator
-  has to point the team at the toolkit's copy. A one-line pointer was prepended here.
-- **Adversary reply strictness.** The ideal entry's adversary added a `note` key to each
-  coverage rule. `attack` refused the reply (exit 3) and recorded `skipped (invalid-output)`,
-  as designed: an invalid reply is never sent again. So the winner reached Phase 5 with no
-  attack findings. The strict contract worked, but the prompt could state "no other keys"
-  more plainly.
+- **`record-harness --fresh` exited 2** on the fixture because the operator left out its
+  required `--toolkit-root` argument (`proceed/phases-telemetry.md` passes it). This was a
+  usage error in the run, not a toolkit defect. It was ignored, since telemetry never
+  halts a run.
+- **Team prompt path (fixed after the run).** The team prompt named
+  `agents/pipeline-runner.md` by a path relative to the toolkit. In a project where the
+  agent is not registered, the operator had to point the team at the toolkit's copy, and a
+  one-line pointer was prepended here. The prompt now names the toolkit's copy by its
+  absolute path on an `AGENT FILE:` line.
+- **Adversary reply strictness (fixed after the run).** The ideal entry's adversary added
+  a `note` key to each coverage rule. `attack` refused the reply (exit 3) and recorded
+  `skipped (invalid-output)`, as designed: an invalid reply is never sent again. So the
+  winner reached Phase 5 with no attack findings. The contract the attack prompt carries
+  word for word now says that every object holds exactly its listed keys at every level,
+  and that a reply with any other key is refused and never sent again.
 - The minimal entry's attack found one minor problem (A1: an incomplete Verification
   table), and the invert entry's attack found none.

@@ -257,12 +257,16 @@ MANIFEST_NAME = "gate-manifest.json"
 QUESTION_LIMIT = 4000
 REASON_LIMIT = 200
 GIT_TIMEOUT = 120
-TEAM_AGENT_DOC = 'agents/pipeline-runner.md, section "Team mode (REQ-741)"'
+#: The team's instructions, by absolute path: the toolkit's own copy beside this file, so a
+#: team finds it whether or not the project registers the agent or vendors `agents/`.
+TEAM_AGENT_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__)))), "agents", "pipeline-runner.md")
 
 #: The one team prompt (ADR-9). It interpolates only that team's values, and every
 #: path and branch ends its line, so :func:`isolation_problems`' boundary is a newline.
-TEAM_PROMPT = """You are one team in an /innovate bake-off for {req}, run r{run}. Follow {agent_doc}.
+TEAM_PROMPT = """You are one team in an /innovate bake-off for {req}, run r{run}. Read the agent file below by that path and follow its section "Team mode (REQ-741)".
 
+AGENT FILE: {agent_file}
 INNOVATE TEAM (mandatory): {stance}
 WORKTREE PATH (mandatory): {worktree}
 BRANCH (mandatory): {branch}
@@ -1801,7 +1805,7 @@ def render_prompt(record, req, rel, stance, manifest):
     if not (isinstance(paths, list) and paths):
         paths = [p for p in manifest.get("paths") or [] if isinstance(p, str)] + [rel + "/" + MANIFEST_NAME]
     return TEAM_PROMPT.format(
-        req=req, run=record["run"], agent_doc=TEAM_AGENT_DOC, stance=stance,
+        req=req, run=record["run"], agent_file=TEAM_AGENT_FILE, stance=stance,
         worktree=entry["worktree"], branch=entry["branch"], state=entry["statePath"],
         spec=os.path.join(entry["worktree"], rel, SPEC_NAME),
         directive=_cut(directive, 1500), gate_paths="\n".join("- " + _cut(p, 300) for p in paths),

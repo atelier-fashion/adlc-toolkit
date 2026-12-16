@@ -1071,7 +1071,10 @@ def test_team_prompt_names_only_its_own_team(capsys, ctx):
         assert "WORKTREE PATH (mandatory): %s\n" % entry["worktree"] in prompt
         assert "BRANCH (mandatory): %s\n" % entry["branch"] in prompt
         assert "STATE FILE (mandatory): %s\n" % entry["statePath"] in prompt
-        assert 'Team mode (REQ-741)' in prompt and "agents/pipeline-runner.md" in prompt
+        assert 'Team mode (REQ-741)' in prompt
+        # The agent file is named by its absolute path, on a line of its own, and exists.
+        assert "AGENT FILE: %s\n" % I.TEAM_AGENT_FILE in prompt
+        assert os.path.isabs(I.TEAM_AGENT_FILE) and os.path.isfile(I.TEAM_AGENT_FILE)
         assert "python3 -m pytest tests/acceptance -p no:cacheprovider --junitxml=" in prompt
         assert "{junit}" not in prompt and "- tests/acceptance/test_rank.py\n" in prompt
         directive = next(s["directive"] for s in record["stances"] if s["name"] == stance)
