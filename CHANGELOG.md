@@ -115,6 +115,22 @@ PRs (`atelier-fashion/adlc-toolkit`).
 - **The Phase-1 adversary's open questions are answered with the key
   `adversary-questions`** in a workflow-engine resume, beside the keys BUG-331 added.
 
+### Fixed
+
+- **BUG-339:** two machines that reserve the same id at the same moment now end with
+  different ids. When both reservation pushes create `refs/adlc/ids/<kind>/<n>` at once,
+  the server takes one and fails the other's ref lock with `[remote rejected] ...
+  (failed to update ref)` (git 2.50 and older) or `(reference already exists)` (2.51 and
+  newer). `adlc_reserve_id` read every `[remote rejected]` as a policy decline, so the
+  loser degraded and kept the winner's number. A new `adlc_reserve_classify` in
+  `partials/id-alloc.sh` reads git's own status line for the reservation ref: a
+  client-side `[rejected]`, `(reference already exists)`, or `(failed to update ref)`
+  beside `cannot lock ref '<ref>': reference already exists` is a lost race and retries
+  the next number; any other reason, a hook decline among them, still degrades and never
+  enters the retry loop. What GitHub prints for a lost create has not been observed; an
+  unrecognized shape degrades, as before. Re-run `/init` to vendor the new
+  `partials/id-alloc.sh`.
+
 ## [6.0.2] — 2026-12-12
 
 Plugin: `adlc@adlc-toolkit` 6.0.2 (`claude plugin update adlc@adlc-toolkit`).

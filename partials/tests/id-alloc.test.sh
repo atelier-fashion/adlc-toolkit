@@ -658,6 +658,86 @@ RREFS=$(git -C "$RREPO" ls-remote origin 'refs/adlc/ids/req/*' 2>/dev/null)
 check "policy-reject: no reservation ref created" "" "$RREFS"
 cleanup
 
+# --- BUG-339: the reservation push's result, one output shape at a time ---------------
+# adlc_reserve_classify sorts a push's exit code and output into won (0), race lost (1)
+# and degraded (2), with no real race needed. The lost-race shapes are copied from pushes
+# that lost a create race against a local bare remote (git 2.43; the same over file://,
+# git:// and smart HTTP) and from git's receive-pack for 2.51+. Before BUG-339 the
+# `[remote rejected] ... (failed to update ref)` loser degraded and kept the winner's id.
+BUG339_REF=refs/adlc/ids/req/100
+BUG339_OBJ=86f506f9197671b8aef98534f7f74da11c7a77a2
+bug339_class() { # bug339_class <exit-code> <output>  -> prints the return code
+  ( . "$PARTIALS/id-alloc.sh"; adlc_reserve_classify "$BUG339_REF" "$1" "$2"; echo $? )
+}
+BUG339_TO="To ../remote.git"
+BUG339_FAIL="error: failed to push some refs to '../remote.git'"
+# Sideband pads each `remote:` line with spaces; keep them, as the real output has them.
+BUG339_PAD='        '
+BUG339_LOCK="remote: error: cannot lock ref '$BUG339_REF': reference already exists$BUG339_PAD"
+check "BUG-339 classify: won (exit 0, [new reference])" "0" \
+  "$(bug339_class 0 "$BUG339_TO
+ * [new reference]   $BUG339_OBJ -> $BUG339_REF")"
+check "BUG-339 classify: lost create race, git <= 2.50 ((failed to update ref) + cannot lock ref) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_LOCK
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (failed to update ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: lost create race, git 2.51-2.53 ((reference already exists) alone) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (reference already exists)
+$BUG339_FAIL")"
+check "BUG-339 classify: lost create race, git >= 2.54 (both lines) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_LOCK
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (reference already exists)
+$BUG339_FAIL")"
+check "BUG-339 classify: lost create race with CRLF line ends is a race" "1" \
+  "$(bug339_class 1 "$(printf '%s\r\n%s\r\n ! [remote rejected] %s -> %s (failed to update ref)\r\n' "$BUG339_LOCK" "$BUG339_TO" "$BUG339_OBJ" "$BUG339_REF")")"
+check "BUG-339 classify: ref already there, client [rejected] (fetch first) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [rejected]        $BUG339_OBJ -> $BUG339_REF (fetch first)
+$BUG339_FAIL")"
+check "BUG-339 classify: ref already there, client [rejected] (non-fast-forward) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [rejected]        $BUG339_OBJ -> $BUG339_REF (non-fast-forward)
+$BUG339_FAIL")"
+check "BUG-339 classify: a colored status line (color.push=always) still reads as a race" "1" \
+  "$(bug339_class 1 "$(printf '%s\n%s\n \033[31m! [remote rejected]\033[m %s -> %s (reference already exists)\n' "$BUG339_LOCK" "$BUG339_TO" "$BUG339_OBJ" "$BUG339_REF")")"
+check "BUG-339 classify: pre-receive hook declined degrades" "2" \
+  "$(bug339_class 1 "remote: reservation namespace forbidden by policy$BUG339_PAD
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (pre-receive hook declined)
+$BUG339_FAIL")"
+check "BUG-339 classify: a decline whose hook message mentions the lock and the race reason still degrades" "2" \
+  "$(bug339_class 1 "remote: cannot lock ref '$BUG339_REF': reference already exists (failed to update ref)$BUG339_PAD
+$BUG339_LOCK
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (pre-receive hook declined)
+$BUG339_FAIL")"
+check "BUG-339 classify: (failed to update ref) from an unwritable ref store degrades" "2" \
+  "$(bug339_class 1 "remote: error: cannot lock ref '$BUG339_REF': Unable to create '/srv/remote.git/$BUG339_REF.lock': Permission denied$BUG339_PAD
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (failed to update ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: (failed to update ref) with another ref's lock error degrades" "2" \
+  "$(bug339_class 1 "remote: error: cannot lock ref '${BUG339_REF}0': reference already exists$BUG339_PAD
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (failed to update ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: a hidden-ref decline degrades" "2" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (deny updating a hidden ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: transport failure (exit 128) degrades" "2" \
+  "$(bug339_class 128 "fatal: '../nope.git' does not appear to be a git repository
+fatal: Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.")"
+check "BUG-339 classify: auth refusal (HTTP 403) degrades" "2" \
+  "$(bug339_class 128 "remote: Permission to o/r.git denied to someone.
+fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403")"
+
 # --- ASSUME two-clone race + per-repo scope (a sibling's assume ns is not consulted) --
 new_sandbox
 two_machines

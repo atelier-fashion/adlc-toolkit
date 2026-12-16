@@ -7,8 +7,8 @@ allocator **atomically reserve** its candidate number on the remote *before*
 returning the id. The reservation is a lightweight git ref
 `refs/adlc/ids/<kind>/<NNN>` pushed over pure git transport. Ref-creation over
 push is first-wins when each allocator pushes a **distinct object**; the loser
-of a concurrent race is rejected (`non-fast-forward`), retries with the next
-number, and the namespace stays collision-free. The reservation namespace
+of a concurrent race is rejected (a client-side `[rejected]`, or a server-side
+`[remote rejected]` ref-lock failure — BUG-339), retries with the next number, and the namespace stays collision-free. The reservation namespace
 becomes a **first-class derivation source** in `adlc_remote_high` and an exact
 probe in `adlc_recheck_id`, so a reservation made seconds ago on another laptop
 raises every other machine's high-water immediately — no branch push, no merge.
@@ -28,17 +28,32 @@ captured against a local bare remote during design:
 | Outcome | exit | stderr signal | Action |
 |---|---|---|---|
 | Won (ref created) | 0 | `* [new reference] … -> refs/adlc/ids/…` | fast-forward counter, return |
-| Race lost (ref exists, our object unrelated) | 1 | `! [rejected] … (non-fast-forward)` | retry with next number (BR-5) |
-| Server policy decline | 1 | `! [remote rejected] … (pre-receive hook declined)` | DEGRADED — non-blocking (BR-4) |
+| Race lost, ref already there when the push started | 1 | `! [rejected] … (fetch first)` or `(non-fast-forward)` | retry with next number (BR-5) |
+| Race lost, both pushes sent a create (git ≤ 2.50) | 1 | `remote: error: cannot lock ref '<ref>': reference already exists` + `! [remote rejected] … -> <ref> (failed to update ref)` | retry with next number (BR-5) |
+| Race lost, both pushes sent a create (git ≥ 2.51) | 1 | `! [remote rejected] … -> <ref> (reference already exists)` (2.54+ adds the `remote: error:` line) | retry with next number (BR-5) |
+| Server policy decline | 1 | `! [remote rejected] … (pre-receive hook declined)` (or another reason) | DEGRADED — non-blocking (BR-4) |
 | Transport/auth failure | 128 | `fatal: Could not read from remote …` | DEGRADED — non-blocking (BR-4) |
 | Same object pushed twice | 0 | `Everything up-to-date` | no-op — the BR-2 hazard the nonce defeats |
 
-`! [remote rejected]` does **not** contain the substring `! [rejected]`, so the
-two are distinguishable by literal match. Classifier order: check
-`[remote rejected]` / `pre-receive hook declined` FIRST (→ degraded), then plain
-`[rejected]` (→ race retry), else degraded. This is the required
-rejection-vs-transport distinction (BR-5); a pre-receive decline must degrade
-(BR-4), NOT spin the retry loop.
+**Corrected by BUG-339.** The design captured only the first race shape, a loser
+whose push started after the winner's ref existed. Two pushes that both start
+while the ref is absent both send a create; the server takes one and fails the
+other's ref lock, so the loser gets `[remote rejected]`, which the original
+classifier read as a policy decline: the loser degraded and kept the winner's
+number. The second and third race rows were observed against local bare remotes
+over file://, git:// and smart HTTP (git 2.43), and read in git's
+`builtin/receive-pack.c` and `refs/*-backend.c` for 2.48 to 2.55. What GitHub's
+and Azure DevOps's receive-pack print for a lost create has not been observed.
+
+`adlc_reserve_classify` reads the reason only from git's own status line for the
+reservation ref, never from a `remote:` line, since a hook's stderr reaches the
+client as `remote: …` and can say anything. A client-side `[rejected]`, or a
+`[remote rejected]` with reason `reference already exists` (git's CREATE_EXISTS
+code), is a race. `failed to update ref` is receive-pack's generic reason (an
+unwritable ref store gives it too), so it is a race only beside the
+`cannot lock ref '<ref>': reference already exists` line for the same ref. Every
+other outcome degrades, so a pre-receive decline never spins the retry loop
+(BR-4).
 
 ## Shell-safety notes (BR-10)
 
