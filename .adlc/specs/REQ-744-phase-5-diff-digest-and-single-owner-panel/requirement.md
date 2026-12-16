@@ -1,7 +1,7 @@
 ---
 id: REQ-744
 title: "Phase 5 builds one digest of the diff and gives each reviewer its own slice, and each review concern has exactly one owner on the panel"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
 updated: 2026-12-15
