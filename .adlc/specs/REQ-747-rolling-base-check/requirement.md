@@ -4,7 +4,7 @@ title: "A /proceed run re-fetches and trial-merges its integration branch after 
 status: draft
 deployable: false
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 component: "adlc/proceed"
 domain: "adlc"
 stack: ["shell", "git", "markdown", "javascript"]
@@ -32,7 +32,7 @@ This REQ makes the base check rolling:
 
 | Entity | Field | Type | Constraints |
 |--------|-------|------|-------------|
-| BaseCheck | at, phase, tier, baseSha, rc, overlapPaths[], action | appended to state `baseChecks[]` | `action` ∈ none, merged-base, blocked, setup-error |
+| BaseCheck | at, phase, tier, baseSha, rc, overlapPaths[], action, fetched | appended to state `baseChecks[]` | `action` ∈ none, merged-base, blocked, setup-error |
 | ConflictResolved | (existing) | `conflictsResolved[]` | gets an entry whenever merging the base needed resolution (BUG-212) |
 
 ### Events
@@ -45,16 +45,16 @@ This REQ makes the base check rolling:
 ## Business Rules
 
 - [ ] BR-1: After each Phase-4 tier completes (in a serial engine, which has no tiers, after each task), once at Phase-5 entry before the digest or panel, and once at Phase-7 entry before the CI wait, the orchestrator runs `git fetch origin <integrationBranch>` followed by `adlc_trial_merge` (informed by LESSON-960, REQ-483 BR-16).
-- [ ] BR-2: When the base moved and the trial merge is clean, but a new base commit touches a path the REQ changed, the base is merged in before continuing, so the panel reviews the code that will ship.
+- [ ] BR-2: When the trial merge is clean, the check computes the overlap from the fetched base alone, with no earlier check needed: the paths changed by `git diff --name-only <mb> origin/<integrationBranch>` intersected with the paths changed by `git diff --name-only <mb> HEAD`, where `<mb>` is `git merge-base HEAD origin/<integrationBranch>`. A non-empty overlap means the base is merged in before continuing, so the panel reviews the code that will ship. An empty overlap merges nothing and records `action: none`.
 - [ ] BR-3: When rc=1 is caused by work already on the base (no in-flight REQ involved), the base is merged in and the conflict resolved, with a `conflictsResolved` entry. Under `/sprint` the bounded append-point rule applies, else `blocked` (informed by BUG-207, LESSON-626).
-- [ ] BR-4: Halt #3 in the Autonomous Execution Contract (`proceed/SKILL.md`), today "Merge conflicts during rebase (Phase 8 / wrapup)", is amended to cover a conflict merging the integration branch at Phase 4 or Phase 5 entry, with the same R5 token `merge-conflict`. The count stays at five halt points. No new halt is added, and a solo run halts there only when the conflict cannot be resolved.
-- [ ] BR-5: An rc=1 conflict with an in-flight REQ ranked ahead keeps REQ-483 BR-9's `blocked` behavior unchanged.
-- [ ] BR-6: A base is only merged between tiers or at Phase-5 entry, never while a task-implementer is running in the worktree (informed by LESSON-947).
+- [ ] BR-4: Halt #3 in the Autonomous Execution Contract (`proceed/SKILL.md`), today "Merge conflicts during rebase (Phase 8 / wrapup)", is amended to cover a conflict merging the integration branch at a Phase-4 tier boundary, at Phase 5 entry or at Phase 7 entry, with the same R5 token `merge-conflict`. The count stays at five halt points. No new halt is added. A solo run resolves a Phase-4 or Phase-5 conflict itself and halts there only when the conflict cannot be resolved, which means: after two attempts, a conflict marker (`<<<<<<<`, `=======`, `>>>>>>>` at line start) is still in a resolved file, or the targeted tests of BR-7 still report a new failure.
+- [ ] BR-5: An rc=1 conflict is an in-flight conflict when at least one conflicting path is in the file footprint of an in-flight REQ ranked ahead of this one in `/manifest`'s verdict; it keeps REQ-483 BR-9's `blocked` behavior unchanged. Every other rc=1 is a conflict with already-merged work and follows BR-3.
+- [ ] BR-6: A base is only merged between tiers, at Phase-5 entry or at Phase-7 entry, never while a task-implementer is running in the worktree (informed by LESSON-947). At Phase-7 entry, after the panel has reviewed the branch, a clean overlap (BR-2) is merged and pushed before the CI wait, but a conflict is not resolved by the run, because its resolution would be code no reviewer saw (LESSON-906): a solo run halts at halt #3, and a `/sprint` runner applies the bounded append-point rule, else `blocked`.
 - [ ] BR-7: After a base merge, the targeted tests of the changed paths run (REQ-743 when present), and the REQ-743 baseline is re-keyed to the new base SHA.
-- [ ] BR-8: rc=2 and rc=3 remain setup errors, never conflicts (`partials/trial-merge.md`).
-- [ ] BR-9: Step 0 runs an advisory footprint check: base commits since the spec's `created` date that touch paths in the REQ's tasks or spec are listed. It never halts.
+- [ ] BR-8: rc=2 and rc=3 remain setup errors, never conflicts (`partials/trial-merge.md`). A failed `git fetch` is a setup error too. Each records a `baseChecks` entry with `action: setup-error`, and the run continues: no halt is added, and Phase 8's trial merge remains the authoritative gate.
+- [ ] BR-9: Step 0 runs an advisory footprint check: base commits since the spec's `created` date that touch the REQ's paths are listed. The REQ's paths are the `## Files to Create/Modify` entries of its task files when any exist, and otherwise every backticked token in the spec that names a file or directory present at `origin/<integrationBranch>`. With no such path, it prints nothing. It never halts.
 - [ ] BR-10: Each check appends a `baseChecks` entry to state, written by the fence, not by the model's account. The Phase-8 pre-merge trial merge stays authoritative and unchanged.
-- [ ] BR-11: The workflow engine and the exec engine run the same checks at the same points.
+- [ ] BR-11: The workflow engine and the exec engine run the same checks at the same points. On a harness whose sandbox has no network and admits no `source` (exec_prompt's `ENGINE_FETCH_NOTE`, BUG-311), the session does not fetch: the check runs through the toolkit's fence runner against the ref the engine fetched before the launch, and its entry records `fetched: false`.
 
 ## Acceptance Criteria
 
@@ -63,7 +63,8 @@ This REQ makes the base check rolling:
 - [ ] A fixture conflict with already-merged work is resolved before Phase 5 and recorded in `conflictsResolved`. With an unresolvable conflict, a solo run halts with halt #3 and R5 `merge-conflict`, and the contract text in `proceed/SKILL.md` names Phases 4–5 under halt #3.
 - [ ] A conflict with an in-flight REQ ahead still returns `blocked`, as today.
 - [ ] Step 0 prints the footprint advisory for a fixture base commit after the spec date, and continues.
-- [ ] Phase 5 never starts with `origin/<integrationBranch>` older than the fetch at its entry, and Phase 7 runs one check at its entry.
+- [ ] Phase 5 never starts with `origin/<integrationBranch>` older than the fetch at its entry, unless that fetch failed and a `setup-error` entry records it, and Phase 7 runs one check at its entry.
+- [ ] At Phase-7 entry, a fixture conflict with already-merged work is not resolved by the run: a solo run halts with halt #3, R5 `merge-conflict`.
 
 ## External Dependencies
 
