@@ -486,6 +486,16 @@ def test_preflight_refuses_cross_repo_complete_and_design_files(ctx):
     assert rc == 1 and "holds tasks" in out
 
 
+def test_preflight_resumes_a_pending_halt(capsys, ctx):
+    """A drafting record with a halt still pending is a resume, so the session asks
+    the halt again rather than reading 'no bake-off is recorded'."""
+    _ok(_do(capsys, ctx, "begin", "--req", REQ))
+    _ok(_do(capsys, ctx, "halt", "--key", "brief", "--question", "Confirm the brief?"))
+    rc, out, err = _preflight(ctx)
+    assert rc == 0, out + err
+    assert "run: resume\n" in out
+
+
 def test_preflight_marks_lift_phase_and_design_refusals(ctx):
     """In-progress is a resume and stopped a new run: the phase, architecture.md and
     tasks/ refusals are lifted; any other status is not a mark."""
@@ -955,6 +965,16 @@ def test_prepare_gate_recut_opens_a_new_round(capsys, ctx):
     _commit(_gate_wt(ctx), {"tests/acceptance/test_rank.py": "def test_x():\n    assert 0\n"}, "tester")
     _commit(ctx["wt"], {SPEC_REL: _spec(BRIEF.replace("the data structure", "the storage"))}, "spec edit")
     new_head = _git(ctx["wt"], "rev-parse", "HEAD").strip()
+    # The owed recut is not lost on a resume: a plain prepare-gate refuses to re-add the
+    # gate from the old base while no gate has passed (LESSON-719).
+    rc, _, err = _do(capsys, ctx, "prepare-gate", "--phase-state", ctx["W"])
+    assert rc == 2 and "run prepare-gate --recut" in err
+    # A recut that refuses removes nothing: off the REQ branch, the old gate stands.
+    _git(ctx["wt"], "checkout", "-q", "--detach")
+    rc, _, err = _do(capsys, ctx, "prepare-gate", "--recut", "--phase-state", ctx["W"])
+    assert rc == 2 and "is not on" in err
+    assert (_gate_wt(ctx) / "tests").is_dir() and _record_of(ctx)["gate"]["round"] == 1
+    _git(ctx["wt"], "checkout", "-q", FEAT)
     out = _ok(_do(capsys, ctx, "prepare-gate", "--recut", "--phase-state", ctx["W"]))
     assert "recut, round 2" in out
     gate = _record_of(ctx)["gate"]

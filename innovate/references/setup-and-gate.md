@@ -265,7 +265,9 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" prepare-gate 
 
 It prints `gate:` (the gate branch), `worktree:` (the gate worktree) and `base:` (the REQ
 head it was cut from). Keep all three. Exit 2 that says the cost is not confirmed: go
-back to **The cost**. Any other exit 2: show it and stop.
+back to **The cost**. Exit 2 that says to run `prepare-gate --recut`: the REQ head moved
+since the gate was cut and no gate has passed, so a recut is owed. Run the recut fence in
+**The `gate-refused` halt**, then go on. Any other exit 2: show it and stop.
 
 ### Dispatch the tester
 

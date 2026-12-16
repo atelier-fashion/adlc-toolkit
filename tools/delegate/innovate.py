@@ -1035,9 +1035,12 @@ def preflight(req, repo, caller="interactive", workflow="no", agent="no", enviro
     if problems:
         return problems, None
     run = "fresh"
-    if record is not None and record["status"] == "in-progress":
+    if record is not None and (record["status"] == "in-progress" or record.get("pending")):
+        # A pending halt is asked again only by "On a resume", whatever the status: a
+        # drafting record with the brief halt pending is a resume, never a fresh run.
         run = "resume"
-    elif record is not None and record["status"] == "stopped":
+    elif record is not None and (record["status"] == "stopped"
+                                 or (record["status"] == "released" and (RO.as_int(record.get("run")) or 0) >= 1)):
         run = "new-run"
     return [], {"mode": "workflow" if workflow == "yes" else "agent", "run": run,
                 "spec": spec_dir, "state": primary_path}
@@ -1627,29 +1630,29 @@ def cmd_prepare_gate(args):
     if gate is not None and (gate.get("branch") != branch or gate.get("worktree") != path):
         raise UsageError("the recorded gate is not this run's (%s): it is never reused or removed"
                          % _shown(gate.get("branch"), 80))
-    if args.recut:
-        if gate is None:
-            raise UsageError("no gate is recorded: there is nothing to recut")
-        _check_branch_name(repo, branch)
-        if _pushed(repo, branch):
-            raise UsageError("%s is on origin: a pushed gate is never recut" % branch)
-        if os.path.exists(path):
-            _git(repo, "worktree", "remove", "--force", path)
-        if _rev(repo, "refs/heads/" + branch):
-            _git(repo, "branch", "-D", branch)
-    elif gate is not None:
-        # A resume: the gate and its base stand, and a removed worktree is added back.
-        _out("gate: %s (%s)" % (branch, "kept" if _add_worktree(repo, path, branch, gate["base"]) == "kept"
-                                else "worktree added back"))
-        _out("worktree: %s" % path)
-        _out("base: %s" % gate.get("base"))
-        return EXIT_OK
+    if args.recut and gate is None:
+        raise UsageError("no gate is recorded: there is nothing to recut")
+    # Every check that can refuse runs before anything is removed, so a refused recut
+    # leaves the old gate as it was.
     reqbranch = record.get("reqBranch")
     if reqbranch and _current_branch(req_worktree) != reqbranch:
         raise UsageError("the REQ worktree %s is not on %s" % (req_worktree, reqbranch))
     base = _rev(req_worktree, "HEAD")
     if base is None:
         raise UsageError("the REQ worktree %s has no HEAD commit" % req_worktree)
+    if gate is not None and not args.recut:
+        if not gate.get("commit") and gate.get("base") != base:
+            # An edit at the gate-refused halt reran Phase 1 and moved the REQ head: the
+            # gate owes a recut, and re-adding it from the old base would build against
+            # the spec as it was (LESSON-719).
+            raise UsageError("the gate was cut from %s and the REQ head is now %s, with no gate "
+                             "passed: run prepare-gate --recut" % (str(gate.get("base"))[:12], base[:12]))
+        # A resume: the gate and its base stand, and a removed worktree is added back.
+        _out("gate: %s (%s)" % (branch, "kept" if _add_worktree(repo, path, branch, gate["base"]) == "kept"
+                                else "worktree added back"))
+        _out("worktree: %s" % path)
+        _out("base: %s" % gate.get("base"))
+        return EXIT_OK
     # The brief's benchmarks, read once here with the one brief parser and recorded, so
     # gate-check compares the manifest with them and never parses the spec a second way.
     spec = _blob_at(req_worktree, base, rel + "/" + SPEC_NAME)
@@ -1659,6 +1662,14 @@ def cmd_prepare_gate(args):
     if problems:
         raise UsageError("the brief at the REQ head is not complete: %s" % problems[0])
     benchmarks = [{"name": b["name"], "command": b["command"]} for b in brief["benchmarks"]]
+    if args.recut:
+        _check_branch_name(repo, branch)
+        if _pushed(repo, branch):
+            raise UsageError("%s is on origin: a pushed gate is never recut" % branch)
+        if os.path.exists(path):
+            _git(repo, "worktree", "remove", "--force", path)
+        if _rev(repo, "refs/heads/" + branch):
+            _git(repo, "branch", "-D", branch)
     what = _add_worktree(repo, path, branch, base)
     if what != "created" and _rev(path, "HEAD") != base:
         raise UsageError("%s exists and is not at the REQ head %s" % (branch, base))
