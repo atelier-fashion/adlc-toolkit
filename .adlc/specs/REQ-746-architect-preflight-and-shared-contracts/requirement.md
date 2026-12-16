@@ -1,7 +1,7 @@
 ---
 id: REQ-746
 title: "/architect runs the mechanical task checks as code before it returns, writes the shared contracts every task must spell exactly, and Phase 4 checks each tier against them"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-15
 updated: 2026-12-16
