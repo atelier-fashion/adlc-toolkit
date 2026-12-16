@@ -727,6 +727,11 @@ replays the recorded comparator reply through `check_score_reply` and `build_sco
   (`innovate.TEAM_AGENT_FILE`), and the attack's reply contract in
   `innovate/references/teams-and-pick.md` says that a reply with any unlisted key is
   refused and never sent again.
+- `agents/tester.md` declares no `tools:` line, where ADR "Agents" names Read, Grep, Glob,
+  Bash, Edit and Write. The harness adapters' `tool_map` fixtures map no Edit or Write, so
+  a list could not render for every harness; `task-implementer` omits it for the same
+  reason. The tester's body holds the limits instead: it never dispatches an agent, and
+  writes only in the gate worktree.
 
 **Final-tree suites**, on the tree with `origin/main` (dfcd8d4) merged:
 

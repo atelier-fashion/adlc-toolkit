@@ -63,7 +63,7 @@ primary-path copy, and is the primary-path copy itself when that names none.
         and seed each team's state (ADR-4). Idempotent.
     team-prompt --stance N, check-prompts [--prompt N=FILE ...]
         The one prompt builder (ADR-9) and the isolation check (AC-12).
-    teams-todo, team-done --stance N --outcome built|halted|error|abandoned [--reason R]
+    teams-todo, team-done --stance N --outcome built|halted|error|abandoned [--reason R | --reason-file F]
         Each team's outcome (BR-11, AC-13).
     guard, stop --reason no-survivors|no-pick|operator, release, status, branches
         The mark (BR-3), the stop (BR-15), the ``/status`` block (AC-18) and the
@@ -137,7 +137,7 @@ _SIBLINGS = {}
 def _sibling(name):
     """``tools/delegate/<name>.py``, loaded by path on first use and cached, never
     by ``import``, so nothing on ``sys.path`` can shadow it."""
-    # One of eight by-path loaders, kept alike: cross_family._load_sibling,
+    # One of the by-path loaders, kept alike: cross_family._load_sibling,
     # _machine_config._model_family, run_outcome._sibling, arbiter._sibling,
     # spec_attack._sibling, innovate._sibling, innovate_gate._sibling and
     # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or
@@ -213,8 +213,8 @@ SEED_KEYS = ("req", "integrationBranch", "harness", "lane", "specAttack", "valid
              "lessons", "branch", "startedAt", "completed", "currentPhase", "completedPhases",
              "phaseHistory", "repos", "mergeOrder", "phase4")
 SEED_OPTIONAL = ("harness", "lane", "specAttack", "validateAttempts", "lessons")
-#: ADR-11's quiet window: a REQ with phase keys and no ``innovate`` object whose
-#: newest timestamp is younger than this is in flight.
+#: ADR-11's quiet window: a REQ with phase keys and no ``innovate`` mark or draft
+#: whose newest timestamp is younger than this is in flight.
 IN_FLIGHT_SECONDS = 7200
 #: ``sprint_exec.TERMINAL``, read against the top-level ``status`` when an ``exec``
 #: object is present; a test holds the two equal.
@@ -1003,7 +1003,10 @@ def preflight(req, repo, caller="interactive", workflow="no", agent="no", enviro
         if isinstance(exec_record, dict) and data.get("status") not in EXEC_TERMINAL:
             problems.append("%s is in flight under the /sprint exec engine (status %s)" % (
                 req, _shown(data.get("status"), 30)))
-        if record is None and _has_phase_keys(data) and data.get("completed") is not True:
+        # Any record but a mark or this run's own draft: a released or shipped REQ may be
+        # live under /proceed (BR-1).
+        own = record is not None and (held or record["status"] == "drafting")
+        if not own and _has_phase_keys(data) and data.get("completed") is not True:
             moments = _timestamps(data, path)
             if moments:
                 age = (now - max(moments)).total_seconds()
@@ -1214,8 +1217,20 @@ def cmd_begin(args):
     return EXIT_OK
 
 
+def _text_arg(args, name):
+    """``--<name>`` or the text of ``--<name>-file``: agent-written text goes through a
+    file, never through shell quoting."""
+    path = getattr(args, name + "_file", None)
+    if path is None:
+        return getattr(args, name)
+    text = _read_reply(path)
+    if text is None:
+        raise UsageError("--%s-file %s is too large or not UTF-8" % (name, path))
+    return text.strip()
+
+
 def cmd_halt(args):
-    question = _cut(args.question, QUESTION_LIMIT, newlines=True)
+    question = _cut(_text_arg(args, "question"), QUESTION_LIMIT, newlines=True)
     if not question:
         raise UsageError("--question is empty")
     result = {}
@@ -1305,9 +1320,12 @@ def cmd_resume(args):
         halt = (record.get("halts") or {}).get(pending) or {}
         _out("pending: %s" % pending)
         _out("question: %s" % (_cut(halt.get("question"), QUESTION_LIMIT, newlines=True) or "(none recorded)"))
-        _out("answer with: answer --key %s --value <%s>" % (pending, " | ".join(ANSWERS[pending])
-                                                            if isinstance(ANSWERS[pending], tuple)
-                                                            else ANSWERS[pending]))
+        if pending == "pick":
+            _out("answer with: pick --stance <a surviving stance> | pick --none")
+        else:
+            _out("answer with: answer --key %s --value <%s>" % (pending, " | ".join(ANSWERS[pending])
+                                                                if isinstance(ANSWERS[pending], tuple)
+                                                                else ANSWERS[pending]))
     else:
         _out("pending: none")
     return EXIT_OK
@@ -1417,10 +1435,22 @@ def cmd_rewind(args):
         history = data.get("phaseHistory")
         if not isinstance(history, list):
             history = []
+        last = history[-1] if history and isinstance(history[-1], dict) else {}
+        if (last.get("event") == "innovate-rewind" and last.get("run") == result["run"]
+                and data.get("completedPhases") == [0] and data.get("currentPhase") == 1):
+            return  # an interrupted rewind wrote this already: never twice
         history.append({"event": "innovate-rewind", "run": result["run"], "reason": args.reason, "at": at})
         data["phaseHistory"] = history
         data["completedPhases"] = [0]
         data["currentPhase"] = 1
+
+    if record.get("pending"):
+        raise UsageError("the %s halt is pending: answer it first" % record["pending"])
+    result["run"] = record["run"]
+    # The phase state first: an interruption between the two writes leaves the REQ
+    # at Phase 1 with the attack still recorded, and a second rewind finishes it.
+    if not same:
+        _update(phase_path, rewind_phases)
 
     def mutate(data):
         record = _need(data, "in-progress")
@@ -1445,8 +1475,6 @@ def cmd_rewind(args):
             rewind_phases(data)
 
     _update(args.state, mutate)
-    if not same:
-        _update(phase_path, rewind_phases)
     _out("innovate: Phase 1 rewound for r%d (%s): completedPhases [0], currentPhase 1" % (result["run"], args.reason))
     return EXIT_OK
 
@@ -1486,7 +1514,12 @@ def cmd_phase1_done(args):
         problems.append("the REQ state has completedPhases %s and currentPhase %s, not [0, 1] and 2"
                         % (_shown(json.dumps(done), 40), _shown(json.dumps(phase_data.get("currentPhase")), 10)))
     history = phase_data.get("phaseHistory")
-    for item in history if isinstance(history, list) else []:
+    history = history if isinstance(history, list) else []
+    # The history is append-only: a lite skip before an escalation or a rewind is
+    # history, not this Phase 1's lane.
+    epoch = max((i + 1 for i, item in enumerate(history) if isinstance(item, dict)
+                 and item.get("event") in ("escalated", "innovate-rewind")), default=0)
+    for item in history[epoch:]:
         if isinstance(item, dict) and "skipped" in item:
             problems.append("phaseHistory records phase %s as skipped: a bake-off runs every phase on the "
                             "full lane (BR-9)" % _shown(item.get("phase"), 10))
@@ -1873,7 +1906,9 @@ _BOUNDARY = "/\"'`"
 
 
 def names_at_boundary(text, needle):
-    """True when ``needle`` occurs in ``text`` followed by a boundary."""
+    """True when ``needle`` occurs in ``text`` followed by a boundary. A trailing ``/``
+    is dropped first, as the workflow's ``namesAt`` does."""
+    needle = needle.rstrip("/") if isinstance(needle, str) else needle
     if not needle:
         return False
     start = text.find(needle)
@@ -1953,7 +1988,8 @@ def cmd_team_done(args):
     entry = (record.get("entries") or {}).get(args.stance)
     if entry is None:
         raise UsageError("no team %s is recorded" % _shown(args.stance, 40))
-    if args.reason is not None and args.outcome != "halted":
+    reason = _text_arg(args, "reason")
+    if reason is not None and args.outcome != "halted":
         raise UsageError("--reason goes with --outcome halted")
     gate_commit = (record.get("gate") or {}).get("commit")
     head = _rev(repo, "refs/heads/" + entry["branch"]) if _INNOVATE_BRANCH_RE.fullmatch(entry["branch"]) else None
@@ -1972,7 +2008,7 @@ def cmd_team_done(args):
             raise _Unchanged(entry)
         if args.outcome == "halted":
             entry.update(state="eliminated", eliminationReason="build-failed",
-                         haltReason=_cut(args.reason, REASON_LIMIT) or "no reason given")
+                         haltReason=_cut(reason, REASON_LIMIT) or "no reason given")
         elif args.outcome in ("error", "abandoned") or not past:
             entry.update(state="eliminated", eliminationReason="no-output")
         if head:
@@ -2544,7 +2580,27 @@ def _recommendation_line(scorecard):
     return "recommendation: %s" % (scorecard.get("recommendation") or "none")
 
 
-def scorecard_lines(scorecard):
+def entry_warnings(record):
+    """What the pick must see beside the ranking (BR-18): a surviving entry's existing
+    tests that passed on the gate commit and did not run here, and any test runner
+    configuration it changed."""
+    lines = []
+    scorecard = record.get("scorecard") if isinstance(record.get("scorecard"), dict) else {}
+    entries = record.get("entries") if isinstance(record.get("entries"), dict) else {}
+    for stance in scorecard.get("totals") or {}:
+        results = (entries.get(stance) or {}).get("gateResults") or {}
+        missing = (results.get("existing") or {}).get("missing") if isinstance(results.get("existing"), dict) else 0
+        if isinstance(missing, int) and missing > 0:
+            lines.append("warning: %s did not run %d existing test%s that passed on the gate commit"
+                         % (stance, missing, "" if missing == 1 else "s"))
+        runner = results.get("runnerConfig")
+        if isinstance(runner, list) and runner:
+            lines.append("warning: %s changes the test runner's configuration: %s"
+                         % (stance, ", ".join(_cut(p, 120) for p in runner[:20] if isinstance(p, str))))
+    return lines
+
+
+def scorecard_lines(scorecard, record=None):
     lines = []
     values = scorecard.get("values") or {}
     for criterion in scorecard.get("criteria") or []:
@@ -2555,6 +2611,8 @@ def scorecard_lines(scorecard):
         for criterion in scorecard.get("criteria") or []:
             if not ((values.get(stance) or {}).get(criterion["name"]) or {}).get("checked"):
                 lines.append("unverified: %s on %s" % (stance, _cut(criterion["name"], 80)))
+    if record is not None:
+        lines += entry_warnings(record)
     lines.append("totals: %s" % ", ".join("%s %d" % item for item in (scorecard.get("totals") or {}).items()))
     lines.append(_recommendation_line(scorecard))
     return lines
@@ -2625,6 +2683,8 @@ def scorecard_table(record, manifest):
     results = {s: (entries.get(s) or {}).get("gateResults") or {} for s in names}
     row("Acceptance tests", [_acceptance_text(results[s]) for s in names])
     row("Existing suite", [_existing_text(results[s], manifest) for s in names])
+    if any(results[s].get("runnerConfig") for s in names):
+        row("Runner configuration changed", [", ".join(results[s].get("runnerConfig") or []) or "-" for s in names])
     benches = sorted({b for s in names for b in (results[s].get("benchmarks") or {})})
     for bench in benches:
         row("Benchmark %s" % bench, [(results[s].get("benchmarks") or {}).get(bench, "-") for s in names])
@@ -2642,7 +2702,7 @@ def cmd_scorecard(args):
         _err("innovate: the scorecard is recorded already; printing it")
         commit = (record.get("gate") or {}).get("commit")
         manifest = _manifest(repo, commit, rel) if isinstance(commit, str) and _SHA_RE.fullmatch(commit) else None
-        for line in scorecard_lines(record["scorecard"]) + (
+        for line in scorecard_lines(record["scorecard"], record) + (
                 [""] + scorecard_table(record, manifest) if args.print else []):
             _out(line)
         return EXIT_OK
@@ -2698,7 +2758,7 @@ def cmd_scorecard(args):
         result["record"] = fresh
 
     _update(args.state, mutate)
-    for line in scorecard_lines(scorecard) + ([""] + scorecard_table(result["record"], manifest)
+    for line in scorecard_lines(scorecard, result["record"]) + ([""] + scorecard_table(result["record"], manifest)
                                               if args.print else []):
         _out(line)
     return EXIT_OK
@@ -3358,7 +3418,9 @@ def _parser():
     command("begin").add_argument("--req", required=True)
     c = command("halt")
     c.add_argument("--key", required=True, choices=HALT_KEYS)
-    c.add_argument("--question", required=True)
+    text = c.add_mutually_exclusive_group(required=True)
+    text.add_argument("--question")
+    text.add_argument("--question-file")
     c = command("answer")
     c.add_argument("--key", required=True, choices=HALT_KEYS)
     c.add_argument("--value", required=True)
@@ -3387,7 +3449,9 @@ def _parser():
     c = command("team-done")
     c.add_argument("--stance", required=True)
     c.add_argument("--outcome", required=True, choices=TEAM_OUTCOMES)
-    c.add_argument("--reason")
+    text = c.add_mutually_exclusive_group()
+    text.add_argument("--reason")
+    text.add_argument("--reason-file")
     command("guard")
     command("stop").add_argument("--reason", required=True, choices=STOP_REASONS)
     command("release")

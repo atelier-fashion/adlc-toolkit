@@ -164,7 +164,9 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" brief --spec 
 ## On a resume
 
 Decide where the run is from `innovate.stage` and `pending`, never from whether a file,
-branch or worktree exists (LESSON-719). This fence does not run on reading this file. It
+branch or worktree exists (LESSON-719). The one exception is the ship's steps after the
+fast-forward (footprint, report commit, push, cleanup): no stage records them, so they are
+read from git and the remote, which is safe because each is a no-op once done. This fence does not run on reading this file. It
 needs `<state>`.
 
 ```sh

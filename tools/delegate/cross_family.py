@@ -166,7 +166,7 @@ def _load_sibling(name):
     :data:`SKIP_REASONS`) needs nothing on ``sys.path``, and nothing on
     ``sys.path`` can shadow it (``_machine_config._model_family``'s reason).
     """
-    # One of eight by-path loaders, kept alike: _machine_config._model_family,
+    # One of the by-path loaders, kept alike: _machine_config._model_family,
     # run_outcome._sibling, arbiter._sibling, spec_attack._sibling,
     # innovate._sibling, innovate_gate._sibling and
     # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or

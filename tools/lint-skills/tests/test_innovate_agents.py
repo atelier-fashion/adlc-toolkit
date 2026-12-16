@@ -35,6 +35,20 @@ if str(ADLC_DIR) not in sys.path:
 
 import agents_render  # noqa: E402
 import fence_census as fc  # noqa: E402
+import importlib.util  # noqa: E402
+
+
+def _code(name):
+    """A tools/delegate module, so the text is checked against the code's own names."""
+    spec = importlib.util.spec_from_file_location(name + "_for_agent_text",
+                                                  REPO_ROOT / "tools" / "delegate" / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_I = _code("innovate")
+_G = _code("innovate_gate")
 
 TESTER = "agents/tester.md"
 COMPARATOR = "agents/comparator.md"
@@ -45,16 +59,14 @@ VALIDATE = "validate/SKILL.md"
 TEAM_HEADING = "## Team mode (REQ-741)"
 BRIEF_HEADING = "## Innovation Brief"
 
-#: Every key of the ADR-6 manifest contract, top-level and nested.
-MANIFEST_KEYS = ("version", "acceptance", "existingWhy", "existing", "benchmarks", "paths",
-                 "stubs", "untestable")
-MANIFEST_NESTED_KEYS = ("command", "timeoutSeconds", "assertionPattern", "tests", "id", "rule",
-                        "guard", "name", "why")
-#: The closed ADR-12 citation grammar.
-CITATION_FORMS = ("test:acceptance:<id>", "test:existing", "bench:<name>", "attack:A<n>",
-                  "attack:verdict", "diff:<path>:<start>[-<end>]")
-#: The brief's fields, as `innovate.BRIEF_FIELDS` names them (parity pinned in TASK-374).
-BRIEF_FIELDS = ("fixedInterface", "openAxes", "criteria", "benchmarks", "stances")
+#: Every key of the ADR-6 manifest contract, top-level and nested, as the gate checks it.
+MANIFEST_KEYS = _G.MANIFEST_KEYS
+MANIFEST_NESTED_KEYS = tuple(dict.fromkeys(_G.ACCEPTANCE_KEYS + _G.TEST_KEYS + _G.EXISTING_KEYS
+                                           + _G.BENCHMARK_KEYS + _G.UNTESTABLE_KEYS))
+#: The closed ADR-12 citation grammar, as the citation checker reads it.
+CITATION_FORMS = _I.CITATION_FORMS
+#: The brief's fields, as `innovate.BRIEF_FIELDS` names them.
+BRIEF_FIELDS = _I.BRIEF_FIELDS
 
 
 def _read(rel: str) -> str:
@@ -219,7 +231,7 @@ def test_team_mode_stops_after_phase_four():
     assert "`INNOVATE TEAM (mandatory): <stance>`" in section
     assert "`WORKTREE PATH (mandatory): <team worktree>`" in section
     assert "No Step 0 runs" in flat
-    assert "Start at Phase 2" in flat and "Gate Protocol rule 2" in flat
+    assert "Start at the state file's `currentPhase`" in flat and "never redoes a completed phase" in flat and "Gate Protocol rule 2" in flat
     assert "Phase 2's design" in flat and "Phase 4's implementation" in flat
     assert "Stop after Phase 4" in flat
     assert "the result is `halted`" in flat

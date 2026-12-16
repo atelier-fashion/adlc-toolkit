@@ -84,7 +84,7 @@ def _sibling(name):
     """``tools/delegate/<name>.py``, loaded by path, never by ``import``, so
     nothing on ``sys.path`` can shadow it (``cross_family._load_sibling``'s
     reason)."""
-    # One of eight by-path loaders, kept alike: cross_family._load_sibling,
+    # One of the by-path loaders, kept alike: cross_family._load_sibling,
     # _machine_config._model_family, run_outcome._sibling, arbiter._sibling,
     # spec_attack._sibling, innovate._sibling, innovate_gate._sibling and
     # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or
@@ -131,8 +131,11 @@ EXIT_FAIL = 1
 EXIT_USAGE = 2
 
 _SHA_RE = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
-_STANCE_RE = re.compile(r"[a-z][a-z0-9-]{1,30}")
-_SPEC_DIR_RE = re.compile(r"REQ-[0-9]{3,6}(-[A-Za-z0-9._-]{1,120})?")
+#: innovate.py's STANCE_RE, RESERVED_STANCES and _SPEC_DIR_RE, written again because
+#: this module never imports innovate.py; test_innovate_mirror_parity holds them equal.
+_STANCE_RE = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+_RESERVED_STANCES = ("gate",)
+_SPEC_DIR_RE = re.compile(r"^(REQ-[0-9]{3,6})(?:-([A-Za-z0-9][A-Za-z0-9._-]*))?$")
 _PATH_RE = re.compile(r"[A-Za-z0-9._@+-][A-Za-z0-9._@+/-]{0,299}")
 _RULE_RE = re.compile(r"[A-Z]{1,8}-[0-9]{1,5}")
 _BENCH_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -929,15 +932,24 @@ def _existing_results(manifest, gate, worktree):
     return results, lines
 
 
+#: Files that change how a test runner runs the gate's unchanged tests. An entry may
+#: need to change one, so a change is shown at the pick, never an elimination.
+RUNNER_CONFIG_FILES = ("conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
+
+
 def judge_entry(worktree, gate, manifest, head):
     """``(state, reason, gateResults, lines)`` for one entry, in BR-13 and BR-14's
     order, stopping at the first elimination."""
     gate_paths = set(gate.get("paths") or [])
-    touched = [p for p in changed_paths(worktree, gate["commit"], head) if p in gate_paths]
+    changed = changed_paths(worktree, gate["commit"], head)
+    touched = [p for p in changed if p in gate_paths]
     if touched:
         return ("eliminated", "gate-files-changed", {},
                 ["changes a gate path: %s" % _clip(p) for p in touched])
     results = {}
+    runner = sorted(p for p in changed if p.rsplit("/", 1)[-1] in RUNNER_CONFIG_FILES)
+    if runner:
+        results["runnerConfig"] = runner[:20]
     acceptance = manifest["acceptance"]
     run = run_suite(acceptance["command"], worktree, acceptance["timeoutSeconds"])
     results["acceptance"], lines = _acceptance_results(run, acceptance, gate["testCount"])
@@ -975,11 +987,13 @@ def _entry_lines(stance, entry):
                         existing.get("missing", 0), existing.get("reran", 0)))
     for name, value in sorted((results.get("benchmarks") or {}).items()):
         lines.append("entry %s: benchmark %s = %s" % (stance, name, value))
+    for path in results.get("runnerConfig") or []:
+        lines.append("entry %s: WARNING: changes the test runner's configuration: %s" % (stance, _clip(path)))
     return lines
 
 
 def cmd_entry_check(args):
-    if not _STANCE_RE.fullmatch(args.stance):
+    if not _STANCE_RE.fullmatch(args.stance) or args.stance in _RESERVED_STANCES:
         raise UsageError("not a stance name: %s" % _clip(args.stance))
     spec_dir = _spec_dir(args.state)
     data = RO.read_state(args.state)

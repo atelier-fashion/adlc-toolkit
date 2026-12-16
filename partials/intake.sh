@@ -441,7 +441,7 @@ adlc_intake_redact() {
 # --- Gap-checklist sections -----------------------------------------------------
 # Derived from the requirement template, never hardcoded, so a future template section
 # is gap-checked automatically (the requirement's own Assumptions section commits to
-# this). Five headings are excluded. Four are OUTPUTS of intake rather than inputs to
+# this). These headings are excluded. Five are OUTPUTS of intake rather than inputs to
 # it: Description is written from the source, Assumptions and Open Questions are where
 # gaps land, Retrieved Context is produced by Step 1.6, and Provenance is the intake
 # record itself. Innovation Brief is optional and only for a bake-off (REQ-741), so a

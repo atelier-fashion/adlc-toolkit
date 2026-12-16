@@ -95,7 +95,7 @@ import sys
 def _sibling(name):
     """``tools/delegate/<name>.py``, loaded by path, never by ``import``, so
     nothing on ``sys.path`` can shadow it (``cross_family._load_sibling``'s
-    reason). One of eight by-path loaders, kept alike: cross_family._load_sibling,
+    reason). One of the by-path loaders, kept alike: cross_family._load_sibling,
     _machine_config._model_family, run_outcome._sibling, this one,
     spec_attack._sibling, innovate._sibling, innovate_gate._sibling and
     tools/adlc/harness_adapter.py's model_families."""

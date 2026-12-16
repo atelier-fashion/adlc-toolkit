@@ -589,6 +589,22 @@ def test_unresolved_citation_is_unverified(run, monkeypatch):
     assert run.record()["scorecard"]["values"]["ideal"]["speed"] == {"value": None, "citations": [], "checked": False}
 
 
+def test_scorecard_warns_of_missing_tests_and_runner_config(run):
+    """User decision on AC-25: an existing test that passed on the gate commit and did
+    not run in an entry is shown at the pick, as is a runner configuration change."""
+    run.to_compare()
+    data = _read_json(run.P)
+    results = data["innovate"]["entries"]["ideal"]["gateResults"]
+    results["existing"] = dict(results.get("existing") or {}, missing=2)
+    results["runnerConfig"] = ["conftest.py"]
+    _write_json(run.P, data)
+    out = run.ok(run.scorecard(COMPARATOR, "--print"))
+    assert "warning: ideal did not run 2 existing tests that passed on the gate commit\n" in out
+    assert "warning: ideal changes the test runner's configuration: conftest.py\n" in out
+    assert "| Runner configuration changed | - | conftest.py |" in out
+    assert "warning: minimal" not in out
+
+
 def test_equal_top_totals_is_a_tie(run):
     """AC-29 / BR-17: equal top totals recommend no entry and name every top stance.
     Groups that do not partition the survivors become one group, a tie. Benign: a
@@ -666,6 +682,7 @@ def test_pick_records_match(run):
     rc, _, err = run.i("pick", "--stance", "ideal")
     assert rc == 2 and "no halt is pending" in err and run.P.read_bytes() == raw
     run.ok(run.i("halt", "--key", "pick", "--question", "Pick the winner?"))
+    assert "answer with: pick --stance <a surviving stance> | pick --none\n" in run.ok(run.i("resume"))
     raw = run.P.read_bytes()
     rc, out, _ = run.i("pick", "--stance", "invert")
     assert rc == 1 and "never picked" in out and run.P.read_bytes() == raw
@@ -932,6 +949,21 @@ def test_cleanup_keeps_branches_on_remote(run):
     for name in names:
         assert "refs/heads/" + name in remote and name in local
     assert FEAT in local
+
+
+def test_cleanup_keeps_a_worktree_that_is_not_this_runs(run):
+    """A record edited to point an entry at another path is never removed from."""
+    run.to_ship()
+    run.ok(run.i("ship", "--phase-state", run.W))
+    run.ok(run.i("report", "--spec", run.spec))
+    other = run.tmp / "elsewhere"
+    other.mkdir()
+    data = _read_json(run.P)
+    data["innovate"]["entries"]["minimal"]["worktree"] = str(other)
+    _write_json(run.P, data)
+    rc, out, _ = run.i("cleanup")
+    assert rc == 1 and "kept minimal: the recorded worktree is not this run's %s" % run.team_wt("minimal") in out
+    assert other.exists() and run.team_wt("minimal").exists()
 
 
 # --- one state shape (TASK-371) ------------------------------------------------------

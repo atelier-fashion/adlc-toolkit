@@ -111,12 +111,20 @@ one that does not parse, or one that names another stance is that team's `error`
 
 ### Record each team
 
-For each team's result, this fence records its outcome. It needs the teams cut.
-`--reason` goes with `halted` only, and carries the halt's reason.
+For each team's result, one of these fences records its outcome. Each needs the teams
+cut. A team that built, gave no result (`error`) or was abandoned:
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" team-done --state '<state>' --stance '<stance>' --outcome <built|halted|error> --reason '<the halt reason>'
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" team-done --state '<state>' --stance '<stance>' --outcome <built|error|abandoned>
+```
+
+A team that halted: its reason is the team's text, so write it to `<reason-file>` with your
+file-writing tool, never through a heredoc or other shell text, then:
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" team-done --state '<state>' --stance '<stance>' --outcome halted --reason-file '<reason-file>'
 ```
 
 It prints `team <stance>: built at <sha>`, or `team <stance>: eliminated (<reason>)`. A
@@ -323,7 +331,9 @@ For no entry, run the same fence with `--none` in place of `--stance '<the picke
 ## The ship (step 13)
 
 Run these in order. On a resume at stage `ship` or `report`, start from the first whose
-effect is not on disk or on the remote.
+effect is not on disk or on the remote: these steps alone are read from git and the
+remote, not the record, because each is a no-op once done (the ship records its
+fast-forward, and `report` its report).
 
 1. **Fast-forward the REQ branch.** This fence does not run on reading this file. It
    needs the pick recorded.
@@ -342,9 +352,15 @@ effect is not on disk or on the remote.
    command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key req-branch-moved --question '<the refusal line>. Put the REQ branch back at the gate base and answer retry, or answer stop.'
    ```
 
-   Record the answer with the `answer` verb, `--key req-branch-moved --value
-   '<retry|stop>'`: `retry` runs this step again, and `stop` runs **The stop**. Any other
-   exit 1 or an exit 2: show it and stop.
+   Record the operator's answer:
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" answer --state '<state>' --key req-branch-moved --value '<retry|stop>'
+   ```
+
+   `retry` runs this step again, and `stop` runs **The stop**. Any other exit 1 or an
+   exit 2: show it and stop.
 2. **Publish the footprint once, on the REQ's own state.** No team published one (BR-12).
    Run `/architect` Step 5's footprint fence, from `architect/SKILL.md`, once, in
    `<req-worktree>`, with `REQ` set to `<req>`, `prNumber` set to the REQ's own draft PR,
@@ -389,8 +405,10 @@ effect is not on disk or on the remote.
    ```
 
    It removes a team or gate worktree only when its branch is on the remote at its local
-   head and the worktree is clean. Exit 1 lists each it kept: push what it names, then
-   run it again.
+   head and the worktree is clean. Exit 1 lists each it kept, with why. For a branch not
+   on the remote, push what it names. For uncommitted or untracked files, show the
+   operator that worktree's `git status --short` and ask whether to discard them (a
+   build output nobody ignores, say); never discard them unasked. Then run it again.
 7. **Finish.** This fence does not run on reading this file. It needs the report.
 
    ```sh

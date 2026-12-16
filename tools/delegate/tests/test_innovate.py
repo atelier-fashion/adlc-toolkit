@@ -454,12 +454,17 @@ def test_preflight_in_flight_window(ctx):
         data["status"] = terminal
         _write_json(ctx["P"], data)
         assert _preflight(ctx)[0] == 0, terminal
-    # With an innovate object the window does not apply: the run's own writes are not another's.
+    # With this run's own draft the window does not apply: its own writes are not another's.
     data.pop("exec")
     data.pop("status")
     data["innovate"] = I._new_record()
     _write_json(ctx["P"], data)
     assert _preflight(ctx, now=None)[0] == 0
+    # A released REQ may be live under /proceed: the window applies (BR-1).
+    data["innovate"]["status"] = "released"
+    _write_json(ctx["P"], data)
+    rc, out, _ = _preflight(ctx, now=None)
+    assert rc == 1 and "inside the 120-minute window" in out
 
 
 def test_preflight_refuses_cross_repo_complete_and_design_files(ctx):
@@ -574,6 +579,18 @@ def test_brief_refuses_no_fixed_interface(capsys, tmp_path):
         assert rc == 1
         assert "cannot share one test suite" in out and "goes through /proceed (BR-5)" in out
     assert _brief(capsys, tmp_path, BRIEF.replace("in `pkg/ranker.py`", "in `none.py`"))[0] == 0
+
+
+def test_brief_refuses_duplicate_names_and_unknown_benchmark():
+    """parse_brief's cross-checks: a criterion or a benchmark named twice, and a
+    benchmark: measure naming no row of the Benchmarks table."""
+    twice = BRIEF.replace("| clarity | 1 |", "| correct | 1 |")
+    assert any("correct' appears twice" in p for p in I.parse_brief(_spec(twice))[1])
+    bench_twice = BRIEF.replace("| rank-10k | `python3", "| rank-10k | `true` | lower-is-better |\n| rank-10k | `python3")
+    assert any("benchmarks: 'rank-10k' appears twice" in p for p in I.parse_brief(_spec(bench_twice))[1])
+    unknown = BRIEF.replace("benchmark: rank-10k", "benchmark: rank-1m")
+    assert any("names benchmark" in p for p in I.parse_brief(_spec(unknown))[1])
+    assert I.parse_brief(_spec())[1] == []
 
 
 def test_brief_stance_count_sets_team_count(capsys, tmp_path):
@@ -869,6 +886,31 @@ def test_rewind_trims_to_phase_zero(capsys, ctx):
         assert (ctx["P"].read_bytes(), ctx["W"].read_bytes()) == before
 
 
+def test_rewind_interrupted_between_its_writes_resumes(capsys, ctx, monkeypatch):
+    """The phase state is written first; a crash before the primary write is finished
+    by a second rewind, which adds no second history event."""
+    _to_cost(capsys, ctx)
+    real = I._update
+    calls = []
+
+    def crash(path, mutate):
+        calls.append(path)
+        if len(calls) == 2:
+            raise KeyboardInterrupt("crash between the writes")
+        return real(path, mutate)
+
+    monkeypatch.setattr(I, "_update", crash)
+    with pytest.raises(KeyboardInterrupt):
+        _do(capsys, ctx, "rewind", "--reason", "spec-changed", "--phase-state", ctx["W"])
+    monkeypatch.setattr(I, "_update", real)
+    assert _read_json(ctx["W"])["currentPhase"] == 1 and "specAttack" in _read_json(ctx["P"])
+    _ok(_do(capsys, ctx, "rewind", "--reason", "spec-changed", "--phase-state", ctx["W"]))
+    history = _read_json(ctx["W"])["phaseHistory"]
+    assert sum(1 for h in history if h.get("event") == "innovate-rewind") == 1
+    primary = _read_json(ctx["P"])
+    assert "specAttack" not in primary and len(primary["innovate"]["rewinds"]) == 1
+
+
 def test_rewind_keeps_the_cost_unless_the_stances_changed(capsys, ctx):
     """BR-10: a rewind and a new Phase 1 drop the confirmed cost only if the stances
     changed; the fingerprint survives the rewind on its rewinds entry."""
@@ -916,7 +958,12 @@ def test_phase1_done_refuses_skipped_phase(capsys, ctx):
     rc, out, _ = _do(capsys, ctx, *done)
     assert rc == 1 and "records phase 2 as skipped" in out
     assert ctx["P"].read_bytes() == raw
-    state["phaseHistory"].pop()
+    # A skip before an escalation is history, not this Phase 1's lane.
+    state["phaseHistory"].append({"event": "escalated", "phase": 5, "at": OLD, "trigger": "reversal"})
+    _write_json(ctx["W"], state)
+    assert _do(capsys, ctx, *done)[0] == 0
+    _set_record(ctx, stage="phase1")
+    state["phaseHistory"] = state["phaseHistory"][:-2]
     _write_json(ctx["W"], state)
     data = _read_json(ctx["P"])
     data["specAttack"] = {"status": "skipped", "skipReason": "lite-lane", "at": OLD}
@@ -1202,6 +1249,22 @@ def test_team_done_halt_is_build_failed(capsys, ctx):
     rc, _, err = _do(capsys, ctx, "team-done", "--stance", "invert", "--outcome", "halted", "--reason", "x")
     assert rc == 0 and "its outcome stands" in err and ctx["P"].read_bytes() == raw
     assert _do(capsys, ctx, "team-done", "--stance", "fast", "--outcome", "built")[0] == 2
+
+
+def test_agent_text_arguments_read_from_files(capsys, ctx):
+    """--question-file and --reason-file carry agent-written text past shell quoting."""
+    _to_teams(capsys, ctx)
+    reason = ctx["tmp"] / "reason.txt"
+    reason.write_text("it's 'quoted' $(not run)\n", encoding="utf-8")
+    out = _ok(_do(capsys, ctx, "team-done", "--stance", "ideal", "--outcome", "halted", "--reason-file", reason))
+    assert out == "team ideal: eliminated (build-failed): it's 'quoted' $(not run)\n"
+    assert _do(capsys, ctx, "team-done", "--stance", "minimal", "--outcome", "built", "--reason-file", reason)[0] == 2
+    question = ctx["tmp"] / "question.txt"
+    question.write_text("1. Who ranks?\n2. What ties?\n", encoding="utf-8")
+    _ok(_do(capsys, ctx, "halt", "--key", "unfinished-teams", "--question-file", question))
+    assert _record_of(ctx)["halts"]["unfinished-teams"]["question"] == "1. Who ranks?\n2. What ties?"
+    assert _main(capsys, "halt", "--state", ctx["P"], "--key", "pick", "--question", "x",
+                 "--question-file", question)[0] == 2
 
 
 def test_team_done_error_and_abandoned_are_no_output(capsys, ctx):

@@ -209,7 +209,7 @@ def _sibling(name):
     Loaded lazily, so a state written before REQ-722 never needs any of them,
     and its line is built exactly as before.
     """
-    # One of eight by-path loaders, kept alike: cross_family._load_sibling,
+    # One of the by-path loaders, kept alike: cross_family._load_sibling,
     # _machine_config._model_family, arbiter._sibling, spec_attack._sibling,
     # innovate._sibling, innovate_gate._sibling and
     # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or

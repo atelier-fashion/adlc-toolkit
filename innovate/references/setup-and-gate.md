@@ -182,11 +182,13 @@ as it says. Stop there, and never go on to Phase 2: the teams build Phases 2 to 
 
 - **The adversary's open questions** (`proceed/phases-adversary.md` "Step 6") are the
   `phase1-questions` halt here, in place of `/proceed`'s halt #2. Show them as that step says, numbered, each with its ref
-  and break scenario, and record the halt with the questions as one text:
+  and break scenario. The questions are the adversary's text: write them, as one text, to
+  `<questions-file>` with your file-writing tool, never through a heredoc or other shell
+  text, then record the halt:
 
   ```sh
   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key phase1-questions --question '<the numbered questions>'
+  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key phase1-questions --question-file '<questions-file>'
   ```
 
   Wait for the operator's answers, then record them, and go on with Step 6's resume path

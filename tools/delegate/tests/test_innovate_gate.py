@@ -14,6 +14,7 @@ refusal has a must-fire case and a benign neighbour that passes.
 import ast
 import hashlib
 import importlib.util
+import copy
 import json
 import os
 import shutil
@@ -670,6 +671,53 @@ def test_existing_suite_without_junit_twice_is_eliminated(bake, capsys):
     assert "entry ideal: eliminated: existing-tests-failed" in out
     assert "the existing suite reported nothing twice" in out
     assert bake.runs("existing-ideal") == 2
+
+
+def test_runner_config_change_is_shown_not_eliminated(bake, capsys):
+    """An entry that changes a conftest.py survives, and its entry line and record
+    show the change for the pick."""
+    bake.passed_gate(capsys)
+    bake.add_entry("ideal", bake.entry_files("ideal", **{"tests/conftest.py": "# hooks\n"}))
+    rc, out, err = bake.entry_check(capsys, "ideal")
+    assert rc == 0, out + err
+    assert "entry ideal: WARNING: changes the test runner's configuration: tests/conftest.py" in out
+    assert bake.entry("ideal")["gateResults"]["runnerConfig"] == ["tests/conftest.py"]
+
+
+def test_entry_check_defensive_refusals(bake, capsys):
+    """Each refusal ahead of a run is a usage error that runs no suite and writes
+    nothing: a bad or reserved stance, no entry, an unfinished build, a missing
+    worktree, a worktree moved off its head, and a manifest changed since the gate."""
+    gate = bake.passed_gate(capsys)
+    worktree, head = bake.add_entry("ideal")
+    clean = bake.data()
+
+    def refused(stance, expect):
+        raw = bake.state.read_bytes()
+        rc, _, err = bake.entry_check(capsys, stance)
+        assert rc == 2 and expect in err, err
+        assert bake.state.read_bytes() == raw
+        bake.write_state(copy.deepcopy(clean))
+
+    refused("Ideal", "not a stance name")
+    refused("gate", "not a stance name")
+    refused("minimal", "no entry is recorded for stance minimal")
+    data = copy.deepcopy(clean)
+    data["innovate"]["entries"]["ideal"]["state"] = "eliminated"
+    bake.write_state(data)
+    refused("ideal", "is not a finished build")
+    data = copy.deepcopy(clean)
+    data["innovate"]["entries"]["ideal"]["worktree"] = str(bake.tmp / "gone")
+    bake.write_state(data)
+    refused("ideal", "does not exist")
+    _commit(worktree, {"late.txt": "x\n"}, "late")
+    refused("ideal", "is not at its recorded head")
+    _git(worktree, "reset", "-q", "--hard", head)
+    data = copy.deepcopy(clean)
+    data["innovate"]["gate"]["manifestSha"] = "0" * 64
+    bake.write_state(data)
+    refused("ideal", "is not the one gate-check recorded")
+    assert bake.runs("acceptance-ideal") == 0 and gate["commit"]
 
 
 def test_existing_suite_with_no_failures_is_not_rerun(bake, capsys):
