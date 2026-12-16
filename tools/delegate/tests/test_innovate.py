@@ -869,6 +869,40 @@ def test_rewind_trims_to_phase_zero(capsys, ctx):
         assert (ctx["P"].read_bytes(), ctx["W"].read_bytes()) == before
 
 
+def test_rewind_keeps_the_cost_unless_the_stances_changed(capsys, ctx):
+    """BR-10: a rewind and a new Phase 1 drop the confirmed cost only if the stances
+    changed; the fingerprint survives the rewind on its rewinds entry."""
+    _to_cost(capsys, ctx)
+    _ok(_do(capsys, ctx, "cost"))
+    _ok(_do(capsys, ctx, "halt", "--key", "cost", "--question", "Go?"))
+    _ok(_do(capsys, ctx, "answer", "--key", "cost", "--value", "go"))
+    attack = _read_json(ctx["P"])["specAttack"]
+
+    def redo_phase1():
+        state = _read_json(ctx["W"])
+        state.update(completedPhases=[0, 1], currentPhase=2)
+        _write_json(ctx["W"], state)
+        data = _read_json(ctx["P"])
+        data["specAttack"] = attack
+        _write_json(ctx["P"], data)
+        _ok(_do(capsys, ctx, "phase1-done", "--phase-state", ctx["W"], "--worktree", ctx["wt"],
+                "--spec", ctx["spec"]))
+
+    _ok(_do(capsys, ctx, "rewind", "--reason", "spec-changed", "--phase-state", ctx["W"]))
+    assert _record_of(ctx)["rewinds"][-1]["stancesSha"]
+    redo_phase1()
+    assert "cost" in _record_of(ctx), "the same stances keep the confirmed cost"
+    # Two rewinds with no phase1-done between them carry the fingerprint forward.
+    _ok(_do(capsys, ctx, "rewind", "--reason", "spec-changed", "--phase-state", ctx["W"]))
+    _ok(_do(capsys, ctx, "rewind", "--reason", "spec-changed", "--phase-state", ctx["W"]))
+    redo_phase1()
+    assert "cost" in _record_of(ctx)
+    _ok(_do(capsys, ctx, "rewind", "--reason", "brief-changed", "--phase-state", ctx["W"]))
+    _commit(ctx["wt"], {SPEC_REL: _spec(BRIEF.replace("The smallest change", "The least change"))}, "stance")
+    redo_phase1()
+    assert "cost" not in _record_of(ctx), "changed stances ask the cost halt again"
+
+
 def test_phase1_done_refuses_skipped_phase(capsys, ctx):
     """AC-31 / BR-9: a skipped phase or a lite-lane attack skip is refused; a
     full-lane Phase 1 whose attack is done is recorded (benign)."""
@@ -1144,6 +1178,8 @@ def test_team_done_halt_is_build_failed(capsys, ctx):
     error, abandoned or no commit past the gate is no-output; built records head."""
     _to_teams(capsys, ctx)
     before = _record_of(ctx)["entries"]
+    # A halt is build-failed whatever the branch holds: here a commit past the gate.
+    _commit(_team_wt(ctx, "ideal"), {"pkg/ranker.py": "def rank(items):\n    return items\n"}, "half built")
     out = _ok(_do(capsys, ctx, "team-done", "--stance", "ideal", "--outcome", "halted", "--reason",
                   "validation failed 3 times at Phase 3"))
     assert out == "team ideal: eliminated (build-failed): validation failed 3 times at Phase 3\n"

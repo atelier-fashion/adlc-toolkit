@@ -340,6 +340,14 @@ def test_gate_refuses_suite_without_junit(tmp_path, capsys):
     assert "the acceptance suite wrote no JUnit" in out
 
 
+def test_gate_refuses_existing_suite_without_junit(tmp_path, capsys):
+    bake = Bake.build(tmp_path)
+    bake.commit_gate(**{"fake/existing.json": bake.scenario("existing", [], nojunit=True)})
+    rc, out, _ = bake.gate_check(capsys)
+    assert rc == 1
+    assert "the existing suite does not run on the gate commit" in out
+
+
 @pytest.mark.parametrize("failure, refused", [
     ({"message": "ModuleNotFoundError: No module named 'pkg.api'"}, True),
     ({"message": "TypeError: 'NoneType' object is not iterable"}, True),
@@ -648,6 +656,20 @@ def test_existing_suite_baseline_and_rerun(bake, capsys):
     assert entry["gateResults"]["existing"]["failed"] == [E[3]]
     assert bake.runs("existing-ideal") == 2
     assert bake.runs("bench-ideal") == 0
+
+
+def test_existing_suite_without_junit_twice_is_eliminated(bake, capsys):
+    """BR-14: an existing suite that reports nothing on the run and the rerun fails
+    every baseline test it ran; the entry is eliminated, never kept."""
+    bake.passed_gate(capsys)
+    files = bake.entry_files("ideal")
+    files["fake/existing.json"] = bake.scenario("existing-ideal", [], nojunit=True)
+    bake.add_entry("ideal", files)
+    rc, out, _ = bake.entry_check(capsys, "ideal")
+    assert rc == 1
+    assert "entry ideal: eliminated: existing-tests-failed" in out
+    assert "the existing suite reported nothing twice" in out
+    assert bake.runs("existing-ideal") == 2
 
 
 def test_existing_suite_with_no_failures_is_not_rerun(bake, capsys):

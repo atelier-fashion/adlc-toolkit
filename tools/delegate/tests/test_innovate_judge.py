@@ -546,6 +546,40 @@ def test_unresolved_citation_is_unverified(run, monkeypatch):
         assert card["totals"] == totals, cites
         if cites and ".." in cites[0]:
             assert not any(".." in str(a) for call in calls for a in call), "LESSON-008: no git call with .."
+    # The other arms: an undeclared or failed acceptance test, test:existing with no
+    # existing suite recorded, and attack:verdict on an attack that did not run.
+
+    def entries(change):
+        def apply():
+            data = json.loads(raw)
+            change(data["innovate"]["entries"])
+            run.P.write_text(json.dumps(data), encoding="utf-8")
+        return apply
+
+    def failed(es):
+        es["minimal"]["gateResults"]["acceptance"]["failed"] = [ORDERS]
+
+    def no_existing(es):
+        es["ideal"]["gateResults"].pop("existing", None)
+
+    def skipped(es):
+        es["ideal"]["attack"] = {"status": "skipped", "skipReason": "invalid-output", "at": OLD}
+
+    arms = [
+        ("minimal", "correct", ["test:acceptance:tests/acceptance/test_rank.py::nope"], None),
+        ("minimal", "correct", ["test:acceptance:" + ORDERS], failed),
+        ("ideal", "correct", ["test:existing"], no_existing),
+        ("ideal", "clarity", ["attack:verdict"], skipped),
+    ]
+    for stance, criterion, cites, change in arms:
+        run.P.write_bytes(raw)
+        if change:
+            entries(change)()
+        run.ok(run.scorecard(_comparator(**{"%s__%s" % (stance, criterion): cites})))
+        card = run.record()["scorecard"]
+        unverified = [(s, c) for s, values in card["values"].items() for c, v in values.items() if not v["checked"]]
+        assert unverified == [(stance, criterion)], cites
+        assert card["order"][criterion][-1] == [stance], cites
     run.P.write_bytes(raw)
     # A missing value is unverified too.
     reply = copy.deepcopy(COMPARATOR)
@@ -699,6 +733,21 @@ def test_ship_refuses_moved_req_branch(run):
     assert _git(run.wt, "rev-parse", "HEAD") == moved
     assert run.W.read_bytes() == w_raw and run.P.read_bytes() == p_raw
     _git(run.wt, "reset", "-q", "--hard", run.base)
+    run.ok(run.i("ship", "--phase-state", run.W))
+    assert _git(run.wt, "rev-parse", "HEAD") == head
+
+
+def test_ship_refuses_a_winner_moved_past_its_judged_head(run):
+    """BR-19: a winner's branch that moved past the head it was judged at is a refusal
+    that changes nothing. Benign: back at the judged head, the ship fast-forwards."""
+    head = run.to_ship()
+    _commit(run.team_wt("ideal"), {"NOTES.md": "after the judging\n"}, "late")
+    w_raw, p_raw = run.W.read_bytes(), run.P.read_bytes()
+    rc, out, _ = run.i("ship", "--phase-state", run.W)
+    assert rc == 1 and "not at its head as judged" in out and "nothing was merged" in out
+    assert _git(run.wt, "rev-parse", "HEAD") == run.base
+    assert run.W.read_bytes() == w_raw and run.P.read_bytes() == p_raw
+    _git(run.team_wt("ideal"), "reset", "-q", "--hard", head.strip())
     run.ok(run.i("ship", "--phase-state", run.W))
     assert _git(run.wt, "rev-parse", "HEAD") == head
 

@@ -1433,6 +1433,11 @@ def cmd_rewind(args):
         attempts = data.get("validateAttempts")
         if isinstance(attempts, dict) and "phase1" in attempts:
             entry["validatePhase1"] = attempts.pop("phase1")
+        earlier = record.get("rewinds") if isinstance(record.get("rewinds"), list) else []
+        stances_was = ((record.get("phase1") or {}).get("stancesSha")
+                       or (earlier[-1].get("stancesSha") if earlier and isinstance(earlier[-1], dict) else None))
+        if stances_was:
+            entry["stancesSha"] = stances_was
         record.setdefault("rewinds", []).append(entry)
         record.pop("phase1", None)
         record["stage"] = "phase1"
@@ -1511,8 +1516,12 @@ def cmd_phase1_done(args):
         record = _need(data, "in-progress")
         new = {"specSha": _sha256(head_bytes), "stancesSha": stances_sha(stances), "head": head,
                "at": RO._iso_now()}
-        old = record.get("phase1") or {}
-        if old.get("stancesSha") != new["stancesSha"]:
+        # After a rewind the fingerprint is on the last rewind entry: the cost is
+        # dropped only if the stances changed (BR-10).
+        rewinds = record.get("rewinds") if isinstance(record.get("rewinds"), list) else []
+        last = rewinds[-1] if rewinds and isinstance(rewinds[-1], dict) else {}
+        was = (record.get("phase1") or {}).get("stancesSha") or last.get("stancesSha")
+        if was != new["stancesSha"]:
             record.pop("cost", None)
         record["phase1"] = new
         record["stances"] = stances
