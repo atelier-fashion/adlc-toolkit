@@ -1,7 +1,7 @@
 ---
 id: TASK-400
 title: "task_lint.py lint: the mechanical task checks, the frontmatter reader and the Shared Contracts parser"
-status: draft
+status: complete
 parent: REQ-746
 created: 2026-12-16
 updated: 2026-12-16
