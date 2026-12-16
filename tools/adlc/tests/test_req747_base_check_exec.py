@@ -33,7 +33,10 @@ def test_companion_delivered():
     assert routes == {REL + "#1": "runner", REL + "#2": "runner", REL + "#3": "runner",
                       REL + "#4": "excised", REL + "#5": "runner"}
     text = _parts(ea.load("claude", TOOLKIT))[REL]
-    assert "base_check.py" in text and "--phase" not in text.split("```")[0]
+    # Each runner-routed fence is delivered as its census id, and the excised one as its reason.
+    for n in (1, 2, 3, 5):
+        assert REL + "#%d" % n in text, n
+    assert "conflict-bound.sh`, which no exec allow admits" in text
 
 
 def test_sandbox_rewrite_adds_no_fetch():

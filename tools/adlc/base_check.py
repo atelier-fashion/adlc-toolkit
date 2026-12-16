@@ -287,9 +287,15 @@ def cmd_resolved(args):
     if _git(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0] == 0:
         problems.append("the merge is still in progress: commit it first")
     base_sha = rev(root, base_ref)
-    rc, out, _ = _git(root, "rev-parse", "HEAD^2")
-    if rc != 0 or out.strip() != base_sha:
+    rc, out, _ = _git(root, "rev-parse", "--verify", "-q", "HEAD^2")
+    merged = out.strip()
+    # The merged side must be the base, or a commit of it: a fetch by anything else between
+    # `check` and here may have moved origin/IB on, which does not make the resolution wrong.
+    if rc != 0 or not _SHA_RE.match(merged) or not base_sha or \
+            _git(root, "merge-base", "--is-ancestor", merged, base_ref)[0] != 0:
         problems.append(f"HEAD is not a merge of origin/{ib} ({(base_sha or '?')[:12]})")
+    else:
+        base_sha = merged
     if args.phase == 7 and args.strategy != "both-sides-append":
         problems.append("a Phase-7 conflict may be resolved only by the bounded keep-both rule "
                         "(--strategy both-sides-append, BR-6); anything else halts")

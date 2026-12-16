@@ -167,6 +167,34 @@ def test_resolved_refuses_markers(world, capsys):
     assert "conflictsResolved" not in json.loads(state.read_text()) and checks(state) == []
 
 
+def test_resolved_refuses_a_head_that_is_no_merge_of_the_base(world, capsys):
+    wt, other, state = _conflict(world)
+    assert check(wt, state) == 1
+    bc.main(["abort", "--root", str(wt), "--integration-branch", "main", "--state", str(state),
+             "--phase", "4", "--file", "req.txt"])
+    write(wt, "req.txt", "an ordinary commit, no merge\n")
+    commit(wt, "not a merge")
+    rc = bc.main(["resolved", "--root", str(wt), "--integration-branch", "main", "--state", str(state),
+                  "--phase", "4", "--file", "req.txt", "--resolved-by", "runner", "--strategy", "manual"])
+    assert rc == 1 and "is not a merge of origin/main" in capsys.readouterr().out
+    assert "conflictsResolved" not in json.loads(state.read_text())
+
+
+def test_resolved_accepts_a_base_that_moved_on_after_the_check(world, capsys):
+    wt, other, state = _conflict(world)
+    assert check(wt, state) == 1
+    merged = git(wt, "rev-parse", "MERGE_HEAD").strip()
+    write(wt, "req.txt", "req changed by the REQ and on the base\n")
+    git(wt, "add", "req.txt")
+    git(wt, "commit", "-q", "--no-edit")
+    land(other, "other.txt", "landed after the check\n")
+    git(wt, "fetch", "-q", "origin")  # something else fetched: origin/main moved on
+    rc = bc.main(["resolved", "--root", str(wt), "--integration-branch", "main", "--state", str(state),
+                  "--phase", "4", "--file", "req.txt", "--resolved-by", "runner", "--strategy", "manual"])
+    assert rc == 0
+    assert checks(state)[-1]["baseSha"] == merged
+
+
 def test_resolved_refuses_merge_in_progress(world, capsys):
     wt, other, state = _conflict(world)
     assert check(wt, state) == 1
