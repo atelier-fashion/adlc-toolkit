@@ -96,6 +96,8 @@ class TestUsageRecord:
                                         {"phase": 4, "agent": "session", "tokens": 100}]
         # No startedAt: only phase 0's interval is lost (BR-6); later phases still attribute.
         assert ur.attribute(records, None, HISTORY, ro) == ({1: 10, 4: 100}, 5)
+        # A record in an interval's last second, sub-second, stays in that interval.
+        assert ur.attribute([("2026-12-15T10:10:00.700Z", 1)], STARTED, HISTORY, ro) == ({1: 1}, 0)
 
     def test_binding_refuses_what_is_not_the_launch_s_own_transcript(self, tmp_path):
         """Nothing is read for a bad session id, no home, no file, two candidate files, a link,

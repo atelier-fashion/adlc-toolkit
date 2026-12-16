@@ -201,7 +201,7 @@ def attribute(records, started_at, history, run_outcome):
     by_phase = {}
     unattributed = 0
     for stamp, tokens in records:
-        at = run_outcome._parse_iso(stamp)
+        at = run_outcome._whole(run_outcome._parse_iso(stamp))  # the intervals' own whole seconds
         phase = None
         if at is not None:
             for p, start, end in intervals:
