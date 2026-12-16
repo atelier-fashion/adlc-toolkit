@@ -1,10 +1,10 @@
 ---
 id: REQ-744
 title: "Phase 5 builds one digest of the diff and gives each reviewer its own slice, and each review concern has exactly one owner on the panel"
-status: draft
+status: cancelled
 deployable: false
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 component: "adlc/proceed"
 domain: "adlc"
 stack: ["markdown", "javascript", "python"]
@@ -14,6 +14,32 @@ lane: "full"
 lane_reason: "changes five reviewer agents' checklists and the Phase-5 dispatch contract in proceed and the workflow engine (criteria 1 and 5)"
 lane_forced: false
 ---
+
+## Outcome (2026-12-16): cancelled after its BR-10 pilot failed
+
+Built on PR #446 (branch `feat/REQ-744-diff-digest-single-owner-panel`, head `f5b9805`).
+The PR is closed and unmerged. Before merging, BR-10 was piloted on one REQ: REQ-740's
+diff, `f626aac^1..f626aac`, 70 files. Each panel ran in its own cloud session, its six
+reviewers were dispatched as subagents with the agent files verbatim, and tokens came
+from each subagent's own usage report. The `/sprint --workflow` engine BR-10 names
+records no per-agent tokens (REQ-742). The evidence is in `pilot/` and `pilot-rerun/`.
+
+| Run | Six-reviewer tokens | vs old | With the digest explorer | Upheld blocking findings matched |
+|---|---|---|---|---|
+| Old panel (main `a4220b2`) | 1,299,030 | — | — | 3 of 3 (arbiter upheld F1–F3) |
+| New panel (`769d6f6`) | 794,344 | −38.9% | −29.0% | 2 of 3 (F1 missed) |
+| New panel, reflector given every hunk and a correctness second look (`f5b9805`) | 944,231 | −27.3% | −15.3% | 2 of 3 (F1 missed) |
+
+Both BR-10 thresholds fail on the revised panel, and the no-loss threshold fails on
+both. F1 (BUG-333) was raised by the old reflector and correctness-reviewer. Neither
+new panel's correctness-reviewer found it, although it had every hunk. The digest's
+surfaces explorer cost 128–156k tokens a run, about what the slices saved. The two
+new-panel runs also disagreed with each other on which must-fix Major they found, so a
+single run per panel cannot settle "no loss" (LESSON-965).
+
+The pilot also found real defects in REQ-740's merged code: BUG-333, BUG-334, BUG-335
+and BUG-336. Reopen this REQ, or write a narrower one, only with a design that keeps
+the old reflector's breadth, and with a comparison over several runs per panel.
 
 ## Description
 
