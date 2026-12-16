@@ -1,7 +1,7 @@
 ---
 id: BUG-336
 title: "The workflow engine's second Phase-1 gate, after the adversary's fix pass, raises the same `spec-validation` halt as the first, so an answer to it also re-runs the first gate"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-16
 updated: 2026-12-16
@@ -132,3 +132,15 @@ when regression tests are off for the project)
 - `workflows/tests/README.md`, `workflows/README.md`, `sprint/SKILL.md` — the new key.
 - `tools/delegate/run_outcome.py`, `tools/delegate/tests/test_run_outcome.py` —
   `spec-revalidation` maps to `validation-exhausted`.
+
+## Deployment
+
+- Merged: #461, squash `17afc3b`, 2026-12-16.
+- No deploy target: the toolkit has no staging, production or iOS deploy. It ships when
+  `main` moves.
+- Regression tests: off for this project. Set `bugfix.regression_test: required` in
+  `.adlc/config.yml` to turn them on. The BUG-336 test in `workflows/tests/helpers.test.js`
+  was added anyway.
+- Lesson: `.adlc/knowledge/lessons/LESSON-970-one-halt-key-per-call-site.md`. A halt key
+  derived from a shared helper's arguments collides when the helper is called twice: give
+  each call its own key, and pin uniqueness per call, not the expression.
