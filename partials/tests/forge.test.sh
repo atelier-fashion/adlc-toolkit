@@ -707,7 +707,8 @@ B252="$SBX/b252"; mkdir -p "$B252/bin"
 B252BR="feat/REQ-252-x"; B252REC="$B252/gh-rec"; B252STATE=MERGED
 export B252BR B252REC B252STATE
 b252git() { git -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
-git init -q --bare "$B252/origin.git"
+# BUG-338: -b main, so the origin's HEAD names the branch pushed below, as a forge's does.
+git init -q --bare -b main "$B252/origin.git"
 git init -q "$B252/primary"
 b252git -C "$B252/primary" checkout -q -b main
 b252git -C "$B252/primary" commit -q --allow-empty -m init
