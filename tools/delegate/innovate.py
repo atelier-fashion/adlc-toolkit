@@ -225,7 +225,7 @@ SUMMARY_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", 
 #: the two objects ``innovate_gate.py`` also writes. It never imports this module, so a
 #: test holds every key either module reads or writes there to these (TASK-371).
 GATE_KEYS = ("branch", "worktree", "base", "commit", "paths", "stubs", "testCount", "manifestSha",
-             "baseline", "round", "attempts")
+             "baseline", "round", "attempts", "benchmarks")
 ENTRY_KEYS = ("branch", "worktree", "statePath", "state", "finishedAt", "head", "haltReason",
               "eliminationReason", "gateHead", "gateResults", "attack")
 #: Gate Protocol rule 3c: the ship's ``phaseHistory`` entries, with ``/proceed``'s names.
@@ -375,7 +375,8 @@ def _update(path, mutate):
 def _git(cwd, *args, check=True, binary=False, timeout=GIT_TIMEOUT):
     """``git -C <cwd> <args>``: an argv list, never a shell."""
     argv = ["git", "-C", str(cwd)] + [str(a) for a in args]
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+    # Replace refs are ignored: linked worktrees share refs/replace/ (ADR-6).
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
     try:
         proc = subprocess.run(argv, capture_output=True, text=not binary, shell=False,
                               timeout=timeout, env=env)
@@ -1646,6 +1647,15 @@ def cmd_prepare_gate(args):
     base = _rev(req_worktree, "HEAD")
     if base is None:
         raise UsageError("the REQ worktree %s has no HEAD commit" % req_worktree)
+    # The brief's benchmarks, read once here with the one brief parser and recorded, so
+    # gate-check compares the manifest with them and never parses the spec a second way.
+    spec = _blob_at(req_worktree, base, rel + "/" + SPEC_NAME)
+    if spec is None:
+        raise UsageError("the spec is not committed at the REQ head %s" % base[:12])
+    brief, problems = parse_brief(spec.decode("utf-8", "replace"))
+    if problems:
+        raise UsageError("the brief at the REQ head is not complete: %s" % problems[0])
+    benchmarks = [{"name": b["name"], "command": b["command"]} for b in brief["benchmarks"]]
     what = _add_worktree(repo, path, branch, base)
     if what != "created" and _rev(path, "HEAD") != base:
         raise UsageError("%s exists and is not at the REQ head %s" % (branch, base))
@@ -1658,6 +1668,7 @@ def cmd_prepare_gate(args):
         if args.recut:
             round_ += 1
         record["gate"] = {"branch": branch, "worktree": path, "base": base, "round": round_,
+                          "benchmarks": benchmarks,
                           "attempts": old.get("attempts") if isinstance(old.get("attempts"), list) else []}
         record["stage"] = "gate"
         result["gate"] = record["gate"]
@@ -2060,25 +2071,18 @@ def cmd_mechanical_done(args):
 
 # --- the attack (ADR-5) --------------------------------------------------------
 
-REPLY_LIMIT = 1024 * 1024
 _ATTACK_REF_RE = re.compile(r"^A[0-9]{1,4}$")
-_REPLY_FENCE_RE = re.compile(r"\A\s*```(?:json)?[ \t]*\n(.*)\n[ \t]*```\s*\Z", re.S)
 
 
 def _read_reply(path):
-    """A reply file's text, or None when it is over :data:`REPLY_LIMIT` or not
-    UTF-8 (both an invalid reply). A file that cannot be opened is a usage error."""
+    """A reply file's text, or None when it is too large or not UTF-8 (both an invalid
+    reply): the arbiter's reader, so the three reply readers share one limit. A file that
+    cannot be opened is a usage error."""
+    A = _sibling("arbiter")
     try:
-        with open(path, "rb") as handle:
-            data = handle.read(REPLY_LIMIT + 1)
-    except OSError as exc:
-        raise UsageError("cannot read --input %s: %s" % (path, exc.strerror or exc)) from exc
-    if len(data) > REPLY_LIMIT:
-        return None
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
+        return A._read_input(path)
+    except A.UsageError as exc:
+        raise UsageError(str(exc)) from exc
 
 
 def _blob_at(repo, commit, rel_path):
@@ -2240,10 +2244,23 @@ def consolidation_findings(attack, spec_rel):
 
 
 def cmd_findings(args):
+    _, rel, _, _ = _layout(args.state)
+    if args.winner:
+        # /proceed Phase 5 reads the winner's findings from the record (BR-19), so a
+        # session break between the ship and the consolidation loses nothing. Any REQ
+        # may be asked: one with no shipped bake-off has no findings to add.
+        data = RO.read_state(args.state)
+        record = data.get("innovate") if isinstance(data, dict) else None
+        pick = (record or {}).get("pick") if isinstance(record, dict) else None
+        stance = pick.get("stance") if isinstance(pick, dict) else None
+        if not (isinstance(record, dict) and record.get("status") == "shipped" and stance_ok(stance)):
+            _err("innovate: no shipped bake-off is recorded: no attack findings to add")
+            _out(json.dumps({"findings": []}, separators=(",", ":")))
+            return EXIT_OK
+        args.stance = stance
     if not stance_ok(args.stance):
         raise UsageError("not a stance name: %s" % _shown(args.stance, 40))
     record = _need(RO.read_state(args.state))
-    _, rel, _, _ = _layout(args.state)
     entry = (record.get("entries") or {}).get(args.stance)
     if entry is None:
         raise UsageError("no entry %s is recorded" % args.stance)
@@ -2270,30 +2287,9 @@ _ATTACK_CITE_RE = re.compile(r"^attack:(A[0-9]{1,4})$")
 _ACCEPTANCE_PREFIX = "test:acceptance:"
 
 
-def _strict_pairs(pairs):
-    out = {}
-    for key, value in pairs:
-        if key in out:
-            raise ValueError("duplicate key")
-        out[key] = value
-    return out
-
-
-def _no_constant(name):
-    raise ValueError("not JSON: %s" % name)
-
-
 def parse_json_reply(text):
-    """``(value, None)`` or ``(None, problem)``: one JSON value, read through one
-    enclosing code fence; duplicate keys, ``NaN`` and ``Infinity`` are not JSON here."""
-    if text is None:
-        return None, "the reply is larger than %d bytes or not UTF-8" % REPLY_LIMIT
-    fenced = _REPLY_FENCE_RE.match(text)
-    try:
-        return json.loads(fenced.group(1) if fenced else text, object_pairs_hook=_strict_pairs,
-                          parse_constant=_no_constant), None
-    except (ValueError, RecursionError):
-        return None, "the reply is not JSON"
+    """``(value, None)`` or ``(None, problem)``: the arbiter's JSON reader, shape-free."""
+    return _sibling("arbiter").parse_json(text)
 
 
 def check_score_reply(value, criteria):
@@ -3368,7 +3364,9 @@ def _parser():
     c.add_argument("--stance")
     c.add_argument("--none", action="store_true")
     command("ship").add_argument("--phase-state")
-    command("findings").add_argument("--stance", required=True)
+    findings = command("findings").add_mutually_exclusive_group(required=True)
+    findings.add_argument("--stance")
+    findings.add_argument("--winner", action="store_true")
     command("report").add_argument("--spec", required=True)
     command("cleanup")
     command("finish")

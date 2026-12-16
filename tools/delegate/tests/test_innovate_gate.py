@@ -39,6 +39,24 @@ def _load():
 
 G = _load()
 
+
+def _load_innovate():
+    spec = importlib.util.spec_from_file_location(
+        "innovate_for_gate_tests", REPO_ROOT / "tools" / "delegate" / "innovate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+I = _load_innovate()
+
+
+def _recorded_benchmarks(spec_text):
+    """What ``innovate.py prepare-gate`` records as the gate's benchmarks: the brief's,
+    read with innovate's own parser (the gate module never parses the spec)."""
+    brief, _ = I.parse_brief(spec_text)
+    return [{"name": b["name"], "command": b["command"]} for b in brief["benchmarks"]]
+
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 
 _GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@e", "GIT_COMMITTER_NAME": "t",
@@ -209,7 +227,8 @@ class Bake:
         bake = cls(tmp)
         bake.repo.mkdir()
         _git(bake.repo, "init", "-q", "-b", REQ_BRANCH)
-        bake.base = _commit(bake.repo, {SPEC_REL: spec or _spec(), "README.md": "fixture\n"},
+        spec = spec or _spec()
+        bake.base = _commit(bake.repo, {SPEC_REL: spec, "README.md": "fixture\n"},
                             "the REQ branch after Phase 1")
         _git(bake.repo, "worktree", "add", "-q", "-b", GATE_BRANCH, str(bake.gate), bake.base)
         bake.commit_gate(**gate_kw)
@@ -219,7 +238,7 @@ class Bake:
             "stances": [{"name": "minimal", "directive": "d"}, {"name": "ideal", "directive": "d"}],
             "pending": None, "halts": {},
             "gate": {"branch": GATE_BRANCH, "worktree": str(bake.gate), "base": bake.base,
-                     "round": 1, "attempts": []},
+                     "round": 1, "attempts": [], "benchmarks": _recorded_benchmarks(spec)},
             "entries": {}, "history": []}})
         return bake
 
@@ -430,7 +449,7 @@ def test_gate_pass_records_the_gate_and_a_rerun_runs_nothing(bake, capsys):
     raw = subprocess.run(["git", "-C", str(bake.gate), "cat-file", "blob",
                           "%s:%s" % (bake.head, MANIFEST_REL)], capture_output=True, check=True).stdout
     assert gate["manifestSha"] == hashlib.sha256(raw).hexdigest()
-    assert gate["baseline"] == {"passed": sorted([E[0], E[2], E[3]]), "total": 4}
+    assert gate["baseline"] == {"passed": sorted([E[0], E[2], E[3]]), "total": 4, "errored": []}
     assert [(a["round"], a["n"], a["ok"], a["reasons"]) for a in gate["attempts"]] == [(1, 1, True, [])]
     assert "gate: existing suite baseline: 3 of 4 passed" in out
     assert "gate: untestable AC-7: readability is a reviewable property" in out
@@ -484,7 +503,7 @@ def test_gate_refuses_to_check_an_uncommitted_tree(bake, capsys):
     (bake.gate / "bench" / "run.py").write_text("print(1)\n")
     rc, out, err = bake.gate_check(capsys)
     assert rc == 2
-    assert "uncommitted changes" in err
+    assert "uncommitted or untracked files" in err
     assert bake.runs("acceptance") == 0
     assert bake.record()["gate"]["attempts"] == []
 
@@ -779,7 +798,7 @@ class PythonFixture(Bake):
         fx.write_state({"req": "REQ-900", "innovate": {
             "version": 1, "status": "in-progress", "stage": "gate", "run": 1,
             "gate": {"branch": GATE_BRANCH, "worktree": str(fx.gate), "base": fx.base,
-                     "round": 1, "attempts": []},
+                     "round": 1, "attempts": [], "benchmarks": []},
             "entries": {}}})
         return fx
 
@@ -791,7 +810,7 @@ def test_python_stub_fixture_end_to_end(tmp_path, capsys):
     gate = fx.record()["gate"]
     assert gate["stubs"] == ["pkg/ranker.py"]
     assert "pkg/ranker.py" not in gate["paths"]
-    assert gate["baseline"] == {"passed": ["tests.unit.test_util::test_sum"], "total": 1}
+    assert gate["baseline"] == {"passed": ["tests.unit.test_util::test_sum"], "total": 1, "errored": []}
 
     worktree, _ = fx.add_entry("ideal", {"pkg/ranker.py": RANK_IMPL})
     rc, out, err = fx.entry_check(capsys, "ideal")
@@ -802,6 +821,97 @@ def test_python_stub_fixture_end_to_end(tmp_path, capsys):
     assert entry["gateResults"]["acceptance"] == {"passed": 3, "total": 3, "failed": []}
     assert entry["gateResults"]["existing"] == {"passed": 1, "failed": [], "missing": 0, "reran": 0}
     assert not (worktree / ".pytest_cache").exists()
+
+
+def test_gate_check_refuses_without_recorded_benchmarks(bake, capsys):
+    """gate-check never parses the spec: with no benchmarks recorded by prepare-gate, it
+    refuses the gate rather than guess them."""
+    data = bake.data()
+    del data["innovate"]["gate"]["benchmarks"]
+    bake.write_state(data)
+    rc, out, err = bake.gate_check(capsys)
+    assert rc == 1, out + err
+    assert "the gate record holds no brief benchmarks: run innovate.py prepare-gate" in out
+
+
+@pytest.mark.parametrize("heading, command", [
+    ("## Innovation brief", "`python3 bench/run.py`"),
+    ("## Innovation Brief", "`sh -c 'python3 bench/run.py \\| cat'`"),
+])
+def test_recorded_benchmarks_follow_the_one_brief_parser(heading, command):
+    """The probes that broke the old second parser: a lowercase heading, and a | inside
+    a backticked command. The recorded benchmarks are innovate's parse, which the gate
+    compares with the manifest's argv."""
+    spec = _spec().replace("## Innovation Brief", heading).replace(
+        "`python3 bench/run.py`", command)
+    recorded = _recorded_benchmarks(spec)
+    assert [b["name"] for b in recorded] == ["rank-10k"]
+    manifest = {"benchmarks": [{"name": "rank-10k",
+                                "command": G.shlex.split(recorded[0]["command"])}]}
+    assert G.benchmark_problems(manifest, recorded) == []
+
+
+def test_existing_suite_collection_error_eliminates(tmp_path, capsys):
+    """BR-14: an entry that breaks the import of an existing test module stops pytest's
+    session, so the baseline tests are not run at all. They count as failures, not as
+    missing, and the entry is eliminated, with a real pytest collection error."""
+    fx = PythonFixture.build(tmp_path)
+    rc, out, err = fx.gate_check(capsys)
+    assert rc == 0, out + err
+    fx.add_entry("invert", {"pkg/ranker.py": RANK_IMPL,
+                            "tests/unit/test_util.py": "import pkg.no_such_module\n\n\n"
+                                                       "def test_sum():\n    assert 1 + 1 == 2\n"})
+    rc, out, _ = fx.entry_check(capsys, "invert")
+    assert rc == 1, out
+    assert "entry invert: eliminated: existing-tests-failed" in out
+    assert "errored outside its tests twice" in out
+    assert "passed on the gate commit, not run here twice: tests.unit.test_util::test_sum" in out
+    assert fx.entry("invert")["gateResults"]["existing"]["failed"] == ["tests.unit.test_util::test_sum"]
+
+
+def test_existing_suite_benign_new_error_does_not_eliminate(tmp_path, capsys):
+    """The benign side: a new test of the entry's own that errors, while every baseline
+    test still runs and passes, is not a collection error, and the entry survives."""
+    fx = PythonFixture.build(tmp_path)
+    rc, out, err = fx.gate_check(capsys)
+    assert rc == 0, out + err
+    fx.add_entry("ideal", {"pkg/ranker.py": RANK_IMPL,
+                           "tests/unit/test_new.py": "import pytest\n\n\n@pytest.fixture\n"
+                                                     "def broken():\n    raise RuntimeError('x')\n\n\n"
+                                                     "def test_new(broken):\n    pass\n"})
+    rc, out, _ = fx.entry_check(capsys, "ideal")
+    assert rc == 0, out
+    assert fx.entry("ideal")["state"] == "surviving"
+
+
+def test_entry_with_an_untracked_module_is_refused(tmp_path, capsys):
+    """An entry whose code imports a module the team never committed passes in its
+    worktree and fails in the commit that ships: entry-check refuses to judge it."""
+    fx = PythonFixture.build(tmp_path)
+    rc, out, err = fx.gate_check(capsys)
+    assert rc == 0, out + err
+    worktree, _ = fx.add_entry("minimal", {"pkg/ranker.py": "from pkg._impl import rank\n"})
+    (worktree / "pkg" / "_impl.py").write_text(RANK_IMPL)
+    rc, out, err = fx.entry_check(capsys, "minimal")
+    assert rc == 2
+    assert "uncommitted or untracked files" in err and "pkg/_impl.py" in err
+    assert fx.entry("minimal")["state"] == "building"
+
+
+def test_a_replace_ref_cannot_rewrite_the_gate(tmp_path, capsys):
+    """ADR-6: linked worktrees share refs/replace/. An entry that rewrites a gate test and
+    replaces the gate commit with its own head is still judged against the gate's bytes."""
+    fx = PythonFixture.build(tmp_path)
+    rc, out, err = fx.gate_check(capsys)
+    assert rc == 0, out + err
+    gate_commit = fx.record()["gate"]["commit"]
+    forged = RANK_TESTS.replace("assert", "assert True or")
+    worktree, head = fx.add_entry("invert", {"pkg/ranker.py": RANK_STUB,
+                                             "tests/acceptance/test_rank.py": forged})
+    _git(worktree, "replace", gate_commit, head)
+    rc, out, _ = fx.entry_check(capsys, "invert")
+    assert rc == 1, out
+    assert "entry invert: eliminated: gate-files-changed" in out
 
 
 @pytest.mark.parametrize("config, expect", [

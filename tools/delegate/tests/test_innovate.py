@@ -936,6 +936,10 @@ def test_prepare_gate_cuts_from_the_req_head(capsys, ctx):
     gate = _record_of(ctx)["gate"]
     assert gate["branch"] == _branch("gate") and gate["base"] == head and gate["round"] == 1
     assert gate["worktree"] == str(_gate_wt(ctx)) and gate["attempts"] == []
+    # The brief's benchmarks are recorded once, by the one brief parser, for gate-check to
+    # compare the manifest with: the escaped | inside the backticked command is kept.
+    assert gate["benchmarks"] == [{"name": "rank-10k",
+                                   "command": "python3 bench/rank.py --n 10000 | tail -1"}]
     assert _git(_gate_wt(ctx), "symbolic-ref", "--short", "HEAD").strip() == _branch("gate")
     assert _git(_gate_wt(ctx), "rev-parse", "HEAD").strip() == head
     assert "(created)" in out

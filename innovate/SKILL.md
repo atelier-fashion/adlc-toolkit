@@ -188,7 +188,7 @@ It prints `run:`, `status:`, `stage:` and `pending:`, and for a pending halt its
 | stage `compare` | **The compare**: the comparator runs only when no scorecard is recorded |
 | stage `pick` | **The pick**: ask the `pick` halt with the recorded scorecard |
 | stage `ship` / `report` | **The ship**, from the first of its steps whose effect is not on disk or on the remote |
-| stage `done` | nothing: the REQ continues under `/proceed REQ-xxx` at Phase 5 |
+| stage `done` | nothing: the REQ continues under `/proceed REQ-xxx` at Phase 5, whose Step B reads the winner's attack findings from the record |
 
 ## The companions
 

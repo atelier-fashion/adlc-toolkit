@@ -726,6 +726,20 @@ def test_findings_in_consolidation_shape(run):
     assert SECRET not in out
     assert json.loads(run.ok(run.i("findings", "--stance", "minimal"))) == {"findings": []}
     assert run.i("findings", "--stance", "invert")[0] == 2
+    # Benign: before the ship, --winner adds nothing and never fails a Phase 5.
+    assert json.loads(run.ok(run.i("findings", "--winner"))) == {"findings": []}
+
+
+def test_findings_winner_on_a_req_with_no_bake_off(tmp_path):
+    """Every /proceed Phase 5 runs findings --winner; a REQ that never ran /innovate gets
+    an empty list and exit 0."""
+    state = tmp_path / ".adlc" / "specs" / "REQ-901-plain" / "pipeline-state.json"
+    state.parent.mkdir(parents=True)
+    _write_json(state, {"req": "REQ-901", "currentPhase": 5})
+    proc = subprocess.run([sys.executable, str(INNOVATE), "findings", "--state", str(state), "--winner"],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == {"findings": []}
 
 
 # --- the report, cleanup and finish (BR-15, BR-20, AC-7, AC-11, AC-30) --------------
@@ -808,6 +822,10 @@ def test_report_after_ship_and_finish(run):
     raw = run.P.read_bytes()
     run.ok(run.i("finish"))
     assert run.P.read_bytes() == raw
+    # BR-19: /proceed Phase 5 reads the winner's findings from the record, after any
+    # session break, with no stance given.
+    winner = json.loads(run.ok(run.i("findings", "--winner")))["findings"]
+    assert [f["ref"] for f in winner] == ["A1", "A2"]
 
 
 def test_cleanup_keeps_branches_on_remote(run):

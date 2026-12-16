@@ -186,10 +186,14 @@ def _iso_now():
 # --- git ---------------------------------------------------------------------
 
 def _git(cwd, *args, check=True):
-    """``git -C <cwd> <args>``: an argv list, no shell. Returns the process."""
+    """``git -C <cwd> <args>``: an argv list, no shell. Returns the process.
+
+    Replace refs are ignored: linked worktrees share ``refs/replace/``, so an entry could
+    otherwise make the gate commit read as its own bytes (ADR-6)."""
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
     try:
         proc = subprocess.run(["git", "-C", cwd, *args], shell=False, capture_output=True,
-                              timeout=GIT_TIMEOUT)
+                              timeout=GIT_TIMEOUT, env=env)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitError("git %s failed: %s" % (args[0], exc))
     if check and proc.returncode != 0:
@@ -202,8 +206,10 @@ def _head(worktree):
 
 
 def _tracked_changes(worktree):
-    """Tracked files that differ from ``HEAD``: a run there would not judge ``HEAD``."""
-    out = _git(worktree, "status", "--porcelain", "--untracked-files=no").stdout
+    """Files that differ from ``HEAD``, and untracked files git does not ignore: a run
+    there would not judge ``HEAD``, and a module left uncommitted would pass here and be
+    missing from the commit that ships."""
+    out = _git(worktree, "status", "--porcelain", "--untracked-files=normal").stdout
     return [line for line in out.decode("utf-8", "replace").splitlines() if line.strip()]
 
 
@@ -421,49 +427,16 @@ def load_manifest(worktree, commit, spec_dir):
 
 # --- the brief's benchmarks --------------------------------------------------
 
-def _cells(line):
-    line = line.strip()
-    if not (line.startswith("|") and line.endswith("|")):
-        return None
-    return [cell.strip() for cell in line[1:-1].split("|")]
-
-
-def brief_benchmarks(text):
-    """``{name: command}`` from the ``| Benchmark | Command | Direction |`` table of
-    the spec's ``## Innovation Brief`` (empty when the brief names none), or None
-    when the spec has no brief."""
-    lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if line.strip() == "## Innovation Brief"), None)
-    if start is None:
-        return None
-    section = []
-    for line in lines[start + 1:]:
-        if line.startswith("## "):
-            break
-        section.append(line)
-    out = {}
-    i = 0
-    while i < len(section):
-        cells = _cells(section[i])
-        if cells and cells[0].lower() == "benchmark":
-            i += 2  # the header and its separator row
-            while i < len(section):
-                row = _cells(section[i])
-                if row is None or len(row) < 2:
-                    break
-                out[row[0]] = row[1].strip().strip("`").strip()
-                i += 1
-            break
-        i += 1
-    return out
-
-
-def benchmark_problems(manifest, text):
-    """Every way the manifest's benchmarks differ from the brief's: names, and
-    each argv against ``shlex.split`` of the brief's command."""
-    brief = brief_benchmarks(text)
-    if brief is None:
-        return ["the spec at the gate base has no ## Innovation Brief to check benchmarks against"]
+def benchmark_problems(manifest, recorded):
+    """Every way the manifest's benchmarks differ from the brief's: names, and each argv
+    against ``shlex.split`` of the brief's command. ``recorded`` is the gate record's
+    ``benchmarks``, which ``innovate.py prepare-gate`` reads from the brief with the one
+    brief parser: this module never parses the spec itself."""
+    if not (isinstance(recorded, list) and all(
+            isinstance(b, dict) and isinstance(b.get("name"), str) and isinstance(b.get("command"), str)
+            for b in recorded)):
+        return ["the gate record holds no brief benchmarks: run innovate.py prepare-gate"]
+    brief = {b["name"]: b["command"] for b in recorded}
     problems = []
     declared = {b["name"]: b["command"] for b in manifest["benchmarks"]}
     for name in sorted(set(brief) - set(declared)):
@@ -563,6 +536,13 @@ def _scratch(worktree):
     return directory
 
 
+def _RUN_ENV():
+    """The environment a suite or benchmark runs in: the caller's, with Python told to
+    write no bytecode, so a run leaves no untracked ``__pycache__`` behind for the next
+    clean check to refuse."""
+    return dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+
+
 def run_suite(command, cwd, timeout):
     """Run one suite: ``command`` with its ``{junit}`` element pointed at a fresh
     temporary file, in ``cwd``, with no shell. Returns ``{"returncode", "junit",
@@ -575,7 +555,7 @@ def run_suite(command, cwd, timeout):
         result = {"returncode": None, "junit": None, "problem": None}
         try:
             proc = subprocess.run(argv, cwd=cwd, shell=False, timeout=timeout,
-                                  capture_output=True)
+                                  capture_output=True, env=_RUN_ENV())
         except subprocess.TimeoutExpired:
             result["problem"] = "timed out after %ds" % timeout
             return result
@@ -609,7 +589,7 @@ def run_benchmark(command, cwd, timeout):
     """``(value, problem)`` for one benchmark run with no shell."""
     try:
         proc = subprocess.run(command, cwd=cwd, shell=False, timeout=timeout,
-                              capture_output=True)
+                              capture_output=True, env=_RUN_ENV())
     except subprocess.TimeoutExpired:
         return None, "timed out after %ds" % timeout
     except OSError as exc:
@@ -670,14 +650,14 @@ def _clean_worktree(worktree, what):
         raise UsageError("the %s worktree does not exist: %s" % (what, worktree))
     changed = _tracked_changes(worktree)
     if changed:
-        raise UsageError("the %s worktree has uncommitted changes to tracked files, so a run "
-                         "there would not judge HEAD: commit or discard them (%s)"
+        raise UsageError("the %s worktree has uncommitted or untracked files, so a run "
+                         "there would not judge HEAD: commit, discard or ignore them (%s)"
                          % (what, _clip(changed[0])))
 
 
 # --- gate-check --------------------------------------------------------------
 
-def gate_problems(worktree, head, base, spec_dir):
+def gate_problems(worktree, head, base, spec_dir, recorded_benchmarks):
     """``(reasons, facts)`` for the gate at ``head``. ``facts`` carries what a pass
     records: the manifest, its SHA-256 and the gate paths."""
     reasons = []
@@ -705,11 +685,7 @@ def gate_problems(worktree, head, base, spec_dir):
     for path in list(paths) + list(stubs):
         if _blob(worktree, head, path) is None:
             reasons.append("a listed file is missing at HEAD: %s" % path)
-    spec = _blob(worktree, base, spec_dir + "/requirement.md")
-    if spec is None:
-        reasons.append("the spec is not committed at the gate base: %s/requirement.md" % spec_dir)
-    else:
-        reasons.extend(benchmark_problems(manifest, spec.decode("utf-8", "replace")))
+    reasons.extend(benchmark_problems(manifest, recorded_benchmarks))
 
     acceptance = manifest["acceptance"]
     if acceptance["command"] is not None:
@@ -767,6 +743,13 @@ def _gate_lines(gate, manifest):
     if isinstance(baseline, dict):
         lines.append("gate: existing suite baseline: %d of %d passed"
                      % (len(baseline.get("passed", [])), baseline.get("total", 0)))
+        errored = baseline.get("errored") or []
+        if errored:
+            # A baseline whose run errored (a collection error stops the session) may be
+            # nearly empty, and every entry then passes the existing check: say so.
+            lines.append("gate: WARNING: the existing suite errored on the gate commit, so its "
+                         "baseline may be incomplete: %s%s" % (_clip(errored[0]),
+                         " (+%d more)" % (len(errored) - 1) if len(errored) > 1 else ""))
     else:
         why = manifest.get("existingWhy", "") if manifest else ""
         lines.append("gate: existing suite: none (%s)" % (_clip(why) or "no reason recorded"))
@@ -803,7 +786,7 @@ def cmd_gate_check(args):
                          "answer the gate-refused halt (retry opens the next round)")
     _clean_worktree(worktree, "gate")
 
-    reasons, facts = gate_problems(worktree, head, gate["base"], spec_dir)
+    reasons, facts = gate_problems(worktree, head, gate["base"], spec_dir, gate.get("benchmarks"))
     baseline = None
     manifest = facts.get("manifest")
     if not reasons and manifest["existing"] is not None:
@@ -812,7 +795,8 @@ def cmd_gate_check(args):
         if run["junit"] is None:
             reasons.append("the existing suite does not run on the gate commit: %s" % run["problem"])
         else:
-            baseline = {"passed": _passed_ids(run["junit"]), "total": len(run["junit"]["cases"])}
+            baseline = {"passed": _passed_ids(run["junit"]), "total": len(run["junit"]["cases"]),
+                        "errored": _stray_errors(run["junit"]["cases"], set())}
     ok = not reasons
     result = {}
 
@@ -884,6 +868,25 @@ def _acceptance_results(run, acceptance, test_count):
     return {"passed": passed, "total": test_count, "failed": failed}, lines
 
 
+def _stray_errors(cases, baseline):
+    """Errored testcases that are not baseline tests: a collection or import error, which
+    pytest reports as one errored testcase named for the module before it stops."""
+    return sorted(tid for tid, status in cases.items()
+                  if status == "errored" and tid not in baseline)
+
+
+def _baseline_failing(cases, baseline):
+    """The baseline-passing ids this run counts as failing: failed or errored, or, when
+    the run also errored outside its tests, not run at all. A collection error stops the
+    session, so the tests it hid are failures, not ``missing`` (BR-14)."""
+    if cases is None:
+        return sorted(baseline)
+    bad = ("failed", "errored")
+    stray = bool(_stray_errors(cases, baseline))
+    return sorted(tid for tid in baseline
+                  if cases.get(tid) in bad or (stray and cases.get(tid) is None))
+
+
 def _existing_results(manifest, gate, worktree):
     """``(results, lines)`` for the existing suite (AC-25): only a test that passed
     at baseline, failed here, and failed again on one rerun of the whole command
@@ -891,12 +894,8 @@ def _existing_results(manifest, gate, worktree):
     existing = manifest["existing"]
     baseline = set((gate.get("baseline") or {}).get("passed", []))
     first = run_suite(existing["command"], worktree, existing["timeoutSeconds"])
-    bad = ("failed", "errored")
     cases1 = first["junit"]["cases"] if first["junit"] is not None else None
-    if cases1 is None:
-        failing = sorted(baseline)
-    else:
-        failing = sorted(tid for tid in baseline if cases1.get(tid) in bad)
+    failing = _baseline_failing(cases1, baseline)
     rerun = None
     if failing:
         rerun = run_suite(existing["command"], worktree, existing["timeoutSeconds"])
@@ -906,7 +905,7 @@ def _existing_results(manifest, gate, worktree):
     elif cases2 is None:
         again = list(failing)
     else:
-        again = [tid for tid in failing if cases2.get(tid) in bad]
+        again = [tid for tid in failing if tid in _baseline_failing(cases2, baseline)]
     seen = cases1 if cases1 is not None else (cases2 or {})
     missing = sum(1 for tid in baseline
                   if tid not in again and seen.get(tid) in (None, "skipped"))
@@ -917,8 +916,16 @@ def _existing_results(manifest, gate, worktree):
         if cases2 is None:
             lines.append("the existing suite reported nothing twice: %s"
                          % ((rerun or first)["problem"] or "no JUnit"))
+        else:
+            for tid in _stray_errors(cases2, baseline):
+                detail = (rerun["junit"]["details"].get(tid) or {}).get("message", "")
+                lines.append("the existing suite errored outside its tests twice: %s%s"
+                             % (_clip(tid), (": " + _clip(detail)) if detail else ""))
         for tid in again:
-            lines.append("passed on the gate commit, failed here twice: %s" % _clip(tid))
+            if cases2 is not None and cases2.get(tid) is None:
+                lines.append("passed on the gate commit, not run here twice: %s" % _clip(tid))
+            else:
+                lines.append("passed on the gate commit, failed here twice: %s" % _clip(tid))
     return results, lines
 
 
