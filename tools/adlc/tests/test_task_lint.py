@@ -289,3 +289,16 @@ def test_this_req_lints_clean():
                         "requirement.md")
     rc, out = run(spec)
     assert rc == 0 and not [l for l in out if l.startswith("BLOCKER")], out
+
+
+def test_adlc_dispatch_is_the_same_engine(tmp_path):
+    """BR-3: `adlc task-lint` is the engine itself, not a second implementation."""
+    spec = make_req(tmp_path, clean_set())
+    direct = subprocess.run([sys.executable, "-E", ENGINE, "lint", "--spec", spec],
+                            capture_output=True, text=True)
+    via = subprocess.run([sys.executable, "-E", os.path.join(TOOLKIT, "tools", "adlc", "adlc.py"),
+                          "task-lint", "lint", "--spec", spec], capture_output=True, text=True)
+    assert (via.returncode, via.stdout) == (direct.returncode, direct.stdout) == (0, direct.stdout)
+    helptext = subprocess.run([sys.executable, "-E", os.path.join(TOOLKIT, "tools", "adlc", "adlc.py"),
+                               "--help"], capture_output=True, text=True).stdout
+    assert "task-lint" in helptext

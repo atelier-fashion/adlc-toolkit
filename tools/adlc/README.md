@@ -43,6 +43,7 @@ adlc --version
 | `harness check-name <name>...` | Read-only: exit 0 when every name given ships an adapter (an argument may be a comma-separated list; empty entries are skipped), else print the first bad name's refusal and exit 2. `/init` runs it on every name of its `--harness` list before it writes anything (REQ-739, below). |
 | `regression-check mode \| check` | Read-only: the project's `bugfix.regression_test` setting, and whether every resolved bug still has its regression test or a waiver (REQ-691, `regression_check.py` below). |
 | `tests select \| diff \| gate` | The test baseline and targeted selection (REQ-743, `test_baseline.py` below): what a change's tests are, and which failures are new against the merge-base. `diff` and `gate` run tests; `gate` appends to `--state`. |
+| `task-lint lint \| tier-check` | Read-only: the mechanical task checks `/architect` and `/validate` share, and Phase 4's per-tier Shared Contracts spelling check (REQ-746, `task_lint.py` below). Exit 0 pass, 1 a blocker or a variant, 2 could not run. |
 
 Each is one entry in the data-driven `SUBCOMMANDS` table (REQ-519 BR-11).
 
@@ -2051,6 +2052,34 @@ base. A stuck test never stalls the gate and never passes it.
 `tools/adlc/tests/test_test_baseline_diff.py` (fixture git repositories under
 `tmp_path`, `ADLC_HOME` sandboxed), and `partials/tests/tests-diff.test.sh` for the
 wrapper.
+
+## `task_lint.py` (REQ-746)
+
+One stdlib engine for two pipeline questions, run from ToolkitRoot (never a copy in the
+tree under check, LESSON-718):
+
+- **`lint --spec <requirement.md>`** checks the REQ's task set. Task frontmatter is read
+  with `lessons.read_frontmatter`, the pipeline's reader, and every line it would skip or
+  misread blocks (a block-style list, a repeated key, a non-key line). Blockers: a
+  missing key, an `id` or `parent` that does not match, an unknown dependency id, a
+  dependency cycle, a task with no file under `## Files to Create/Modify`, in cross-repo
+  mode a missing or undeclared `repo:`, a `contracts:` name absent from
+  `architecture.md`'s `## Shared Contracts`, and a Shared Contracts row that does not
+  parse. Warnings: BR/AC obligation coverage and benign paths (REQ-595), more than 3
+  dependencies, no task on the primary, `## Files` coverage, and a missing Shared
+  Contracts section (a REQ architected before REQ-746). `/architect` Step 4.6 runs it at
+  most three times before it returns; `/validate` "Validating Tasks" runs it too.
+- **`tier-check --root <worktree> --spec <requirement.md> --integration-branch <b>`**
+  scans the string literals (between matching `"`, `'` or backticks on one line) on the
+  lines the branch added since its merge-base with `origin/<b>`, outside `.adlc/specs/`.
+  A literal that differs from a listed value only by case, `-`, `_`, spaces or one
+  trailing `s` is a `VARIANT` and blocks, unless it is exactly a listed value of some
+  contract. A near miss (edit distance 2, values of 6+ characters) in a producer's or
+  consumer's file is `ADVISORY`. Phase 4 runs it after each tier.
+
+The first line is the verdict (`task-lint: pass|blocked|error`, `tier-check:
+pass|blocked|error`); exit 0, 1, or 2, and 2 is never a pass. Tests:
+`tests/test_task_lint.py`, `tests/test_task_lint_tier.py`.
 
 ## Running the tests
 

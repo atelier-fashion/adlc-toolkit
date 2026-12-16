@@ -1,7 +1,7 @@
 ---
 id: TASK-402
 title: "adlc task-lint: register the engine in the umbrella CLI and document it"
-status: draft
+status: complete
 parent: REQ-746
 created: 2026-12-16
 updated: 2026-12-16
