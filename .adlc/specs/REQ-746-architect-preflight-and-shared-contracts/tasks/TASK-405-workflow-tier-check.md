@@ -1,7 +1,7 @@
 ---
 id: TASK-405
 title: "Workflow engine: the tier check after each tier group of the serial Phase 4"
-status: draft
+status: complete
 parent: REQ-746
 created: 2026-12-16
 updated: 2026-12-16

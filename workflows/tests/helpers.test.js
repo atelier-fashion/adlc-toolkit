@@ -3994,3 +3994,88 @@ test('BUG-333: the stage leaf reads the state file alone, before the config leaf
   assert.deepEqual(resumed.calls.filter((c) => /phase1-adversary(-stage)?$/.test(c.label)).map((c) => c.replayed), [true, true]);
   assert.equal(resumed.calls.find((c) => !c.replayed).label, 'REQ-9 phase1-adversary-answer');
 });
+
+// ===========================================================================
+// REQ-746 — the Phase-4 tier check after each tier group (BR-8, BR-9). The pure
+// helpers decide; the run-level tests drive runReq through the simulated runtime.
+// ===========================================================================
+const { TIER_CHECK, TIER_CHECK_MAX_LEAVES, tierGroups, tierCheckNext } = helpers;
+
+const TIER_PASS = { contractExit: 0, contractVerdict: 'tier-check: pass (12 literals in 2 files)',
+  testsExit: 0, testsVerdict: 'tests-diff: pass' };
+
+test('REQ-746: tierGroups splits a tier-ordered plan at each tier change', () => {
+  const ordered = orderByTier([{ id: 'T3', tier: 1 }, { id: 'T1', tier: 0 }, { id: 'T2' }, { id: 'T4', tier: 1 }]);
+  assert.deepEqual(tierGroups(ordered).map((g) => g.map((t) => t.id)), [['T1', 'T2'], ['T3', 'T4']]);
+  assert.deepEqual(tierGroups([{ id: 'A' }, { id: 'B' }]).map((g) => g.length), [2], 'untiered: one group');
+  assert.deepEqual(tierGroups([]), []);
+  assert.deepEqual(tierGroups(undefined), []);
+});
+
+test('REQ-746: tierCheckNext passes only when both fences pass by code and line', () => {
+  assert.equal(tierCheckNext(TIER_PASS), 'pass');
+  assert.equal(tierCheckNext({ ...TIER_PASS, contractExit: 1, contractVerdict: 'tier-check: blocked (1 variants)' }), 'fix');
+  assert.equal(tierCheckNext({ ...TIER_PASS, testsExit: 1, testsVerdict: 'tests-diff: fail' }), 'fix');
+  // A code whose line disagrees, an engine error, an unjudged run or a missing leaf blocks.
+  assert.equal(tierCheckNext({ ...TIER_PASS, contractVerdict: 'tier-check: blocked (1 variants)' }), 'blocked');
+  assert.equal(tierCheckNext({ ...TIER_PASS, contractExit: 2, contractVerdict: 'tier-check: error — no worktree' }), 'blocked');
+  assert.equal(tierCheckNext({ ...TIER_PASS, testsExit: 3, testsVerdict: 'tests-diff: unjudged' }), 'blocked');
+  assert.equal(tierCheckNext({ ...TIER_PASS, contractExit: 1, contractVerdict: 'tier-check: blocked (1 variants)',
+    testsExit: 2, testsVerdict: 'tests-diff: error' }), 'blocked');
+  assert.equal(tierCheckNext(null), 'blocked');
+  assert.equal(tierCheckNext({ contractVerdict: 'tier-check: pass' }), 'blocked');
+  assert.equal(tierCheckNext({ ...TIER_PASS, testsExit: '0' }), 'blocked');
+  assert.ok(TIER_CHECK.required.includes('contractExit') && TIER_CHECK_MAX_LEAVES === 3);
+});
+
+const TIERED_TASKS = { tasks: [{ id: 'TASK-1', title: 'a', tier: 0 }, { id: 'TASK-2', title: 'b', tier: 1 }] };
+
+test('REQ-746: a variant the fix cannot clear blocks before the next tier starts', async () => {
+  const variant = { contractExit: 1, contractVerdict: 'tier-check: blocked (1 variants)', testsExit: 0,
+    testsVerdict: 'tests-diff: pass', failures: ['VARIANT src/a.py:3 "major" is a variant of severity-scale value "Major"'] };
+  const over = [[/phase2-architect$/, TIERED_TASKS], [/phase4-tier-check$/, variant]];
+  const rt = engineRuntime({ answer: script(over, /phase5-/) });
+  const { term, stoppedAt } = await runTo(rt);
+  assert.equal(stoppedAt, null, 'Phase 5 never starts');
+  assert.equal(term.state, 'blocked');
+  assert.equal(term.reason, 'tier-check');
+  assert.match(term.detail.detail, /VARIANT src\/a\.py:3/);
+  const labels = labelsOf(rt);
+  assert.ok(labels.includes('phase4-TASK-1') && !labels.includes('phase4-TASK-2'), 'tier 1 never ran');
+  assert.equal(labels.filter((l) => l === 'phase4-tier-check').length, TIER_CHECK_MAX_LEAVES);
+  const fixes = rt.calls.filter((c) => / phase4-tier-check-fix$/.test(c.label));
+  assert.equal(fixes.length, 2);
+  assert.equal(fixes[0].opts.agentType, 'task-implementer');
+  assert.ok(fixes[0].prompt.includes('is a variant of severity-scale value'));
+  const check = callOf(rt, /phase4-tier-check$/);
+  assert.match(check.prompt, /task_lint\.py" tier-check --root "\/root\/\.worktrees\/REQ-9" --spec "[^"]+" --integration-branch "main"/);
+  assert.match(check.prompt, /test_baseline\.py" diff --root "\/root\/\.worktrees\/REQ-9" --integration-branch "main"/);
+});
+
+test('REQ-746: each tier is checked once when it passes, and the run reaches Phase 5', async () => {
+  let checks = 0;
+  const over = [[/phase2-architect$/, TIERED_TASKS], [/phase4-tier-check$/, () => {
+    checks += 1;
+    return checks === 1 ? { ...TIER_PASS, testsExit: 1, testsVerdict: 'tests-diff: fail', failures: ['NEW tools t.py::x'] }
+      : TIER_PASS;
+  }]];
+  const rt = engineRuntime({ answer: script(over, /phase5-/) });
+  const { stoppedAt } = await runTo(rt);
+  assert.ok(stoppedAt && / phase5-/.test(stoppedAt), stoppedAt);
+  const labels = labelsOf(rt);
+  // tier 0: check (fix), fix leaf, check (pass); then tier 1: TASK-2, one check.
+  const order = labels.filter((l) => /^phase4-(TASK-|tier-check)/.test(l));
+  assert.deepEqual(order, ['phase4-TASK-1', 'phase4-tier-check', 'phase4-tier-check-fix', 'phase4-tier-check',
+    'phase4-TASK-2', 'phase4-tier-check']);
+});
+
+test('REQ-746: the architect and Phase-3 prompts run the task lint from ToolkitRoot', () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'adlc-sprint.workflow.js'), 'utf8');
+  for (const fn of ['function architectPrompt(', 'function phase3ValidatePrompt(']) {
+    const at = src.indexOf(fn);
+    const body = src.slice(at, src.indexOf('\n}\n', at));
+    assert.match(body, /\$ADLC_TOOLKIT_ROOT\/tools\/adlc\/task_lint\.py" lint --spec/, fn);
+  }
+  assert.match(src.slice(src.indexOf('function architectPrompt(')), /## Shared Contracts/);
+});

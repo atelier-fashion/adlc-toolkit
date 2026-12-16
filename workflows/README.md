@@ -260,6 +260,17 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    then `blocked(id, 'test-failures', …)`. The engine itself counts the attempts in the
    state file's `testsGate`. The implement and fix prompts run targeted mode.
 
+10. **The tier check (REQ-746).** `implement()` splits its tier-ordered tasks into tier
+   groups (`tierGroups`) and, after the last task of each, `tierCheck()` runs one shell
+   leaf (`TIER_CHECK`) with two fences from ToolkitRoot: `task_lint.py tier-check`
+   (spelling variants of the `## Shared Contracts` values) and `test_baseline.py diff`
+   (targeted mode). The pure `tierCheckNext` reads a pass only when both exit 0 with
+   their passing lines, a fix only from exit 1 with `tier-check: blocked` or
+   `tests-diff: fail`, and everything else as blocked. A fix runs one `task-implementer`
+   leaf with the `VARIANT` and `NEW` lines, then the check again; at most
+   `TIER_CHECK_MAX_LEAVES` (3) checks, then `blocked(id, 'tier-check', …)`, and the next
+   tier never starts. The architect and Phase-3 prompts run `task_lint.py lint`.
+
 The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
 the sentinel-delimited section with the runtime globals absent.
