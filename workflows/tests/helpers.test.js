@@ -2626,6 +2626,7 @@ function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = fa
     if (/ phase3-validate-arch /.test(label)) return arch(prompt) ? { pass: true } : { pass: false, reason: 'TASK-1 has no AC', detail: 'TASK-1' };
     if (/ phase2-architect$| phase5-manifest$/.test(label)) return { tasks: [] };
     if (/ phase5-tests-gate$/.test(label)) return { exit: 0, verdict: 'tests-gate: pass' }; // REQ-743
+    if (/ phase[457]-base-check(-tier\d+)?$/.test(label)) return { exit: 0, verdict: 'base-check: none' }; // REQ-747
     const panel = label.match(/ phase5-api-([a-z-]+)$/);
     if (panel) {
       const asks = panel[1] === 'reflector' && reflectorAsks;
@@ -2860,6 +2861,7 @@ function script(over = [], stopAt = /phase2-architect$/) {
     [/phase5-manifest$/, { tasks: [] }],
     [/phase5-r-(\w[\w-]*)$/, (label) => fset(label.match(/phase5-r-(\w[\w-]*)$/)[1], [])],
     [/phase5-tests-gate$/, { exit: 0, verdict: 'tests-gate: pass' }], // REQ-743
+    [/phase[457]-base-check(-tier\d+)?$/, { exit: 0, verdict: 'base-check: none' }], // REQ-747
   ];
   return async (label, prompt, opts) => {
     if (stopAt && stopAt.test(label)) throw new StopRun(label);
@@ -3993,4 +3995,103 @@ test('BUG-333: the stage leaf reads the state file alone, before the config leaf
   assert.equal((await runTo(resumed)).stoppedAt, 'REQ-9 phase2-architect');
   assert.deepEqual(resumed.calls.filter((c) => /phase1-adversary(-stage)?$/.test(c.label)).map((c) => c.replayed), [true, true]);
   assert.equal(resumed.calls.find((c) => !c.replayed).label, 'REQ-9 phase1-adversary-answer');
+});
+
+// ---------------------------------------------------------------------------
+// REQ-747 — the rolling base check.
+// ---------------------------------------------------------------------------
+
+test('REQ-747: baseCheckNext maps exit and verdict', () => {
+  const { baseCheckNext } = helpers;
+  assert.equal(baseCheckNext({ exit: 0, verdict: 'base-check: none — origin/main touches nothing' }), 'continue');
+  assert.equal(baseCheckNext({ exit: 0, verdict: 'base-check: merged-base — origin/main merged' }), 'continue');
+  assert.equal(baseCheckNext({ exit: 1, verdict: 'base-check: conflict — origin/main conflicts' }), 'resolve');
+  // A code whose line disagrees, a missing report, a usage error: never a pass (LESSON-581).
+  assert.equal(baseCheckNext({ exit: 0, verdict: 'base-check: conflict' }), 'blocked');
+  assert.equal(baseCheckNext({ exit: 1, verdict: 'base-check: none' }), 'blocked');
+  assert.equal(baseCheckNext({ exit: 2, verdict: 'base-check: error' }), 'blocked');
+  assert.equal(baseCheckNext(null), 'blocked');
+  assert.equal(baseCheckNext({ verdict: 'base-check: none' }), 'blocked');
+});
+
+test('REQ-747: baseCheckNext blocked on exit 4', () => {
+  const { baseCheckNext } = helpers;
+  assert.equal(baseCheckNext({ exit: 4, verdict: 'base-check: blocked — in-flight: a REQ ranked ahead owns a.md' }), 'blocked');
+  assert.equal(baseCheckNext({ exit: 4, verdict: 'base-check: blocked — phase-7-conflict' }), 'blocked');
+});
+
+test('REQ-747: baseCheckNext setup-error continues', () => {
+  const { baseCheckNext } = helpers;
+  assert.equal(baseCheckNext({ exit: 3, verdict: 'base-check: setup-error — fetch of origin/main failed' }), 'setup-error');
+  assert.equal(baseCheckNext({ exit: 3, verdict: 'base-check: none' }), 'blocked');
+});
+
+test('REQ-747: baseMerged is true only for a merged-base that continues', () => {
+  const { baseMerged } = helpers;
+  assert.equal(baseMerged({ exit: 0, verdict: 'base-check: merged-base — x' }), true);
+  assert.equal(baseMerged({ exit: 0, verdict: 'base-check: none — x' }), false);
+  assert.equal(baseMerged({ exit: 1, verdict: 'base-check: merged-base — x' }), false);
+  assert.equal(baseMerged(null), false);
+});
+
+test('REQ-747: tierBoundaries marks the last task of each tier', () => {
+  const { tierBoundaries, orderByTier } = helpers;
+  const ordered = orderByTier([
+    { id: 'T1', tier: 0 }, { id: 'T2', tier: 0 }, { id: 'T3', tier: 1 }, { id: 'T4', tier: 2 }, { id: 'T5', tier: 2 },
+  ]);
+  assert.deepEqual([...tierBoundaries(ordered)].sort(), ['T2', 'T3']);
+});
+
+test('REQ-747: tierBoundaries never marks a mid-tier task', () => {
+  const { tierBoundaries } = helpers;
+  // One tier (or a flat plan with no tier field): no check inside Phase 4; Phase-5 entry checks.
+  assert.equal(tierBoundaries([{ id: 'A' }, { id: 'B' }, { id: 'C' }]).size, 0);
+  assert.equal(tierBoundaries([]).size, 0);
+  assert.equal(tierBoundaries(undefined).size, 0);
+  const ends = tierBoundaries([{ id: 'A', tier: 0 }, { id: 'B', tier: 0 }, { id: 'C', tier: 1 }]);
+  assert.equal(ends.has('A'), false);
+  assert.equal(ends.has('B'), true);
+});
+
+test('REQ-747: baseCheckPrompt runs the engine from ToolkitRoot', () => {
+  const src = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', 'adlc-sprint.workflow.js'), 'utf8');
+  const fn = src.slice(src.indexOf('function baseCheckPrompt('), src.indexOf('function baseCheckResolvePrompt('));
+  assert.match(fn, /"\$ADLC_TOOLKIT_ROOT\/tools\/adlc\/base_check\.py" check/);
+  assert.match(fn, /--unattended/);
+  assert.match(fn, /LESSON-718/);
+  // Every point BR-1 names is wired: between tiers, Phase-5 entry, Phase-7 entry.
+  assert.match(src, /baseCheck\(id, P, worktree, repos, 4, tier\)/);
+  assert.match(src, /baseCheck\(id, P, worktree, repos, 5\)/);
+  assert.match(src, /baseCheck\(id, P, worktree, repos, 7\)/);
+  assert.ok(src.indexOf('baseCheck(id, P, worktree, repos, 5)') < src.indexOf('const PHASE5_LESSONS'));
+  assert.ok(src.indexOf('baseCheck(id, P, worktree, repos, 7)') < src.indexOf('await cleanupAndWatchCI(id, P, PR_STATE)'));
+});
+
+test('REQ-747: a Phase-5 base-check conflict the bounded rule refuses ends blocked before the panel', async () => {
+  const over = [
+    [/phase5-base-check$/, { exit: 1, verdict: 'base-check: conflict — origin/main conflicts', lines: ['CONFLICT api/x.js'] }],
+    [/phase5-base-check-resolve$/, { exit: 0, verdict: 'base-check: blocked — unresolved: the merge is aborted' }],
+  ];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  const { term } = await runTo(rt);
+  assert.equal(term.state, 'blocked');
+  assert.equal(term.reason, 'merge-conflict');
+  const labels = rt.calls.map((c) => c.label);
+  assert.ok(!labels.some((l) => / phase5-.*reflector$| phase5-tests-gate$/.test(l)), 'no panel, no gate');
+  const resolve = rt.calls.find((c) => / phase5-base-check-resolve$/.test(c.label));
+  assert.ok(resolve.prompt.includes('api/x.js'));
+  assert.match(resolve.prompt, /conflict-bound\.sh/);
+});
+
+test('REQ-747: a merged base runs the targeted tests, and Phase 7 checks once before the CI wait', async () => {
+  const over = [[/phase5-base-check$/, { exit: 0, verdict: 'base-check: merged-base — origin/main merged', lines: ['OVERLAP a.md'] }]];
+  const rt = engineRuntime({ answer: script(over, /phase7-cleanup-ci$/) });
+  await runTo(rt);
+  const labels = rt.calls.map((c) => c.label);
+  const tests = rt.calls.find((c) => / phase5-base-check-tests$/.test(c.label));
+  assert.ok(tests, 'targeted tests ran after the merge');
+  assert.equal(tests.opts.agentType, 'task-implementer');
+  assert.equal(labels.filter((l) => / phase7-base-check$/.test(l)).length, 1);
+  assert.ok(labels.indexOf('REQ-9 phase7-base-check') < labels.indexOf('REQ-9 phase7-cleanup-ci'));
 });

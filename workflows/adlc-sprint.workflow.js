@@ -2815,6 +2815,59 @@ function testsGateCombine(reports) {
   return 'pass';
 }
 
+// ---------------------------------------------------------------------------
+// REQ-747 — the rolling base check (proceed/phases-base-check.md). The engine
+// (tools/adlc/base_check.py) fetches, trial-merges, merges a clean overlap, checks a
+// resolution and writes every record; the script only maps each leaf's exit code and
+// verdict line to what happens next, and decides WHEN a check runs: between tiers,
+// never mid-tier (BR-6, LESSON-947), at Phase-5 entry and at Phase-7 entry (BR-1).
+// ---------------------------------------------------------------------------
+
+// BASE_CHECK — one base-check leaf's report: the engine's exit code, its first line
+// verbatim, and its CONFLICT / OVERLAP lines.
+const BASE_CHECK = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['exit', 'verdict'],
+  properties: {
+    exit: { type: 'integer' },
+    verdict: { type: 'string', maxLength: 400 },
+    lines: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 600 } },
+  },
+};
+
+// baseCheckNext(report) — pure, REQ-747 BR-1/BR-3/BR-8: 'continue' | 'resolve' |
+// 'setup-error' | 'blocked'. Only an exit code AND a verdict line that agree count; a
+// missing or thrown leaf, or a code whose line disagrees, is blocked — a report is never
+// read as a pass by default (LESSON-581).
+function baseCheckNext(report) {
+  if (!report || typeof report !== 'object' || !Number.isInteger(report.exit)) return 'blocked';
+  const head = typeof report.verdict === 'string' ? report.verdict.trim() : '';
+  if (report.exit === 0 && (head.startsWith('base-check: none') || head.startsWith('base-check: merged-base'))) {
+    return 'continue';
+  }
+  if (report.exit === 1 && head.startsWith('base-check: conflict')) return 'resolve';
+  if (report.exit === 3 && head.startsWith('base-check: setup-error')) return 'setup-error';
+  return 'blocked';
+}
+
+// baseMerged(report) — pure: did this check merge the base (so the targeted tests run, BR-7)?
+function baseMerged(report) {
+  return baseCheckNext(report) === 'continue' && report.verdict.trim().startsWith('base-check: merged-base');
+}
+
+// tierBoundaries(ordered) — pure, REQ-747 BR-1/BR-6: the ids of the tasks that END a
+// tier, in an orderByTier() list, except the last tier's (Phase-5 entry checks then). A
+// check runs after these tasks only, so never while a tier is mid-flight.
+function tierBoundaries(ordered) {
+  const ends = new Set();
+  const tierOf = (t) => (t && typeof t.tier === 'number' ? t.tier : 0);
+  for (let i = 0; i + 1 < (ordered || []).length; i++) {
+    if (tierOf(ordered[i]) !== tierOf(ordered[i + 1])) ends.add(ordered[i].id);
+  }
+  return ends;
+}
+
 // Guarded export — load-bearing (see the BEGIN PURE banner): in the Workflow
 // runtime `module` is undefined so this line is SKIPPED (a bare module.exports
 // would throw); under the test loader `module` is defined so the pure logic is
@@ -2933,6 +2986,8 @@ if (typeof module !== 'undefined') module.exports = {
   USAGE_AGENT_NAME_RE, PHASE_NAMES, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally, usageEntries,
   // REQ-743 — the full-suite gate.
   TESTS_GATE, TESTS_GATE_MAX_LEAVES, testsGateNext, testsGateCombine,
+  // REQ-747 — the rolling base check.
+  BASE_CHECK, baseCheckNext, baseMerged, tierBoundaries,
 };
 // ==== END PURE ====
 
@@ -3445,8 +3500,13 @@ async function runReq(id) {
   const TASK_LESSON_SETS = taskSetsById(
     await retrieveLessons(id, P, taskLessonsPrompt(id, worktree, repos, tasks), 'tasks', TASK_LESSONS));
   for (const t of orderByTier(tasks)) log(`${id} ${lessonsLogLine(`task ${t.id}`, TASK_LESSON_SETS[t.id])}`);
-  await implement(id, P, worktree, tasks, TASK_LESSON_SETS); // Phase 4 — serial writer
+  const implResult = await implement(id, P, worktree, tasks, TASK_LESSON_SETS,
+    (tier) => baseCheck(id, P, worktree, repos, 4, tier)); // Phase 4 — serial writer
+  if (implResult && implResult.state) return implResult; // a base-check `blocked` (REQ-747)
   await markPhase(id, P, worktree, repos, 4);
+  // REQ-747 BR-1: Phase 5 never reviews against a base older than this fetch.
+  const phase5Base = await baseCheck(id, P, worktree, repos, 5);
+  if (phase5Base !== true) return phase5Base;
   // REQ-647 BR-6 (c) — the Phase-5 LessonSet, from the diff, before the fan-out.
   const PHASE5_LESSONS = await retrieveLessons(id, P, lessonsPrompt(id, worktree, repos, 'phase5'), 'phase5', LESSONS);
   log(`${id} ${lessonsLogLine('phase5', PHASE5_LESSONS)}`);
@@ -3489,6 +3549,9 @@ async function runReq(id) {
     });
   }
   await markPhase(id, P, worktree, repos, 6);         // the holds passed: Phase 6 is done
+  // REQ-747 BR-1/BR-6: one check at Phase-7 entry, before the CI wait.
+  const phase7Base = await baseCheck(id, P, worktree, repos, 7);
+  if (phase7Base !== true) return phase7Base;
   await cleanupAndWatchCI(id, P, PR_STATE);           // Phase 7 — sanity + CI
   await markPhase(id, P, worktree, repos, 7);
   // Phase 8. `blockerCleared` (REQ-485 BR-8) is forwarded so a resumed held REQ
@@ -4884,6 +4947,102 @@ async function fullSuiteGate(id, P, worktree, repos) {
   });
 }
 
+// --- REQ-747: the rolling base check (proceed/phases-base-check.md) ----------
+
+function baseCheckPrompt(id, repo, statePath, phase, tier) {
+  const base = repo.integrationBranch || '<resolve: the integration branch recorded for this repo>';
+  const tierArg = phase === 4 && Number.isInteger(tier) ? ` --tier '${tier}'` : '';
+  return [
+    `Phase ${phase} base check for ${id}, repo ${repo.repo} in worktree ${repo.worktree}`,
+    '(REQ-747, proceed/phases-base-check.md "The check"). No implementer is running now.',
+    'Run ONE shell fence from the worktree: the ToolkitRoot root line, then, in the SAME',
+    'fence, the installed engine from ToolkitRoot ONLY (never a copy in the worktree,',
+    'LESSON-718). This is an unattended /sprint run, so pass --unattended:',
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/base_check.py" check --root '${repo.worktree}' --integration-branch '${base}' --state '<${statePath} resolved; the worktree's copy when that spec directory does not exist>' --phase '${phase}'${tierArg} --unattended`,
+    phase === 7 ? 'If its first line is `base-check: merged-base`, push the branch (git -C <worktree> push) so CI runs on the merged code.' : '',
+    'Do not edit, resolve or commit anything else. Report `exit` (the fence\'s exit code),',
+    '`verdict` (its FIRST stdout line, verbatim) and `lines` (every CONFLICT and OVERLAP',
+    'line, verbatim). The engine writes the record; never re-run it for a different answer.',
+  ].filter(Boolean).join('\n');
+}
+
+function baseCheckResolvePrompt(id, repo, statePath, phase, conflicts) {
+  const base = repo.integrationBranch || '<resolve: the integration branch recorded for this repo>';
+  return [
+    `Phase ${phase} base-check conflict for ${id} in worktree ${repo.worktree} (REQ-747,`,
+    'proceed/phases-base-check.md "A conflict", the /sprint rule). A merge of',
+    `origin/${base} is in progress. You are unattended: you may resolve ONLY an`,
+    'append-point collision, by the bounded keep-both fence in that section',
+    '(partials/conflict-bound.sh, BUG-207, LESSON-626). Never pick a side by judgment.',
+    'If it prints bounded=kept-both, run that section\'s `resolved` fence with',
+    "--resolved-by 'runner' --strategy 'both-sides-append' and one --file per conflicted path;",
+    `if it prints bounded=refused, run the abort fence instead. State file: ${statePath}.`,
+    'Report `exit` and `verdict` (the FIRST stdout line) of the LAST engine command',
+    '(resolved or abort), and `lines` (the bounded classifier\'s reasons, if any).',
+    '',
+    'Conflicted paths (verbatim from the check):',
+    JSON.stringify(conflicts || []),
+  ].join('\n');
+}
+
+function baseMergeTestsPrompt(id, worktree, phase) {
+  return [
+    `Phase ${phase} for ${id} in worktree ${worktree}: the base check merged the integration`,
+    'branch (REQ-747 BR-7). You are the SOLE writer (serial). Run TARGETED MODE',
+    '(proceed/phases-tests.md, test_baseline.py diff): its baseline re-keys itself to the new',
+    'merge-base. Fix each NEW failure in the code (never by skipping, deleting or weakening a',
+    'test) and commit in the worktree only on `tests-diff: pass`. Then stop.',
+  ].join('\n');
+}
+
+// baseCheck — REQ-747 BR-1..BR-8. Returns true to continue; otherwise a `blocked`
+// terminal ('merge-conflict'). Runs once per touched repo with a worktree. A
+// setup-error is logged and the run continues: Phase 8's trial merge stays
+// authoritative (BR-8). The workflow has no /manifest verdict in hand, so it passes no
+// --ahead-path; an in-flight conflict surfaces at Phase 8's ordered merge (REQ-483).
+async function baseCheck(id, P, worktree, repos, phase, tier) {
+  const statePath = lessonsStatePath(id, worktree, repos);
+  const touched = (repos || []).filter((r) => r && r.worktree);
+  const targets = touched.length ? touched : [{ repo: id, worktree }];
+  for (const repo of targets) {
+    const label = `${id} phase${phase}-base-check${phase === 4 ? `-tier${tier}` : ''}`;
+    let report = null;
+    try {
+      report = await reqLeaf(baseCheckPrompt(id, repo, statePath, phase, tier), { ...P, label, schema: BASE_CHECK });
+    } catch (e) {
+      log(`${id} Phase ${phase}: base check leaf threw — ${e && e.message ? e.message : String(e)}`);
+    }
+    let next = baseCheckNext(report);
+    log(`${id} Phase ${phase}: base check (${repo.repo}) — ${next}${report && report.verdict ? `: ${report.verdict}` : ''}`);
+    if (next === 'resolve') {
+      const conflicts = ((report && report.lines) || []).filter((l) => /^CONFLICT /.test(l)).map((l) => l.slice(9));
+      try {
+        report = await reqLeaf(baseCheckResolvePrompt(id, repo, statePath, phase, conflicts), {
+          ...P, label: `${label}-resolve`, schema: BASE_CHECK,
+        });
+      } catch (e) {
+        log(`${id} Phase ${phase}: base check resolve leaf threw — ${e && e.message ? e.message : String(e)}`);
+        report = null;
+      }
+      next = baseMerged(report) ? 'continue' : 'blocked';
+    }
+    if (next === 'blocked') {
+      return blocked(id, 'merge-conflict', {
+        reason: `the Phase-${phase} base check found a conflict with origin/${repo.integrationBranch || 'the integration branch'} `
+          + 'that the bounded keep-both rule could not resolve, or an unreadable report (REQ-747 BR-3, BR-4)',
+        detail: [report && report.verdict, ...((report && report.lines) || [])].filter(Boolean).join('\n').slice(0, 4000)
+          || 'the base check reported nothing',
+      });
+    }
+    if (baseMerged(report)) {
+      await reqLeaf(baseMergeTestsPrompt(id, repo.worktree, phase), {
+        ...P, label: `${label}-tests`, agentType: agentTypeFor('task-implementer', AGENT_NS),
+      });
+    }
+  }
+  return true;
+}
+
 // --- Phase 6 prompt builder (open PR(s)) ------------------------------------
 
 // openPRsPrompt — instruct ONE IO agent to push each touched repo's branch and
@@ -5105,11 +5264,12 @@ function verifyMergedPrompt(id, prs) {
 // intra-tier parallelism are explicitly out of scope for v1 (OQ-5). After each
 // task an IO agent records progress into pipeline-state.json.phase4 (the script
 // has no fs — every state write is an agent leaf, ADR-3).
-async function implement(id, P, worktree, tasks, taskLessonSets) {
+async function implement(id, P, worktree, tasks, taskLessonSets, onTierEnd) {
   // Sort into ascending dependency tiers. A missing `tier` sorts as tier 0 so a
   // flat (untiered) plan still runs in array order. Sorting is pure JS — the
   // script owns ordering; the agents own the writes. (ADR-3, ADR-5)
   const ordered = orderByTier(tasks);
+  const tierEnds = tierBoundaries(ordered); // REQ-747: a base check between tiers only
 
   // RESUME IDEMPOTENCY (AC-7): read the already-completed task ids from
   // pipeline-state.json.phase4.completedTasks via a read-only IO leaf, so a
@@ -5160,6 +5320,12 @@ async function implement(id, P, worktree, tasks, taskLessonSets) {
       label: `${id} phase4-state-${task.id}`,
       // Default subagent (no agentType) — a generic state-write IO worker.
     });
+
+    // REQ-747 BR-1/BR-6: the tier is done and no implementer runs, so the base check runs.
+    if (onTierEnd && tierEnds.has(task.id)) {
+      const tierResult = await onTierEnd(typeof task.tier === 'number' ? task.tier : 0);
+      if (tierResult !== true) return tierResult; // a `blocked` terminal
+    }
   }
 
   // Touched-repo change manifest is computed in Phase 5 (verify) from the

@@ -1,7 +1,7 @@
 ---
 id: TASK-423
 title: "Workflow engine: base checks after each tier, at Phase-5 entry and at Phase-7 entry"
-status: draft
+status: complete
 parent: REQ-747
 created: 2026-12-16
 updated: 2026-12-16
