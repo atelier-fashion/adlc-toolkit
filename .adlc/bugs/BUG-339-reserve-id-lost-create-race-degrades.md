@@ -10,8 +10,8 @@ domain: "adlc"
 stack: ["shell", "git"]
 concerns: ["concurrency", "correctness", "silent-failure"]
 tags: [id-alloc, reservation, race, remote-rejected, ref-lock, duplicate-id, req-546]
-introduced_by: []
-attribution: none
+introduced_by: [REQ-546]
+attribution: derived
 regression_tests: []
 regression_waiver: ""
 ---
@@ -89,15 +89,119 @@ BUG-338 session, and 5 of 5 in a separate rerun.
 
 ## Root Cause
 
-(filled during investigation; the likely fix is to classify a `[remote rejected]` whose
-reason is `failed to update ref` or whose remote error says `reference already exists`
-/ `cannot lock ref` as a lost race (return 1), and keep returning 2 for policy declines:
-`pre-receive hook declined`, protected refs, `denied`. Confirm GitHub's wording before
-relying on the exact strings.)
+Prior lessons consulted:
+- LESSON-939 — A mkdir lock's acquisition guard must record that THIS process created the lock, and the loop must read mkdir's error: an existence check passes on someone else's lock and blind retries hide a permission failure as contention (score 10)
+- LESSON-402 — A status/degraded flag from a function invoked via $(...) must travel on stdout or the return code — an env-var write inside command substitution can never reach the caller (score 7)
+- LESSON-963 — A check on another module's output must be tested against that module's writer, not a shape remembered from reading it (score 6)
+- LESSON-971 — A check that free text names a path must match whole path tokens, not substrings: a short cited path is inside almost any longer one (score 6)
+- LESSON-961 — A state step that records a claim about an artifact must check the artifact, or the session's word becomes the gate (score 6)
+
+LESSON-963 describes this failure: the classifier was written against the output of one
+race shape captured during REQ-546's design, not against what receive-pack writes for a
+race in general. LESSON-971's rule applies to the fix: a substring match over the whole
+output lets a hook's text (`remote: ...`) pass for git's status line. LESSON-939 is the
+same family (a retry loop must read why an attempt failed) on the lock side.
+
+**The defect.** `adlc_reserve_id` (`partials/id-alloc.sh`, REQ-546) classified a failed
+reservation push by substring, `[remote rejected]` first as a degrade, then `[rejected]`
+as a race. A lost race comes in two shapes, and only one is a client-side `[rejected]`:
+
+- The ref already exists when the loser's push starts. The client refuses the push
+  itself: `! [rejected] <obj> -> <ref> (fetch first)` (the loser lacks the winner's
+  object, so `fetch first` is the usual reason, not the `non-fast-forward` the comment
+  named). This shape was classified correctly.
+- Both pushes start while the ref is absent and both send a create. receive-pack takes
+  one; the other's ref transaction fails the lock. That is a `[remote rejected]`, so the
+  loser returned 2 (degraded), warned "allocated WITHOUT remote reservation", and kept
+  the winner's number. This is the shape the two-clone race checks produce every run,
+  because their two allocators start together.
+
+**What a lost create race prints**, by server version:
+
+| Server git | `remote:` line | status line reason |
+|---|---|---|
+| ≤ 2.50 | `remote: error: cannot lock ref '<ref>': reference already exists` | `(failed to update ref)` |
+| 2.51 – 2.53 | none | `(reference already exists)` |
+| ≥ 2.54 | `remote: error: cannot lock ref '<ref>': reference already exists` | `(reference already exists)` |
+
+Evidence for each row:
+- ≤ 2.50, observed: two pushes of different objects to the same new ref, at the same
+  moment, against a local bare remote on git 2.43.0: 40 of 40 over file://, 15 of 15 over
+  `git daemon` (git://) and 15 of 15 over smart HTTP (`git http-backend`) printed exactly
+  the first row. Read in source: git 2.48.1's `builtin/receive-pack.c` `update()` sets
+  `ret = "failed to update ref"` after `rp_error("%s", err.buf)`.
+- 2.51 and later, read in source only (building git 2.55 here was refused): receive-pack
+  runs non-atomic pushes as one batched transaction with `REF_TRANSACTION_ALLOW_FAILURE`;
+  a rejected update's reason is `ref_transaction_error_msg(err)`, which is `reference
+  already exists` for `REF_TRANSACTION_ERROR_CREATE_EXISTS` (`refs.c`), the code both
+  `refs/files-backend.c` and `refs/reftable-backend.c` return with `cannot lock ref '%s':
+  reference already exists`. In 2.51.0 `ref_transaction_rejection_handler` drops the
+  details; 2.54's release notes record the fix ("lost detailed error output"), and in
+  2.55.0 the handler calls `rp_error("%s", details)`. `failed to update ref` remains
+  receive-pack's reason for `REF_TRANSACTION_ERROR_GENERIC`.
+- Unverified: what GitHub's and Azure DevOps's receive-pack print for a lost create. Both
+  run their own ref-update layer, and neither can be raced from this session (pushing
+  `refs/adlc/ids/*` to GitHub is refused with HTTP 403 here). The fix degrades on any
+  shape it does not recognize, as the code did before, and `adlc_recheck_id` still
+  catches a duplicate before push.
+
+**Policy declines and other failures** (all degrade, never retry, BR-4):
+- `pre-receive hook declined`, `hook declined`, `deny updating a hidden ref`, and a
+  forge's own reasons, on git's status line.
+- `failed to update ref` without the ref-exists line: an unwritable or full ref store
+  gives it, with `cannot lock ref '<ref>': Unable to create '...lock': Permission denied`
+  or similar.
+- Transport and auth failures, exit 128.
+
+A hook's stderr reaches the client as `remote: ...` and can say anything. Observed: a
+pre-receive hook that prints `cannot lock ref 'refs/adlc/ids/req/7': reference already
+exists (failed to update ref)` yields `remote: cannot lock ref ... (failed to update ref)`
+and the status line `(pre-receive hook declined)`. A substring match over the whole output
+(both strings present) would call that a race and spin the retry loop. So the reason has
+to come from git's status line for the reservation ref, which a hook cannot write.
+
+Secondary: the old match also degraded any output containing `denied` anywhere, and raced
+on `[rejected]` for any ref. Both are gone with the line-based read.
 
 ## Resolution
 
-(filled after fix)
+New function `adlc_reserve_classify <ref> <push-exit-code> <push-output>` in
+`partials/id-alloc.sh`; `adlc_reserve_id` calls it and records its own reservation only
+when it returns 0. It returns:
+- 0 when the push exited 0 (the exit code alone says won, never the output);
+- 1 (race lost, retry the next number) when git's own status line for `<ref>` is a
+  client-side `[rejected]`, or a `[remote rejected]` whose reason is `reference already
+  exists`, or one whose reason is `failed to update ref` and the output also carries
+  `remote: ... cannot lock ref '<ref>': reference already exists` for the same ref;
+- 2 (degraded) otherwise.
+
+It reads the output line by line, strips a trailing CR, tolerates a color reset after
+the `[remote rejected]` tag, and never takes the reason from a
+`remote:` line. Requiring the ref-exists line beside `failed to update ref` keeps a
+generic ref-store failure a degrade; `reference already exists` as the status reason is
+enough alone because git 2.51 to 2.53 print no `remote:` line, and it is git's own code,
+never a hook's.
+
+The comment above `adlc_reserve_id` no longer claims a lost race is always
+`non-fast-forward`; the classification rationale now sits above
+`adlc_reserve_classify`. REQ-546's architecture table lists both race shapes and the
+version split, with a "Corrected by BUG-339" note. `partials/id-alloc.md` does not exist.
+
+`partials/tests/id-alloc.test.sh` gains 15 `BUG-339 classify:` checks that feed the
+classifier each output shape with no real race: won; the lost create race in all three
+server-version shapes, with CRLF line ends and with a colored (`color.push=always`) status line; the client `fetch first` and
+`non-fast-forward` rejections; and, as degrades, a pre-receive decline, a decline whose
+hook message mentions the lock and `(failed to update ref)`, a `failed to update ref`
+from an unwritable store, one whose ref-exists line names another ref, a hidden-ref
+decline, a transport failure and an HTTP 403.
+
+Verification: before the fix, the three two-clone race checks failed under `sh` and `bash`
+(`got '100','100'`, `req/100` only, `got '1','1'`). After it, on the final tree, `id-alloc.test.sh` (126
+checks) and `id-recheck-rewrite.test.sh` (42) pass under `sh` (dash) and `bash`, with
+`init.defaultBranch` unset and set to `master`; 10 further runs under each shell (20 runs,
+60 race checks) all passed, with each machine winning in some runs (an earlier round of
+24 runs on the fix before the color hardening also passed); `tools/lint-skills` passes.
+zsh is not installed in this environment.
 
 ## Regression Test
 
@@ -106,4 +210,10 @@ when regression tests are off for the project)
 
 ## Files Changed
 
-(filled after fix)
+- `partials/id-alloc.sh` — `adlc_reserve_classify` added; `adlc_reserve_id` calls it;
+  header comment corrected.
+- `partials/tests/id-alloc.test.sh` — 15 `BUG-339 classify:` checks.
+- `.adlc/specs/REQ-546-atomic-remote-id-reservation/architecture.md` — the empirical
+  table and the classifier rule, corrected.
+- `CHANGELOG.md` — `[Unreleased]` `### Fixed` entry.
+- `.adlc/bugs/BUG-339-reserve-id-lost-create-race-degrades.md` — this report.
