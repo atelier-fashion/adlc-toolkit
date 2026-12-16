@@ -5,7 +5,7 @@ status: complete
 parent: REQ-744
 created: 2026-12-15
 updated: 2026-12-15
-dependencies: [TASK-380]
+dependencies: [TASK-385]
 repo: adlc-toolkit
 ---
 

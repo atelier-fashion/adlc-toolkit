@@ -1,5 +1,5 @@
 ---
-id: TASK-380
+id: TASK-385
 title: "diff_digest.py builds, validates, slices and renders the digest; verify_panel.py owns the shared verify.panel schema"
 status: complete
 parent: REQ-744
