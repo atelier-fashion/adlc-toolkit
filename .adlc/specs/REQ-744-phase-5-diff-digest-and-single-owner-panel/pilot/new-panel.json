@@ -1,0 +1,269 @@
+{
+  "panel": "new",
+  "req": "REQ-740",
+  "base": "769d6f6658d15272fc4fa10158ebe4c2d1c28e3a",
+  "agents": [
+    {
+      "name": "reflector",
+      "model": "sonnet",
+      "totalTokens": 119912,
+      "toolUses": 13,
+      "durationMs": 269844
+    },
+    {
+      "name": "correctness-reviewer",
+      "model": "opus",
+      "totalTokens": 234492,
+      "toolUses": 34,
+      "durationMs": 333943
+    },
+    {
+      "name": "quality-reviewer",
+      "model": "sonnet",
+      "totalTokens": 81001,
+      "toolUses": 6,
+      "durationMs": 17397
+    },
+    {
+      "name": "architecture-reviewer",
+      "model": "sonnet",
+      "totalTokens": 88674,
+      "toolUses": 9,
+      "durationMs": 38840
+    },
+    {
+      "name": "test-auditor",
+      "model": "sonnet",
+      "totalTokens": 90357,
+      "toolUses": 14,
+      "durationMs": 550896
+    },
+    {
+      "name": "security-auditor",
+      "model": "opus",
+      "totalTokens": 179908,
+      "toolUses": 19,
+      "durationMs": 106695
+    }
+  ],
+  "digestLeaves": [
+    {
+      "name": "surfaces-explorer",
+      "model": "haiku",
+      "totalTokens": 127400
+    },
+    {
+      "name": "diff_digest.py build+surfaces+panel+render",
+      "model": "none (code)",
+      "totalTokens": 0
+    }
+  ],
+  "findings": [
+    {
+      "ref": "N1",
+      "severity": "Major",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3420,
+      "title": "A plain-string resume answer is applied to the adversary's open questions that were never shown, bypassing the BR-5 halt; it can also re-run the answer leaf and rewrite the spec after Phase 1",
+      "class": "untargeted-resume-answer-bypasses-halt",
+      "mustFix": true,
+      "raisedBy": [
+        "correctness-reviewer"
+      ]
+    },
+    {
+      "ref": "N2",
+      "severity": "Major",
+      "file": ".adlc/specs/REQ-740-proceed-adversary-spec-attack/dogfood-spec-attack/README.md",
+      "line": null,
+      "title": "AC-1 partial: dogfood evidence is a hand-driven, non-reproducible run (adversary as a general agent, Phase 1 only); its record in the PR is unverified",
+      "class": "non-reproducible-dogfood-evidence",
+      "mustFix": true,
+      "raisedBy": [
+        "reflector"
+      ]
+    },
+    {
+      "ref": "N3",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 772,
+      "title": "_cites_spec uses a raw substring test (`path in spec_text`), so a cited path that is part of a longer path or word counts as a file the spec names, weakening BR-4 refutation evidence",
+      "class": "substring-path-membership-check",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer",
+        "security-auditor"
+      ]
+    },
+    {
+      "ref": "N4",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3690,
+      "title": "attackPlanPrompt sends findings' location/breakScenario/refutationAttempt unredacted, and attackFixPrompt sends location raw, so adversary-quoted credentials reach more prompts and the journal (LESSON-917)",
+      "class": "unredacted-free-text-in-prompt",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ]
+    },
+    {
+      "ref": "N5",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3700,
+      "title": "The fix leaf acts on the judge leaf's self-reported `declined` list, parsed from lines whose adversary-controlled location text can spoof `declined, refuted`; an overturned critical/major decline can be recorded fixed but never fixed",
+      "class": "free-text-spoofs-parsed-status-line",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer",
+        "security-auditor"
+      ]
+    },
+    {
+      "ref": "N6",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 2587,
+      "title": "attackQuestions truncates open questions to ATTACK_MAX_QUESTIONS (20), yet `answer` marks the whole record answered, passing questions the operator never saw",
+      "class": "truncated-list-silently-marked-done",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ]
+    },
+    {
+      "ref": "N7",
+      "severity": "Minor",
+      "file": "workflows/adlc-sprint.workflow.js",
+      "line": 3436,
+      "title": "The BR-6 re-validation gate reuses the `spec-validation` halt token, so answering it also re-runs the first Phase-1 gate, which may edit the spec outside the attack flow",
+      "class": "shared-halt-token-reruns-earlier-site",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ]
+    },
+    {
+      "ref": "N8",
+      "severity": "Minor",
+      "file": "tools/delegate/arbiter.py",
+      "line": 667,
+      "title": "The error text derives its ref prefix from the regex source (`ref_re.pattern.lstrip('^')[:1]`), which breaks for any pattern that does not start with one literal letter",
+      "class": "derived-message-from-regex-source",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ]
+    },
+    {
+      "ref": "N9",
+      "severity": "Minor",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 159,
+      "title": "`CF = A.CF` / `RO = A.RO` reach through arbiter's private module handles instead of loading the siblings directly, adding a hidden run_outcome\u2192spec_attack\u2192arbiter\u2192run_outcome chain",
+      "class": "private-sibling-reach-through",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ]
+    },
+    {
+      "ref": "N10",
+      "severity": "Minor",
+      "file": "tools/adlc/harness_adapter.py",
+      "line": 508,
+      "title": "model_families is named as one of the six kept-alike loaders but carries no matching comment pointing to the other five",
+      "class": "loader-census-comment-drift",
+      "mustFix": false,
+      "raisedBy": [
+        "architecture-reviewer"
+      ]
+    },
+    {
+      "ref": "N11",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1039,
+      "title": "`done` accepts any recorded attempt past revalidateFrom as BR-6 re-validation, though attempts are recorded before /validate runs",
+      "class": "recorded-attempt-taken-as-approval",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ]
+    },
+    {
+      "ref": "N12",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 455,
+      "title": "_SPEC_RULE_RE treats any list item or heading starting with a rule id (incl. Out of Scope items, fenced examples) as a rule definition, producing spurious 'rules not accounted for'",
+      "class": "rule-mention-read-as-definition",
+      "mustFix": false,
+      "raisedBy": [
+        "correctness-reviewer"
+      ]
+    },
+    {
+      "ref": "N13",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 1203,
+      "title": "cmd_report checks realpath(--spec) but writes adversary-report.md next to abspath(--spec), so a symlinked --spec writes elsewhere",
+      "class": "realpath-check-abspath-write",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ]
+    },
+    {
+      "ref": "N14",
+      "severity": "Nit",
+      "file": "tools/delegate/check-run-outcomes.sh",
+      "line": 233,
+      "title": "skip_reasons keys from the log are printed without validating them against the vocabulary",
+      "class": "log-value-printed-raw",
+      "mustFix": false,
+      "raisedBy": [
+        "security-auditor"
+      ]
+    },
+    {
+      "ref": "N15",
+      "severity": "Nit",
+      "file": "tools/delegate/spec_attack.py",
+      "line": 255,
+      "title": "_sha256 is a one-line wrapper over hashlib.sha256(...).hexdigest()",
+      "class": "trivial-helper-wrapper",
+      "mustFix": false,
+      "raisedBy": [
+        "quality-reviewer"
+      ]
+    },
+    {
+      "ref": "N16",
+      "severity": "Nit",
+      "file": "tools/delegate/tests/test_spec_attack.py",
+      "line": 210,
+      "title": "test_no_subprocess_import asserts on source text, not behaviour; a comment containing the word would trip it",
+      "class": "source-text-assertion",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ]
+    },
+    {
+      "ref": "N17",
+      "severity": "Nit",
+      "file": "tools/delegate/tests/test_check_run_outcomes.py",
+      "line": 230,
+      "title": "zsh-only paths of check-run-outcomes.sh are skipped when zsh is absent (:230, :245), leaving them unverified in zsh-less CI",
+      "class": "skipped-shell-variant-test",
+      "mustFix": false,
+      "raisedBy": [
+        "test-auditor"
+      ]
+    }
+  ]
+}
