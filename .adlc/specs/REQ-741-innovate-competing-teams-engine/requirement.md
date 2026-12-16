@@ -1,7 +1,7 @@
 ---
 id: REQ-741
 title: "/innovate: competing teams build one validated spec in isolated worktrees, a shared test suite written first eliminates entries, the adversary attacks survivors, and the operator picks the winner to ship"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
 updated: 2026-12-15
