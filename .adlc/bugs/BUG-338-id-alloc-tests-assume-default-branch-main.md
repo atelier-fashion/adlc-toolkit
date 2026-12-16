@@ -1,7 +1,7 @@
 ---
 id: BUG-338
 title: "The id-alloc test harness assumes `git init --bare` points HEAD at main, so its checks fail wherever git's default branch is master or unset"
-status: open
+status: resolved
 severity: low
 created: 2026-12-16
 updated: 2026-12-16
@@ -194,3 +194,15 @@ when regression tests are off for the project)
 - `partials/tests/plugin-route.test.sh` — `-b main` on the id-alloc and template-drift
   origins
 - `.adlc/bugs/BUG-338-id-alloc-tests-assume-default-branch-main.md` — this report
+
+## Deployment
+
+- Merged: PR #471, squash commit `bec10ca`, 2026-12-16.
+- Deploy targets: none. The toolkit has no staging or production deploy and no iOS
+  target; the fix is in test harnesses, live once merged.
+- Regression tests: off for this project (`bugfix.regression_test` is not set in
+  `.adlc/config.yml`; set it to `required` to turn them on).
+- Lesson: `.adlc/knowledge/lessons/LESSON-974-bare-test-remote-needs-explicit-head.md`
+  — create a bare test remote with `-b <branch>` for the branch the test pushes.
+- Follow-up: the two-clone race misclassification described in Root Cause is a separate
+  defect, to be filed as its own bug.
