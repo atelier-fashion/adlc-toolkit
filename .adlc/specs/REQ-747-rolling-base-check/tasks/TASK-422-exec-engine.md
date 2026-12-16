@@ -1,7 +1,7 @@
 ---
 id: TASK-422
 title: "Exec engine: deliver the companion, --no-fetch on a sandboxing harness, fence census"
-status: draft
+status: complete
 parent: REQ-747
 created: 2026-12-16
 updated: 2026-12-16

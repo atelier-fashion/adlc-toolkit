@@ -224,6 +224,20 @@ def test_phase7_unattended_bounded_only(world, capsys):
     assert bc.main(base + ["--strategy", "both-sides-append"]) == 0
 
 
+def test_context_values(world, capsys):
+    wt, other, state = world
+    land(other, "req.txt", "req changed on the base\n")
+    before = git(wt, "rev-parse", "refs/remotes/origin/main").strip()
+    # exec-sandboxed: no fetch (the base did not move here), so no conflict is seen.
+    assert check(wt, state, "--context", "exec-sandboxed", "--ahead-path", "", phase=7) == 0
+    e = checks(state)[-1]
+    assert e["fetched"] is False and e["baseSha"] == before
+    # unattended: a Phase-7 conflict is left to the bounded rule, not blocked.
+    assert check(wt, state, "--context", "unattended", phase=7) == 1
+    assert bc.main(["check", "--root", str(wt), "--integration-branch", "main", "--state", str(state),
+                    "--phase", "5", "--tier", "", "--context", "bogus"]) == 2
+
+
 def test_ahead_path_globs(world, capsys):
     wt, other, state = _conflict(world)
     assert check(wt, state, "--ahead-path", "req.*") == 4

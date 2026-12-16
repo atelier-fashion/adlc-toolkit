@@ -53,17 +53,18 @@ after a tier's agents have all returned, never during one. At Phase-5 entry it r
 the diffs are gathered, the delegate pre-pass and the LessonSet; at Phase-7 entry, before
 the PR diff and the CI wait. A dirty worktree is a setup error, so commit first.
 
-Pass one `--ahead-path '<glob>'` per footprint line of each in-flight REQ ranked ahead of
+`<ahead-path>` takes one value per footprint line of each in-flight REQ ranked ahead of
 this one in the Step-0 `/manifest` verdict, for this repo, with its `<repo-id>:` prefix
-removed (REQ-483). With no verdict in context, or none ahead, pass none. In subagent mode
-(a `/sprint` runner, no operator) add `--unattended`.
+removed (REQ-483); repeat the flag for each. With no verdict in context, or none ahead,
+leave the flag out. `<tier>` is the tier at Phase 4 and empty at Phase 5 and 7.
+`<context>` is `solo` in a solo run, and `unattended` in subagent mode or an exec run.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/base_check.py" check --root '<worktree>' --integration-branch '<integrationBranch>' --state '<state>' --phase '<phase>' --tier '<tier>'
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/base_check.py" check --root '<worktree>' --integration-branch '<integrationBranch>' --state '<state>' --phase '<phase>' --tier '<tier>' --context '<context>' --ahead-path '<ahead-path>'
 ```
 
-At Phase 5 and 7 leave out `--tier '<tier>'`. The first line is the verdict:
+The first line is the verdict:
 
 - **`base-check: none`** (exit 0): the base did not move under this REQ's paths. Continue.
 - **`base-check: merged-base`** (exit 0): base work touched a path this REQ changed, and the
@@ -98,7 +99,8 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/base_check.py" resolved --root
 
 `--resolved-by` is `runner` when you resolved it and `user` when the operator did;
 `<strategy>` is `manual`, or `both-sides-append` for a keep-both (`agents/pipeline-runner.md`
-"Conflict resolution record"). `base-check: merged-base` (exit 0) means it checked out (no
+"Conflict resolution record"). Its `--file '<path>'` takes one value per `CONFLICT` path; repeat the flag for each.
+`base-check: merged-base` (exit 0) means it checked out (no
 merge in progress, `HEAD` merges the base, no conflict marker left) and both records are
 written: go to **After a base merge**. `base-check: not resolved` (exit 1) names each
 `PROBLEM`; fix it and run it again, as your second attempt. The conflict **cannot be
@@ -107,7 +109,7 @@ still report a `NEW` failure: stop at legitimate halt #3, naming the files and t
 failures, after the run-outcome line (R5, `blocked`, `merge-conflict`). With the merge
 still uncommitted, run the abort fence below first.
 
-**A `/sprint` runner** (subagent mode, `--unattended`) has no operator, and may resolve
+**A `/sprint` runner** (subagent mode, `<context>` `unattended`) has no operator, and may resolve
 only an append-point collision, by `partials/conflict-bound.sh` (BUG-207, LESSON-626). The
 merge is already in progress, so classify it in place:
 

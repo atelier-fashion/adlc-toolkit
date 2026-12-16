@@ -9,7 +9,7 @@ written here, never from the model's account (BR-10)::
 
     python3 tools/adlc/base_check.py check     --root WT --integration-branch IB --state FILE
                                                --phase {4,5,7} [--tier N] [--no-fetch]
-                                               [--unattended] [--ahead-path GLOB ...]
+                                               [--unattended] [--context C] [--ahead-path GLOB ...]
     python3 tools/adlc/base_check.py resolved  --root WT --integration-branch IB --state FILE
                                                --phase P [--tier N] --file PATH ...
                                                --resolved-by {runner,user} --strategy S
@@ -24,7 +24,11 @@ progress for the caller to resolve, then ``resolved`` or ``abort``); 3 ``setup-e
 a conflicting path, BR-5, or the conflict is at Phase 7 in a solo run, BR-6); 2 a usage
 error or an unreadable state file. ``--unattended`` (a ``/sprint`` runner) makes a Phase-7
 conflict a ``conflict`` like any other, and ``resolved`` then accepts only the bounded
-``both-sides-append`` strategy there (BR-6, BUG-207). ``resolved`` exits 0 when it recorded the resolution and 1 when
+``both-sides-append`` strategy there (BR-6, BUG-207). ``--context`` is how a skill fence
+says the same in one quoted value: ``solo`` (the default), ``unattended`` (``--unattended``)
+or ``exec-sandboxed`` (``--unattended --no-fetch``: an exec run on a harness whose sandbox
+has no network, where the engine fetched before the launch, BR-11). An empty ``--tier`` or
+``--ahead-path`` is no value. ``resolved`` exits 0 when it recorded the resolution and 1 when
 the resolution does not check out (nothing is recorded). ``abort`` and ``footprint``
 exit 0. The first stdout line is always the verdict, ``base-check: <word> …``.
 
@@ -192,6 +196,10 @@ def cmd_check(args):
     read_state(args.state)  # unreadable is a usage error before anything changes
     ib = check_branch(args.integration_branch)
     base_ref = f"refs/remotes/origin/{ib}"
+    if args.context in ("unattended", "exec-sandboxed"):
+        args.unattended = True
+    if args.context == "exec-sandboxed":
+        args.no_fetch = True
     fetched = not args.no_fetch
 
     def setup_error(why, rc=None):
@@ -389,6 +397,15 @@ def cmd_footprint(args):
 # CLI
 # ---------------------------------------------------------------------------
 
+def _tier(value):
+    """A Phase-4 tier, or None for an empty value (Phase 5 and 7 pass none)."""
+    if value == "":
+        return None
+    if not re.match(r"^[0-9]{1,3}$", value):
+        raise argparse.ArgumentTypeError(f"--tier must be a small number, got {value!r}")
+    return int(value)
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message):
         raise UsageError(message)
@@ -404,10 +421,11 @@ def _parser(verb):
         return p
     p.add_argument("--state", required=True)
     p.add_argument("--phase", type=int, required=True, choices=PHASES)
-    p.add_argument("--tier", type=int)
+    p.add_argument("--tier", type=_tier)
     if verb == "check":
         p.add_argument("--no-fetch", action="store_true")
         p.add_argument("--unattended", action="store_true")
+        p.add_argument("--context", default="solo", choices=("solo", "unattended", "exec-sandboxed"))
         p.add_argument("--ahead-path", action="append")
     else:
         p.add_argument("--file", action="append")
