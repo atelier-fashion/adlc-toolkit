@@ -267,7 +267,20 @@
       ]
     },
     {
-      "id": "proceed/phase-4-implementation.md#2:e4ee3cd8",
+      "id": "proceed/phase-4-implementation.md#2:d835876a",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "spec",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phase-4-implementation.md#3:e4ee3cd8",
       "route": "runner",
       "placeholders": [
         "state",

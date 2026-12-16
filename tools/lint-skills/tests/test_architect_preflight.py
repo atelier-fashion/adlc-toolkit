@@ -1,4 +1,4 @@
-"""Test the architect-preflight check (REQ-746 BR-2, BR-3, BR-5, BR-10; AC-2, AC-3).
+"""Test the architect-preflight check (REQ-746 BR-2, BR-3, BR-5, BR-7, BR-8, BR-10; AC-2, AC-3).
 
 `check_architect_preflight` holds the pipeline to running the task lint as code:
 `/architect` runs `task_lint.py lint` before Steps 5 and 6, gated on the exit code with
@@ -105,3 +105,33 @@ def test_phase3_still_runs_validate(tmp_path):
           "then invoke the `/validate` skill with the REQ ID (it will auto-detect",
           "then trust the task lint (it will auto-detect")
     assert any("Phase 3 no longer invokes `/validate`" in m for m in _messages(root))
+
+
+def _tier_fence() -> str:
+    lines = (REPO_ROOT / "proceed/phase-4-implementation.md").read_text(encoding="utf-8").splitlines()
+    for start, body in check._sh_fences(lines):
+        if check.TIER_CHECK_CALL in body:
+            return body
+    raise AssertionError("no tier-check fence in the Phase-4 companion")
+
+
+def test_phase4_runs_the_tier_check(tmp_path):
+    """BR-8: the companion runs the tier-check fence after each tier, gated on its exit code."""
+    root = _copy(tmp_path)
+    _edit(root, "proceed/phase-4-implementation.md", _tier_fence(), "# the scan was here")
+    assert any("no fence runs `task_lint.py tier-check`" in m for m in _messages(root))
+    root2 = _copy(tmp_path / "two")
+    _edit(root2, "proceed/phase-4-implementation.md", "Decide by the exit codes,",
+          "Decide by reading the lines,")
+    assert any("gates the next tier on the exit code" in m for m in _messages(root2))
+
+
+def test_phase4_amends_contracts_without_halting(tmp_path):
+    """BR-7: a value Shared Contracts lacks is added and committed as a log step, never a halt."""
+    root = _copy(tmp_path)
+    _edit(root, "proceed/phase-4-implementation.md", "this is a log step, not a halt point.",
+          "stop and ask the user.")
+    assert any("stay a log step, not a halt point" in m for m in _messages(root))
+    root2 = _copy(tmp_path / "two")
+    _edit(root2, "proceed/phase-4-implementation.md", "(REQ-746 BR-7)", "(later)")
+    assert any("no step adds a missing Shared Contracts entry" in m for m in _messages(root2))

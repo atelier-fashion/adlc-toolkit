@@ -6914,6 +6914,33 @@ def check_architect_preflight(root: Path) -> list[Finding]:
             findings.append(Finding("proceed/phases-1-3-validation.md", heading or 1,
                                     ARCHITECT_PREFLIGHT_CHECK,
                                     "Phase 3 no longer invokes `/validate` in full (REQ-746 BR-10)"))
+    phase4 = read("proceed/phase-4-implementation.md")
+    if phase4 is not None:
+        rel = "proceed/phase-4-implementation.md"
+        at = fence_with(phase4, TIER_CHECK_CALL)
+        if at is None:
+            findings.append(Finding(rel, 1, ARCHITECT_PREFLIGHT_CHECK,
+                                    "no fence runs `task_lint.py tier-check` (REQ-746 BR-8)"))
+        else:
+            body = "\n".join(phase4[at - 1:])
+            step = body[:body.find("\n7. ")] if "\n7. " in body else body
+            for needle, why in (("exit code", "gates the next tier on the exit code"),
+                                ("before the next tier", "holds the next tier until it passes"),
+                                ("targeted mode", "runs targeted mode after the scan")):
+                if needle not in step:
+                    findings.append(Finding(rel, at, ARCHITECT_PREFLIGHT_CHECK,
+                                            f"the tier check no longer {why} (REQ-746 BR-8)"))
+        amend = next((n for n, line in enumerate(phase4, start=1)
+                      if line.startswith("7. ") and "REQ-746 BR-7" in line), None)
+        if amend is None:
+            findings.append(Finding(rel, 1, ARCHITECT_PREFLIGHT_CHECK,
+                                    "no step adds a missing Shared Contracts entry (REQ-746 BR-7)"))
+        elif ("docs(REQ-xxx): shared contract <name>" not in phase4[amend - 1]
+              or "not a halt point" not in phase4[amend - 1]):
+            findings.append(Finding(rel, amend, ARCHITECT_PREFLIGHT_CHECK,
+                                    "the Shared Contracts amendment must commit `docs(REQ-xxx): "
+                                    "shared contract <name>` and stay a log step, not a halt point "
+                                    "(REQ-746 BR-7)"))
     return findings
 
 

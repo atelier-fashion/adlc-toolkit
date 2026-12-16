@@ -49,6 +49,21 @@ acceptance criteria, after a fresh retrieval: `proceed/phases-lite.md`
    - Commit inside the target worktree with message format: `feat(scope): description [TASK-xxx]`
    - After the commit lands, append the TASK-xxx ID to `phase4.completedTasks` and clear `phase4.currentTask`
 5. If a task hits an unrecoverable failure surfaced to the user: append its ID to `phase4.failedTasks`, clear `phase4.currentTask`, and stop the phase.
+6. **Tier check (REQ-746).** After each tier's tasks have committed, and before the next tier starts, in both modes, check that the tier spelled every Shared Contracts value exactly and that its tests pass together. Implementers each see only their own task, so a value two tasks share can drift between them (REQ-740). Run the contract scan first, from ToolkitRoot, never a copy in the tree under check (LESSON-718). It reads `architecture.md`'s `## Shared Contracts` and the string literals on the lines the branch added since its merge-base, outside `.adlc/specs/`. `<worktree>` is the tier's worktree, `<spec>` the primary worktree's `requirement.md`, `<integrationBranch>` that repo's `repos[<id>].integrationBranch`; in cross-repo mode run it once per repo the tier touched:
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/task_lint.py" tier-check --root "<worktree>" --spec "<spec>" --integration-branch "<integrationBranch>"
+   ```
+
+   Then run **targeted mode** once in the same worktree (`proceed/phases-tests.md` "Targeted mode"), which runs the tests the whole branch's changes map to, this tier's together with the tiers before it. Decide by the exit codes, never by your reading of the lines (LESSON-616):
+   - **`tier-check: pass`** (exit 0) **and `tests-diff: pass`**: the next tier may start. `ADVISORY` lines are near misses to look at, and never block.
+   - **`tier-check: blocked`** (exit 1): each `VARIANT <path>:<line> "<literal>" is a variant of <contract> value "<value>"` line is a spelling the next tier must not build on. Write the value exactly as the contract lists it, in the worktree that holds the line, commit `fix(<scope>): shared contract spelling [REQ-xxx]`, and run both checks again.
+   - **`tests-diff: fail`**: fix each `NEW` and `VACUOUS` line as targeted mode says, commit, and run both checks again.
+   - **`tier-check: error`** (exit 2), or `tests-diff: unjudged` or `error`: correct what the line names and run it again. It is never a pass.
+
+   A violation is fixed before the next tier starts. When two fix attempts have not cleared it, it is the "test failures" error handling (`proceed/SKILL.md` Error Handling), not a new halt point. Log one line per tier: `Tier <n> check: <the tier-check verdict line>; <the tests-diff verdict line>`.
+7. **A value Shared Contracts does not list (REQ-746 BR-7).** An implementer never invents a value another task shares: it reports the value it needed. Before the next tier starts, add the entry to `architecture.md`'s `## Shared Contracts` table with its exact spelling, kind, producers and consumers, add its name to `contracts:` in the tasks that use it, and commit both in the primary worktree as `docs(REQ-xxx): shared contract <name>`. Log one line, `Shared Contracts: added <name> for <TASK-xxx>`, and continue: this is a log step, not a halt point. The tier check reads the amended section, and Phase 5 reviews the entry with the rest of the diff.
 
 **Main conversation mode** — parallel execution:
 - Group tasks into tiers based on the cross-repo dependency graph

@@ -1,7 +1,7 @@
 ---
 id: TASK-404
 title: "Phase 4 runs the tier check after each tier; task-implementer copies contract values and reports missing ones"
-status: draft
+status: complete
 parent: REQ-746
 created: 2026-12-16
 updated: 2026-12-16
@@ -32,6 +32,8 @@ its own per-tier trial merge to the same file.
 - `harness/copilot/exec-fence-census.json` — the same rewrite
 - `tools/lint-skills/check.py` — `architect-preflight` also holds the Phase-4 tier-check fence and the amendment step
 - `tools/lint-skills/tests/test_architect_preflight.py` — Phase-4 cases
+- `README.md` — the Copilot row's count of runner fences (`test_exec_docs` pins it)
+- `.adlc/specs/REQ-662-exec-adapters-copilot-codex-gemini-cursor/architecture.md` — the same count in ADR-21
 
 ## Acceptance Criteria
 
