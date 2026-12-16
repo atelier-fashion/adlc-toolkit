@@ -22,6 +22,7 @@ Standard library only, plus the sibling ``lessons.py`` and ``harness_yaml.py``.
 import argparse
 import os
 import re
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -502,6 +503,10 @@ def _parser():
     sub = parser.add_subparsers(dest="verb")
     p_lint = sub.add_parser("lint", help="check a REQ's task set")
     p_lint.add_argument("--spec", required=True, help="the REQ's requirement.md")
+    p_tier = sub.add_parser("tier-check", help="spelling variants of Shared Contracts values")
+    p_tier.add_argument("--root", required=True, help="the worktree whose branch is checked")
+    p_tier.add_argument("--spec", required=True, help="the REQ's requirement.md")
+    p_tier.add_argument("--integration-branch", required=True, help="the branch the REQ integrates into")
     return parser, sub
 
 
@@ -519,15 +524,181 @@ def main(argv=None):
             return 1 if report.blockers else 0
         if args.verb in VERBS:
             return VERBS[args.verb](args)
-        raise LintError("usage: task_lint.py {lint,%s} …" % ",".join(sorted(VERBS)) if VERBS
-                        else "usage: task_lint.py lint --spec <requirement.md>")
+        raise LintError("usage: task_lint.py {lint,%s} …" % ",".join(sorted(VERBS)))
     except LintError as exc:
         print("%s — %s" % (prefix, exc))
         return 2
 
 
-#: Further verbs register here (``tier-check``, TASK-401): name -> handler(args).
+#: Further verbs register here: name -> handler(args).
 VERBS = {}
+
+
+# --------------------------------------------------------------------------- tier check
+
+TIER_PASS, TIER_BLOCKED, TIER_ERROR = "tier-check: pass", "tier-check: blocked", "tier-check: error"
+#: Lines under the spec directory quote contract values and their wrong spellings as
+#: documentation; the scan never reads them (BR-8).
+SKIP_PREFIX = ".adlc/specs/"
+QUOTES = "\"'`"
+#: An advisory near miss needs a value at least this long once normalised: at distance 2,
+#: every short literal is "near" a short value.
+NEAR_MIN_LEN = 6
+NEAR_DISTANCE = 2
+MAX_LITERAL = 80
+HUNK_RE = re.compile(r"^@@ -[0-9,]+ \+([0-9]+)(?:,([0-9]+))? @@")
+
+
+def literals(line):
+    """The text between each matching pair of ``"``, ``'`` or backticks on one line, left to
+    right and non-overlapping. An opening quote with no partner on the line is skipped."""
+    out, i, n = [], 0, len(line)
+    while i < n:
+        ch = line[i]
+        if ch in QUOTES:
+            end = line.find(ch, i + 1)
+            if end == -1:
+                i += 1
+                continue
+            if end > i + 1:
+                out.append(line[i + 1:end])
+            i = end + 1
+            continue
+        i += 1
+    return out
+
+
+def norm(text):
+    """Lowercase, drop ``-``, ``_`` and spaces, then one trailing ``s`` (BR-8)."""
+    out = re.sub(r"[-_ ]", "", text.lower())
+    return out[:-1] if out.endswith("s") else out
+
+
+def distance(a, b):
+    """Levenshtein distance."""
+    if len(a) < len(b):
+        a, b = b, a
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _git(root, *args):
+    proc = subprocess.run(["git", "-C", root] + list(args), capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise LintError("git %s failed: %s" % (args[0], (proc.stderr.strip().splitlines() or ["?"])[-1]))
+    return proc.stdout
+
+
+def added_lines(root, integration_branch):
+    """``[(path, line_number, text)]`` for every line the branch added since its merge-base
+    with ``origin/<integration_branch>``, committed changes only."""
+    base = _git(root, "merge-base", "origin/%s" % integration_branch, "HEAD").strip()
+    diff = _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff", base, "HEAD")
+    out, path, number = [], None, 0
+    for line in diff.split("\n"):
+        if line.startswith("+++ "):
+            target = line[4:]
+            path = target[2:] if target.startswith("b/") else None
+            continue
+        if line.startswith("--- ") or line.startswith("diff "):
+            continue
+        match = HUNK_RE.match(line)
+        if match:
+            number = int(match.group(1))
+            continue
+        if line.startswith("+") and path is not None:
+            out.append((path, number, line[1:]))
+            number += 1
+    return out
+
+
+def tier_check(root, spec, integration_branch):
+    """``(variants, advisories, scanned_literals, scanned_files)``; raises :class:`LintError`."""
+    spec_dir, _, _ = resolve(spec)
+    if not os.path.isdir(root):
+        raise LintError("no worktree at %s" % root)
+    arch_path = os.path.join(spec_dir, "architecture.md")
+    arch_text = _read(arch_path) if os.path.isfile(arch_path) else ""
+    _, contracts, problems = parse_contracts(arch_text)
+    if problems:
+        raise LintError("Shared Contracts does not parse (architecture.md:%d %s); run `task_lint.py lint`"
+                        % problems[0])
+    exact = {v for c in contracts.values() for v in c.values}
+    # Files a contract's producer and consumer tasks list, for the advisory near misses.
+    near_files = {}
+    tasks_dir = os.path.join(spec_dir, "tasks")
+    if contracts and os.path.isdir(tasks_dir):
+        scratch = Report()
+        files_by_task = {}
+        for name in sorted(os.listdir(tasks_dir)):
+            match = TASK_FILE_RE.match(name)
+            if match:
+                task = read_task(os.path.join(tasks_dir, name), scratch)
+                if task is not None:
+                    files_by_task[match.group(1)] = files_listed(task.body)
+        for contract in contracts.values():
+            for tid in contract.tasks:
+                for path in files_by_task.get(tid, ()):
+                    near_files.setdefault(path, []).append(contract)
+    variants, advisories, scanned, files = [], [], 0, set()
+    lines = added_lines(root, integration_branch)
+    for path, number, text in lines:
+        if path.startswith(SKIP_PREFIX):
+            continue
+        files.add(path)
+        for lit in literals(text):
+            if len(lit) > MAX_LITERAL:
+                continue
+            scanned += 1
+            if lit in exact:
+                continue
+            key = norm(lit)
+            if not key:
+                continue
+            hit = None
+            for contract in contracts.values():
+                for value in contract.values:
+                    if norm(value) == key:
+                        hit = (contract, value)
+                        break
+                if hit:
+                    break
+            if hit:
+                variants.append('VARIANT %s:%d "%s" is a variant of %s value "%s"'
+                                % (path, number, lit, hit[0].name, hit[1]))
+                continue
+            for contract in near_files.get(path, ()):
+                for value in contract.values:
+                    nv = norm(value)
+                    if len(nv) >= NEAR_MIN_LEN and abs(len(nv) - len(key)) <= NEAR_DISTANCE \
+                            and distance(nv, key) <= NEAR_DISTANCE:
+                        advisories.append('ADVISORY %s:%d "%s" is near %s value "%s"'
+                                          % (path, number, lit, contract.name, value))
+                        break
+    return variants, list(dict.fromkeys(advisories)), scanned, len(files)
+
+
+def _cmd_tier_check(args):
+    try:
+        variants, advisories, scanned, files = tier_check(args.root, args.spec, args.integration_branch)
+    except LintError as exc:
+        print("%s — %s" % (TIER_ERROR, exc))
+        return 2
+    if variants:
+        print("%s (%d variants)" % (TIER_BLOCKED, len(variants)))
+    else:
+        print("%s (%d literals in %d files)" % (TIER_PASS, scanned, files))
+    for line in variants + advisories:
+        print(line)
+    return 1 if variants else 0
+
+
+VERBS["tier-check"] = _cmd_tier_check
 
 
 if __name__ == "__main__":

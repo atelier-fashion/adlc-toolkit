@@ -52,9 +52,9 @@ serial Phase 4 (BR-9).
 | `lint-verdict` | token | `task-lint: pass`, `task-lint: blocked`, `task-lint: error` | TASK-400 | TASK-403 |
 | `tier-verdict` | token | `tier-check: pass`, `tier-check: blocked`, `tier-check: error` | TASK-401 | TASK-404, TASK-405 |
 | `finding-line-kind` | token | `BLOCKER`, `WARNING`, `VARIANT`, `ADVISORY` | TASK-400, TASK-401 | TASK-403, TASK-404, TASK-405 |
-| `lint-cli` | flag | `lint`, `tier-check`, `--spec`, `--root`, `--integration-branch` | TASK-400, TASK-401 | TASK-402, TASK-403, TASK-404, TASK-405 |
+| `lint-cli` | flag | `tier-check`, `--integration-branch` | TASK-400, TASK-401 | TASK-402, TASK-403, TASK-404, TASK-405 |
 | `contract-kind` | enum | `enum`, `token`, `key`, `flag`, `schema`, `format` | TASK-400 | TASK-403 |
-| `contracts-key` | key | `contracts` | TASK-400 | TASK-403 |
+| `contracts-key` | key | `contracts:` | TASK-400 | TASK-403 |
 | `contracts-heading` | format | `## Shared Contracts`, `None — no value crosses a task boundary.` | TASK-400 | TASK-403 |
 
 ## Components
@@ -126,8 +126,11 @@ trailing `s`. A literal `L` is a variant of value `V` when `L != V` and
 `norm(L) == norm(V)`, unless `L` equals a listed value of any contract: those print
 `VARIANT <path>:<line> "<L>" is a variant of <contract> value "<V>"`. A literal in a file
 listed by a producer or consumer task of a contract, that is no listed value, is no
-variant, and whose `norm` is within Levenshtein distance 2 of a value's `norm`, prints
-`ADVISORY …`. First line `tier-check: pass (<n> literals in <f> files)`,
+variant, and whose `norm` is within Levenshtein distance 2 of the `norm` of a value at
+least 6 characters long (shorter values make every short word a near miss), prints
+`ADVISORY …`. A value should be distinctive: since `norm` drops separators, a common
+word listed as a value (`lint`, `--spec`) makes its ordinary uses variants, so
+`/architect` lists the spellings that can drift, as they are written where they are used. First line `tier-check: pass (<n> literals in <f> files)`,
 `tier-check: blocked (<v> variants)` or `tier-check: error — <reason>`. A section of
 `None` (or none at all) passes with zero values.
 

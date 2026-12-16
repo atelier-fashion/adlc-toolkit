@@ -1,7 +1,7 @@
 ---
 id: TASK-401
 title: "task_lint.py tier-check: spelling variants of Shared Contracts values in the branch's added lines"
-status: draft
+status: complete
 parent: REQ-746
 created: 2026-12-16
 updated: 2026-12-16
