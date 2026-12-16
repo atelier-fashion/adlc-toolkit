@@ -1965,3 +1965,40 @@ def test_req742_record_phase_start_sets_started_at_once(tmp_path):
     assert json.loads(path.read_text())["startedAt"] == "2026-01-01T00:00:00Z"
     assert _run("record-phase", "--state", str(path), "--start", "--phase", "0").returncode == 2
     assert _run("record-phase", "--state", str(path), "--phase", "0").returncode == 2
+
+
+def test_req742_a_missing_start_drops_only_the_first_interval():
+    """Phase-5 fix (BR-6): an absent or malformed startedAt drops phase 0's contribution only;
+    every later phase still has its seconds, and only a malformed one warns."""
+    history = _hist((0, _ts(1)), (1, _ts(4)), (2, _ts(10)))
+    warnings = []
+    assert RO.phase_seconds(None, history, warnings) == {1: 180, 2: 360} and warnings == []
+    assert RO.phase_seconds("garbage", history, warnings) == {1: 180, 2: 360}
+    assert len(warnings) == 1 and "startedAt" in warnings[0]
+    assert RO.phase_seconds(None, [{"event": "escalated", "at": _ts(2)}, (lambda e: e)(
+        {"phase": 1, "completedAt": _ts(5)})]) == {1: 180}
+
+
+def test_req742_fractional_timestamps_sum_to_the_run():
+    """Phase-5 fix (AC-1): with sub-second timestamps the per-phase seconds still sum exactly to
+    the run's whole-second span."""
+    start = "2026-10-29T11:00:00.900Z"
+    stamps = ["2026-10-29T11:00:01.100Z", "2026-10-29T11:00:02.950Z", "2026-10-29T11:00:04.050Z",
+              "2026-10-29T11:00:05.990Z"]
+    seconds = RO.phase_seconds(start, [{"phase": p, "completedAt": t} for p, t in enumerate(stamps)])
+    assert sum(seconds.values()) == 5
+
+
+def test_req742_record_phase_start_fresh_resets_the_run(tmp_path):
+    """Phase-5 fix (BR-10): --start --fresh restamps startedAt and clears phaseHistory and
+    agentUsage; plain --start keeps all three; --fresh alone is refused."""
+    old = {"req": "REQ-742", "startedAt": "2026-01-01T00:00:00Z", "phaseHistory": _hist((0, _ts(1))),
+           "agentUsage": [{"phase": 0, "agent": "a", "tokens": None, "at": _ts(1)}]}
+    path = _write(tmp_path, old)
+    assert _run("record-phase", "--state", str(path), "--start").returncode == 0
+    assert json.loads(path.read_text()) == old
+    assert _run("record-phase", "--state", str(path), "--fresh").returncode == 2
+    assert _run("record-phase", "--state", str(path), "--start", "--fresh").returncode == 0
+    fresh = json.loads(path.read_text())
+    assert "phaseHistory" not in fresh and "agentUsage" not in fresh
+    assert fresh["startedAt"] != old["startedAt"] and RO.ISO_Z_RE.match(fresh["startedAt"])

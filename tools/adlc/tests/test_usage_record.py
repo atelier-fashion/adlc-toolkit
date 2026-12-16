@@ -94,7 +94,8 @@ class TestUsageRecord:
         assert ur.entries(by_phase) == [{"phase": 0, "agent": "session", "tokens": 3},
                                         {"phase": 1, "agent": "session", "tokens": 10},
                                         {"phase": 4, "agent": "session", "tokens": 100}]
-        assert ur.attribute(records, None, HISTORY, ro) == ({}, len(records))
+        # No startedAt: only phase 0's interval is lost (BR-6); later phases still attribute.
+        assert ur.attribute(records, None, HISTORY, ro) == ({1: 10, 4: 100}, 5)
 
     def test_binding_refuses_what_is_not_the_launch_s_own_transcript(self, tmp_path):
         """Nothing is read for a bad session id, no home, no file, two candidate files, a link,
@@ -198,3 +199,23 @@ class TestUsageRecord:
         orch.adapter = lambda r: types.SimpleNamespace(block={})
         se.Orchestrator._record_usage(orch, run, tool)
         assert len(logs) == 3
+
+
+def test_emit_records_usage_before_it_emits(tmp_path):
+    """Phase-5 fix: every terminal goes through _emit, and _emit reads the session's usage first,
+    so the line it emits carries the phaseAgents written for that terminal."""
+    order = []
+    run = types.SimpleNamespace(req="REQ-901", path=str(tmp_path),
+                                primary_state_path=lambda: str(tmp_path / "s.json"))
+
+    class Box(object):
+        tools = {"sh": "sh"}
+
+        def tool(self, argv, cwd):
+            order.append("emit")
+            return types.SimpleNamespace(stdout="")
+
+    orch = types.SimpleNamespace(toolkit=TOOLKIT, box=lambda r: Box(), say=lambda m: None,
+                                 _record_usage=lambda r, tool: order.append("usage"))
+    se.Orchestrator._emit(orch, run, "merged")
+    assert order == ["usage", "emit"]

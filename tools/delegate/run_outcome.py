@@ -67,6 +67,9 @@ Subcommands::
         engine that has no Gate Protocol of its own (the workflow engine).
         ``--start`` instead sets ``startedAt`` to now when the state has none, and
         keeps one that is there (a resume): the start of Phase 0's interval.
+        ``--start --fresh`` is a fresh run's: it sets ``startedAt`` to now and clears
+        the ``phaseHistory`` and ``agentUsage`` an earlier run of the REQ left behind
+        (BR-10), for an engine whose fresh run reuses the state file.
     record-agent-usage --state S --entries FILE|- [--replace AGENT]
         Append ``agentUsage`` entries, each ``{phase, agent, tokens}`` in the
         input and stamped ``at`` here (REQ-742 BR-4). Any invalid entry refuses
@@ -847,6 +850,11 @@ def _phase_of(entry):
     return phase
 
 
+def _whole(when):
+    """``when`` to the whole second, or None."""
+    return when.replace(microsecond=0) if when is not None else None
+
+
 def phase_intervals(started_at, history, warnings=None):
     """``[(phase, start, end)]`` for the completed, non-skipped phases of ``history``, as
     timezone-aware datetimes, in history order (REQ-742 BR-2, BR-3).
@@ -858,24 +866,25 @@ def phase_intervals(started_at, history, warnings=None):
     to its ``at`` and yields nothing. Intervals are wall-clock: idle time between
     sessions is in them, once. A timestamp that does not parse, or an end before the
     cursor, yields nothing and appends one line to ``warnings`` (BR-6); a backwards end
-    still moves the cursor, an unparseable one does not. ``started_at`` that does not
-    parse yields ``[]``. The one interval rule: :func:`phase_seconds` sums it, and the
-    exec engine's transcript reader (``tools/adlc/usage_record.py``) attributes usage
-    by it."""
+    still moves the cursor, an unparseable one does not. A ``started_at`` that is
+    absent or does not parse drops only the first interval: the first usable entry
+    sets the cursor and yields nothing (BR-6), with one warning when it was given but
+    malformed. Every timestamp is taken to the whole second, so the seconds summed per
+    phase add up to the run's whole-second span exactly (AC-1). The one interval rule:
+    :func:`phase_seconds` sums it, and the exec engine's transcript reader
+    (``tools/adlc/usage_record.py``) attributes usage by it."""
     warnings = warnings if warnings is not None else []
-    cursor = _parse_iso(started_at)
     if not isinstance(history, list):
         return []
-    if cursor is None:
-        if started_at is not None and history:
-            warnings.append("phaseSeconds: startedAt is not a timestamp; no phase seconds")
-        return []
+    cursor = _whole(_parse_iso(started_at))
+    if cursor is None and started_at is not None and history:
+        warnings.append("phaseSeconds: startedAt is not a timestamp; the first interval is dropped")
     out = []
     for index, entry in enumerate(history):
         if not isinstance(entry, dict):
             continue
         if entry.get("event") == "escalated":
-            at = _parse_iso(entry.get("at"))
+            at = _whole(_parse_iso(entry.get("at")))
             if at is None:
                 warnings.append(f"phaseSeconds: history entry {index} (escalated) has no usable 'at'")
             else:
@@ -884,12 +893,14 @@ def phase_intervals(started_at, history, warnings=None):
         phase = _phase_of(entry)
         if phase is None or "completedAt" not in entry:
             continue
-        end = _parse_iso(entry.get("completedAt"))
+        end = _whole(_parse_iso(entry.get("completedAt")))
         if end is None:
             warnings.append(f"phaseSeconds: history entry {index} (phase {phase}) "
                             "has a completedAt that is not a timestamp; dropped")
             continue
-        if end < cursor:
+        if cursor is None:
+            pass  # no start: this entry only starts the next interval (BR-6)
+        elif end < cursor:
             warnings.append(f"phaseSeconds: history entry {index} (phase {phase}) "
                             "ends before the entry before it; dropped")
         elif entry.get("skipped") != "lite":
@@ -1325,13 +1336,18 @@ def cmd_record_cross_family(args):
 
 
 def cmd_record_phase(args):
+    if args.fresh and not args.start:
+        raise UsageError("--fresh goes with --start")
     if args.start:
         if args.phase is not None or args.name is not None:
             raise UsageError("--start takes no --phase or --name")
         result = {}
 
         def start(data):
-            if _parse_iso(data.get("startedAt")) is None:
+            if args.fresh:
+                data.pop("phaseHistory", None)
+                data.pop("agentUsage", None)
+            if args.fresh or _parse_iso(data.get("startedAt")) is None:
                 data["startedAt"] = _iso_now()
             result["at"] = data["startedAt"]
 
@@ -1462,6 +1478,7 @@ def _parser():
     ph.add_argument("--phase")
     ph.add_argument("--name")
     ph.add_argument("--start", action="store_true")
+    ph.add_argument("--fresh", action="store_true")
     au = sub.add_parser("record-agent-usage", add_help=False)
     au.add_argument("--state", required=True)
     au.add_argument("--entries", required=True)

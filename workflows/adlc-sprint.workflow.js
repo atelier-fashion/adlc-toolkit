@@ -4121,9 +4121,10 @@ function lessonsPrompt(id, worktree, repos, setName) {
       '    --fresh --format json --with-text',
       '',
       'Then, once that command has written the state file, stamp the start of this run (REQ-742',
-      'BR-9: the start of Phase 0\'s interval; it keeps a startedAt a resumed run already has).',
+      'BR-9: the start of Phase 0\'s interval). This leaf is a fresh run\'s, as its --fresh above',
+      'is, so --fresh also clears the phaseHistory and agentUsage an earlier run left (BR-10).',
       ...runOutcomeFenceLines(worktree),
-      '  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-phase --start \\',
+      '  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-phase --start --fresh \\',
       runOutcomeStateLine(state),
       'Its line is not part of your answer.',
     );

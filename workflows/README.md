@@ -260,8 +260,10 @@ Phases 0 to 7 completes, `markPhase()` dispatches one low-effort leaf that runs
 `emit-run-outcome.sh record-agent-usage` for that phase's leaves (the mark counted in it),
 then `record-phase`, against the primary-path state. A halted phase gets no mark; its leaves,
 and Phase 8's, are flushed by the post-terminal run-outcome leaf, which itself belongs to no
-phase. The Step-0 lessons leaf stamps `startedAt` with `record-phase --start` right after it
-creates the state file, so Phase 0's interval starts after the worktree exists. Each entry's
+phase. The Step-0 lessons leaf stamps `startedAt` with `record-phase --start --fresh` right
+after it creates the state file, so Phase 0's interval starts after the worktree exists, and
+a fresh run never inherits an earlier run's `phaseHistory` or `agentUsage` (a resume replays
+the leaf from the journal and changes nothing). Each entry's
 `tokens` is `null`: `agent()` returns the agent's text or schema object and no usage figure,
 and `budget.spent()` is shared by every concurrent agent, so no per-leaf figure exists to
 record (`leafTokens`). Only the preflight, the unblock scan, the marks and the run-outcome

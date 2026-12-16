@@ -3429,7 +3429,7 @@ test('REQ-742 runReq marks phases 0 to 7, and Phase 5 records one entry per leaf
   // record-agent-usage runs before record-phase in the one fence.
   assert.ok(p5.indexOf('record-agent-usage') < p5.indexOf('record-phase'));
   // The step-0 lessons leaf stamps the start, and the emit leaf flushes phase 8's leaves.
-  const starts = run.calls.filter((c) => /record-phase --start/.test(c.prompt)).map((c) => c.label);
+  const starts = run.calls.filter((c) => /record-phase --start --fresh/.test(c.prompt)).map((c) => c.label);
   assert.equal(starts.length, 1);
   assert.ok(labels.indexOf(starts[0]) < at(/ phase0-mark$/), `the start is stamped inside Phase 0: ${starts[0]}`);
   const emit = run.prompt(/ run-outcome$/);
