@@ -145,10 +145,11 @@ def _sibling(name):
     """``tools/delegate/<name>.py``, loaded by path, never by ``import``, so
     nothing on ``sys.path`` can shadow it (``cross_family._load_sibling``'s
     reason)."""
-    # One of six by-path loaders, kept alike: cross_family._load_sibling,
+    # One of eight by-path loaders, kept alike: cross_family._load_sibling,
     # _machine_config._model_family, run_outcome._sibling, arbiter._sibling,
-    # spec_attack._sibling and tools/adlc/harness_adapter.py's model_families. A fix
-    # to how one loads (or fails to) belongs in all six.
+    # spec_attack._sibling, innovate._sibling, innovate_gate._sibling and
+    # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or
+    # fails to) belongs in all eight.
     path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name + ".py")
     spec = importlib.util.spec_from_file_location("adlc_spec_attack_" + name, path)
     module = importlib.util.module_from_spec(spec)

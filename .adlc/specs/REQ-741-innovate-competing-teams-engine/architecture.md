@@ -664,3 +664,81 @@ The census also confirmed that `/manifest` reads only `feat/REQ-*` branches. The
   each other. Only the winner's tasks reach the REQ branch, so the collision never lands.
 - `existing: null` is allowed only with a reason, which `gate-check`'s pass line, the pick
   view and the report show.
+
+## Implementation notes
+
+Recorded by TASK-375 on the final tree (TASK-367 to TASK-374 committed, the AC-1 dogfood
+evidence committed at cf83279).
+
+**BR-24 census.** Every row of the census table above is applied or confirmed:
+
+- Applied: `AGENTS.md` (`- /innovate` in sorted position); `README.md` (an `/innovate`
+  row in the Skills table, the Workflows paragraph naming both workflow scripts); the
+  README's two hand-kept counts, reworded rather than re-measured (LESSON-403): the plugin
+  loader row now says "every root-level `<skill>/SKILL.md` directory (17 when this was
+  verified)", and the Codex catalog-budget row says the 17-skill, 6,107-character figure was
+  measured on 2026-10-31 and that later skills are not in it. No `codex` binary is on this
+  machine, so no sandbox re-measure was possible. `template-drift/SKILL.md` Step 3d now
+  iterates every toolkit `workflows/*.workflow.js` with `find`, plus `README.md`, and its
+  surface bullet and Step 3b's line name the glob. `init/SKILL.md`: the directory sketch adds
+  `adlc-innovate.workflow.js`, the customization line names `.adlc/workflows/*.workflow.js`,
+  and Step 5 adds `.adlc/specs/*/innovate-*.json`. `.gitignore` carries the same line.
+  `tools/dataset/classify.py` excludes `innovation-report.md` and `gate-manifest.json`; the
+  dogfood evidence is already excluded as a `dogfood-*/` capture. The loader comments in
+  `run_outcome.py`, `_machine_config.py`, `arbiter.py`, `cross_family.py` and
+  `spec_attack.py` say eight and name `innovate._sibling` and `innovate_gate._sibling`, as
+  the two new modules already did. `tools/delegate/README.md` gains a "Bake-off tools"
+  section. `.adlc/context/architecture.md` gains the bake-off's pipeline shape and a
+  cross-cutting bullet. `CHANGELOG.md` gains the REQ-741 entry.
+- Confirmed with no change, by the lints and suites passing: `templates/instructions/AGENTS.md`,
+  both plugin manifests (`manifest-parity`), the `/init` and `/template-drift`
+  sync-surface blocks (`sync-surface-parity`), the floors in the lint-skills tests, and
+  `fence_census.py --check` (the exec set is unchanged). Owned by earlier tasks and verified
+  here: the harness `agents.json` goldens (`adlc harness render --check`: 14 in parity),
+  `DISPATCHING_FILES`, `STOP_FILES` and `LANE_SITES` (lint-skills green), and
+  `workflows/README.md` and `workflows/tests/README.md`.
+- `/manifest` reads only `feat/REQ-*` branches. `test_innovate_census.py` runs its Step 2b
+  block as written on real remote-tracking refs and greps every name `innovate.branch_name`
+  can make with its pattern (AC-32).
+
+**Dogfood (AC-1).** The orchestrator ran it interactively on Claude Code, through the
+Agent route, on a fixture repo, and committed the evidence under `dogfood-innovate/`. The
+gate passed on the first attempt, all three entries survived, every scorecard value was
+checked, and the operator's pick matched the recommendation. The fixture's config disabled
+the spec attack (`skipped` / `disabled-by-config`, which `phase1-done` accepts), so the
+dogfood does not exercise REQ-740's attack inside a bake-off. Phase 5 onward was not run on
+the fixture; the evidence ends at the hand-off. `test_dogfood_evidence_scorecard_is_cited`
+replays the recorded comparator reply through `check_score_reply` and `build_scorecard` and
+`innovate.py scorecard --print` over the recorded state, and passes.
+
+**Deviations.**
+
+- The dogfood test's replay does not re-check citations against git: the fixture repo is
+  not in the evidence. It rebuilds values, order, totals and the recommendation from the
+  recorded reply, with each citation's result taken from the recorded scorecard. That is
+  exact when the record is self-consistent, because the real checker is deterministic per
+  (stance, token).
+- Merging `origin/main` (dfcd8d4) brought `.adlc/knowledge/proposals/proceed-efficiency.md`,
+  which `classify.py` did not map, so `test_current_tree_fully_classified` failed on the
+  merged tree. That was main's gap, fixed here with one `EXCLUSIONS` row for
+  `^\.adlc/knowledge/proposals/` (a process proposal is a design note ahead of any REQ).
+- Fixed after the dogfood: the team prompt now names the toolkit's
+  `agents/pipeline-runner.md` by absolute path on an `AGENT FILE:` line
+  (`innovate.TEAM_AGENT_FILE`), and the attack's reply contract in
+  `innovate/references/teams-and-pick.md` says that a reply with any unlisted key is
+  refused and never sent again.
+
+**Final-tree suites**, on the tree with `origin/main` (dfcd8d4) merged:
+
+| Suite | Result |
+|---|---|
+| `python3 tools/lint-skills/check.py` | pass (rc 0) |
+| `pytest tools/lint-skills/tests` | 1574 passed, 19 skipped |
+| `pytest tools/dataset/tests` | 460 passed, 4 skipped |
+| `pytest tools/delegate/tests` | 2050 passed, 18 failed, 5 skipped. The 18 are in `test_complete.py` (12), `test_differential_oracle.py`, `test_pre_req_gate_parity.py` and `test_print_gate.py` (2 each), and fail the same way on `main` in this container; none touches REQ-741 code |
+| `pytest tools/launch/tests` | 516 passed, 1 failed (`test_quickstart_e2e::test_child_environment_holds_only_the_allowlist`, the container's locale variables, failing on `main` too) |
+| `pytest tools/adlc/tests` | the files REQ-741 touches or that render its agents (`test_agents_render`, `test_exec_docs`, `test_exec_launch`, `test_harness`, `test_harness_adapters`, `test_harness_codex`, `test_harness_framework`, `test_harness_copilot_render`): 511 passed, 9 failed. All 9 fail on `main` too: the six `test_exec_launch` `[copilot]` cases, `test_straggler_sweep_is_scoped_to_its_own_run`, `test_bug287_the_old_line_is_the_one_that_fails` and `test_template_deleted_and_unreferenced` (a stale `__pycache__`). The whole 5,096-test suite runs about two hours single-threaded here, so it was not run end to end |
+| `node --test workflows/tests/*.test.js` | 174 passed |
+| `bash partials/tests/run.sh` | 127 FAIL lines, all in cases that fail on `main` in this container: the id-allocation race and reservation-recheck cases (timing- and remote-dependent) and two `plugin-route` cases, `case_template_drift_names_plugin_version` and `case_no_skills_symlink_reads`, which fail identically on `main`; `intake.test.sh` and `cross-family-review.test.sh` pass |
+| `python3 tools/adlc/fence_census.py --check` (exec census goldens) | pass (rc 0) |
+| `claude plugin validate .claude-plugin/plugin.json --strict` and `claude plugin validate . --strict` | both pass |

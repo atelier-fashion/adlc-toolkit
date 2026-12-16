@@ -853,10 +853,11 @@ def _model_family():
     for the reason ``forge_config._loader`` gives: a by-path load shadows
     nothing and is shadowed by nothing on ``sys.path``.
     """
-    # One of six by-path loaders, kept alike: cross_family._load_sibling,
-    # run_outcome._sibling, arbiter._sibling, spec_attack._sibling and
+    # One of eight by-path loaders, kept alike: cross_family._load_sibling,
+    # run_outcome._sibling, arbiter._sibling, spec_attack._sibling,
+    # innovate._sibling, innovate_gate._sibling and
     # tools/adlc/harness_adapter.py's model_families. A fix to how one loads (or
-    # fails to) belongs in all six.
+    # fails to) belongs in all eight.
     if _model_family_cache:
         return _model_family_cache[0]
     import importlib.util

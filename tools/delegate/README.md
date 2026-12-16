@@ -472,6 +472,26 @@ rather than redacted, because the redaction chain would rewrite a slug such as
 `task-ordering-race` (it contains `sk-` and twenty more characters).
 `emit-telemetry.sh` and `check-delegation.sh` are not involved.
 
+## Bake-off tools (REQ-741)
+
+`/innovate REQ-xxx` runs competing teams on one validated spec. The models draft
+the brief, write the gate suite, build the entries and judge them. These two
+tools decide everything with a right answer. Like the run-outcome tools they need
+only the system `python3` (stdlib), and they work with delegation off. Both keep
+their record in the `innovate` object of the primary-path `pipeline-state.json`,
+and every subcommand except `preflight`, `brief` and `roster` takes `--state <that
+file>`. Each module's docstring is the full reference.
+
+| Tool | Role |
+|---|---|
+| `innovate.py` | The bake-off record and its lifecycle. **Refusals:** `preflight` (BR-1, BR-7, BR-22: the REQ id, a non-interactive caller, a harness with no subagent dispatch, a cross-repo config, a complete or in-flight REQ, phases past 1), `brief` (every missing or bad field of `## Innovation Brief`), `roster` (`innovate.teams`, refused outside 2 to 4, never clamped). **Halts:** `begin`, `halt`, `answer` (refused unless its key is the pending halt, LESSON-959), `resume`. **Setup:** `start`, `phase1-plan`, `rewind`, `phase1-done`, `cost`, `prepare-gate`, `prepare-teams`. **Teams:** `team-prompt`, `check-prompts` (no prompt names another team's worktree or branch), `teams-todo`, `team-done`. **The mark** `/proceed` and `/sprint` honour: `guard`, `stop`, `release`, `status`, `branches`. **Judging:** `mechanical-done`, `attack` (the adversary's diff-lens reply), `scorecard` (checks every citation, ranks `unverified` values last, computes totals and the recommendation; `--print` shows the side-by-side table). **The end:** `pick`, `ship` (a fast-forward of the REQ branch, then Phases 2 to 4 recorded), `findings`, `report` (`innovation-report.md`), `cleanup` (removes a worktree only when its branch is on `origin` at its local head), `finish`. Runs `git` only, as an argv list with no shell. |
+| `innovate_gate.py` | The only toolkit code that runs a test or benchmark. `gate-check` runs the tester's suite on the gate commit and refuses it as a gate when a test passes, cannot load, is skipped or is not an assertion failure, or when the manifest and the commit disagree; on a pass it records the gate and a baseline of the existing suite. `entry-check --stance N` runs the mechanical gate on one entry and eliminates it with `gate-files-changed`, `acceptance-failed`, `existing-tests-failed` or `benchmark-failed`, or records it `surviving`. It reads `gate-manifest.json` with `git cat-file` at the gate commit, never from a worktree an entry controls, and runs the commands it names with no shell. |
+
+Exit codes follow `spec_attack.py` in both: **0** ok; **1** a refusal, a failed
+check or an elimination, one reason per line; **2** usage, a state file that cannot
+be read or written, or a step out of order; **3** an invalid model reply
+(`innovate.py attack` and `scorecard` only).
+
 ## CLAUDE.md routing block
 
 `install.sh` appends the canonical routing block to `~/.claude/CLAUDE.md`, and

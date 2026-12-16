@@ -1,7 +1,7 @@
 ---
 id: TASK-375
 title: "BR-24 census, docs, dataset classification, final-tree suites and the dogfood run"
-status: draft
+status: complete
 parent: REQ-741
 created: 2026-12-15
 updated: 2026-12-15
