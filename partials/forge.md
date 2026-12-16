@@ -76,7 +76,49 @@ time, never echoed, logged, or sent to telemetry.
 
 The GitHub backend is **byte-compatible** with the pre-migration direct `gh pr`
 calls (BR-3): the same command and flags, so existing GitHub installs see zero
-behavior change.
+behavior change. That holds wherever GitHub answers GraphQL; where it is refused, each
+op answers through REST (next section).
+
+## The GitHub REST route (BUG-332)
+
+Every `gh pr` subcommand speaks GraphQL, and Claude Code cloud sessions refuse GraphQL:
+
+```
+HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...). …
+```
+
+So each GitHub op runs its `gh pr` command first and, when that call fails with this
+refusal, runs the same op **once** through `gh api` REST. The refusal comes before GitHub
+does anything, so a create, a merge or a comment is never done twice. Wherever GraphQL
+answers, nothing changes: one `gh pr` call, its bytes (BR-3).
+
+| Op | REST route |
+|---|---|
+| `pr_create` | `POST repos/{o}/{r}/pulls` (`-F draft=true` for `--draft`); prints `url=` and `state=OPEN` |
+| `pr_ready` | reads the PR, then the session's CCR route `POST …/pulls/{n}/ccr/ready_for_review` when it is a draft. There is no public REST route: where the CCR route is absent it answers 404, reported as `feature-unsupported`, not `pr-not-found` |
+| `pr_edit` | `PATCH repos/{o}/{r}/pulls/{n}`; prints the PR's URL, as `gh pr edit` does |
+| `pr_view` | `GET repos/{o}/{r}/pulls/{n}` (plus `…/files` for `files`). `--fields` prints the same key=value lines; `--json [-q\|--jq]` prints what `gh pr view` prints |
+| `pr_list` | `GET repos/{o}/{r}/pulls?state=…`, a page of 100 at a time and at most 10, filtered by `--head`, `--base`, `--author`, `--label`, `--draft` and the state before `--limit` applies, as gh does; `--json` is required |
+| `pr_merge` | `PUT repos/{o}/{r}/pulls/{n}/merge`, `--match-head-commit` as `sha`; its re-reads go through `adlc_forge_pr_view`, so they take the route too. `--auto` and `--admin` are refused |
+| `pr_comment` | `POST repos/{o}/{r}/issues/{n}/comments` |
+| `pr_checks` | the head commit's `check-runs` and `status`, the two kinds `gh pr checks` lists, with gh's buckets; the same `checks=` contract and exit statuses |
+
+A ref is read as gh reads one: a number, `#number`, a PR URL (its host and repository
+win) or a branch, and `-R`/`--repo` names the repository; otherwise `gh api` resolves
+`{owner}/{repo}` from the working directory and `GH_REPO`, as `gh pr` does.
+
+**Shape-compatible, not byte-identical.** `pr_view --json` and `pr_list --json` build gh's
+field names from the REST object with `gh api --jq` (`url` from `html_url`, `state` from
+`state` and `merged_at`, `mergeCommit` as `{oid}`, `mergeable` and `mergeStateStatus` in
+gh's spelling, and so on), and apply the caller's own `--jq` program after it, so callers
+run unchanged. `gh api` writes `<`, `>` and `&` inside a JSON string as `\u003c`, `\u003e`
+and `\u0026`, which `gh pr view` does not. A field, flag or form the route cannot map
+(`reviewDecision`, `--web`, a list without `--json`) is refused with `feature-unsupported`,
+never dropped.
+
+**`ADLC_FORGE_GH_API`.** Unset, the route is taken after a refusal. `rest` skips the
+GraphQL call; `graphql` never takes the route, and the refusal reaches the caller as
+`api-refused`. Like every `ADLC_FORGE_*` name, a fence the exec engine runs may not set it.
 
 ### A refused merge (BUG-313)
 
@@ -155,7 +197,7 @@ Failure: a non-zero return plus
 
 ```
 error_class=<auth-missing|pr-not-found|pr-already-exists|merge-blocked-by-policy|
-             feature-unsupported|local-git|network>
+             feature-unsupported|local-git|api-refused|network>
 raw=<verbatim backend stderr, one raw= line per stderr line>
 ```
 
@@ -193,6 +235,24 @@ Consequences for anyone editing the classifier:
   treats as a wrong value to correct. They now fall to the default, and
   `fence-run`'s PR read counts any exit of 126, 127 or above 128 as unverified
   before it looks at the class.
+
+**`api-refused` is a refusal by policy, and no retry gets past it (BUG-332).** Two
+sentences carry it, both from a Claude Code cloud session's GitHub proxy, both measured
+2026-12-16:
+
+| Words | Before BUG-332 |
+|---|---|
+| `HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API …` | `network` |
+| `GitHub access to this repository is not enabled for this session. … with credentials. (HTTP 403)` | `auth-missing`, by its word "credentials" |
+
+Each GitHub op answers the first through REST (above), so a caller meets the class from
+the second, from a caller that sets `ADLC_FORGE_GH_API=graphql`, or from an
+op whose REST call is refused the same way. A caller never retries it: `/proceed` Phase 7
+ends its CI wait at once as `ci-unread`, and Step 0 item 8a stops without its second run.
+The arm is tried first, before `pr-already-exists`: a policy refusal means the request
+never reached GitHub, so no other class can be true of it, and its sentences name pull
+requests, merges, drafts and credentials, which later arms match. Both signatures hold
+spaces, so no quoted ref can forge them (LESSON-904).
 
 **`pr-already-exists` is the caller's own PR, not a failure to retry (BUG-292).** A
 forge holds one open PR for a head and base, and refuses a second.

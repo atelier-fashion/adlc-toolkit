@@ -74,6 +74,20 @@ A patch release for the Hugging Face Space. Its first live check, on the v6.0.1 
 
 - **BUG-329:** the Hugging Face Space's intake runs again. It forced a tool call with `tool_choice`, and `claude-sonnet-5-5`, the model in `space/config.json`, answers that with HTTP 400, so every run with a key failed before the model ran. The request now asks for structured output (`output_config.format` with a JSON schema), and the page reads the result from the reply's text block. A refusal is reported as one. A key made outside an Anthropic workspace is now reported as an invalid key, with the step that fixes it, instead of as an unclassified error that told the visitor to add a header.
 
+- **BUG-332:** the forge adapter's GitHub PR operations work in a Claude Code cloud
+  session. Every `gh pr` subcommand is GraphQL, which those sessions refuse with HTTP 403,
+  so creating, reading, editing, readying, merging and commenting on a PR, and reading its
+  CI, all failed there. Each GitHub op still runs its `gh pr` command first, unchanged
+  wherever GraphQL answers, and after that refusal runs once more through `gh api` REST,
+  with the same output contract (`partials/forge.md` "The GitHub REST route").
+  `ADLC_FORGE_GH_API=rest` skips the GraphQL call, `=graphql` never leaves it. The refusal
+  used to read `error_class=network`, the class that invites a retry; it is now
+  `api-refused`, an eighth class, and so is the proxy's refusal of a repository outside
+  the session's scope, which read `auth-missing`. `/proceed` Phase 7 ends its CI wait at
+  the first `api-refused` read as `ci-unread`, and Step 0's draft-PR fence treats it as a
+  blocker without a second run. The exec engine's fence census now lists `gh api` in the
+  forge fences' reach; no route changed.
+
 ## [6.0.1] — 2026-12-11
 
 Plugin: `adlc@adlc-toolkit` 6.0.1 (`claude plugin update adlc@adlc-toolkit`).

@@ -158,12 +158,13 @@ The op set is `adlc_forge_pr_{create,ready,edit,view,list,merge,comment,checks}`
 `checks=<pass|fail|pending|none>` and one `check=<state>` TAB `<name>` line per
 check, and a caller that wants a settled verdict reads again later. The
 GitHub backend (`gh`) is byte-compatible with the previous direct calls; the Azure
-DevOps backend uses `az repos`. Provider resolution is per-project `.adlc/config.yml`
+DevOps backend uses `az repos`. Where GitHub refuses GraphQL (Claude Code cloud
+sessions), each GitHub op answers through `gh api` REST instead (BUG-332). Provider resolution is per-project `.adlc/config.yml`
 `forge.provider` > machine config > `auto` (origin-URL detection; unrecognized host
 fails loud). Results/errors are normalized to one vocabulary (`state ∈
 {OPEN,MERGED,CLOSED}`; error classes `auth-missing` | `pr-not-found` |
 `pr-already-exists` | `merge-blocked-by-policy` | `feature-unsupported` | `local-git` |
-`network`, with raw backend stderr
+`api-refused` | `network`, with raw backend stderr
 preserved beneath the class). `forge.auth` stores a credential **source name** only
 (`gh`/`az`/an env-var NAME holding a PAT) — never a key value (a key-shaped value is
 refused). Two `gh` calls stay direct on purpose: `gh pr diff` (a local read-only
