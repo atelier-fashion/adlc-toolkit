@@ -1,7 +1,7 @@
 ---
 id: BUG-332
 title: "The forge adapter's GitHub backend runs every PR operation through GraphQL, which Claude Code cloud sessions refuse, and it reports the refusal as a transient `network` error"
-status: open
+status: resolved
 severity: high
 created: 2026-12-16
 updated: 2026-12-16
@@ -216,3 +216,9 @@ when regression tests are off for the project)
 - `harness/{antigravity,claude,codex,copilot}/exec-fence-census.json` — regenerated reach
 - `CHANGELOG.md` — Unreleased, Fixed
 - `.adlc/bugs/BUG-332-forge-adapter-graphql-refused-in-cloud-sessions.md` — this report
+
+## Deployment
+
+- Merged as #449 (`e6b1779`). The fix is in `partials/forge.sh` and the `/proceed` companions, which ship with the toolkit, so there is no deploy target. It reaches users with the next release, and vendored copies reach them through `/template-drift`.
+- Regression tests: off for this project (no `.adlc/config.yml`). Section 13 of `partials/tests/forge.test.sh` covers the bug anyway, with 53 cases that cite BUG-332.
+- Lesson: LESSON-962.

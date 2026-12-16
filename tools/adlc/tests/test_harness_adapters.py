@@ -517,14 +517,14 @@ def test_harness_render_user_scope_writes_copies_project_scope_does_not(tmp_path
         os.path.join(os.environ["HOME"], ".copilot"))
     proc = run_cli(["harness", "render", "--harness", "copilot", "--scope", "user"], proj)
     assert proc.returncode == 0, proc.stderr
-    assert len(os.listdir(os.path.join(os.environ["HOME"], ".copilot", "agents"))) == 21
+    assert len(os.listdir(os.path.join(os.environ["HOME"], ".copilot", "agents"))) == len(agents_render._SHIPPED_DEFAULTS)
 
 
 def test_install_writes_user_surfaces_only(tmp_path, sandbox):
     proj = git_repo(tmp_path / "proj")
     proc = run_cli(["harness", "install", "--harness", "copilot"], proj)
     assert proc.returncode == 0, proc.stderr
-    assert len(os.listdir(os.path.join(os.environ["HOME"], ".copilot", "agents"))) == 21
+    assert len(os.listdir(os.path.join(os.environ["HOME"], ".copilot", "agents"))) == len(agents_render._SHIPPED_DEFAULTS)
     assert sorted(os.listdir(os.path.join(os.environ["HOME"], ".copilot"))) == ["agents"]
     assert os.listdir(str(proj)) == [".git"]
     # A via: adapter has no user surface of its own: nothing to write.

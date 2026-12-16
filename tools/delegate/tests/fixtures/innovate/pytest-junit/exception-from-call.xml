@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="2" skipped="0" tests="2" time="0.001" timestamp="2026-12-15T00:00:00.000000+00:00" hostname="host"><testcase classname="tests.acceptance.test_call" name="test_module_not_found_in_body" time="0.001"><failure message="ModuleNotFoundError: No module named 'pkg_that_does_not_exist'">def test_module_not_found_in_body():
+&gt;       import pkg_that_does_not_exist  # noqa: F401
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       ModuleNotFoundError: No module named 'pkg_that_does_not_exist'
+
+tests/acceptance/test_call.py:2: ModuleNotFoundError</failure></testcase><testcase classname="tests.acceptance.test_call" name="test_type_error_in_body" time="0.001"><failure message="TypeError: object of type 'NoneType' has no len()">def test_type_error_in_body():
+&gt;       assert len(None) == 1
+               ^^^^^^^^^
+E       TypeError: object of type 'NoneType' has no len()
+
+tests/acceptance/test_call.py:6: TypeError</failure></testcase></testsuite></testsuites>

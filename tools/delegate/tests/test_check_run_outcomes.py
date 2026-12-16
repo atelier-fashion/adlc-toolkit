@@ -607,3 +607,110 @@ def test_adversary_block_alone_and_never_from_a_repo_named_adversary(tmp_path):
     # a record spec_attack.py would not have written still counts as a run, and nothing else
     odd = run(tmp_path, [_adv_line("REQ-705", {"status": "ran"})])
     assert odd.stdout.split("\n\n")[1].splitlines()[2] == "1\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t0\t-"
+
+
+# --- REQ-741 BR-21 / ADR-10: the innovate object, read by nothing ---------------------
+
+def _innovate(status, stances=("minimal", "ideal", "invert"), entries=None, **extra):
+    """An `innovate` record as innovate.py writes it."""
+    record = {"version": 1, "status": status, "stage": "done", "run": 1, "pending": None, "halts": {},
+              "stances": [{"name": name, "directive": "d"} for name in stances],
+              "entries": entries or {}, "history": []}
+    record.update(extra)
+    return record
+
+
+def _inn_line(req, innovate, attack=None, reviews=None, passes=None, terminal="merged", reason="",
+              classes=(), version="5.9.0", when=None):
+    """A line built by the emitter from a REQ-741 state: its `innovate` record (or none, when
+    ``innovate`` is None) beside a spec attack, a cross-family review and arbiter passes."""
+    state = {"req": req, "harness": {"version": version, "sha": "c013262"},
+             "verify": {"findings": [{"severity": "Major", "class": c, "title": c} for c in classes],
+                        "loops": 1 if classes else 0},
+             "validateAttempts": {"phase1": 2}}
+    if innovate is not None:
+        state["innovate"] = innovate
+    if attack is not None:
+        state["specAttack"] = attack
+    if reviews is not None:
+        state["crossFamilyReview"] = reviews
+    if passes is not None:
+        state["arbiter"] = {"passes": passes, "observations": []}
+    rec = RO.build_record(state, terminal, "solo", reason=reason, now=when or NOW)
+    rec["req"] = req
+    return RO.encode(rec)
+
+
+def test_readers_unchanged_with_innovate_object(tmp_path):
+    """REQ-741 AC-20 / ADR-10: check-run-outcomes.sh, unchanged, reads the same table, the
+    same adversary, cross-family and arbiter blocks and the same recurrence report from lines
+    that carry the `innovate` object beside `adversary` and `arbiter` as from the same lines
+    without it. Its stances are named `status`, `adversary` and `arbiter` on purpose, and a
+    stop is a `failed` solo line: none of it is read as anything else (must-not-fire)."""
+    reviews = {"api": {"status": "ran"}, "web": {"status": "skipped", "reason": "same-family"}}
+    passes = [_ran(1, upheld=1, refuted=2), _skip(2, "no-blocking-findings")]
+    odd = ("status", "adversary", "arbiter")
+    shipped = _innovate("shipped", stances=odd,
+                        entries={"status": {"state": "runner-up"}, "adversary": {"state": "winner"},
+                                 "arbiter": {"state": "eliminated", "eliminationReason": "no-output"}},
+                        scorecard={"recommendation": "tie", "tie": ["status", "adversary"]},
+                        pick={"stance": "adversary", "match": "overridden"})
+    stopped = _innovate("stopped", entries={"minimal": {"state": "eliminated",
+                                                        "eliminationReason": "build-failed"}},
+                        stopReason="no-survivors", outcome="stopped")
+    held = _innovate("in-progress", stances=odd)
+    assert RO.build_record({"innovate": shipped}, "merged", "solo", now=NOW)["innovate"] == {
+        "run": "r1", "stances": "status,adversary,arbiter",
+        "entries": "status:runner-up;adversary:winner;arbiter:eliminated:no-output",
+        "recommendation": "tie:status,adversary", "pick": "adversary", "match": "overridden",
+        "outcome": "shipped"}
+
+    def lines(with_innovate):
+        i = (lambda value: value) if with_innovate else (lambda value: None)
+        return [
+            # an earlier line for REQ-801 that the later one replaces
+            _inn_line("REQ-801", i(held), attack=_skipped("invalid-output"), terminal="blocked",
+                      reason="other"),
+            _inn_line("REQ-801", i(shipped), attack=_attack("found problems", ("major", "fixed")),
+                      reviews=reviews, passes=passes, classes=("a-class",)),
+            _inn_line("REQ-802", i(stopped), attack=_attack("could not find a problem"),
+                      passes=[_ran(1, upheld=3)], terminal="failed", reason="other"),
+            _inn_line("REQ-803", i(held), reviews={"arbiter": {"status": "ran"}},
+                      passes=[_skip(1, "subagent-mode")]),
+            _inn_line("REQ-804", i(shipped), terminal="blocked", reason="merge-conflict",
+                      classes=("a-class", "b-class")),
+            # outside the window: not counted
+            _inn_line("REQ-805", i(shipped), attack=_attack("found problems", ("critical", "fixed")),
+                      when=NOW - datetime.timedelta(days=30)),
+        ]
+
+    log = PRE_REQ723_LOG + lines(True)
+    assert sum('"innovate":{' in entry for entry in log) == 6
+    assert all(entry.index('"innovate":{') < entry.index('"adversary":{')
+               for entry in log if '"innovate":{' in entry and '"adversary":{' in entry)
+    out = run(tmp_path, log)
+    without = run(tmp_path, PRE_REQ723_LOG + lines(False))
+    assert out.returncode == 0 and without.returncode == 0, (out.stderr, without.stderr)
+    assert (out.stdout, out.stderr) == (without.stdout, without.stderr)
+    table, adversary, cross, arbiter = out.stdout.split("\n\n")
+    assert out.stdout.startswith(PRE_REQ722_SUMMARY), "the table's old rows are unchanged"
+    # the status fields: REQ-802's stop is the one failed line, REQ-804 the one blocked
+    assert table.splitlines()[-1] == "5.9.0\t4\t2\t0\t1\t1\t1.00\t0.50\t0\t3\t0\t0\ta-class=2,b-class=1\t0"
+    assert adversary.splitlines() == ["Adversary:", ADVERSARY_HEADER,
+                                      "2\t2\t0\t1\t0\t1\t0\t1\t0\t0\t0\t0\t-"]
+    assert cross.splitlines() == ["Cross-family:", CROSS_HEADER,
+                                  "5\t8\t4\t4\t3\t2\t1\t1\tsame-family=2,no-binary=1,subagent-mode=1"]
+    assert arbiter.splitlines() == ["Arbiter:", ARBITER_HEADER,
+                                    "3\t4\t4\t0\t2\t0\t0\t2\tno-blocking-findings=1,subagent-mode=1"]
+    for shell in ("sh", "dash", "bash", "zsh"):
+        if shutil.which(shell) is not None:
+            assert run(tmp_path, log, shell=shell).stdout == out.stdout, shell
+    # the recurrence report is the class report it always was
+    rec = run(tmp_path, log, "--recurrence", "--reqs", "REQ-801,REQ-804,REQ-806")
+    assert rec.stdout == run(tmp_path, PRE_REQ723_LOG + lines(False), "--recurrence", "--reqs",
+                             "REQ-801,REQ-804,REQ-806").stdout
+    assert rec.stdout.splitlines()[0] == "a-class\t2\t3\treviewer"
+    # a line whose only object is `innovate` adds no block at all
+    alone = run(tmp_path, [_inn_line("REQ-806", stopped, terminal="failed", reason="other")])
+    assert "\n\n" not in alone.stdout and alone.stdout == run(
+        tmp_path, [_inn_line("REQ-806", None, terminal="failed", reason="other")]).stdout

@@ -5,6 +5,7 @@
   "architecture-mapper.agent.md": "read, search",
   "architecture-reviewer.agent.md": "read, search, execute",
   "code-quality-auditor.agent.md": "read, search, execute",
+  "comparator.agent.md": "read, search, execute",
   "convention-auditor.agent.md": "read, search, execute",
   "correctness-reviewer.agent.md": "read, search, execute",
   "cross-family-reviewer.agent.md": "execute",
@@ -19,5 +20,6 @@
   "reflector.agent.md": "read, search, execute",
   "security-auditor.agent.md": "read, search, execute",
   "task-implementer.agent.md": null,
-  "test-auditor.agent.md": "read, search, execute"
+  "test-auditor.agent.md": "read, search, execute",
+  "tester.agent.md": null
 }

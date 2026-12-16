@@ -82,6 +82,7 @@ If a `CLAUDE.md`, `README.md`, or `package.json` exists, extract this info from 
     reflector.md
   workflows/             # Copies of $ADLC_TOOLKIT_ROOT/workflows/ RUNTIME files only — Dynamic Workflow scripts used by the workflow engine
     adlc-sprint.workflow.js   # ONE self-contained file: meta first, schemas + pure helpers inlined behind // ==== BEGIN/END PURE ==== (runtime has no require)
+    adlc-innovate.workflow.js # the /innovate teams' parallel dispatch, self-contained the same way
     README.md            # NOTE: workflows/tests/ is intentionally NOT copied — those are toolkit-internal node:test files (CommonJS require) that break Jest in "type":"module" consumer repos (see Step 6)
 ```
 
@@ -159,6 +160,9 @@ Add the following entries to the project's `.gitignore` (create it if it doesn't
 
 # /proceed Phase-1 spec-attack reply, dispositions and verdicts (REQ-740): raw model output, kept for a resume
 .adlc/specs/*/adversary-*.json
+
+# /innovate tester notes, attack replies and comparator reply (REQ-741): raw model output, kept for a resume
+.adlc/specs/*/innovate-*.json
 
 # ADLC ID counters are global (${ADLC_HOME:-$HOME/.claude}/.global-next-req, .global-next-bug and .global-next-lesson) — not per-project
 # Legacy per-project counters (deprecated, no longer read/written — ignored if present)
@@ -248,7 +252,7 @@ if grep -q '"jest"' package.json 2>/dev/null || find . -maxdepth 1 -name 'jest.c
 fi
 ```
 
-If the user has previously made intentional customizations to their local `.adlc/ETHOS.md`, `.adlc/templates/*.md`, `.adlc/partials/*.sh`, `.adlc/agents/*.md`, or `.adlc/workflows/adlc-sprint.workflow.js`, confirm before overwriting. Use `/template-drift` to surface what differs (it also flags a stale `.adlc/workflows/tests/` left by an older `/init` — the Jest landmine fixed above). Typical drift (stale copies) should be overwritten silently.
+If the user has previously made intentional customizations to their local `.adlc/ETHOS.md`, `.adlc/templates/*.md`, `.adlc/partials/*.sh`, `.adlc/agents/*.md`, or `.adlc/workflows/*.workflow.js`, confirm before overwriting. Use `/template-drift` to surface what differs (it also flags a stale `.adlc/workflows/tests/` left by an older `/init` — the Jest landmine fixed above). Typical drift (stale copies) should be overwritten silently.
 
 #### Vendored sync surfaces (drift-detection contract with `/template-drift`)
 

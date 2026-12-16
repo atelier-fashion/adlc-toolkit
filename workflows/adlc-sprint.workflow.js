@@ -476,17 +476,29 @@ function answerFor(ans, token) {
   return typeof ans[token] === 'string' ? ans[token] : undefined;
 }
 
+// INNOVATE_MARKS — the `innovate.status` values that hold a REQ for its bake-off
+// (REQ-741 BR-3, ADR-7): the Preflight agent copies the status from the REQ's
+// primary-path pipeline-state.json when it is one of these, and selectEligible
+// excludes the REQ whatever `eligible` says. tools/delegate/innovate.py's
+// MARK_STATUSES and tools/adlc/sprint_exec.py's INNOVATE_MARKS are the same set;
+// tools/delegate/tests/test_innovate_mark_parity.py holds the three equal.
+const INNOVATE_MARKS = Object.freeze(['in-progress', 'stopped']);
+
 // selectEligible — pure JS Preflight selection: from the eligibility records the
 // agent returned, keep ONLY the eligible REQs (in the agent's ranked order), then
 // apply the max-`max` concurrency bound AFTER eligibility (BR-12) so an eligible
-// REQ is never silently dropped before it is scored. Returns the deterministic
-// split the top-level block then logs over:
+// REQ is never silently dropped before it is scored. A record whose `innovate` is
+// one of INNOVATE_MARKS is ineligible, with the reason `innovate run <status>`,
+// even when the agent said `eligible: true` (REQ-741 BR-3, ADR-7). Returns the
+// deterministic split the top-level block then logs over:
 //   { todo: record[],      // the first `max` eligible REQs — these run
 //     dropped: string[],   // ids of eligible REQs deferred by the max-N bound
 //     ineligible: record[] // the not-eligible records (surfaced with reasons) }
 // No Date.now / Math.random / fs. (BR-12, AC-8)
 function selectEligible(reqs, max) {
-  const all = reqs || [];
+  const all = (reqs || []).map((r) => (r && INNOVATE_MARKS.includes(r.innovate)
+    ? { ...r, eligible: false, reason: `innovate run ${r.innovate}` }
+    : r));
   const eligible = all.filter((r) => r.eligible);
   const todo = eligible.slice(0, max);
   const dropped = eligible.slice(max).map((r) => r.id);
@@ -2667,7 +2679,7 @@ function testsGateCombine(reports) {
 if (typeof module !== 'undefined') module.exports = {
   REPOS, VERDICT, TASKS, FINDINGS, CANDIDATES, PRS, TERMINAL, REVIEWER_DIMENSIONS, PANEL_DIMENSIONS,
   blocked, failed, terminalValue, ANSWER_TOKENS, answerFor,
-  selectEligible, liteFallbackNotice, orderByTier,
+  INNOVATE_MARKS, selectEligible, liteFallbackNotice, orderByTier,
   dedupeAndRank, dedupeKey, cmp, hasSource, sourcesOf,
   validateCitations, sanitizeDescription, candidatesByDimension,
   reflectorQuestions, fixedPairs, mergeReverified, panelMembers,
@@ -2755,6 +2767,9 @@ const ELIGIBILITY_SCHEMA = {
           touchedRepos: { type: 'array', items: { type: 'string' } },
           // REQ-652: the spec's lane. Optional; absent means full.
           lane: { type: 'string', enum: ['lite', 'full'] },
+          // REQ-741 BR-3: the bake-off mark, copied from the primary-path state.
+          // Optional; absent means no mark. selectEligible enforces it. (ADR-7)
+          innovate: { type: 'string', enum: [...INNOVATE_MARKS] },
         },
       },
     },
@@ -3547,6 +3562,14 @@ function preflightPrompt(reqs) {
     '    requirement.md frontmatter. Omit it when the key is absent (absent means',
     '    full). This engine runs a lite REQ on the full lane, whose Phase 1',
     '    validates it and whose Phase 2 writes the tasks. (REQ-652 BR-16)',
+    '  - innovate (optional): read the REQ\'s pipeline-state.json in the primary',
+    '    repo\'s own checkout (<repoRoot>/.adlc/specs/<REQ dir>/pipeline-state.json,',
+    '    never a worktree copy). When it has an `innovate` object whose `status` is',
+    `    one of ${INNOVATE_MARKS.map((m) => `"${m}"`).join(' or ')}, copy that status here: a`,
+    '    bake-off holds the REQ, whatever its status and however long its phase has',
+    '    not moved, and the script excludes it. Omit the field otherwise. If that',
+    '    file exists and does not parse, report the REQ not eligible with the reason.',
+    '    (REQ-741 BR-3)',
     '',
     'Rank eligible REQs in a sensible order (e.g. fewest blockers first). Return',
     'ONLY the schema object — do not create worktrees or modify anything here.',

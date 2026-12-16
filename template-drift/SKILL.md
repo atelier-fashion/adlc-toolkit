@@ -20,7 +20,7 @@ deliberately does NOT copy.
 - `partials` — `.adlc/partials/*.sh` vs `$ADLC_TOOLKIT_ROOT/partials/*.sh` (Step 3, partials-posture)
 - `agents` — `.adlc/agents/*.md` vs `$ADLC_TOOLKIT_ROOT/agents/*.md` (Step 3f, partials-posture)
 - `ethos` — `.adlc/ETHOS.md` vs `$ADLC_TOOLKIT_ROOT/ETHOS.md` (Step 3c, template-posture + missing-principle)
-- `workflow-runtime` — `.adlc/workflows/adlc-sprint.workflow.js` + `README.md` vs `$ADLC_TOOLKIT_ROOT/workflows/` (Step 3d, partials-posture)
+- `workflow-runtime` — `.adlc/workflows/*.workflow.js` + `README.md` vs `$ADLC_TOOLKIT_ROOT/workflows/*.workflow.js` + `README.md` (Step 3d, partials-posture)
 - `workflow-test-landmine` — stale `*.test.js`/`*.spec.js` under `.adlc/` from an older `/init` (Step 3b, always stale; template-drift-only)
 - `harness-config` — the rendered project layer (`.claude/settings.json`, and when the project has it `.github/hooks/adlc.json`) vs a fresh `adlc harness render` (Step 3g, template-posture + missing deny-tier rule)
 <!-- /sync-surfaces -->
@@ -263,7 +263,7 @@ If `.adlc/partials/` does not exist at all in the consumer project, report every
 
 ### Step 3b: Detect Stale Workflow Test Files (Jest landmine)
 
-A third sync surface is `.adlc/workflows/`. The current `/init` policy vendors **only** the runtime files (`adlc-sprint.workflow.js` + `README.md`) and deliberately does **not** copy the toolkit's `workflows/tests/` directory. Those are `node:test` unit tests (CommonJS `require('node:test')`) for the inlined pure helpers — toolkit-internal, with no purpose in a consumer repo.
+A third sync surface is `.adlc/workflows/`. The current `/init` policy vendors **only** the runtime files (every `*.workflow.js` + `README.md`, the files Step 3d checks) and deliberately does **not** copy the toolkit's `workflows/tests/` directory. Those are `node:test` unit tests (CommonJS `require('node:test')`) for the inlined pure helpers — toolkit-internal, with no purpose in a consumer repo.
 
 An **older** `/init` did `cp -R` of the whole `workflows/` tree and left `.adlc/workflows/tests/helpers.test.js` behind. In any `"type":"module"` repo running Jest, Jest's default testMatch (`**/?(*.)+(spec|test).[jt]s?(x)`) discovers that `*.test.js`, runs it as ESM, and fails it with `ReferenceError: require is not defined` — reddening `npm test` and any CI gate. This is pure accidental staleness (never an intentional customization), so `/template-drift` flags it loudly.
 
@@ -303,13 +303,14 @@ Heading-level comparison (not line-level body text) keeps this robust to legitim
 
 ### Step 3d: Detect Workflow-Runtime Drift (the sprint engine)
 
-A fifth sync surface is the workflow **runtime** itself — `.adlc/workflows/adlc-sprint.workflow.js` and its vendored `.adlc/workflows/README.md`. This is **distinct from Step 3b**: Step 3b only finds stale *test* files an old `/init` left behind; Step 3d diffs the *runtime file content* against canonical. A consumer's copy is frozen at init time while the toolkit's sprint engine keeps evolving, so a stale runtime silently runs an outdated orchestrator.
+A fifth sync surface is the workflow **runtime** itself — every `.adlc/workflows/*.workflow.js` (the sprint engine, `adlc-sprint.workflow.js`, and the `/innovate` teams' dispatch, `adlc-innovate.workflow.js`) and its vendored `.adlc/workflows/README.md`. The list is every toolkit `workflows/*.workflow.js`, found with `find`, not a hardcoded name, so a new workflow script is checked the day it ships (REQ-741 BR-24). This is **distinct from Step 3b**: Step 3b only finds stale *test* files an old `/init` left behind; Step 3d diffs the *runtime file content* against canonical. A consumer's copy is frozen at init time while the toolkit's sprint engine keeps evolving, so a stale runtime silently runs an outdated orchestrator.
 
 **Classification follows the *partials* posture**: this is shared executable code, not customizable content. Every diff is reported as **`stale`** with a loud warning and no customization track — a consumer-modified sprint engine is exactly the silent-divergence threat the partials rationale (Step 3) already names. Use exit-code-only comparison (the only remediation is "copy from toolkit"); show the full diff only if the user asks for `--verbose`:
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-for wf in adlc-sprint.workflow.js README.md; do
+{ find "$ADLC_TOOLKIT_ROOT/workflows" -maxdepth 1 -name '*.workflow.js' 2>/dev/null | sort; echo "$ADLC_TOOLKIT_ROOT/workflows/README.md"; } | while IFS= read -r f; do
+  wf=$(basename "$f")
   if [ ! -f ".adlc/workflows/$wf" ]; then
     echo "$wf: missing (toolkit has it, project does not — run /init (/adlc:init on the plugin install))"
   elif diff -q ".adlc/workflows/$wf" "$ADLC_TOOLKIT_ROOT/workflows/$wf" >/dev/null 2>&1; then
@@ -320,7 +321,7 @@ for wf in adlc-sprint.workflow.js README.md; do
 done
 ```
 
-If `.adlc/workflows/` does not exist at all, report `workflow-runtime` as `missing` and recommend `/init` (`/adlc:init` on the plugin install). If both files are identical, report `workflow-runtime` as `clean` (one line).
+If `.adlc/workflows/` does not exist at all, report `workflow-runtime` as `missing` and recommend `/init` (`/adlc:init` on the plugin install). If every file is `synced`, report `workflow-runtime` as `clean` (one line).
 
 ### Step 3f: Detect Agent-Checklist Drift (the inline arm's checklists)
 

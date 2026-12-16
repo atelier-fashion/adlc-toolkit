@@ -1,0 +1,444 @@
+{
+  "innovate": {
+    "version": 1,
+    "status": "shipped",
+    "stage": "done",
+    "run": 1,
+    "pending": null,
+    "halts": {
+      "cost": {
+        "question": "stances: minimal,ideal,invert teams: 3 cost: 5 to 10 agent runs (3 teams, each running Phases 2 to 4; the tester 1 to 3 times a round; one attack per surviving entry, 0 to 3; one comparator)Answer go to build the gate and run the teams, or stop.",
+        "at": "2026-12-15T23:59:55Z",
+        "answer": "go",
+        "answeredAt": "2026-12-16T00:00:31Z"
+      },
+      "pick": {
+        "question": "The scorecard recommends ideal. Pick a surviving stance to ship, or none to ship nothing.",
+        "at": "2026-12-16T00:09:42Z",
+        "answer": "ideal",
+        "answeredAt": "2026-12-16T00:11:38Z"
+      }
+    },
+    "rewinds": [],
+    "history": [],
+    "slug": "top-words",
+    "startedAt": "2026-12-15T23:59:38Z",
+    "phase1": {
+      "specSha": "fe9b1c2a1a677fe65c22eb320dbf96fbf9af8b7ab9d04f3cbf4e2ea2f608ff64",
+      "stancesSha": "84d5f72d900d43f0e47e0d03bf18796d6b2179edb263b254a4aabd8d3ad5443e",
+      "head": "ae49c062fd5aa69835a2ac463454758d91c4f42e",
+      "at": "2026-12-15T23:59:50Z"
+    },
+    "stances": [
+      {
+        "name": "minimal",
+        "directive": "The smallest change that meets every criterion."
+      },
+      {
+        "name": "ideal",
+        "directive": "The best design if no constraint but the brief applied."
+      },
+      {
+        "name": "invert",
+        "directive": "Remove the need for the work, or attack the problem from the opposite end."
+      }
+    ],
+    "briefSha": "ef5bb64b58ae9f1c9350e991861d3c8c27d371b271c8f2d5a1eaed2416913d98",
+    "reqBranch": "feat/REQ-001-top-words",
+    "cost": {
+      "teams": 3,
+      "low": 5,
+      "high": 10,
+      "confirmedAt": "2026-12-16T00:00:31Z"
+    },
+    "gate": {
+      "branch": "innovate/REQ-001-top-words/r1/gate",
+      "worktree": "/tmp/claude-0/s/301285664045/scratchpad/dogfood/textstats/.worktrees/REQ-001-r1-gate",
+      "base": "ae49c062fd5aa69835a2ac463454758d91c4f42e",
+      "round": 1,
+      "attempts": [
+        {
+          "round": 1,
+          "n": 1,
+          "at": "2026-12-16T00:01:44Z",
+          "ok": true,
+          "reasons": []
+        }
+      ],
+      "commit": "5eff6cd507a0393c91b20672ff78b0c83fbfc53e",
+      "paths": [
+        "tests/acceptance/test_top_words.py",
+        "bench/top_words.py",
+        ".adlc/specs/REQ-001-top-words/gate-manifest.json"
+      ],
+      "stubs": [
+        "textstats/ranker.py"
+      ],
+      "testCount": 9,
+      "manifestSha": "620b656cf6155c12cdeb35d42e5569662e3d6f7b95bcf24227da4844d1a3f577",
+      "baseline": {
+        "passed": [
+          "tests.acceptance.test_top_words::test_ac5_word_count_unchanged",
+          "tests.acceptance.test_top_words::test_ac5_words_refuses_non_str",
+          "tests.acceptance.test_top_words::test_ac5_words_unchanged",
+          "tests.test_basic::test_non_str_is_refused",
+          "tests.test_basic::test_word_count",
+          "tests.test_basic::test_words_lowercases_and_splits"
+        ],
+        "total": 12
+      }
+    },
+    "entries": {
+      "minimal": {
+        "branch": "innovate/REQ-001-top-words/r1/minimal",
+        "worktree": "/tmp/claude-0/s/301285664045/scratchpad/dogfood/textstats/.worktrees/REQ-001-r1-minimal",
+        "statePath": "/tmp/claude-0/s/301285664045/scratchpad/dogfood/textstats/.worktrees/REQ-001-r1-minimal/.adlc/specs/REQ-001-top-words/pipeline-state.json",
+        "state": "runner-up",
+        "head": "c141500c1a12455ab4045f062a28955e7f7a89cc",
+        "finishedAt": "2026-12-16T00:04:38Z",
+        "gateResults": {
+          "acceptance": {
+            "passed": 9,
+            "total": 9,
+            "failed": []
+          },
+          "existing": {
+            "passed": 12,
+            "failed": [],
+            "missing": 0,
+            "reran": 0
+          },
+          "benchmarks": {
+            "top-200k": 0.033613
+          }
+        },
+        "gateHead": "c141500c1a12455ab4045f062a28955e7f7a89cc",
+        "attack": {
+          "status": "ran",
+          "verdict": "found problems",
+          "findings": [
+            {
+              "ref": "A1",
+              "severity": "minor",
+              "confidence": "medium",
+              "location": ".adlc/specs/REQ-001-top-words/tasks/TASK-001-top-words.md:39",
+              "breakScenario": "The Verification table names one test per rule, and several rules have more than one clause. BR-4 (line 39) maps only to test_ac4_str_n_raises_type_error, and AC-4 (line 44) maps only to test_ac4_bool_n_raises_type_error. No row lists test_ac4_non_str_text_raises_type_error, the only test of the text -not-a- str clause. BR-5 and AC-5 (lines 40, 45) each name only half of the regression guard (words or word_count), and no row lists test_ac5_words_refuses_non_str. Suppose a later change makes top_words(3, 1) stop raising, for example by returning early on an empty or invalid text before calling words. Every test the table names for BR-4 and AC-4 still passes, so a gate that checks each rule's listed test reports BR-4 as verified while one of its three clauses is broken.",
+              "refutationAttempt": "The task's own acceptance criteria require the full tests/acceptance suite to pass, and that suite does contain test_ac4_non_str_text_raises_type_error. Running all 12 tests in the worktree passes, and the code is correct today: top_words(3, 0) raises TypeError from words. So the defect is only in traceability, not in behaviour. It survives because the table states that each rule is verified by the listed test, and for BR-4, AC-4, BR-5 and AC-5 that claim covers only part of the rule. A per-rule gate that trusts the table would miss the regression above."
+            }
+          ],
+          "coverage": {
+            "lensesRun": [
+              "BR-to-diff coverage",
+              "correctness"
+            ],
+            "lensesSkipped": [
+              {
+                "lens": "spec lenses omissions, untestable/contradictory rules, unstated assumptions, scope holes",
+                "reason": "target classified as a diff the spec is the governing reference, not the target"
+              },
+              {
+                "lens": "plan/architecture lenses",
+                "reason": "target classified as a diff the architecture.md in the diff was read only for claims the code must honour"
+              },
+              {
+                "lens": "prose-claim lenses",
+                "reason": "target classified as a diff"
+              }
+            ],
+            "rules": [
+              {
+                "rule": "BR-1",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-2",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-3",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-4",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-5",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-1",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-2",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-3",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-4",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-5",
+                "status": "attacked"
+              }
+            ]
+          },
+          "at": "2026-12-16T00:08:36Z"
+        }
+      },
+      "ideal": {
+        "branch": "innovate/REQ-001-top-words/r1/ideal",
+        "worktree": "/tmp/claude-0/s/301285664045/scratchpad/dogfood/textstats/.worktrees/REQ-001-r1-ideal",
+        "statePath": "/tmp/claude-0/s/301285664045/scratchpad/dogfood/textstats/.worktrees/REQ-001-r1-ideal/.adlc/specs/REQ-001-top-words/pipeline-state.json",
+        "state": "winner",
+        "head": "a0f36c53509011a9e0d701b067d380197f2e7bca",
+        "finishedAt": "2026-12-16T00:07:27Z",
+        "gateResults": {
+          "acceptance": {
+            "passed": 9,
+            "total": 9,
+            "failed": []
+          },
+          "existing": {
+            "passed": 58,
+            "failed": [],
+            "missing": 0,
+            "reran": 0
+          },
+          "benchmarks": {
+            "top-200k": 0.022614
+          }
+        },
+        "gateHead": "a0f36c53509011a9e0d701b067d380197f2e7bca",
+        "attack": {
+          "status": "skipped",
+          "skipReason": "invalid-output",
+          "at": "2026-12-16T00:08:50Z"
+        }
+      },
+      "invert": {
+        "branch": "innovate/REQ-001-top-words/r1/invert",
+        "worktree": "/tmp/claude-0/s/301285664045/scratchpad/dogfood/textstats/.worktrees/REQ-001-r1-invert",
+        "statePath": "/tmp/claude-0/s/301285664045/scratchpad/dogfood/textstats/.worktrees/REQ-001-r1-invert/.adlc/specs/REQ-001-top-words/pipeline-state.json",
+        "state": "runner-up",
+        "head": "dac58bca5171212e964190946687c3536c601b25",
+        "finishedAt": "2026-12-16T00:06:58Z",
+        "gateResults": {
+          "acceptance": {
+            "passed": 9,
+            "total": 9,
+            "failed": []
+          },
+          "existing": {
+            "passed": 94,
+            "failed": [],
+            "missing": 0,
+            "reran": 0
+          },
+          "benchmarks": {
+            "top-200k": 0.02412
+          }
+        },
+        "gateHead": "dac58bca5171212e964190946687c3536c601b25",
+        "attack": {
+          "status": "ran",
+          "verdict": "could not find a problem",
+          "findings": [],
+          "coverage": {
+            "lensesRun": [
+              "BR-to-diff coverage",
+              "correctness"
+            ],
+            "lensesSkipped": [],
+            "rules": [
+              {
+                "rule": "BR-1",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-2",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-3",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-4",
+                "status": "attacked"
+              },
+              {
+                "rule": "BR-5",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-1",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-2",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-3",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-4",
+                "status": "attacked"
+              },
+              {
+                "rule": "AC-5",
+                "status": "attacked"
+              }
+            ]
+          },
+          "at": "2026-12-16T00:08:29Z"
+        }
+      }
+    },
+    "scorecard": {
+      "criteria": [
+        {
+          "name": "correctness",
+          "weight": 3
+        },
+        {
+          "name": "speed",
+          "weight": 2
+        },
+        {
+          "name": "clarity",
+          "weight": 1
+        }
+      ],
+      "values": {
+        "minimal": {
+          "correctness": {
+            "value": "AC-1 acceptance test passes (9 of 9 acceptance tests pass)",
+            "citations": [
+              "test:acceptance:tests.acceptance.test_top_words::test_ac1_most_frequent_first"
+            ],
+            "checked": true
+          },
+          "speed": {
+            "value": "0.033613 (top-200k, lower is better)",
+            "citations": [
+              "bench:top-200k"
+            ],
+            "checked": true
+          },
+          "clarity": {
+            "value": "tie-break lives in one four-line _rank_key in an 18-line module, docstring names it the ranking rule; the attack's one finding concerns the task's test table, not the tie-break",
+            "citations": [
+              "diff:textstats/ranker.py:7-10",
+              "attack:A1"
+            ],
+            "checked": true
+          }
+        },
+        "ideal": {
+          "correctness": {
+            "value": "AC-1 acceptance test passes (9 of 9 acceptance tests pass)",
+            "citations": [
+              "test:acceptance:tests.acceptance.test_top_words::test_ac1_most_frequent_first"
+            ],
+            "checked": true
+          },
+          "speed": {
+            "value": "0.022614 (top-200k, lower is better)",
+            "citations": [
+              "bench:top-200k"
+            ],
+            "checked": true
+          },
+          "clarity": {
+            "value": "tie-break lives in one _rank_key, and both the module docstring and the key's docstring name it as the one place to change ties",
+            "citations": [
+              "diff:textstats/ranker.py:1-6",
+              "diff:textstats/ranker.py:13-21"
+            ],
+            "checked": true
+          }
+        },
+        "invert": {
+          "correctness": {
+            "value": "AC-1 acceptance test passes (9 of 9 acceptance tests pass)",
+            "citations": [
+              "test:acceptance:tests.acceptance.test_top_words::test_ac1_most_frequent_first"
+            ],
+            "checked": true
+          },
+          "speed": {
+            "value": "0.02412 (top-200k, lower is better)",
+            "citations": [
+              "bench:top-200k"
+            ],
+            "checked": true
+          },
+          "clarity": {
+            "value": "tie-break lives in one _rank_key whose docstring says to change its second element, but the key orders ASCII bytes that are decoded only at the end of top_words",
+            "citations": [
+              "diff:textstats/ranker.py:46-53",
+              "diff:textstats/ranker.py:71",
+              "attack:verdict"
+            ],
+            "checked": true
+          }
+        }
+      },
+      "order": {
+        "correctness": [
+          [
+            "minimal",
+            "ideal",
+            "invert"
+          ]
+        ],
+        "speed": [
+          [
+            "ideal"
+          ],
+          [
+            "invert"
+          ],
+          [
+            "minimal"
+          ]
+        ],
+        "clarity": [
+          [
+            "ideal"
+          ],
+          [
+            "minimal",
+            "invert"
+          ]
+        ]
+      },
+      "totals": {
+        "minimal": 0,
+        "ideal": 6,
+        "invert": 2
+      },
+      "recommendation": "ideal",
+      "at": "2026-12-16T00:09:39Z"
+    },
+    "pick": {
+      "stance": "ideal",
+      "match": "matched",
+      "at": "2026-12-16T00:11:38Z"
+    },
+    "ship": {
+      "head": "a0f36c53509011a9e0d701b067d380197f2e7bca",
+      "at": "2026-12-16T00:12:42Z"
+    },
+    "outcome": "shipped",
+    "shippedAt": "2026-12-16T00:12:47Z"
+  }
+}
