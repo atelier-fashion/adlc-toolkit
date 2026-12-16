@@ -238,6 +238,9 @@ def _repos_from_args(groups):
             raise UsageError(f"--repo id {repo_id!r} is not a repo id (1 to 64 of A-Z a-z 0-9 . _ -)")
         if repo_id in seen:
             raise UsageError(f"--repo {repo_id} is given twice")
+        if not base or base.startswith("-") or "\n" in base:
+            # git would read a base that starts with a dash as an option (--output=…).
+            raise UsageError(f"--repo {repo_id}: base {base!r} is not a revision")
         seen.add(repo_id)
         repos.append({"id": repo_id, "worktree": os.path.abspath(worktree), "base": base})
     if not repos:
@@ -449,7 +452,8 @@ def slices(digest):
         if _security(entry):
             chosen["security-auditor"].append(key)
         if _is_test(entry["path"]) or _is_source(entry["path"]):
-            chosen["test-auditor"].append(key)
+            if key not in chosen["test-auditor"]:
+                chosen["test-auditor"].append(key)
             if _is_source(entry["path"]):
                 for test in _paired_tests(digest, entry):
                     tkey = test if len(digest["repos"]) == 1 else f"{entry['repo']}:{test}"

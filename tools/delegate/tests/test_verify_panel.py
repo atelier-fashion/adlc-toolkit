@@ -78,3 +78,21 @@ def test_check_cli(tmp_path, capsys):
     state.write_text(json.dumps({"verify": {"panel": [{"agent": "x", "status": "bad"}]}}))
     assert verify_panel.main(["check", "--state", str(state)]) == 1
     assert verify_panel.main(["check", "--state", str(tmp_path / "missing.json")]) == 1
+
+
+def test_record_cli_writes_the_panel_and_refuses_a_bad_one(tmp_path, capsys):
+    state = tmp_path / "s.json"
+    state.write_text(json.dumps({"req": "REQ-1"}))
+    good = tmp_path / "good.json"
+    good.write_text(json.dumps([_dispatched()]))
+    assert verify_panel.main(["record", "--state", str(state), "--input", str(good)]) == 0
+    assert "verify.panel: test-auditor dispatched (1 path(s), sonnet)" in capsys.readouterr().out
+    assert json.loads(state.read_text())["verify"]["panel"] == [_dispatched()]
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps([{"agent": "x", "status": "nope"}]))
+    assert verify_panel.main(["record", "--state", str(state), "--input", str(bad)]) == 1
+    assert json.loads(state.read_text())["verify"]["panel"] == [_dispatched()]  # unchanged
+    notjson = tmp_path / "n.json"
+    notjson.write_text("{")
+    assert verify_panel.main(["record", "--state", str(state), "--input", str(notjson)]) == 2
+    assert verify_panel.main(["nope"]) == 2

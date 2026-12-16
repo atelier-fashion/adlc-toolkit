@@ -310,3 +310,58 @@ def test_model_is_read_from_the_real_agents(repo):
     agents = os.path.normpath(os.path.join(HERE, "..", "..", "..", "agents"))
     entries = diff_digest.panel_entries(agents, digest=_build(repo))
     assert {e["model"] for e in entries} <= {"opus", "sonnet", "haiku", "inherit"}
+
+
+# --- Phase-5 review fixes ---------------------------------------------------------------
+def test_a_changed_test_that_is_also_a_paired_test_is_listed_once(repo):
+    _commit(repo, {"tools/pkg/core.py": "x = 9\n", "tools/pkg/tests/test_core.py": "def test_core():\n    assert 1\n"})
+    paths = diff_digest.slices(_build(repo))["test-auditor"]["paths"]
+    assert paths.count("tools/pkg/tests/test_core.py") == 1
+    assert len(paths) == len(set(paths))
+
+
+def test_a_base_that_starts_with_a_dash_is_refused(repo, tmp_path):
+    _commit(repo, {"docs/guide.md": "changed\n"})
+    out = tmp_path / "x"
+    assert diff_digest.main(["build", "--repo", "app", str(repo), f"--output={out}", "--out", str(tmp_path / "d.json")]) == 2
+    assert not out.exists()  # git never ran with the base as an option
+    # must not fire: an ordinary remote-tracking base is a revision
+    assert diff_digest.main(["build", "--repo", "app", str(repo), "main", "--out", str(tmp_path / "d.json")]) == 0
+
+
+def _second_repo(tmp_path):
+    root = tmp_path / "api"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _git(root, "config", "user.email", "t@example.invalid")
+    _git(root, "config", "user.name", "t")
+    _write(root, "src/handler.py", "def handle():\n    return 0\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "base")
+    _git(root, "checkout", "-q", "-b", "feat")
+    _commit(root, {"src/handler.py": "import subprocess\n"})
+    return root
+
+
+def test_a_digest_over_two_repos_keys_every_path_by_repo(repo, tmp_path):
+    _commit(repo, {"docs/guide.md": "words\n"})
+    api = _second_repo(tmp_path)
+    repos = [{"id": "web", "worktree": str(repo), "base": "main"},
+             {"id": "api", "worktree": str(api), "base": "main"}]
+    digest = diff_digest.build(repos)
+    assert {(f["repo"], f["path"]) for f in digest["files"]} == {("web", "docs/guide.md"), ("api", "src/handler.py")}
+    pieces = diff_digest.slices(digest)
+    assert pieces["security-auditor"]["paths"] == ["api:src/handler.py"]
+    assert sorted(pieces["quality-reviewer"]["paths"]) == ["api:src/handler.py", "web:docs/guide.md"]
+    text = diff_digest.render(digest, "correctness-reviewer")
+    assert "`api:src/handler.py`" in text and "`web:docs/guide.md`" in text
+    assert verify_panel.validate_entries(diff_digest.panel_entries(_agents_dir(tmp_path), digest=digest)) == []
+
+
+def test_validate_names_the_repo_whose_file_is_missing(repo, tmp_path):
+    _commit(repo, {"docs/guide.md": "words\n"})
+    api = _second_repo(tmp_path)
+    digest = diff_digest.build([{"id": "web", "worktree": str(repo), "base": "main"},
+                                {"id": "api", "worktree": str(api), "base": "main"}])
+    digest["files"] = [f for f in digest["files"] if f["repo"] != "api"]
+    assert diff_digest.validate(digest) == ["api: src/handler.py is changed but missing from the digest"]
