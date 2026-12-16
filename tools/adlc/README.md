@@ -2029,7 +2029,15 @@ adlc tests gate   --base REF --state FILE [--root DIR]
 discovered (`tests/` with `test_*.py`, `*.test.js` or `run.sh`, and
 `tools/lint-skills/check.py`) and extended by `tests.suites` and `tests.map` in
 `.adlc/config.yml` at the base commit. `RUNNERS` is the one table of runners, selector
-shapes and test-ID formats. The baseline is cached in
+shapes and test-ID formats. A test ID names the test, never its output: a `run-sh` ID is
+`<shell>:<harness>:<check>`, where `<check>` is the `PASS:`/`FAIL:` line's text up to
+its first diagnostic parenthetical (` (= …)`, ` (expected …`, ` (got …`, ` (no '…'`,
+` (<label>: …`, a measured value such as ` (1s)`), with any `mktemp` directory still in
+it (`/tmp/<prefix>.<random>`, macOS's `/var/folders/…/T/…` or `$TMPDIR/…`) read as
+`<prefix>.XXXXXX`. A check's pass
+and failure lines then share an ID, and a temp path never makes it new (BUG-337).
+Changing this rule changes the engine's hash, so baselines cached under the old rule
+are never reused. The baseline is cached in
 `<ADLC_HOME>/cache/test-baselines/<baseSha>-<toolSha16>.json`, built lazily per selector
 in a detached worktree at the base, and merged under a lock with an atomic rename.
 

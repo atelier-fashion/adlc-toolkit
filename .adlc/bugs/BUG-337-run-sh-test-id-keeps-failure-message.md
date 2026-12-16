@@ -79,13 +79,89 @@ rather than fixing it.
 
 ## Root Cause
 
-(filled during investigation; the likely fix is an ID that ends at the check's name,
-for example the text before ` (got` / ` (expected`, or a stable separator the harnesses
-adopt, with the full line kept as the failure's message)
+Prior lessons consulted:
+- LESSON-615 — One interpreter rule must check the package, not the interpreter, and must reach every call site
+- LESSON-963 — A check on another module's output must be tested against that module's writer, not a shape remembered from reading it
+- LESSON-971 — A check that free text names a path must match whole path tokens, not substrings: a short cited path is inside almost any longer one
+- LESSON-961 — A state step that records a claim about an artifact must check the artifact, or the session's word becomes the gate
+- LESSON-780 — A mock returns the shape its author assumed: run each new forge field once, read-only, against the real CLI
+
+`parse_run_sh` (`tools/adlc/test_baseline.py:244-268` at `15c8937`, REQ-743) built a
+run-sh test ID from everything after `PASS: ` / `FAIL: `. The harnesses under
+`partials/tests/` put no separator between a check's name and what it saw. The shared
+`check()` helper prints `<name> (= <actual>)` on a pass and
+`<name> (expected '<want>', got '<actual>')` on a failure. Other helpers print
+`(got: …)`, `(no '…' in: …)`, `(missing '…' in: …)`, `(found '…')`, `(rc=…)`,
+`(stderr: …)`, `(out: …)` and similar. This caused three problems:
+
+1. A failure whose diagnostics held a `mktemp` path got a new ID on every run, so the
+   diff read a failure shared with the base as `NEW` (the reported symptom).
+2. A check's PASS and FAIL lines never had the same ID. A check that moved from failing
+   to passing read as one vanished failure plus one unrelated pass, so a `check()`
+   assertion was never reported as `fixed`.
+3. A few names carry the `mktemp` directory in the name itself
+   (`hooks.test.sh`'s `case_session_record_transcript_contained: $tp — …`,
+   `regression-check.test.sh`'s `dotdot_root_goes_to_engine: '$dir/…'`). Cutting at the
+   diagnostics still leaves a per-run ID there.
+
+LESSON-963 applies: the fix's tests build their run-sh input from real failing lines and
+from a fixture harness that uses the harnesses' own `pass`/`fail`/`check` helpers, not
+from a remembered shape. LESSON-971 applies in spirit: the rule matches whole diagnostic
+openers, not any ` (`.
+
+**Rule chosen.** A check's ID ends before its first diagnostic parenthetical. That is ` (`
+followed by a digit (a measured value: `(1s)`, `(200, 201)`), `= `, `expected`, `got`,
+`no '`, `missing '`, `found '`, `rc`, or a label of one or two words and then `=` or `: `
+(`(stderr: `, `(git ran: `, `(veto=`). Any `mktemp`
+directory still in the name then reads `<prefix>.XXXXXX`. That covers
+`/tmp/<prefix>.<6+ alphanumerics>`, macOS's `/var/folders/…/T/…`, and paths under
+`$TMPDIR`. Cutting at the first ` (` was rejected because it merges distinct checks:
+`auto github (https)` and `auto azure-devops (ssh)`, `… is not read (transcript_path)`
+and `… (cwd)`, and the three `interpreter rule (REQ-654): …` checks.
+
+**Checked against real output.** `partials/tests/run.sh` was run twice on the same
+`origin/main` checkout (`15c8937`), in this environment where `id-alloc.test.sh` fails
+(BUG-338). The first run stood in for the base and the second for the branch:
+
+| ID rule | failing (base / branch) | NEW | still | IDs not in both runs |
+|---|---|---|---|---|
+| old: whole text | 156 / 155 | **33** | 122 | 264 |
+| new: `runsh_check_name` | 156 / 155 | **0** | 155 | 4 |
+
+The old rule reproduces REQ-747's 33 false `NEW` failures exactly. The four IDs that still
+differ come from how two harness checks are written, not from diagnostics, and both pass
+here:
+- `id-alloc.test.sh` prints `ASSUME two-clone race: one wins 1, the other gets 2 (…)` on a
+  pass and `ASSUME two-clone race 1/2 (got …)` on a failure, so its pass and failure names
+  differ.
+- `hooks.test.sh` prints `… an open stdin ended in 3s, inside timeout_s`, with the timing
+  inside the name rather than in parentheses.
+
+The first run printed 8,454 PASS/FAIL lines, and the rule merges exactly one pair of
+checks among them.
+It is in `tests-diff.test.sh`, whose two `select|0` rows print the same three check names.
+They differ only in the verdict value: `(= tests-select: targeted)` and
+`(= tests-select: whole)`. Their other two checks already shared a name before this
+change. The merged ID fails if either row fails, so no failure is hidden. Giving those
+rows distinct names would change the harness, which is out of scope here
+(`partials/tests/` is being changed under BUG-338).
+
+**No message store.** `Result` keeps only sets of IDs, and `parse_pytest` drops its
+` - <message>` the same way. The full line stays in the suite's own output and is not
+copied into the baseline.
+
+**Cached baselines.** The cache key is `<baseSha>-<toolSha16>`, and `toolSha` hashes
+`test_baseline.py` (`TOOL_FILES`). The parser change produces a new key, so a baseline
+cached under the old IDs is never compared with the new ones. The old file is simply
+never read again.
 
 ## Resolution
 
-(filled after fix)
+`parse_run_sh` now builds `<shell>:<harness>:<check>` from `runsh_check_name(text)` instead
+of the whole text. That is the line up to its first diagnostic parenthetical, with
+`mktemp` directories masked. Since two lines can now share an ID, a `FAIL:` line wins over
+a `PASS:` line with the same ID, as in `parse_pytest`. The module docstring and
+`tools/adlc/README.md` document the ID format. The harnesses are unchanged.
 
 ## Regression Test
 
@@ -94,4 +170,17 @@ when regression tests are off for the project)
 
 ## Files Changed
 
-(filled after fix)
+- `tools/adlc/test_baseline.py`: adds `_RUNSH_DIAG`, `_mask_mktemp` and `runsh_check_name`.
+  `parse_run_sh` uses them, and a failure now wins over a pass with the same ID. The
+  docstring documents the ID format.
+- `tools/adlc/tests/test_test_baseline_select.py`: BUG-337 parser tests.
+  - A real `id-alloc` failing line, run with two different `/tmp/idalloc.*` paths, gives
+    one ID.
+  - Each `check()` PASS/FAIL pair reads `fixed`.
+  - Names with their own parentheses stay distinct.
+  - `mktemp` directories inside a name are masked.
+- `tools/adlc/tests/test_test_baseline_diff.py`: BUG-337 end-to-end `diff --full` on a
+  fixture `run.sh` suite. Its harness uses the shared helpers and prints a `mktemp` path.
+  A failure shared with the base reads `still` (exit 0), and one that starts passing reads
+  `fixed`.
+- `tools/adlc/README.md`: the run-sh ID format and how the cache is invalidated.

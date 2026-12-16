@@ -368,3 +368,52 @@ def test_a_timeout_only_entry_keeps_the_discovered_suite():
     assert suites[name]["timeout"] == 9
     assert suites[name]["runner"] == found[name]["runner"]
     assert suites[name]["path"] == found[name]["path"]
+
+
+# --- BUG-337: a run-sh check whose diagnostics hold a mktemp path ----------------
+
+RUNSH_DRIVER = 'echo "--- bash: paths.test.sh ---"\nbash "$(dirname "$0")/paths.test.sh"\n'
+
+#: The pass/fail/check helpers every ``partials/tests`` harness uses, as written there.
+RUNSH_HARNESS = """FAILS=0
+pass() {{ echo "PASS: $1"; }}
+fail() {{ echo "FAIL: $1"; FAILS=$((FAILS + 1)); }}
+check() {{ if [ "$2" = "$3" ]; then pass "$1 (= $3)"; else fail "$1 (expected '$2', got '$3')"; fi; }}
+T=$(mktemp -d)
+check "scan names the repo" {want} "$T/repos/proj"
+check "always fine" "1" "1"
+[ "$FAILS" -eq 0 ]
+"""
+
+
+@pytest.fixture
+def runsh_repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("TMPDIR", str(tmp_path))  # mktemp stays random, inside tmp_path
+    root = tmp_path / "rs"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "t@example.invalid")
+    git(root, "config", "user.name", "t")
+    write(root, "tests/run.sh", RUNSH_DRIVER)
+    write(root, "tests/paths.test.sh", RUNSH_HARNESS.format(want="ok"))
+    commit(root, "base")
+    git(root, "checkout", "-q", "-b", "feat")
+    return root
+
+
+def test_bug337_runsh_failure_with_a_tmp_path_is_still_not_new(runsh_repo, capsys):
+    write(runsh_repo, "tests/other.txt", "x\n")
+    commit(runsh_repo)
+    assert run(runsh_repo, "diff", "--full") == 0
+    out = capsys.readouterr().out
+    assert "tests-diff: pass" in out and "new=0" in out and "still=1" in out
+    assert "NEW" not in out
+
+
+def test_bug337_runsh_check_that_starts_passing_reads_fixed(runsh_repo, capsys):
+    write(runsh_repo, "tests/paths.test.sh", RUNSH_HARNESS.format(want='"$T/repos/proj"'))
+    commit(runsh_repo)
+    assert run(runsh_repo, "diff", "--full") == 0
+    out = capsys.readouterr().out
+    assert "fixed=1" in out and "new=0" in out
+    assert "scan names the repo" in out and "/repos/proj" not in out
