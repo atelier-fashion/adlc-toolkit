@@ -227,7 +227,10 @@ SUMMARY_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", 
 GATE_KEYS = ("branch", "worktree", "base", "commit", "paths", "stubs", "testCount", "manifestSha",
              "baseline", "round", "attempts", "benchmarks")
 ENTRY_KEYS = ("branch", "worktree", "statePath", "state", "finishedAt", "head", "haltReason",
-              "eliminationReason", "gateHead", "gateResults", "attack")
+              "eliminationReason", "gateHead", "gateResults", "attack", "attackTries")
+#: Replies the adversary gets for one entry before an invalid one is recorded skipped:
+#: the first and two resends with the problem, as the comparator gets (BR-16).
+ATTACK_TRIES = 3
 #: Gate Protocol rule 3c: the ship's ``phaseHistory`` entries, with ``/proceed``'s names.
 SHIPPED_PHASES = ((2, "Architect & Break Into Tasks"), (3, "Validate Architecture & Tasks"),
                   (4, "Implement"))
@@ -2179,6 +2182,23 @@ def cmd_attack(args):
     SA = _sibling("spec_attack")
     reply, problem = SA.parse_reply(_read_reply(args.input))
     at = RO._iso_now()
+    tries = (RO.as_int(entry.get("attackTries")) or 0) + 1
+    if reply is None and tries < ATTACK_TRIES:
+        # Not the last try: count it, record no attack, and have the adversary sent the
+        # problem with the same prompt. An entry is never left unattacked for one bad reply.
+        def count(data):
+            current = ((_need(data, "in-progress").get("entries") or {}).get(args.stance)) or {}
+            if isinstance(current.get("attack"), dict):
+                raise _Unchanged(current["attack"])
+            current["attackTries"] = tries
+        try:
+            _update(args.state, count)
+        except _Unchanged as unchanged:
+            return _replay_attack(args.stance, unchanged.payload)
+        _out("adversary reply not recorded: %s" % problem)
+        _out("resend: try %d of %d failed; send the adversary this problem with the same prompt"
+             % (tries, ATTACK_TRIES))
+        return EXIT_INVALID_OUTPUT
     if reply is None:
         attack = {"status": "skipped", "skipReason": "invalid-output", "at": at}
     else:
@@ -2203,6 +2223,7 @@ def cmd_attack(args):
         if current.get("state") != "surviving" or current.get("head") != head or record["stage"] != "attack":
             raise UsageError("entry %s changed while its reply was read: run attack again" % args.stance)
         current["attack"] = attack
+        current["attackTries"] = tries
         if all(isinstance(entries[s].get("attack"), dict) for s in _surviving(record)):
             record["stage"] = "compare"
         result["stage"] = record["stage"]

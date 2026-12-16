@@ -430,12 +430,32 @@ def test_attack_records_diff_lens_reply(run):
     assert attack["coverage"]["missing"] == ["AC-1"]
     assert attack["coverage"]["rules"] == [{"rule": "BR-1", "status": "attacked"}]
     assert run.record()["stage"] == "attack"
-    rc, out, _ = run.attack("minimal", {"verdict": "maybe", "findings": [], "coverage": COVERAGE})
+    bad = {"verdict": "maybe", "findings": [], "coverage": COVERAGE}
+    # BR-16: the first two invalid replies record nothing and ask for a resend, so one bad
+    # reply never leaves an entry unattacked; the third is recorded skipped.
+    for n in (1, 2):
+        rc, out, _ = run.attack("minimal", bad)
+        assert rc == 3 and "adversary reply not recorded: the verdict is not one of" in out
+        assert "resend: try %d of 3 failed" % n in out
+        assert "attack" not in run.entry("minimal") and run.entry("minimal")["attackTries"] == n
+        assert run.record()["stage"] == "attack"
+    rc, out, _ = run.attack("minimal", bad)
     assert rc == 3 and "adversary reply not recorded: the verdict is not one of" in out
+    assert "resend:" not in out
     assert run.entry("minimal")["attack"]["status"] == "skipped"
     assert run.entry("minimal")["attack"]["skipReason"] == "invalid-output"
     # The last survivor's record moves the stage on; the skip still reaches the comparator.
     assert run.record()["stage"] == "compare"
+
+
+def test_a_valid_resend_is_recorded(run):
+    """The benign side of BR-16's resend: an invalid first reply, then a valid one, is
+    recorded as the attack that ran."""
+    run.ok(run.to_attack())
+    assert run.attack("ideal", "not json")[0] == 3
+    run.ok(run.attack("ideal", FOUND))
+    assert run.entry("ideal")["attack"]["status"] == "ran"
+    assert run.entry("ideal")["attackTries"] == 2
 
 
 def test_second_attack_writes_nothing(run):
@@ -446,7 +466,8 @@ def test_second_attack_writes_nothing(run):
     rc, out, err = run.attack("ideal", CLEAN)
     assert rc == 0 and "recorded already" in err and "attack ideal: found problems, 2 findings" in out
     assert run.P.read_bytes() == raw
-    assert run.attack("minimal", "not json")[0] == 3
+    for _ in range(3):
+        assert run.attack("minimal", "not json")[0] == 3
     raw = run.P.read_bytes()
     rc, out, _ = run.attack("minimal", CLEAN)
     assert rc == 3 and "skipped (invalid-output)" in out and run.P.read_bytes() == raw
