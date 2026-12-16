@@ -1,7 +1,7 @@
 ---
 id: REQ-742
 title: "The run-outcome line reports how long each /proceed phase took and, where the harness reports it, what each phase's agents spent"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
 updated: 2026-12-15
