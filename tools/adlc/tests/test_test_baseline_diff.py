@@ -290,3 +290,72 @@ def test_engine_inside_tree_is_refused(capsys):
     toolkit = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
     assert tb.main(["diff", "--root", toolkit, "--base", BASE]) == 2
     assert "inside the tree under check" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------------
+# Per-suite time budget: a stuck test fails the run, never stalls or passes it
+# ---------------------------------------------------------------------------
+
+# The hung test also starts a grandchild that inherits the runner's pipes: only a
+# kill of the whole process group lets the run end.
+HANGS = (
+    "import subprocess, time\n\n"
+    "def test_hang():\n"
+    "    subprocess.Popen(['sleep', '120'])\n"
+    "    time.sleep(120)\n"
+)
+
+
+def timed_repo(tmp_path, config, base_tests, branch_tests):
+    root = tmp_path / "trepo"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    git(root, "config", "user.email", "t@example.invalid")
+    git(root, "config", "user.name", "t")
+    write(root, "pkg/mod_a.py", "A = 1\n")
+    write(root, ".adlc/config.yml", config)
+    write(root, "pkg/tests/test_mod_a.py", base_tests)
+    commit(root, "base")
+    git(root, "checkout", "-q", "-b", "feat")
+    write(root, "pkg/tests/test_mod_a.py", branch_tests)
+    write(root, "pkg/mod_a.py", "A = 2\n")
+    commit(root, "branch")
+    return root
+
+
+def test_a_suite_that_hangs_on_the_branch_fails_naming_it(tmp_path, capsys):
+    import time
+    root = timed_repo(tmp_path, "tests:\n  timeout: 3\n",
+                      "def test_ok():\n    pass\n", HANGS)
+    start = time.monotonic()
+    rc = run(root, "diff", "--full")
+    took = time.monotonic() - start
+    out = capsys.readouterr().out
+    assert rc == tb.EXIT_FAIL, out
+    assert "tests-diff: fail" in out
+    assert "NEW pkg <suite pkg timed out after 3s>" in out
+    assert took < 60, f"the run took {took:.0f}s: the budget did not end it"
+
+
+def test_a_suite_that_hangs_at_the_base_is_never_a_pass(tmp_path, capsys):
+    root = timed_repo(tmp_path, "tests:\n  timeout: 3\n",
+                      HANGS, "def test_ok():\n    pass\n\ndef test_bad():\n    assert False\n")
+    rc = run(root, "diff", "--full")
+    out = capsys.readouterr().out
+    assert rc == tb.EXIT_UNJUDGED, out
+    assert "unavailable for pkg (suite pkg timed out after 3s)" in out
+
+
+def test_a_bad_timeout_is_a_usage_error(tmp_path, capsys):
+    root = timed_repo(tmp_path, "tests:\n  timeout: soon\n",
+                      "def test_ok():\n    pass\n", "def test_ok():\n    pass\n")
+    assert run(root, "diff", "--full") == tb.EXIT_ERROR
+    assert "tests.timeout must be a positive whole number" in capsys.readouterr().out
+
+
+def test_a_declared_suite_timeout_overrides_the_default():
+    suites = tb.suites_for(".", {"timeout": "50", "suites": {
+        "slow": {"runner": "command", "command": "true", "timeout": "7"}}})
+    assert suites["slow"]["timeout"] == 7
+    assert all(s["timeout"] == 50 for n, s in suites.items() if n != "slow")
+    assert all(s["timeout"] == tb.DEFAULT_SUITE_TIMEOUT for s in tb.suites_for(".", {}).values())

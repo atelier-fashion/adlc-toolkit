@@ -43,6 +43,11 @@ extended or replaced by ``tests.suites`` in ``.adlc/config.yml`` **at the base c
 so a branch cannot redefine its own gate. ``tests.map`` (also read at the base) adds
 path globs to the built-in naming rules. A changed path that no rule covers selects
 every suite whole: selection never silently shrinks coverage.
+
+Each suite's run, at the base and on the branch, has a time budget: ``timeout`` on a
+``tests.suites`` entry, else ``tests.timeout``, else ``DEFAULT_SUITE_TIMEOUT`` seconds.
+A suite out of time is killed and reported as an error naming it, so a stuck test
+fails the gate rather than stalling it; it never passes.
 """
 
 import argparse
@@ -53,6 +58,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -294,11 +300,61 @@ def parse_lint(stdout, stderr):
     return res
 
 
-def _run(cmd, cwd, env=None, timeout=None):
-    """Run a command; return (rc, stdout, stderr) or raise OSError."""
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=env,
-                          stdin=subprocess.DEVNULL, timeout=timeout)
-    return proc.returncode, proc.stdout, proc.stderr
+#: Seconds one suite's run may take, base or branch, when the base config names none.
+#: The gate is mandatory in every pipeline (BR-6), so a stuck test must end the run,
+#: not stall it: a suite out of time is an error naming it, never a pass (BR-3).
+DEFAULT_SUITE_TIMEOUT = 1200
+
+#: When the suite running now must end (``time.monotonic()``); set by ``run_suite``.
+_deadline = None
+
+
+class SuiteTimeout(Exception):
+    """The running suite used up its time."""
+
+
+def _run(cmd, cwd, env=None):
+    """Run a command; return (rc, stdout, stderr), or raise OSError or SuiteTimeout.
+
+    The command runs in its own process group, and the whole group is killed when the
+    suite's time is up, so a child that keeps the pipes open cannot hold the run.
+    """
+    timeout = None
+    if _deadline is not None:
+        timeout = _deadline - time.monotonic()
+        if timeout <= 0:
+            raise SuiteTimeout()
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
+        raise SuiteTimeout()
+    return proc.returncode, out, err
+
+
+def suite_timeout(suite):
+    """The suite's time budget in seconds (``tests.suites.<name>.timeout``, ``tests.timeout``)."""
+    return suite.get("timeout") or DEFAULT_SUITE_TIMEOUT
+
+
+def run_suite(root, suite, selectors):
+    """Run ``selectors`` of ``suite`` within its time budget; out of time is an error."""
+    global _deadline
+    limit = suite_timeout(suite)
+    _deadline = time.monotonic() + limit
+    try:
+        return runner_of(suite)["run"](root, suite, selectors)
+    except SuiteTimeout:
+        return Result(error=f"suite {suite['name']} timed out after {limit}s")
+    finally:
+        _deadline = None
 
 
 def _python():
@@ -460,6 +516,7 @@ def read_base_config(root, base_sha):
 def suites_for(root, config):
     """Discovered suites, extended or replaced by ``tests.suites`` from the base config."""
     suites = discover_suites(root)
+    default = _timeout_of(config.get("timeout"), "tests.timeout") or DEFAULT_SUITE_TIMEOUT
     declared = config.get("suites")
     if isinstance(declared, dict):
         for name, spec in declared.items():
@@ -474,8 +531,24 @@ def suites_for(root, config):
                 suite["runner"] = "command"  # BR-8: unknown runner → whole-suite pass/fail
             if suite["runner"] != "command" and not suite["path"]:
                 raise UsageError(f"tests.suites.{name} needs a path for runner {suite['runner']}")
+            suite["timeout"] = _timeout_of(spec.get("timeout"), f"tests.suites.{name}.timeout")
             suites[name] = suite
+    for suite in suites.values():
+        suite["timeout"] = suite.get("timeout") or default
     return suites
+
+
+def _timeout_of(value, where):
+    """A positive whole number of seconds, or None when unset."""
+    if value is None or value == "":
+        return None
+    try:
+        secs = int(str(value))
+    except ValueError:
+        secs = 0
+    if secs <= 0:
+        raise UsageError(f"{where} must be a positive whole number of seconds")
+    return secs
 
 
 # ---------------------------------------------------------------------------
@@ -752,7 +825,7 @@ def build_at_base(root, base_sha, suite, selectors):
             present = {s for s in selectors if _selector_exists(work, suite, s)}
         if not present:
             return Result()
-        return runner_of(suite)["run"](work, suite, present)
+        return run_suite(work, suite, present)
     finally:
         # Only the directory mkdtemp made above, never the REQ's worktree (fence_census
         # DECLARED_REACH names this one removal).
@@ -804,7 +877,7 @@ def diff(p):
     suites_out = []
     for name in sorted(p["selection"]):
         suite = p["suites"][name]
-        result = runner_of(suite)["run"](root, suite, p["selection"][name])
+        result = run_suite(root, suite, p["selection"][name])
         row = {"name": name, "ran": result.ran, "new": set(), "fixed": set(), "still": set(),
                "unjudged": set(), "vacuous": False, "error": result.error}
         if result.error:
