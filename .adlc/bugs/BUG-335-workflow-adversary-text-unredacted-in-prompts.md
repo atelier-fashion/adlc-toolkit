@@ -1,7 +1,7 @@
 ---
 id: BUG-335
 title: "The workflow engine puts the adversary's reply and findings into shell-capable leaf prompts unredacted and unbounded, where the solo path redacts and cuts them"
-status: open
+status: resolved
 severity: high
 created: 2026-12-16
 updated: 2026-12-16
@@ -179,3 +179,10 @@ when regression tests are off for the project)
 - `workflows/tests/helpers.test.js` — the two BUG-335 tests.
 - `tools/delegate/tests/test_spec_attack.py` — the prose and stored-reply parity tests.
 - `.adlc/bugs/BUG-335-workflow-adversary-text-unredacted-in-prompts.md` — this report.
+
+## Deployment
+
+- Merged as #455, squash `6f9afc5`, on 2026-12-16.
+- No deploy target: the toolkit ships through its checkout and plugin install, with no
+  staging or production service.
+- Lesson captured: `.adlc/knowledge/lessons/LESSON-969-redact-at-the-prompt-not-only-the-store.md`.
