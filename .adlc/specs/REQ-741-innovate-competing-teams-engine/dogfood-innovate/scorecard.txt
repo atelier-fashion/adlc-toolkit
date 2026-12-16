@@ -1,0 +1,18 @@
+criterion correctness (weight 3): minimal = ideal = invert
+criterion speed (weight 2): ideal > invert > minimal
+criterion clarity (weight 1): ideal > minimal = invert
+totals: minimal 0, ideal 6, invert 2
+recommendation: ideal
+
+| | minimal | ideal | invert |
+|---|---|---|---|
+| correctness (weight 3) | AC-1 acceptance test passes (9 of 9 acceptance tests pass) (checked, rank 1) | AC-1 acceptance test passes (9 of 9 acceptance tests pass) (checked, rank 1) | AC-1 acceptance test passes (9 of 9 acceptance tests pass) (checked, rank 1) |
+| speed (weight 2) | 0.033613 (top-200k, lower is better) (checked, rank 3) | 0.022614 (top-200k, lower is better) (checked, rank 1) | 0.02412 (top-200k, lower is better) (checked, rank 2) |
+| clarity (weight 1) | tie-break lives in one four-line _rank_key in an 18-line module, docstring names it the ranking rule; the attack's one finding concerns the task's test table, not the tie-break (checked, rank 2) | tie-break lives in one _rank_key, and both the module docstring and the key's docstring name it as the one place to change ties (checked, rank 1) | tie-break lives in one _rank_key whose docstring says to change its second element, but the key orders ASCII bytes that are decoded only at the end of top_words (checked, rank 2) |
+| Acceptance tests | 9 of 9 passed | 9 of 9 passed | 9 of 9 passed |
+| Existing suite | 12 passed, 0 failed twice, 0 missing | 58 passed, 0 failed twice, 0 missing | 94 passed, 0 failed twice, 0 missing |
+| Benchmark top-200k | 0.033613 | 0.022614 | 0.02412 |
+| Attack | found problems: A1 minor | skipped (invalid-output) | could not find a problem |
+| Total | 0 | 6 | 2 |
+
+recommendation: ideal
