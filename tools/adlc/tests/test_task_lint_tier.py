@@ -165,3 +165,46 @@ def test_helpers():
     assert tl.literals("it's fine") == []
     assert tl.norm("Blocked_Reasons") == tl.norm("blocked-reason") == "blockedreason"
     assert tl.distance("kitten", "sitting") == 3
+
+
+def test_header_like_added_line_does_not_hide_the_rest(tmp_path):
+    """An added line whose text begins `++ ` prints as `+++ …` in the diff. It is content: the
+    lines after it in the same file are still scanned (a header misread let a variant pass)."""
+    root = repo(tmp_path)
+    commit(root, {"src/consumer.py": "x = 1\n++ counter\n-- note\ny = \"major\"\n"})
+    rc, out = run(root)
+    assert rc == 1, out
+    assert 'VARIANT src/consumer.py:4 "major" is a variant of severity-scale value "Major"' in out
+
+
+def test_only_added_lines_are_read(tmp_path):
+    """A removed line, and an unchanged one beside a change, are never scanned."""
+    root = repo(tmp_path)
+    commit(root, {"src/consumer.py": 'a = "Major"\nb = "minor"\nc = 3\n'})
+    commit(root, {"src/consumer.py": 'a = "Major"\nc = 4\n'})
+    rc, out = run(root)
+    assert rc == 0, out
+
+
+def test_quoted_and_spaced_paths_are_read(tmp_path):
+    """Git C-quotes a path holding a quote or a byte outside ASCII and tabs one holding a
+    space; each is scanned under its real path, and a quoted path under the spec directory is
+    still skipped."""
+    root = repo(tmp_path)
+    commit(root, {"src/sp ace.py": 'a = "major"\n', 'src/q"uote.py': 'b = "major"\n',
+                  "src/ünï.py": 'c = "major"\n',
+                  '.adlc/specs/REQ-901-fixture/n"otes.md': 'Never `major`.\n'})
+    rc, out = run(root)
+    assert rc == 1, out
+    for path in ("src/sp ace.py", 'src/q"uote.py', "src/ünï.py"):
+        assert 'VARIANT %s:1 "major" is a variant of severity-scale value "Major"' % path in out, out
+    assert not [line for line in out if "n\"otes" in line], out
+
+
+def test_diff_path():
+    assert tl._diff_path("b/src/a.py") == "src/a.py"
+    assert tl._diff_path("b/sp ace.py\t") == "sp ace.py"
+    assert tl._diff_path('"b/q\\"uote.py"') == 'q"uote.py'
+    assert tl._diff_path('"b/\\303\\274n.py"') == "ün.py"
+    assert tl._diff_path('"b/t\\tab.py"') == "t\tab.py"
+    assert tl._diff_path("/dev/null") is None

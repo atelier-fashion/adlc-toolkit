@@ -546,7 +546,9 @@ QUOTES = "\"'`"
 NEAR_MIN_LEN = 6
 NEAR_DISTANCE = 2
 MAX_LITERAL = 80
-HUNK_RE = re.compile(r"^@@ -[0-9,]+ \+([0-9]+)(?:,([0-9]+))? @@")
+HUNK_RE = re.compile(r"^@@ -[0-9]+(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
+#: The one-letter escapes of a C-quoted path, as git writes them.
+QUOTED_CHARS = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13}
 
 
 def literals(line):
@@ -594,26 +596,65 @@ def _git(root, *args):
     return proc.stdout
 
 
+def _diff_path(target):
+    """The repository path a ``+++ `` header names, or None for ``/dev/null``. Git appends a
+    tab to a path holding a space, and C-quotes one holding a quote, a backslash, a control
+    character or (by default) a byte outside ASCII, which it writes as three octal digits."""
+    if target.endswith("\t"):
+        target = target[:-1]
+    if len(target) >= 2 and target.startswith('"') and target.endswith('"'):
+        body, raw, i = target[1:-1], bytearray(), 0
+        while i < len(body):
+            if body[i] == "\\" and i + 1 < len(body):
+                octal = body[i + 1:i + 4]
+                if re.match(r"^[0-7]{3}$", octal):
+                    raw.append(int(octal, 8))
+                    i += 4
+                    continue
+                esc = body[i + 1]
+                raw += bytes([QUOTED_CHARS[esc]]) if esc in QUOTED_CHARS else esc.encode("utf-8")
+                i += 2
+                continue
+            raw += body[i].encode("utf-8")
+            i += 1
+        target = raw.decode("utf-8", "replace")
+    return target[2:] if target.startswith("b/") else None
+
+
 def added_lines(root, integration_branch):
     """``[(path, line_number, text)]`` for every line the branch added since its merge-base
-    with ``origin/<integration_branch>``, committed changes only."""
+    with ``origin/<integration_branch>``, committed changes only.
+
+    A hunk's lines are counted off its header, so an added line whose text begins ``++ `` (or
+    a removed one beginning ``-- ``) is read as content, never as the next file's header."""
     base = _git(root, "merge-base", "origin/%s" % integration_branch, "HEAD").strip()
     diff = _git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff", base, "HEAD")
-    out, path, number = [], None, 0
+    out, path, number, old_left, new_left = [], None, 0, 0, 0
     for line in diff.split("\n"):
-        if line.startswith("+++ "):
-            target = line[4:]
-            path = target[2:] if target.startswith("b/") else None
+        if old_left or new_left:
+            if line.startswith("+") and new_left:
+                if path is not None:
+                    out.append((path, number, line[1:]))
+                number += 1
+                new_left -= 1
+                continue
+            if line.startswith("-") and old_left:
+                old_left -= 1
+                continue
+            if line.startswith("\\"):  # "\ No newline at end of file"
+                continue
+            old_left = new_left = 0
+        if line.startswith("diff "):
+            path = None
             continue
-        if line.startswith("--- ") or line.startswith("diff "):
+        if line.startswith("+++ "):
+            path = _diff_path(line[4:])
             continue
         match = HUNK_RE.match(line)
         if match:
-            number = int(match.group(1))
-            continue
-        if line.startswith("+") and path is not None:
-            out.append((path, number, line[1:]))
-            number += 1
+            old_left = int(match.group(1) or 1)
+            number = int(match.group(2))
+            new_left = int(match.group(3) or 1)
     return out
 
 
