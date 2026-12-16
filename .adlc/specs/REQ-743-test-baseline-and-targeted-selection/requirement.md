@@ -4,7 +4,7 @@ title: "Pipelines judge tests against a cached baseline of what already fails on
 status: complete
 deployable: false
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 component: "adlc/tools/adlc"
 domain: "adlc"
 stack: ["python", "shell"]
