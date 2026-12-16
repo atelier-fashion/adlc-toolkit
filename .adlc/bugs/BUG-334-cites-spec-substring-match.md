@@ -63,11 +63,48 @@ attributes it to `f626aac` (REQ-740).
 
 ## Root Cause
 
-(filled during investigation)
+Prior lessons consulted:
+- LESSON-961 — A state step that records a claim about an artifact must check the artifact, or the session's word becomes the gate (score 13)
+- LESSON-963 — A check on another module's output must be tested against that module's writer, not a shape remembered from reading it (score 12)
+- LESSON-964 — A clean-worktree check must exclude the files the tool itself keeps in that worktree (score 8)
+- LESSON-904 — A message that quotes a name the project chose can be moved to any class by that name: match the part no name can hold, and try that arm before the arms a name can reach (score 8)
+- LESSON-614 — A governance config needs a recognizer, not a reader — and a differential oracle, not one author's corpus (score 8)
+
+`_cites_spec` (`tools/delegate/spec_attack.py:778-785` at `885a200`) decided whether a
+cited path is "a file the spec names" with `path in spec_text`, a substring test over the
+whole spec. The spec has no notion of a path token there: any cited path whose text
+occurs inside a longer path (`arbiter.py` in `tools/delegate/arbiter.py`), inside a word
+(`a.py` in `data.py`), or in prose counted as named. `judge_finding` then let the
+refutation stand and the finding was declined.
+
+The rule exists only here. `cmd_judge` is its one caller, and the workflow engine
+(`workflows/adlc-sprint.workflow.js`) judges spec-mode declines through a shell leaf that
+runs `spec_attack.py judge`, so it holds no copy. `arbiter.py` checks citations against
+the tree (`CF._PATH_CITE_RE` / `CF._TEST_CITE_RE` plus membership), never against spec
+text, so it has no such rule either.
+
+LESSON-963 applies to the test: the regression case runs the real `record` → `propose`
+→ `judge` path, so the cited path is the one `_cited_path` extracts from the checker's
+evidence, not a hand-made string.
 
 ## Resolution
 
-(filled after fix)
+A path the spec names is now a whole path token. `_named_paths` splits the spec text
+into maximal runs of the characters a cited path may hold (`[A-Za-z0-9_./-]`, the
+charset of `CF._PATH_CITE_RE`), so whitespace, backticks, brackets, quotes, commas and a
+`:line` suffix all end a token. Each token drops a leading `./` (as `_cited_path` does for
+the cited side) and a trailing sentence period, and nothing else. `_cites_spec` accepts a
+cited path only when it equals the spec's own path or one of those tokens exactly, so
+`dir/file` and `other/dir/file` are different paths in both directions. The
+`test:<path>::<name>` form still works: its path is extracted first, as before.
+
+Tests citing BUG-334 were added in `tools/delegate/tests/test_spec_attack.py`: the
+report's reproduction through `record`/`propose`/`judge` (`r.py:10` and `arbiter.py:5`
+overturned, `tools/delegate/arbiter.py:5` stands, against a spec naming
+`tools/delegate/arbiter.py`), and a table of token boundaries. Both failed before the fix
+(`assert ['declined', ...] == ['fixed', 'fixed', 'declined']`; `AssertionError: r.py:10`)
+and pass after it. Regression tests are off for this project, so they are not recorded
+in `regression_tests`.
 
 ## Regression Test
 
@@ -76,4 +113,6 @@ when regression tests are off for the project)
 
 ## Files Changed
 
-(filled after fix)
+- `tools/delegate/spec_attack.py` — `_NAMED_PATH_RE`, `_named_paths`; `_cites_spec` matches whole path tokens
+- `tools/delegate/tests/test_spec_attack.py` — two BUG-334 tests
+- `.adlc/bugs/BUG-334-cites-spec-substring-match.md` — root cause and resolution
