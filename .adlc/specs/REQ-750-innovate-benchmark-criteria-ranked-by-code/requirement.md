@@ -67,8 +67,8 @@ and leaves the comparator to rank only `review:` criteria, where judgement is th
   benchmark, rather than ranking the entry last. A survivor always has every value,
   because a benchmark that does not run to completion eliminates the entry (REQ-741
   BR-14). Nothing is recorded, the stage stays `compare`, and the refusal says the way
-  forward: run the entry's gate check again so its values are recorded, or stop the
-  bake-off.
+  forward: stop the bake-off. The gate check records an entry's values once per head, so
+  it cannot fill the gap.
 - [ ] BR-6: The totals and the recommendation are computed exactly as REQ-741 BR-17
   describes, over the measured and judged orders together.
 - [ ] BR-7: The scorecard and the pick show each benchmark criterion's raw values beside
