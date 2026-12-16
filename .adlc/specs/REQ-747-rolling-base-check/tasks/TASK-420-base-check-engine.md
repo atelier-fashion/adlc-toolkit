@@ -1,7 +1,7 @@
 ---
 id: TASK-420
 title: "base_check.py: fetch, trial merge, overlap, classification, resolution check and the baseChecks record"
-status: draft
+status: complete
 parent: REQ-747
 created: 2026-12-16
 updated: 2026-12-16
