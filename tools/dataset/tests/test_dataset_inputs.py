@@ -52,6 +52,9 @@ def test_kinds_map(path, expected):
     ".adlc/specs/REQ-1-x/dogfood-copilot-REQ-9/pipeline-state.json",
     ".adlc/specs/REQ-1-x/copilot-alias.sh",
     ".adlc/specs/REQ-1-x/cursor-render-2026-12-02.txt",
+    ".adlc/specs/REQ-1-x/pilot/README.md",
+    ".adlc/specs/REQ-1-x/pilot/old-panel.json",
+    ".adlc/specs/REQ-1-x/pilot-rerun/new-panel-2.md",
     ".adlc/.next-assume",
     ".adlc/config.yml",
 ])
@@ -296,3 +299,16 @@ def test_denylist_refuses_repeated_json_key():
 def test_denylist_refuses_invalid_json():
     with pytest.raises(denylist.DenyListError):
         denylist.parse("{not json")
+
+
+def test_pilot_records_excluded_without_shadowing_kinds():
+    """REQ-744's review-panel pilot left raw panel outputs under `pilot/` and
+    `pilot-rerun/` beside its spec. They are excluded with their own reason, and the
+    pattern never captures a spec's own artifacts or a look-alike name."""
+    spec = ".adlc/specs/REQ-744-phase-5-diff-digest-and-single-owner-panel/"
+    for rel in ("pilot/README.md", "pilot/new-panel.json", "pilot-rerun/new-panel-2.md"):
+        result = classify.classify(spec + rel)
+        assert isinstance(result, classify.Excluded) and "pilot" in result.reason
+    assert tuple(classify.classify(spec + "requirement.md")) == ("requirement", "REQ-744", "")
+    assert classify.classify(spec + "pilots.md") is None
+    assert classify.classify(".adlc/knowledge/pilot/notes.md") is None

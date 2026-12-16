@@ -44,6 +44,8 @@ EXCLUSIONS = (
      re.compile(_SPEC + r"dogfood-[^/]+/")),
     ("dogfood launch evidence (a harness alias or render output)",
      re.compile(_SPEC + r"[a-z]+-(?:alias\.sh|render-[0-9]{4}-[0-9]{2}-[0-9]{2}\.txt)$")),
+    ("review-panel pilot record (a comparison run's raw panel outputs, kept as evidence)",
+     re.compile(_SPEC + r"pilot(?:-[a-z0-9]+)*/")),
     ("id counter", re.compile(r"^\.adlc/\.next-[a-z]+$")),
     ("project config", re.compile(r"^\.adlc/config\.yml$")),
 )
