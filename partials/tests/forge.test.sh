@@ -1240,6 +1240,227 @@ check "duplicate PR: each backend was asked once" \
 PATH=$OLDPATH7; export PATH
 unset ADLC_FORGE_PROVIDER_OVERRIDE
 
+# ===========================================================================
+# 13. BUG-332: a GraphQL policy refusal is `api-refused`, and each GitHub op answers
+#     through REST after one
+# ===========================================================================
+# Claude Code cloud sessions refuse GitHub GraphQL with the 403 below (measured
+# 2026-12-16 from `adlc_forge_pr_view 448 --json state` in one), and every `gh pr`
+# subcommand is GraphQL. It used to read `network`, the class that invites a retry, and
+# no op had another route. The second sentence is the same proxy refusing a repository
+# outside the session's scope (measured the same day with `gh api repos/cli/cli/pulls/1`):
+# it holds "credentials", so it read `auth-missing`.
+GQL403=$(cat <<'GQLTXT'
+HTTP 403: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...). To open a pull request, where this session may: push the branch, then gh api repos/<owner>/<repo>/pulls -f title='<title>' -f head='<branch>' -f base='<base branch>' -f body='<text>' (a draft: add -F draft=true). For review threads, auto-merge, and draft/ready-for-review use the CCR routes on api.github.com: GET /repos/{owner}/{repo}/pulls/{n}/ccr/review_threads, POST /repos/{owner}/{repo}/pulls/{n}/ccr/comments/{comment_id}/resolve (or /unresolve), PUT or DELETE /repos/{owner}/{repo}/pulls/{n}/ccr/auto_merge, POST /repos/{owner}/{repo}/pulls/{n}/ccr/ready_for_review, POST /repos/{owner}/{repo}/pulls/{n}/ccr/convert_to_draft. (https://api.github.com/graphql)
+GQLTXT
+)
+SCOPE403='gh: GitHub access to this repository is not enabled for this session. If this session has an add_repo tool (it may be a deferred tool that has to be loaded first), use it to request access to the repository you need, then retry. If add_repo answers that read access is already available and you need GitHub API or write access, call add_repo again with access:"push" to attach the repository with credentials. (HTTP 403)'
+check "BUG-332 classify the GraphQL refusal" "api-refused" "$(_adlc_forge_classify "$GQL403")"
+check "BUG-332 classify the repository-scope refusal, which says credentials" "api-refused" \
+  "$(_adlc_forge_classify "$SCOPE403")"
+check "BUG-332 a duplicate PR is still pr-already-exists" "pr-already-exists" \
+  "$(_adlc_forge_classify 'A pull request already exists for o:feat/x.')"
+contains "BUG-332 the classifier emits api-refused" "api-refused" "$EMITTED"
+export ADLC_FORGE_MOCK=1 ADLC_FORGE_MOCK_PROVIDER=github ADLC_FORGE_MOCK_SCENARIO=api-refused
+contains "BUG-332 mock honors the api-refused scenario" "error_class=api-refused" "$(adlc_forge_pr_view 1 2>&1)"
+unset ADLC_FORGE_MOCK ADLC_FORGE_MOCK_PROVIDER ADLC_FORGE_MOCK_SCENARIO
+
+unset ADLC_FORGE_GH_API
+# The stub refuses every `gh pr` call with the 403 (or answers one view when R_GQL=ok),
+# and answers `gh api` from REST fixtures. `gh api --jq` is gojq inside gh; the stub
+# hands the program to jq -r -c -S, which prints what gh prints here: raw strings, compact
+# JSON, sorted keys.
+RDIR="$SBX/restbin"; RFIX="$SBX/restfix"; mkdir -p "$RDIR" "$RFIX"
+RREC="$SBX/rest.rec"; R_GQLFILE="$SBX/gql403.txt"
+printf '%s\n' "$GQL403" > "$R_GQLFILE"
+export RREC RFIX R_GQLFILE
+cat > "$RFIX/pull7.json" <<'RJSON'
+{"number":7,"html_url":"https://github.com/o/r/pull/7","state":"open","title":"T","body":"line one\nline <two>","draft":true,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T00:00:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":"feed","head":{"ref":"feat/x","sha":"abc123","repo":{"full_name":"o/r","owner":{"login":"o"}}},"base":{"ref":"main","repo":{"full_name":"o/r"}},"user":{"login":"alice"},"labels":[{"name":"bug"}],"mergeable":true,"mergeable_state":"clean"}
+RJSON
+cat > "$RFIX/pull7m.json" <<'RJSON'
+{"number":7,"html_url":"https://github.com/o/r/pull/7","state":"closed","title":"T","body":"","draft":false,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-03T00:00:00Z","closed_at":"2026-12-03T00:00:00Z","merged_at":"2026-12-03T00:00:00Z","merge_commit_sha":"feed","head":{"ref":"feat/x","sha":"abc123","repo":{"full_name":"o/r","owner":{"login":"o"}}},"base":{"ref":"main","repo":{"full_name":"o/r"}},"user":{"login":"alice"},"labels":[],"mergeable":null,"mergeable_state":"unknown"}
+RJSON
+cat > "$RFIX/pulls.json" <<'RJSON'
+[{"number":7,"html_url":"https://github.com/o/r/pull/7","state":"open","title":"T","body":"","draft":true,"created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-02T00:00:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":"feed","head":{"ref":"feat/x","sha":"abc123","repo":{"full_name":"o/r","owner":{"login":"o"}}},"base":{"ref":"main","repo":{"full_name":"o/r"}},"user":{"login":"alice"},"labels":[{"name":"bug"}]},
+ {"number":8,"html_url":"https://github.com/o/r/pull/8","state":"open","title":"U","body":"","draft":false,"created_at":"2026-11-01T00:00:00Z","updated_at":"2026-11-02T00:00:00Z","closed_at":null,"merged_at":null,"merge_commit_sha":"f8","head":{"ref":"feat/y","sha":"def456","repo":{"full_name":"f/r","owner":{"login":"f"}}},"base":{"ref":"main","repo":{"full_name":"o/r"}},"user":{"login":"bob"},"labels":[]},
+ {"number":9,"html_url":"https://github.com/o/r/pull/9","state":"closed","title":"V","body":"","draft":false,"created_at":"2026-10-01T00:00:00Z","updated_at":"2026-10-02T00:00:00Z","closed_at":"2026-10-02T00:00:00Z","merged_at":"2026-10-02T00:00:00Z","merge_commit_sha":"f9","head":{"ref":"feat/x","sha":"0ld","repo":{"full_name":"o/r","owner":{"login":"o"}}},"base":{"ref":"main","repo":{"full_name":"o/r"}},"user":{"login":"alice"},"labels":[]}]
+RJSON
+printf '%s\n' '[{"filename":"a.txt","additions":1,"deletions":0},{"filename":"b/c.md","additions":2,"deletions":1}]' > "$RFIX/files7.json"
+printf '%s\n' '{"total_count":2,"check_runs":[{"name":"build","status":"completed","conclusion":"failure"},{"name":"lint","status":"in_progress","conclusion":null}]}' > "$RFIX/runs.json"
+printf '%s\n' '{"state":"success","statuses":[{"context":"ci/legacy","state":"success"}]}' > "$RFIX/status.json"
+cat > "$RDIR/gh" <<'RGH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$RREC"
+if [ "$1" = pr ]; then
+  if [ "${R_GQL:-}" = ok ]; then printf '{"state":"OPEN"}\n'; exit 0; fi
+  cat "$R_GQLFILE" >&2; exit 1
+fi
+[ "$1" = api ] || exit 2
+shift
+m=GET; ep=; jqf=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -X) m=$2; shift 2 ;;
+    --hostname|-f|-F) shift 2 ;;
+    --jq) jqf=$2; shift 2 ;;
+    *) [ -z "$ep" ] && ep=$1; shift ;;
+  esac
+done
+nf() { printf '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+pull=pull7.json
+[ "${R_MERGED:-}" = 1 ] && pull=pull7m.json
+case "$m $ep" in
+  "GET repos/{owner}/{repo}/pulls/7"|"GET repos/o/r/pulls/7"|"PATCH repos/{owner}/{repo}/pulls/7")
+    body=$(cat "$RFIX/$pull")
+    [ "${R_NOTDRAFT:-}" = 1 ] && body=$(printf '%s' "$body" | sed 's/"draft":true/"draft":false/') ;;
+  "GET repos/{owner}/{repo}/pulls/7/files?per_page=100") body=$(cat "$RFIX/files7.json") ;;
+  "GET repos/{owner}/{repo}/pulls?"*|"GET repos/o/r/pulls?"*)
+    # The endpoint filters by state itself.
+    case "$ep" in
+      *state=open*)   body=$(jq -c 'map(select(.state == "open"))' "$RFIX/pulls.json") ;;
+      *state=closed*) body=$(jq -c 'map(select(.state == "closed"))' "$RFIX/pulls.json") ;;
+      *)              body=$(cat "$RFIX/pulls.json") ;;
+    esac ;;
+  "GET repos/{owner}/{repo}/commits/abc123/check-runs?per_page=100")
+    body=$(cat "$RFIX/runs.json"); [ "${R_NOCHECKS:-}" = 1 ] && body='{"total_count":0,"check_runs":[]}' ;;
+  "GET repos/{owner}/{repo}/commits/abc123/status?per_page=100")
+    body=$(cat "$RFIX/status.json"); [ "${R_NOCHECKS:-}" = 1 ] && body='{"state":"pending","statuses":[]}' ;;
+  "POST repos/{owner}/{repo}/pulls")
+    if [ "${R_DUP:-}" = 1 ]; then
+      printf '{"message":"Validation Failed","errors":[{"resource":"PullRequest","code":"custom","message":"A pull request already exists for o:feat/x."}]}'
+      echo 'gh: Validation Failed (HTTP 422)' >&2; exit 1
+    fi
+    body='{"number":12,"html_url":"https://github.com/o/r/pull/12"}' ;;
+  "POST repos/{owner}/{repo}/pulls/7/ccr/ready_for_review") [ "${R_CCR:-}" = 404 ] && nf; body='{}' ;;
+  "PUT repos/{owner}/{repo}/pulls/7/merge")
+    if [ "${R_MERGEFAIL:-}" = 1 ]; then
+      printf '{"message":"Pull Request is not mergeable"}'; echo 'gh: Pull Request is not mergeable (HTTP 405)' >&2; exit 1
+    fi
+    body='{"merged":true,"sha":"m1","message":"Pull Request successfully merged"}' ;;
+  "POST repos/{owner}/{repo}/issues/7/comments") body='{"id":1}' ;;
+  *) nf ;;
+esac
+if [ -n "$jqf" ]; then printf '%s\n' "$body" | jq -r -c -S "$jqf"; else printf '%s\n' "$body"; fi
+RGH
+chmod +x "$RDIR/gh"
+OLDPATH8=$PATH; PATH="$RDIR:$PATH"; export PATH
+ADLC_FORGE_PROVIDER_OVERRIDE=github; export ADLC_FORGE_PROVIDER_OVERRIDE
+rrec() { cat "$RREC"; }
+rpr() { grep -c '^pr ' "$RREC"; }
+rapi() { grep -c '^api ' "$RREC"; }
+
+# With the REST route switched off, the refusal reaches the caller as its own class.
+: > "$RREC"
+out=$(ADLC_FORGE_GH_API=graphql; export ADLC_FORGE_GH_API; adlc_forge_pr_view 7 --fields state 2>&1); rc=$?
+check "BUG-332 graphql only: rc is gh's" "1" "$rc"
+check "BUG-332 graphql only: the class" "error_class=api-refused" "$(first "$out")"
+contains "BUG-332 graphql only: raw kept" "raw=HTTP 403: GitHub GraphQL is not available" "$out"
+check "BUG-332 graphql only: no REST call" "0" "$(rapi)"
+# Where GraphQL answers, nothing changes: one gh pr call, its bytes, no REST (REQ-520 BR-3).
+: > "$RREC"
+out=$(R_GQL=ok; export R_GQL; adlc_forge_pr_view 7 --json state 2>&1); rc=$?
+check "BUG-332 GraphQL answers: the bytes are gh's" '{"state":"OPEN"}' "$out"
+check "BUG-332 GraphQL answers: the one call" "pr view 7 --json state" "$(rrec)"
+
+if command -v jq >/dev/null 2>&1; then
+  : > "$RREC"
+  out=$(adlc_forge_pr_view 7 --fields state,url,number,headRefName,headRefOid,baseRefName,isCrossRepository,mergeCommit,files 2>&1); rc=$?
+  check "BUG-332 view --fields: rc" "0" "$rc"
+  check "BUG-332 view --fields: normalised from REST" \
+    "$(printf 'baseRefName=main\nfiles=["a.txt","b/c.md"]\nheadRefName=feat/x\nheadRefOid=abc123\nisCrossRepository=false\nmergeCommit=\nnumber=7\nstate=OPEN\nurl=https://github.com/o/r/pull/7')" "$out"
+  check "BUG-332 view --fields: GraphQL first, then REST" "1" "$(rpr)"
+  out=$(adlc_forge_pr_view 7 --json body -q .body 2>&1)
+  check "BUG-332 view raw -q: the body as gh prints it" "$(printf 'line one\nline <two>')" "$out"
+  out=$(adlc_forge_pr_view 7 --json state,mergeStateStatus,mergeable,isDraft,author 2>&1)
+  check "BUG-332 view raw --json: gh's field names and values" \
+    '{"author":{"login":"alice"},"isDraft":true,"mergeStateStatus":"CLEAN","mergeable":"MERGEABLE","state":"OPEN"}' "$out"
+  out=$(R_MERGED=1; export R_MERGED; adlc_forge_pr_view https://github.com/o/r/pull/7 --fields state,mergedAt,mergeCommit 2>&1)
+  check "BUG-332 view by url: a merged PR" \
+    "$(printf 'mergeCommit=feed\nmergedAt=2026-12-03T00:00:00Z\nstate=MERGED')" "$out"
+  contains "BUG-332 view by url: the url's repository" "api repos/o/r/pulls/7" "$(rrec)"
+  : > "$RREC"
+  out=$(adlc_forge_pr_view 7 --fields reviewDecision 2>&1); rc=$?
+  check "BUG-332 view: an unmapped field is refused" "error_class=feature-unsupported" "$(first "$out")"
+  check "BUG-332 view: an unmapped field asks REST nothing" "0" "$(rapi)"
+
+  out=$(adlc_forge_pr_list -R o/r --head feat/x --base main --state open --json number,url --jq '.[] | "url=\(.url)\nnumber=\(.number)\nstate=OPEN"' 2>&1); rc=$?
+  check "BUG-332 list (Step 0's read): rc" "0" "$rc"
+  check "BUG-332 list (Step 0's read): the open PR for the head" \
+    "$(printf 'url=https://github.com/o/r/pull/7\nnumber=7\nstate=OPEN')" "$out"
+  out=$(adlc_forge_pr_list --head feat/x --state all --json number,headRefOid,baseRefName,isCrossRepository 2>&1)
+  check "BUG-332 list --head --state all: a JSON array" \
+    '[{"baseRefName":"main","headRefOid":"abc123","isCrossRepository":false,"number":7},{"baseRefName":"main","headRefOid":"0ld","isCrossRepository":false,"number":9}]' "$out"
+  out=$(adlc_forge_pr_list --state open --limit 200 --json headRefName,author,isDraft --jq '.[] | [.headRefName, .author.login, .isDraft] | @tsv' 2>&1)
+  check "BUG-332 list --limit --jq (manifest's read)" "$(printf 'feat/x\talice\ttrue\nfeat/y\tbob\tfalse')" "$out"
+  out=$(adlc_forge_pr_list --state merged --json number 2>&1)
+  check "BUG-332 list --state merged" '[{"number":9}]' "$out"
+
+  : > "$RREC"
+  out=$(adlc_forge_pr_create --draft --base main --head feat/x --title T --body B 2>&1); rc=$?
+  check "BUG-332 create: rc" "0" "$rc"
+  check "BUG-332 create: url= and state=" "$(printf 'url=https://github.com/o/r/pull/12\nstate=OPEN')" "$out"
+  contains "BUG-332 create: the REST call" \
+    "api -X POST repos/{owner}/{repo}/pulls -f title=T -f head=feat/x -f base=main -f body=B -F draft=true" "$(rrec)"
+  out=$(R_DUP=1; export R_DUP; adlc_forge_pr_create --base main --head feat/x --title T --body B 2>&1); rc=$?
+  check "BUG-332 create: GitHub's duplicate refusal is pr-already-exists" "error_class=pr-already-exists" "$(first "$out")"
+  contains "BUG-332 create: the refusal's body is kept" "A pull request already exists for o:feat/x." "$out"
+
+  : > "$RREC"
+  out=$(adlc_forge_pr_ready 7 2>&1); rc=$?
+  check "BUG-332 ready: rc" "0" "$rc"
+  check "BUG-332 ready: state" "state=OPEN" "$out"
+  contains "BUG-332 ready: the session's CCR route" "api -X POST repos/{owner}/{repo}/pulls/7/ccr/ready_for_review" "$(rrec)"
+  : > "$RREC"
+  out=$(R_NOTDRAFT=1; export R_NOTDRAFT; adlc_forge_pr_ready 7 2>&1); rc=$?
+  check "BUG-332 ready on a ready PR: rc and state" "0 state=OPEN" "$rc $out"
+  check "BUG-332 ready on a ready PR: nothing posted" "0" "$(grep -c 'ready_for_review' "$RREC")"
+  out=$(R_CCR=404; export R_CCR; adlc_forge_pr_ready 7 2>&1); rc=$?
+  check "BUG-332 ready with no CCR route: feature-unsupported, not pr-not-found" \
+    "error_class=feature-unsupported" "$(first "$out")"
+
+  : > "$RREC"
+  printf 'new body\n' > "$SBX/body.md"
+  out=$(adlc_forge_pr_edit 7 --title X --body-file "$SBX/body.md" 2>&1); rc=$?
+  check "BUG-332 edit: the PR's URL, as gh pr edit prints it" "0 https://github.com/o/r/pull/7" "$rc $out"
+  contains "BUG-332 edit: the REST call" "api -X PATCH repos/{owner}/{repo}/pulls/7 -f title=X -F body=@$SBX/body.md" "$(rrec)"
+
+  : > "$RREC"
+  out=$(adlc_forge_pr_comment 7 --body hi 2>&1); rc=$?
+  check "BUG-332 comment" "0 ok=1" "$rc $out"
+  contains "BUG-332 comment: the REST call" "api -X POST repos/{owner}/{repo}/issues/7/comments -f body=hi" "$(rrec)"
+
+  : > "$RREC"
+  out=$(adlc_forge_pr_merge 7 --squash --match-head-commit abc123 2>&1); rc=$?
+  check "BUG-332 merge: rc" "0" "$rc"
+  check "BUG-332 merge: state" "state=MERGED" "$out"
+  contains "BUG-332 merge: pinned to the head" "api -X PUT repos/{owner}/{repo}/pulls/7/merge -f merge_method=squash -f sha=abc123" "$(rrec)"
+  out=$(R_MERGEFAIL=1; export R_MERGEFAIL; adlc_forge_pr_merge 7 --squash 2>&1); rc=$?
+  check "BUG-332 merge refused: the class" "error_class=merge-blocked-by-policy" "$(first "$out")"
+  check "BUG-332 merge refused: nonzero rc" "1" "$( [ "$rc" -ne 0 ] && echo 1 || echo 0 )"
+  out=$(R_MERGEFAIL=1; R_MERGED=1; export R_MERGEFAIL R_MERGED; adlc_forge_pr_merge 7 --squash 2>&1); rc=$?
+  check "BUG-332 merge: the re-read goes through REST too" "0" "$rc"
+  contains "BUG-332 merge: merged after all" "state=MERGED" "$out"
+  out=$(adlc_forge_pr_merge 7 --squash --auto 2>&1); rc=$?
+  check "BUG-332 merge --auto has no REST route" "error_class=feature-unsupported" "$(first "$out")"
+
+  : > "$RREC"
+  out=$(adlc_forge_pr_checks 7 2>&1); rc=$?
+  check "BUG-332 checks: rc" "0" "$rc"
+  check "BUG-332 checks: check runs and statuses" \
+    "$(printf 'checks=fail\ncheck=fail\tbuild\ncheck=pending\tlint\ncheck=pass\tci/legacy')" "$out"
+  out=$(R_NOCHECKS=1; export R_NOCHECKS; adlc_forge_pr_checks 7 2>&1); rc=$?
+  check "BUG-332 checks: none reported" "0 checks=none" "$rc $out"
+
+  : > "$RREC"
+  out=$(ADLC_FORGE_GH_API=rest; export ADLC_FORGE_GH_API; adlc_forge_pr_view 7 --fields state 2>&1)
+  check "BUG-332 ADLC_FORGE_GH_API=rest: the answer" "state=OPEN" "$out"
+  check "BUG-332 ADLC_FORGE_GH_API=rest: no GraphQL call" "0" "$(rpr)"
+else
+  echo "SKIP: BUG-332 REST cases: no jq to stand in for gh api --jq"
+fi
+PATH=$OLDPATH8; export PATH
+unset ADLC_FORGE_PROVIDER_OVERRIDE
+
 rm -rf "$SBX"
 
 echo ""

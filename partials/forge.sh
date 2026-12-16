@@ -17,9 +17,11 @@
 # Result/error surface (BR-4), normalized — identical field names from BOTH
 # backends. On success: newline-delimited `key=value` lines. On failure:
 #   error_class=<auth-missing|pr-not-found|pr-already-exists|merge-blocked-by-policy|
-#                feature-unsupported|local-git|network>
+#                feature-unsupported|local-git|api-refused|network>
 #   raw=<verbatim backend stderr>          # never swallowed (LESSON-008)
 # and a non-zero return. Distinct failures never collapse into one label.
+# `api-refused` (BUG-332): the backend refused the API by policy before it did anything,
+# and no retry gets past it. `network` is the only class that reads as transient.
 #
 # State normalization (BR-4): pr_view.state in {OPEN, MERGED, CLOSED}. GitHub
 # passes through; ADO active->OPEN, completed->MERGED, abandoned->CLOSED.
@@ -35,6 +37,12 @@
 # Backends: github (gh), azure-devops (az repos). The GitHub path is BYTE-COMPATIBLE
 # with the pre-migration direct `gh pr` calls (BR-3). ADLC_FORGE_MOCK=1 routes every
 # op to an offline fixture dispatcher (BR-10) — no gh/az/network.
+#
+# GitHub REST route (BUG-332): every `gh pr` subcommand is GraphQL, which Claude Code
+# cloud sessions refuse. Each GitHub op runs its `gh pr` command first; when that call is
+# refused as `api-refused`, the op runs once more through `gh api` REST and answers in
+# the same shape. ADLC_FORGE_GH_API=rest skips the GraphQL call, =graphql never leaves it.
+# The route is described above _adlc_forge_gh_api below and in forge.md.
 #
 # Credentials (BR-6): forge.auth is a source NAME (gh/az/an env-var name). PATs are
 # read from the named env var at call time, NEVER echoed/logged/sent to telemetry.
@@ -272,6 +280,22 @@ _adlc_forge_err() {
 _adlc_forge_classify() {
   adlc_fc_raw=$1
   case "$adlc_fc_raw" in
+    # BUG-332: a refusal by policy, said before the forge did anything: Claude Code cloud
+    # sessions refuse GitHub GraphQL (`HTTP 403: GitHub GraphQL is not available from Claude
+    # Code sessions; use the REST API …`), and refuse a repository outside the session's
+    # scope (`GitHub access to this repository is not enabled for this session. … with
+    # credentials. (HTTP 403)`). Both used to fall elsewhere: the first to `network`, the
+    # class that invites a retry, the second to `auth-missing` by its word "credentials".
+    # No retry and no credential gets past either, so they have a class of their own.
+    # FIRST, before BUG-292's arm too: a policy refusal means the request never reached
+    # GitHub, so no other class can be true of it, and its long sentences name pull
+    # requests, merges, drafts and credentials, words the later arms wait for. Both
+    # signatures hold spaces, so no branch, repository or URL quoted elsewhere can forge
+    # them (LESSON-904). Each GitHub op answers a GraphQL refusal through REST
+    # (_adlc_forge_gh_refused), so a caller sees this class only from the scope refusal, or
+    # with ADLC_FORGE_GH_API=graphql. Both sentences measured 2026-12-16.
+    *"GraphQL is not available"*|*"is not enabled for this session"*)
+      echo "api-refused" ;;
     # BUG-292: a forge refuses a second open PR for one head and base. Three sentences say so:
     # `gh pr create`'s own pre-check (`a pull request for branch "<head>" into branch "<base>"
     # already exists:`, then the PR's URL), GitHub's refusal of the create itself when that
@@ -368,7 +392,7 @@ _adlc_forge_mock() {
   fi
   case "$adlc_mk_scn" in
     ok|checks-pass|checks-fail|checks-pending|checks-none|checks-pending-then-pass) : ;;
-    auth-missing|pr-not-found|pr-already-exists|merge-blocked-by-policy|feature-unsupported|local-git|network)
+    auth-missing|pr-not-found|pr-already-exists|merge-blocked-by-policy|feature-unsupported|local-git|api-refused|network)
       _adlc_forge_err "$adlc_mk_scn" "mock backend ($adlc_mk_prov): simulated $adlc_mk_scn for $adlc_mk_op"
       return 1 ;;
     *)
@@ -519,6 +543,443 @@ _adlc_forge_run() {
   return "$adlc_rn_rc"
 }
 
+# --- GitHub REST route (BUG-332) --------------------------------------------
+# Every `gh pr` subcommand speaks GraphQL, and Claude Code cloud sessions refuse GraphQL
+# with a 403 that the classifier reads as `api-refused`. Each GitHub arm still runs its
+# `gh pr` command first, so wherever GraphQL answers, the command and its bytes are the
+# pre-BUG-332 ones (BR-3). After a GraphQL refusal the arm runs the same op ONCE through
+# `gh api` REST. The refusal came before GitHub did anything, so a create, a merge or a
+# comment is never done twice. ADLC_FORGE_GH_API=rest skips the GraphQL call;
+# =graphql never takes the REST route, and the refusal reaches the caller.
+#
+# The REST answers keep each op's contract: url=/state= for create, key=value lines for
+# view --fields, checks= for checks. view --json/-q and list --json/--jq print what gh
+# prints with the same field names, computed by `gh api --jq` over the REST object, so
+# a caller's own --jq program runs unchanged. They are shape-compatible, not
+# byte-identical: gh api writes `<`, `>` and `&` in a JSON string as <, > and
+# &. A flag, field or form this route cannot map is refused with
+# feature-unsupported, never dropped. Draft-to-ready has no public REST route: the route
+# uses the session's CCR route (`…/pulls/{n}/ccr/ready_for_review`), the one the
+# GraphQL refusal names.
+_ADLC_FORGE_NL='
+'
+# gh's JSON field names over one REST pull object.
+_ADLC_FORGE_GH_PR_MAP='{number: .number, url: .html_url, state: (if .merged_at != null then "MERGED" elif .state == "open" then "OPEN" else "CLOSED" end), title: .title, body: (.body // ""), isDraft: (.draft == true), createdAt: .created_at, updatedAt: .updated_at, closedAt: .closed_at, mergedAt: .merged_at, mergeCommit: (if .merged_at != null and .merge_commit_sha != null then {oid: .merge_commit_sha} else null end), headRefName: .head.ref, headRefOid: .head.sha, baseRefName: .base.ref, isCrossRepository: (.head.repo == null or .head.repo.full_name != .base.repo.full_name), author: {login: (.user.login // "")}, headRepositoryOwner: {login: (.head.repo.owner.login // "")}, labels: [(.labels // [])[] | {name: .name}], mergeable: (if .mergeable == true then "MERGEABLE" elif .mergeable == false then "CONFLICTING" else "UNKNOWN" end), mergeStateStatus: ((.mergeable_state // "unknown") | ascii_upcase)}'
+# The list endpoint omits `mergeable`, and `files` is a call per PR: view only.
+_ADLC_FORGE_GH_LIST_FIELDS='number url state title body isDraft createdAt updatedAt closedAt mergedAt mergeCommit headRefName headRefOid baseRefName isCrossRepository author headRepositoryOwner labels'
+_ADLC_FORGE_GH_VIEW_FIELDS="$_ADLC_FORGE_GH_LIST_FIELDS mergeable mergeStateStatus files"
+# gh pr checks's buckets (gh's own mapping; STARTUP_FAILURE reads fail, not pending).
+_ADLC_FORGE_GH_RUNS_JQ='.check_runs[] | [(if .status != "completed" then "pending" else ({"success": "pass", "skipped": "skipping", "neutral": "skipping", "failure": "fail", "timed_out": "fail", "action_required": "fail", "startup_failure": "fail", "cancelled": "cancel"}[.conclusion // ""] // "pending") end), .name] | @tsv'
+_ADLC_FORGE_GH_STATUS_JQ='.statuses[] | [({"success": "pass", "failure": "fail", "error": "fail"}[.state] // "pending"), .context] | @tsv'
+
+# True when ADLC_FORGE_GH_API asks for REST without trying GraphQL.
+_adlc_forge_gh_rest_first() {
+  [ "${ADLC_FORGE_GH_API:-}" = "rest" ]
+}
+
+# _adlc_forge_gh_refused <rc> <output>: true when a GitHub arm takes the REST route: its
+# gh pr call failed on the GraphQL refusal, and ADLC_FORGE_GH_API is not `graphql`. The
+# repository-scope refusal is `api-refused` too, but REST would meet it again.
+_adlc_forge_gh_refused() {
+  [ "$1" -ne 0 ] || return 1
+  [ "${ADLC_FORGE_GH_API:-}" != "graphql" ] || return 1
+  case "$2" in
+    *"error_class=api-refused"*"GraphQL is not available"*) return 0 ;;
+  esac
+  return 1
+}
+
+# _adlc_forge_gh_api <host> <gh api args...>: one REST call. On failure the response body,
+# which gh prints on stdout, is classified and kept with gh's stderr: GitHub's reason
+# (`A pull request already exists for …`) is in the body, not in gh's one-line message.
+_adlc_forge_gh_api() {
+  adlc_ga_host=$1
+  shift
+  if [ -n "$adlc_ga_host" ]; then set -- --hostname "$adlc_ga_host" "$@"; fi
+  adlc_ga_errf=$(mktemp 2>/dev/null || mktemp -t forge)
+  adlc_ga_out=$(gh api "$@" 2>"$adlc_ga_errf")
+  adlc_ga_rc=$?
+  if [ "$adlc_ga_rc" -eq 0 ]; then
+    [ -n "$adlc_ga_out" ] && printf '%s\n' "$adlc_ga_out"
+    rm -f "$adlc_ga_errf"
+    return 0
+  fi
+  [ -n "$adlc_ga_out" ] && printf '%s\n' "$adlc_ga_out" >> "$adlc_ga_errf"
+  adlc_ga_class=$(_adlc_forge_classify "$(cat "$adlc_ga_errf" 2>/dev/null)")
+  _adlc_forge_err "$adlc_ga_class" "$adlc_ga_errf"
+  rm -f "$adlc_ga_errf"
+  return "$adlc_ga_rc"
+}
+
+# A value as a jq string literal. Refs hold no newline, and the callers pass refs, logins
+# and label names.
+_adlc_forge_jq_str() {
+  printf '"%s"' "$(printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"
+}
+
+# The refusal of a flag or form the REST route cannot map.
+_adlc_forge_rest_unmapped() {
+  _adlc_forge_err "feature-unsupported" "forge: $1 has no mapping on the GitHub REST route (BUG-332), which this op took because GraphQL was refused"
+  return 1
+}
+
+# _adlc_forge_rest_sel <csv> <allowed>: the jq object that keeps those fields, as `{a,b}`.
+# An unknown field, or one that is not a plain name, is refused before any call.
+_adlc_forge_rest_sel() {
+  adlc_fs_rest="$1,"
+  adlc_fs_ok=" $2 "
+  adlc_fs_sel=""
+  while [ -n "$adlc_fs_rest" ]; do
+    adlc_fs_f=${adlc_fs_rest%%,*}
+    adlc_fs_rest=${adlc_fs_rest#*,}
+    [ -n "$adlc_fs_f" ] || continue
+    case "$adlc_fs_f" in
+      *[!A-Za-z]*) _adlc_forge_rest_unmapped "the field '$adlc_fs_f'"; return 1 ;;
+    esac
+    case "$adlc_fs_ok" in
+      *" $adlc_fs_f "*) adlc_fs_sel="$adlc_fs_sel${adlc_fs_sel:+,}$adlc_fs_f" ;;
+      *) _adlc_forge_rest_unmapped "the field '$adlc_fs_f'"; return 1 ;;
+    esac
+  done
+  if [ -z "$adlc_fs_sel" ]; then _adlc_forge_rest_unmapped "an empty field list"; return 1; fi
+  printf '{%s}\n' "$adlc_fs_sel"
+}
+
+# _adlc_forge_rest_repo <-R value>: sets adlc_ft_host (empty for gh's default host) and
+# adlc_ft_repo, OWNER/REPO, or gh's own {owner}/{repo} placeholders, which gh resolves
+# from the working directory's remotes and GH_REPO as gh pr does.
+_adlc_forge_rest_repo() {
+  adlc_ft_host=""
+  adlc_ft_repo='{owner}/{repo}'
+  case "$1" in
+    "") : ;;
+    */*/*) adlc_ft_host=${1%%/*}; adlc_ft_repo=${1#*/} ;;
+    */*) adlc_ft_repo=$1 ;;
+    *) _adlc_forge_rest_unmapped "the repository '$1', which is not OWNER/REPO or HOST/OWNER/REPO,"; return 1 ;;
+  esac
+  return 0
+}
+
+# _adlc_forge_rest_target <ref> <-R value>: sets adlc_ft_host, adlc_ft_repo and adlc_ft_num.
+# A ref is read as gh reads one: a number, #number, a PR url (its host and repository win),
+# or a branch, and no ref is the current branch. A branch is looked up among the repo's
+# 100 most recent PRs, an open one first.
+_adlc_forge_rest_target() {
+  _adlc_forge_rest_repo "$2" || return 1
+  adlc_ft_ref=$1
+  adlc_ft_num=""
+  case "$adlc_ft_ref" in
+    http://*|https://*)
+      adlc_ft_p=${adlc_ft_ref#*://}
+      adlc_ft_host=${adlc_ft_p%%/*}; adlc_ft_p=${adlc_ft_p#*/}
+      adlc_ft_o=${adlc_ft_p%%/*}; adlc_ft_p=${adlc_ft_p#*/}
+      adlc_ft_n=${adlc_ft_p%%/*}; adlc_ft_p=${adlc_ft_p#*/}
+      case "$adlc_ft_p" in
+        pull/*) adlc_ft_num=${adlc_ft_p#pull/}; adlc_ft_num=${adlc_ft_num%%/*}; adlc_ft_num=${adlc_ft_num%%[?#]*} ;;
+      esac
+      adlc_ft_repo="$adlc_ft_o/$adlc_ft_n"
+      [ "$adlc_ft_host" = "github.com" ] && adlc_ft_host=""
+      case "$adlc_ft_num" in
+        '' | *[!0-9]*) _adlc_forge_err "pr-not-found" "forge: $adlc_ft_ref is not a pull request url"; return 1 ;;
+      esac
+      return 0 ;;
+    '#'*) adlc_ft_num=${adlc_ft_ref#'#'} ;;
+    *) adlc_ft_num=$adlc_ft_ref ;;
+  esac
+  case "$adlc_ft_num" in
+    '' | *[!0-9]*) : ;;
+    *) return 0 ;;
+  esac
+  adlc_ft_b=$adlc_ft_ref
+  [ -n "$adlc_ft_b" ] || adlc_ft_b=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+  adlc_ft_q=$(_adlc_forge_jq_str "$adlc_ft_b")
+  adlc_ft_num=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/pulls?state=all&per_page=100" \
+    --jq "[.[] | select(.head.ref == $adlc_ft_q)] | (map(select(.state == \"open\")) + .) | .[0].number // empty") \
+    || { printf '%s\n' "$adlc_ft_num"; return 1; }
+  if [ -z "$adlc_ft_num" ]; then
+    _adlc_forge_err "pr-not-found" "no pull requests found for branch \"$adlc_ft_b\""
+    return 1
+  fi
+  return 0
+}
+
+# adlc_forge_pr_create's REST route: POST repos/{o}/{r}/pulls.
+_adlc_forge_rest_create() {
+  adlc_rc_base=""; adlc_rc_head=""; adlc_rc_title=""; adlc_rc_t=0; adlc_rc_body=""
+  adlc_rc_bodyf=""; adlc_rc_draft=0; adlc_rc_r=""
+  while [ "$#" -gt 0 ]; do
+    adlc_rc_a=$1; shift
+    case "$adlc_rc_a" in
+      --base|-B)      adlc_rc_base=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --head|-H)      adlc_rc_head=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --title|-t)     adlc_rc_title=${1-}; adlc_rc_t=1; [ "$#" -gt 0 ] && shift ;;
+      --body|-b)      adlc_rc_body=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --body-file|-F) adlc_rc_bodyf=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --repo|-R)      adlc_rc_r=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --draft|-d)     adlc_rc_draft=1 ;;
+      *) _adlc_forge_rest_unmapped "adlc_forge_pr_create's argument '$adlc_rc_a'"; return 1 ;;
+    esac
+  done
+  if [ "$adlc_rc_t" -ne 1 ]; then _adlc_forge_rest_unmapped "adlc_forge_pr_create without --title"; return 1; fi
+  _adlc_forge_rest_repo "$adlc_rc_r" || return 1
+  [ -n "$adlc_rc_head" ] || adlc_rc_head=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+  if [ -z "$adlc_rc_base" ]; then
+    adlc_rc_base=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo" --jq .default_branch) \
+      || { printf '%s\n' "$adlc_rc_base"; return 1; }
+  fi
+  set -- -X POST "repos/$adlc_ft_repo/pulls" -f "title=$adlc_rc_title" -f "head=$adlc_rc_head" -f "base=$adlc_rc_base"
+  if [ -n "$adlc_rc_bodyf" ]; then set -- "$@" -F "body=@$adlc_rc_bodyf"; else set -- "$@" -f "body=$adlc_rc_body"; fi
+  [ "$adlc_rc_draft" -eq 1 ] && set -- "$@" -F draft=true
+  adlc_rc_out=$(_adlc_forge_gh_api "$adlc_ft_host" "$@" --jq .html_url)
+  adlc_rc_rc=$?
+  if [ "$adlc_rc_rc" -ne 0 ]; then printf '%s\n' "$adlc_rc_out"; return "$adlc_rc_rc"; fi
+  printf 'url=%s\nstate=OPEN\n' "$adlc_rc_out"
+  return 0
+}
+
+# adlc_forge_pr_ready's REST route: the session's CCR route, after a read that leaves a PR
+# that is already ready alone, as gh pr ready does. Where the route does not exist it
+# answers 404, which is feature-unsupported here, never pr-not-found: the read just found
+# the PR.
+_adlc_forge_rest_ready() {
+  adlc_rd_ref=""; adlc_rd_r=""
+  while [ "$#" -gt 0 ]; do
+    adlc_rd_a=$1; shift
+    case "$adlc_rd_a" in
+      --repo|-R) adlc_rd_r=${1-}; [ "$#" -gt 0 ] && shift ;;
+      -*) _adlc_forge_rest_unmapped "adlc_forge_pr_ready's argument '$adlc_rd_a'"; return 1 ;;
+      *) [ -n "$adlc_rd_ref" ] || adlc_rd_ref=$adlc_rd_a ;;
+    esac
+  done
+  _adlc_forge_rest_target "$adlc_rd_ref" "$adlc_rd_r" || return 1
+  adlc_rd_draft=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/pulls/$adlc_ft_num" --jq .draft) \
+    || { printf '%s\n' "$adlc_rd_draft"; return 1; }
+  if [ "$adlc_rd_draft" = "true" ]; then
+    adlc_rd_out=$(_adlc_forge_gh_api "$adlc_ft_host" -X POST "repos/$adlc_ft_repo/pulls/$adlc_ft_num/ccr/ready_for_review")
+    adlc_rd_rc=$?
+    if [ "$adlc_rd_rc" -ne 0 ]; then
+      case "$adlc_rd_out" in
+        "error_class=pr-not-found"*)
+          printf 'error_class=feature-unsupported\n'
+          printf 'raw=forge: draft to ready has no public REST route, and the CCR route answered 404: this is not a Claude Code session\n'
+          printf '%s\n' "$adlc_rd_out" | sed -n 's/^raw=/raw=/p' ;;
+        *) printf '%s\n' "$adlc_rd_out" ;;
+      esac
+      return "$adlc_rd_rc"
+    fi
+  fi
+  printf 'state=OPEN\n'
+  return 0
+}
+
+# adlc_forge_pr_edit's REST route: PATCH repos/{o}/{r}/pulls/{n}; prints the PR's URL, as
+# gh pr edit does.
+_adlc_forge_rest_edit() {
+  adlc_re_ref=""; adlc_re_r=""; adlc_re_title=""; adlc_re_t=0; adlc_re_body=""; adlc_re_b=0
+  adlc_re_bodyf=""; adlc_re_base=""
+  while [ "$#" -gt 0 ]; do
+    adlc_re_a=$1; shift
+    case "$adlc_re_a" in
+      --title|-t)     adlc_re_title=${1-}; adlc_re_t=1; [ "$#" -gt 0 ] && shift ;;
+      --body|-b)      adlc_re_body=${1-}; adlc_re_b=1; [ "$#" -gt 0 ] && shift ;;
+      --body-file|-F) adlc_re_bodyf=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --base|-B)      adlc_re_base=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --repo|-R)      adlc_re_r=${1-}; [ "$#" -gt 0 ] && shift ;;
+      -*) _adlc_forge_rest_unmapped "adlc_forge_pr_edit's argument '$adlc_re_a'"; return 1 ;;
+      *) [ -n "$adlc_re_ref" ] || adlc_re_ref=$adlc_re_a ;;
+    esac
+  done
+  _adlc_forge_rest_target "$adlc_re_ref" "$adlc_re_r" || return 1
+  set -- -X PATCH "repos/$adlc_ft_repo/pulls/$adlc_ft_num"
+  [ "$adlc_re_t" -eq 1 ] && set -- "$@" -f "title=$adlc_re_title"
+  [ "$adlc_re_b" -eq 1 ] && set -- "$@" -f "body=$adlc_re_body"
+  [ -n "$adlc_re_bodyf" ] && set -- "$@" -F "body=@$adlc_re_bodyf"
+  [ -n "$adlc_re_base" ] && set -- "$@" -f "base=$adlc_re_base"
+  _adlc_forge_gh_api "$adlc_ft_host" "$@" --jq .html_url
+}
+
+# adlc_forge_pr_view's REST route, both modes. --fields prints key=value lines through
+# the same helper as the GraphQL path; --json [-q|--jq] prints what gh pr view prints.
+_adlc_forge_rest_view() {
+  adlc_rv_ref=""; adlc_rv_r=""; adlc_rv_fields=""; adlc_rv_json=""; adlc_rv_j=0
+  adlc_rv_jq=""; adlc_rv_q=0
+  while [ "$#" -gt 0 ]; do
+    adlc_rv_a=$1; shift
+    case "$adlc_rv_a" in
+      --fields)  adlc_rv_fields=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --json)    adlc_rv_json=${1-}; adlc_rv_j=1; [ "$#" -gt 0 ] && shift ;;
+      -q|--jq)   adlc_rv_jq=${1-}; adlc_rv_q=1; [ "$#" -gt 0 ] && shift ;;
+      --repo|-R) adlc_rv_r=${1-}; [ "$#" -gt 0 ] && shift ;;
+      -*) _adlc_forge_rest_unmapped "adlc_forge_pr_view's argument '$adlc_rv_a'"; return 1 ;;
+      *) [ -n "$adlc_rv_ref" ] || adlc_rv_ref=$adlc_rv_a ;;
+    esac
+  done
+  adlc_rv_raw=0
+  if [ -z "$adlc_rv_fields" ] && { [ "$adlc_rv_j" -eq 1 ] || [ "$adlc_rv_q" -eq 1 ]; }; then adlc_rv_raw=1; fi
+  if [ "$adlc_rv_raw" -eq 1 ]; then
+    if [ "$adlc_rv_j" -ne 1 ]; then _adlc_forge_rest_unmapped "adlc_forge_pr_view's --jq without --json"; return 1; fi
+    adlc_rv_fields=$adlc_rv_json
+  fi
+  [ -n "$adlc_rv_fields" ] || adlc_rv_fields="state,url,number"
+  adlc_rv_sel=$(_adlc_forge_rest_sel "$adlc_rv_fields" "$_ADLC_FORGE_GH_VIEW_FIELDS") \
+    || { printf '%s\n' "$adlc_rv_sel"; return 1; }
+  _adlc_forge_rest_target "$adlc_rv_ref" "$adlc_rv_r" || return 1
+  adlc_rv_prog="$_ADLC_FORGE_GH_PR_MAP"
+  case ",$adlc_rv_fields," in
+    *,files,*)
+      adlc_rv_files=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/pulls/$adlc_ft_num/files?per_page=100" \
+        --jq '[.[] | {path: .filename, additions: .additions, deletions: .deletions}]') \
+        || { printf '%s\n' "$adlc_rv_files"; return 1; }
+      adlc_rv_prog="$adlc_rv_prog | . + {files: $adlc_rv_files}" ;;
+  esac
+  adlc_rv_prog="$adlc_rv_prog | $adlc_rv_sel"
+  if [ "$adlc_rv_raw" -eq 1 ]; then
+    [ "$adlc_rv_q" -eq 1 ] && adlc_rv_prog="$adlc_rv_prog | ($adlc_rv_jq)"
+    _adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/pulls/$adlc_ft_num" --jq "$adlc_rv_prog"
+    return $?
+  fi
+  adlc_rv_out=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/pulls/$adlc_ft_num" --jq "$adlc_rv_prog") \
+    || { printf '%s\n' "$adlc_rv_out"; return 1; }
+  printf '%s\n' "$adlc_rv_out" | _adlc_forge_json_to_kv
+}
+
+# adlc_forge_pr_list's REST route. gh pr list filters before its limit, so the filter runs
+# inside one jq program per page of 100, which carries the rows so far into the next
+# page's program as a literal; the page that reaches the limit, or the last page, prints
+# "F" and then the caller's answer, every other page "C" and the rows. At most 10 pages
+# (1000 PRs) are read.
+_adlc_forge_rest_list() {
+  adlc_rl_r=""; adlc_rl_state=open; adlc_rl_limit=30; adlc_rl_json=""; adlc_rl_j=0
+  adlc_rl_jq=""; adlc_rl_q=0; adlc_rl_filter="true"
+  while [ "$#" -gt 0 ]; do
+    adlc_rl_a=$1; shift
+    case "$adlc_rl_a" in
+      --repo|-R)   adlc_rl_r=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --head|-H)   adlc_rl_filter="$adlc_rl_filter and .head.ref == $(_adlc_forge_jq_str "${1-}")"; [ "$#" -gt 0 ] && shift ;;
+      --base|-B)   adlc_rl_filter="$adlc_rl_filter and .base.ref == $(_adlc_forge_jq_str "${1-}")"; [ "$#" -gt 0 ] && shift ;;
+      --author|-A) adlc_rl_filter="$adlc_rl_filter and .user.login == $(_adlc_forge_jq_str "${1-}")"; [ "$#" -gt 0 ] && shift ;;
+      --label|-l)  adlc_rl_filter="$adlc_rl_filter and ([(.labels // [])[].name] | index($(_adlc_forge_jq_str "${1-}")) != null)"; [ "$#" -gt 0 ] && shift ;;
+      --draft|-d)  adlc_rl_filter="$adlc_rl_filter and .draft == true" ;;
+      --state|-s)  adlc_rl_state=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --limit|-L)  adlc_rl_limit=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --json)      adlc_rl_json=${1-}; adlc_rl_j=1; [ "$#" -gt 0 ] && shift ;;
+      -q|--jq)     adlc_rl_jq=${1-}; adlc_rl_q=1; [ "$#" -gt 0 ] && shift ;;
+      *) _adlc_forge_rest_unmapped "adlc_forge_pr_list's argument '$adlc_rl_a'"; return 1 ;;
+    esac
+  done
+  if [ "$adlc_rl_j" -ne 1 ]; then _adlc_forge_rest_unmapped "adlc_forge_pr_list without --json"; return 1; fi
+  case "$adlc_rl_limit" in
+    '' | *[!0-9]*) _adlc_forge_rest_unmapped "adlc_forge_pr_list's --limit '$adlc_rl_limit'"; return 1 ;;
+  esac
+  case "$adlc_rl_state" in
+    open|all) adlc_rl_qs=$adlc_rl_state ;;
+    closed)   adlc_rl_qs=closed; adlc_rl_filter="$adlc_rl_filter and .merged_at == null" ;;
+    merged)   adlc_rl_qs=closed; adlc_rl_filter="$adlc_rl_filter and .merged_at != null" ;;
+    *) _adlc_forge_rest_unmapped "adlc_forge_pr_list's --state '$adlc_rl_state'"; return 1 ;;
+  esac
+  adlc_rl_sel=$(_adlc_forge_rest_sel "$adlc_rl_json" "$_ADLC_FORGE_GH_LIST_FIELDS") \
+    || { printf '%s\n' "$adlc_rl_sel"; return 1; }
+  _adlc_forge_rest_repo "$adlc_rl_r" || return 1
+  adlc_rl_user="."
+  [ "$adlc_rl_q" -eq 1 ] && adlc_rl_user="($adlc_rl_jq)"
+  adlc_rl_prev="[]"
+  adlc_rl_page=1
+  while :; do
+    adlc_rl_prog="(length) as \$n | ($adlc_rl_prev + [.[] | select($adlc_rl_filter) | $_ADLC_FORGE_GH_PR_MAP]) as \$acc | if \$n < 100 or (\$acc | length) >= $adlc_rl_limit or $adlc_rl_page >= 10 then \"F\", (\$acc[:$adlc_rl_limit] | map($adlc_rl_sel) | $adlc_rl_user) else \"C\", (\$acc | tojson) end"
+    adlc_rl_out=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/pulls?state=$adlc_rl_qs&per_page=100&page=$adlc_rl_page" --jq "$adlc_rl_prog") \
+      || { printf '%s\n' "$adlc_rl_out"; return 1; }
+    case "$adlc_rl_out" in
+      F) return 0 ;;
+      "F$_ADLC_FORGE_NL"*) printf '%s\n' "${adlc_rl_out#"F$_ADLC_FORGE_NL"}"; return 0 ;;
+      "C$_ADLC_FORGE_NL"*) adlc_rl_prev=${adlc_rl_out#"C$_ADLC_FORGE_NL"}; adlc_rl_page=$((adlc_rl_page + 1)) ;;
+      *) _adlc_forge_err "network" "forge: the REST list read printed no page marker"; return 1 ;;
+    esac
+  done
+}
+
+# adlc_forge_pr_merge's REST route: PUT repos/{o}/{r}/pulls/{n}/merge. --delete-branch is
+# stripped by the caller, as for gh. --auto and --admin have no REST equivalent.
+_adlc_forge_rest_merge() {
+  adlc_rm_ref=""; adlc_rm_r=""; adlc_rm_method=""; adlc_rm_sha=""; adlc_rm_subj=""; adlc_rm_s=0
+  adlc_rm_body=""; adlc_rm_b=0; adlc_rm_bodyf=""
+  while [ "$#" -gt 0 ]; do
+    adlc_rm_a=$1; shift
+    case "$adlc_rm_a" in
+      --squash|-s)         adlc_rm_method=squash ;;
+      --merge|-m)          adlc_rm_method=merge ;;
+      --rebase|-r)         adlc_rm_method=rebase ;;
+      --match-head-commit) adlc_rm_sha=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --subject|-t)        adlc_rm_subj=${1-}; adlc_rm_s=1; [ "$#" -gt 0 ] && shift ;;
+      --body|-b)           adlc_rm_body=${1-}; adlc_rm_b=1; [ "$#" -gt 0 ] && shift ;;
+      --body-file|-F)      adlc_rm_bodyf=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --repo|-R)           adlc_rm_r=${1-}; [ "$#" -gt 0 ] && shift ;;
+      -*) _adlc_forge_rest_unmapped "adlc_forge_pr_merge's argument '$adlc_rm_a'"; return 1 ;;
+      *) [ -n "$adlc_rm_ref" ] || adlc_rm_ref=$adlc_rm_a ;;
+    esac
+  done
+  if [ -z "$adlc_rm_method" ]; then _adlc_forge_rest_unmapped "adlc_forge_pr_merge without --squash, --merge or --rebase"; return 1; fi
+  _adlc_forge_rest_target "$adlc_rm_ref" "$adlc_rm_r" || return 1
+  set -- -X PUT "repos/$adlc_ft_repo/pulls/$adlc_ft_num/merge" -f "merge_method=$adlc_rm_method"
+  [ -n "$adlc_rm_sha" ] && set -- "$@" -f "sha=$adlc_rm_sha"
+  [ "$adlc_rm_s" -eq 1 ] && set -- "$@" -f "commit_title=$adlc_rm_subj"
+  [ "$adlc_rm_b" -eq 1 ] && set -- "$@" -f "commit_message=$adlc_rm_body"
+  [ -n "$adlc_rm_bodyf" ] && set -- "$@" -F "commit_message=@$adlc_rm_bodyf"
+  adlc_rm_out=$(_adlc_forge_gh_api "$adlc_ft_host" "$@")
+  adlc_rm_rc=$?
+  if [ "$adlc_rm_rc" -ne 0 ]; then printf '%s\n' "$adlc_rm_out"; return "$adlc_rm_rc"; fi
+  return 0
+}
+
+# adlc_forge_pr_comment's REST route: a PR's comments are its issue's.
+_adlc_forge_rest_comment() {
+  adlc_rk_ref=""; adlc_rk_r=""; adlc_rk_body=""; adlc_rk_bodyf=""
+  while [ "$#" -gt 0 ]; do
+    adlc_rk_a=$1; shift
+    case "$adlc_rk_a" in
+      --body|-b)      adlc_rk_body=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --body-file|-F) adlc_rk_bodyf=${1-}; [ "$#" -gt 0 ] && shift ;;
+      --repo|-R)      adlc_rk_r=${1-}; [ "$#" -gt 0 ] && shift ;;
+      -*) _adlc_forge_rest_unmapped "adlc_forge_pr_comment's argument '$adlc_rk_a'"; return 1 ;;
+      *) [ -n "$adlc_rk_ref" ] || adlc_rk_ref=$adlc_rk_a ;;
+    esac
+  done
+  _adlc_forge_rest_target "$adlc_rk_ref" "$adlc_rk_r" || return 1
+  if [ -n "$adlc_rk_bodyf" ]; then set -- -F "body=@$adlc_rk_bodyf"; else set -- -f "body=$adlc_rk_body"; fi
+  adlc_rk_out=$(_adlc_forge_gh_api "$adlc_ft_host" -X POST "repos/$adlc_ft_repo/issues/$adlc_ft_num/comments" "$@")
+  adlc_rk_rc=$?
+  if [ "$adlc_rk_rc" -ne 0 ]; then printf '%s\n' "$adlc_rk_out"; return "$adlc_rk_rc"; fi
+  printf 'ok=1\n'
+  return 0
+}
+
+# adlc_forge_pr_checks's REST route: the head commit's check runs and its commit statuses,
+# the two kinds gh pr checks lists, as the same TSV rows _adlc_forge_checks_norm reads.
+_adlc_forge_rest_checks() {
+  _adlc_forge_rest_target "$1" "" || return 1
+  adlc_rx_sha=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/pulls/$adlc_ft_num" --jq .head.sha) \
+    || { printf '%s\n' "$adlc_rx_sha"; return 1; }
+  adlc_rx_runs=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/commits/$adlc_rx_sha/check-runs?per_page=100" \
+    --jq "$_ADLC_FORGE_GH_RUNS_JQ") || { printf '%s\n' "$adlc_rx_runs"; return 1; }
+  adlc_rx_stat=$(_adlc_forge_gh_api "$adlc_ft_host" "repos/$adlc_ft_repo/commits/$adlc_rx_sha/status?per_page=100" \
+    --jq "$_ADLC_FORGE_GH_STATUS_JQ") || { printf '%s\n' "$adlc_rx_stat"; return 1; }
+  adlc_rx_rows=$adlc_rx_runs
+  if [ -n "$adlc_rx_stat" ]; then adlc_rx_rows="$adlc_rx_rows${adlc_rx_rows:+$_ADLC_FORGE_NL}$adlc_rx_stat"; fi
+  if [ -z "$adlc_rx_rows" ]; then printf 'checks=none\n'; return 0; fi
+  printf '%s\n' "$adlc_rx_rows" | _adlc_forge_checks_norm tsv
+}
+
+# _adlc_forge_gh_view_json <ref|""> <fields>: the PR's JSON as gh pr view --json prints it,
+# through the adapter, so GraphQL first and REST after a refusal; nothing when neither
+# answers. adlc_forge_pr_merge's re-reads use it.
+_adlc_forge_gh_view_json() {
+  if [ -n "$1" ]; then
+    adlc_gv_out=$(adlc_forge_pr_view "$1" --json "$2" 2>/dev/null) || return 1
+  else
+    adlc_gv_out=$(adlc_forge_pr_view --json "$2" 2>/dev/null) || return 1
+  fi
+  printf '%s\n' "$adlc_gv_out"
+}
+
 # ============================================================================
 # Public ops. Each resolves the provider (cheap, cached in ADLC_FORGE_PROVIDER),
 # then dispatches. The GitHub branch reproduces the exact pre-migration `gh`
@@ -533,7 +994,10 @@ adlc_forge_pr_create() {
     github)
       # Byte-compatible with: gh pr create --base .. --head .. --title .. --body .. [--draft]
       # gh pr create prints the new PR URL on stdout. Normalize it to url=/state=.
+      # BUG-332: REST after a GraphQL refusal, or first with ADLC_FORGE_GH_API=rest.
+      if _adlc_forge_gh_rest_first; then _adlc_forge_rest_create "$@"; return $?; fi
       adlc_fc_out=$(_adlc_forge_run -- gh pr create "$@"); adlc_fc_rc=$?
+      if _adlc_forge_gh_refused "$adlc_fc_rc" "$adlc_fc_out"; then _adlc_forge_rest_create "$@"; return $?; fi
       [ "$adlc_fc_rc" -ne 0 ] && { printf '%s\n' "$adlc_fc_out"; return "$adlc_fc_rc"; }
       # The runner already streamed the raw URL; re-emit as a normalized field too.
       printf 'url=%s\nstate=OPEN\n' "$adlc_fc_out"; return 0 ;;
@@ -548,7 +1012,16 @@ adlc_forge_pr_ready() {
   [ "${ADLC_FORGE_MOCK:-0}" = "1" ] && { _adlc_forge_mock pr_ready "$@"; return $?; }
   adlc_forge_provider "${ADLC_FORGE_REPO:-.}" >/dev/null || return 2
   case "$ADLC_FORGE_PROVIDER" in
-    github)       _adlc_forge_run -- gh pr ready "$@"; adlc_fr_rc=$?; [ "$adlc_fr_rc" -eq 0 ] && printf 'state=OPEN\n'; return "$adlc_fr_rc" ;;
+    github)
+      if ! _adlc_forge_gh_rest_first; then
+        adlc_fr_out=$(_adlc_forge_run -- gh pr ready "$@"); adlc_fr_rc=$?
+        if ! _adlc_forge_gh_refused "$adlc_fr_rc" "$adlc_fr_out"; then
+          [ -n "$adlc_fr_out" ] && printf '%s\n' "$adlc_fr_out"
+          [ "$adlc_fr_rc" -eq 0 ] && printf 'state=OPEN\n'
+          return "$adlc_fr_rc"
+        fi
+      fi
+      _adlc_forge_rest_ready "$@"; return $? ;;
     azure-devops) _adlc_forge_ado_run update "$@" --draft false; adlc_fr_rc=$?; [ "$adlc_fr_rc" -eq 0 ] && printf 'state=OPEN\n'; return "$adlc_fr_rc" ;;
     *) _adlc_forge_err "feature-unsupported" "no backend for provider '$ADLC_FORGE_PROVIDER'"; return 1 ;;
   esac
@@ -559,7 +1032,15 @@ adlc_forge_pr_edit() {
   [ "${ADLC_FORGE_MOCK:-0}" = "1" ] && { _adlc_forge_mock pr_edit "$@"; return $?; }
   adlc_forge_provider "${ADLC_FORGE_REPO:-.}" >/dev/null || return 2
   case "$ADLC_FORGE_PROVIDER" in
-    github)       _adlc_forge_run -- gh pr edit "$@"; return $? ;;
+    github)
+      if ! _adlc_forge_gh_rest_first; then
+        adlc_fed_out=$(_adlc_forge_run -- gh pr edit "$@"); adlc_fed_rc=$?
+        if ! _adlc_forge_gh_refused "$adlc_fed_rc" "$adlc_fed_out"; then
+          [ -n "$adlc_fed_out" ] && printf '%s\n' "$adlc_fed_out"
+          return "$adlc_fed_rc"
+        fi
+      fi
+      _adlc_forge_rest_edit "$@"; return $? ;;
     azure-devops)
       # gh's --title/--body/--body-file map to az repos pr update
       # --title/--description; _adlc_forge_ado_run translates them, and refuses
@@ -605,11 +1086,17 @@ adlc_forge_pr_view() {
   adlc_forge_provider "${ADLC_FORGE_REPO:-.}" >/dev/null || return 2
   case "$ADLC_FORGE_PROVIDER" in
     github)
+      # BUG-332: both modes take the REST route after a GraphQL refusal.
+      if _adlc_forge_gh_rest_first; then _adlc_forge_rest_view "$@"; return $?; fi
       if [ "$adlc_fv_raw_mode" = "1" ]; then
         # Byte-compatible raw passthrough: exactly `gh pr view <args…>`.
-        _adlc_forge_run -- gh pr view "$@"; return $?
+        adlc_fv_raw=$(_adlc_forge_run -- gh pr view "$@"); adlc_fv_rc=$?
+        if _adlc_forge_gh_refused "$adlc_fv_rc" "$adlc_fv_raw"; then _adlc_forge_rest_view "$@"; return $?; fi
+        [ -n "$adlc_fv_raw" ] && printf '%s\n' "$adlc_fv_raw"
+        return "$adlc_fv_rc"
       fi
       adlc_fv_raw=$(_adlc_forge_run -- gh pr view "$adlc_fv_ref" --json "$adlc_fv_fields"); adlc_fv_rc=$?
+      if _adlc_forge_gh_refused "$adlc_fv_rc" "$adlc_fv_raw"; then _adlc_forge_rest_view "$@"; return $?; fi
       [ "$adlc_fv_rc" -ne 0 ] && { printf '%s\n' "$adlc_fv_raw"; return "$adlc_fv_rc"; }
       # GitHub states already match {OPEN,MERGED,CLOSED}; emit normalized k=v.
       printf '%s\n' "$adlc_fv_raw" | _adlc_forge_json_to_kv ;;
@@ -629,7 +1116,15 @@ adlc_forge_pr_list() {
   [ "${ADLC_FORGE_MOCK:-0}" = "1" ] && { _adlc_forge_mock pr_list "$@"; return $?; }
   adlc_forge_provider "${ADLC_FORGE_REPO:-.}" >/dev/null || return 2
   case "$ADLC_FORGE_PROVIDER" in
-    github)       _adlc_forge_run -- gh pr list "$@"; return $? ;;
+    github)
+      if ! _adlc_forge_gh_rest_first; then
+        adlc_fl_out=$(_adlc_forge_run -- gh pr list "$@"); adlc_fl_rc=$?
+        if ! _adlc_forge_gh_refused "$adlc_fl_rc" "$adlc_fl_out"; then
+          [ -n "$adlc_fl_out" ] && printf '%s\n' "$adlc_fl_out"
+          return "$adlc_fl_rc"
+        fi
+      fi
+      _adlc_forge_rest_list "$@"; return $? ;;
     azure-devops)
       adlc_fl_head=""
       adlc_fl_prev=""
@@ -689,7 +1184,16 @@ adlc_forge_pr_merge() {
       # The exit code is a claim; the PR's state is the evidence. Capture the
       # runner's normalized output rather than letting it stream, and on failure
       # ask the forge what actually happened before believing it.
-      adlc_fm_out=$(_adlc_forge_run -- gh pr merge "$@"); adlc_fm_rc=$?
+      # BUG-332: REST after a GraphQL refusal, or first with ADLC_FORGE_GH_API=rest. The
+      # re-reads below go through the adapter (_adlc_forge_gh_view_json), so they do too.
+      if _adlc_forge_gh_rest_first; then
+        adlc_fm_out=$(_adlc_forge_rest_merge "$@"); adlc_fm_rc=$?
+      else
+        adlc_fm_out=$(_adlc_forge_run -- gh pr merge "$@"); adlc_fm_rc=$?
+        if _adlc_forge_gh_refused "$adlc_fm_rc" "$adlc_fm_out"; then
+          adlc_fm_out=$(_adlc_forge_rest_merge "$@"); adlc_fm_rc=$?
+        fi
+      fi
       # PR ref = first non-flag positional (same extraction the ADO arm does).
       adlc_fm_ref=""
       adlc_fm_prev=""
@@ -701,7 +1205,7 @@ adlc_forge_pr_merge() {
         adlc_fm_prev=$adlc_fm_a
       done
       if [ "$adlc_fm_rc" -ne 0 ]; then
-        if [ -z "$adlc_fm_ref" ] || ! gh pr view "$adlc_fm_ref" --json state 2>/dev/null \
+        if [ -z "$adlc_fm_ref" ] || ! _adlc_forge_gh_view_json "$adlc_fm_ref" state \
              | grep -q '"state":"MERGED"'; then
           # Genuinely not merged — re-emit the runner's error block unchanged.
           [ -n "$adlc_fm_out" ] && printf '%s\n' "$adlc_fm_out"
@@ -722,8 +1226,7 @@ adlc_forge_pr_merge() {
         # branch belongs to someone else's repo. `state` guards a zero exit that did
         # not merge (auto-merge, a merge queue): deleting an open PR's head closes it.
         # No ref means "the current branch's PR", which `gh pr view` resolves too.
-        adlc_fm_meta=$(gh pr view ${adlc_fm_ref:+"$adlc_fm_ref"} \
-          --json state,headRefName,isCrossRepository 2>/dev/null)
+        adlc_fm_meta=$(_adlc_forge_gh_view_json "$adlc_fm_ref" state,headRefName,isCrossRepository)
         adlc_fm_branch=$(printf '%s' "$adlc_fm_meta" \
           | sed -n 's/.*"headRefName":"\([^"]*\)".*/\1/p')
         case "$adlc_fm_meta" in *'"isCrossRepository":true'*) adlc_fm_fork=1 ;; esac
@@ -883,7 +1386,16 @@ adlc_forge_pr_comment() {
   [ "${ADLC_FORGE_MOCK:-0}" = "1" ] && { _adlc_forge_mock pr_comment "$@"; return $?; }
   adlc_forge_provider "${ADLC_FORGE_REPO:-.}" >/dev/null || return 2
   case "$ADLC_FORGE_PROVIDER" in
-    github)       _adlc_forge_run -- gh pr comment "$@"; adlc_fcm_rc=$?; [ "$adlc_fcm_rc" -eq 0 ] && printf 'ok=1\n'; return "$adlc_fcm_rc" ;;
+    github)
+      if ! _adlc_forge_gh_rest_first; then
+        adlc_fcm_out=$(_adlc_forge_run -- gh pr comment "$@"); adlc_fcm_rc=$?
+        if ! _adlc_forge_gh_refused "$adlc_fcm_rc" "$adlc_fcm_out"; then
+          [ -n "$adlc_fcm_out" ] && printf '%s\n' "$adlc_fcm_out"
+          [ "$adlc_fcm_rc" -eq 0 ] && printf 'ok=1\n'
+          return "$adlc_fcm_rc"
+        fi
+      fi
+      _adlc_forge_rest_comment "$@"; return $? ;;
     azure-devops) _adlc_forge_err "feature-unsupported" "ADO pr_comment is not supported in v1 (no az repos comment subcommand; REST thread API deferred)"; return 1 ;;
     *) _adlc_forge_err "feature-unsupported" "no backend for provider '$ADLC_FORGE_PROVIDER'"; return 1 ;;
   esac
@@ -915,6 +1427,7 @@ adlc_forge_pr_checks() {
   adlc_forge_provider "${ADLC_FORGE_REPO:-.}" >/dev/null || return 2
   case "$ADLC_FORGE_PROVIDER" in
     github)
+      if _adlc_forge_gh_rest_first; then _adlc_forge_rest_checks "$adlc_fk_ref"; return $?; fi
       adlc_fk_errf=$(mktemp 2>/dev/null || mktemp -t forge)
       adlc_fk_rows=$(gh pr checks "$adlc_fk_ref" --json name,bucket --jq '.[] | [.bucket, .name] | @tsv' 2>"$adlc_fk_errf")
       adlc_fk_rc=$?
@@ -941,6 +1454,12 @@ adlc_forge_pr_checks() {
         return 0
       fi
       adlc_fk_class=$(_adlc_forge_classify "$adlc_fk_err")
+      # BUG-332: a GraphQL refusal is read again through REST, once.
+      if _adlc_forge_gh_refused "$adlc_fk_rc" "error_class=$adlc_fk_class$_ADLC_FORGE_NL$adlc_fk_err"; then
+        rm -f "$adlc_fk_errf"
+        _adlc_forge_rest_checks "$adlc_fk_ref"
+        return $?
+      fi
       _adlc_forge_err "$adlc_fk_class" "$adlc_fk_errf"
       rm -f "$adlc_fk_errf"
       return "$adlc_fk_rc" ;;

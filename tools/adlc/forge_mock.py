@@ -50,7 +50,8 @@ import unicodedata
 import forge_protection
 
 ERROR_CLASSES = ("auth-missing", "pr-not-found", "pr-already-exists",
-                 "merge-blocked-by-policy", "feature-unsupported", "local-git", "network")
+                 "merge-blocked-by-policy", "feature-unsupported", "local-git", "api-refused",
+                 "network")
 BASE_FIELDS = ("number", "url", "state", "mergedAt", "body", "title", "isDraft", "createdAt",
                "headRefName", "headRefOid", "baseRefName", "isCrossRepository", "files",
                "mergeCommit")

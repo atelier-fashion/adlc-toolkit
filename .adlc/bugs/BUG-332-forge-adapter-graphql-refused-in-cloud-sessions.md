@@ -71,25 +71,133 @@ Following the skill text literally makes it worse:
 
 ## Root Cause
 
-(filled during investigation)
+Prior lessons consulted:
+- LESSON-717 — The executor shell can replace a coreutil with a function whose exit codes differ — a partial that branches on grep's status must call command grep, and the dogfood must run in that shell (score 9)
+- LESSON-582 — bash 3.2 cannot parse a `case` statement inside `$( )` — the shell that rejects your script is the oldest one a user has, not the newest one CI runs (score 9)
+- LESSON-904 — A message that quotes a name the project chose can be moved to any class by that name: match the part no name can hold, and try that arm before the arms a name can reach (score 8)
+- LESSON-765 — A hook can be well-formed and still never run — read the harness's own hook inventory before treating a failed hook probe as a format defect (score 8)
+- LESSON-757 — A rendered config can parse, pass every gate and do nothing — read how the consumer treats unknown keys and output before you render for it (score 8)
 
-Starting points:
-- The GitHub backend's `case` arms in `adlc_forge_pr_create`, `_ready`, `_edit`, `_view`, `_list`, `_merge`, `_comment` and `_checks` (`partials/forge.sh`) call `gh pr …` with no REST path.
-- `_adlc_forge_classify` has no arm for a GraphQL policy refusal, so it reaches the `*) echo "network"` default.
+Two defects, one per symptom.
 
-Points to weigh in the fix (ideas, not decisions):
-- The REST routes cover each operation:
-  - create, edit, view and list: `repos/{o}/{r}/pulls`
-  - merge: `PUT .../pulls/{n}/merge`
-  - comment: `.../issues/{n}/comments`
-  - checks: `.../commits/{sha}/check-runs`
-  - ready and draft: no REST route on public GitHub; the cloud session's CCR routes cover them.
-- A REST-only backend would remove the dependency everywhere, but the byte-compatibility contracts are written against `gh pr` output: REQ-520 BR-3, the `url=`/`state=` normalisation, `pr_view`'s raw passthrough and `pr_checks`'s exit statuses (ASSUME-034). `forge_mock.py` and the exec engine's fence census (`tools/adlc/fence_census.py`, `exec_matcher.py`) also know the current spellings.
-- The new error class (or a reuse of `feature-unsupported`) has to reach every caller's handling. Phase 7's `ci-unread` and Step 0's BUG-292 rule both read error classes (informed by LESSON-712, LESSON-937).
+1. **Every GitHub PR operation has exactly one backend, and it is GraphQL.** The
+   `github)` arms of `adlc_forge_pr_create`, `_ready`, `_edit`, `_view` (both modes),
+   `_list`, `_merge` (and its two `gh pr view` re-reads at `partials/forge.sh:713`
+   and `:732`), `_comment` and `_checks` each run one `gh pr <op>` command, and every
+   `gh pr` subcommand speaks GraphQL. Nothing in the adapter can answer when GraphQL
+   is refused, although `gh api` REST works in the same session for every operation
+   (reproduced here on 2026-12-16: `adlc_forge_pr_view 448 --json state`,
+   `adlc_forge_pr_list … --json number` and `adlc_forge_pr_checks 448` each print
+   the 403 below; `gh api repos/atelier-fashion/adlc-toolkit/pulls/448 --jq .state`
+   prints `closed`).
+2. **`_adlc_forge_classify` has no arm for a policy refusal.** The 403 text
+   (`HTTP 403: GitHub GraphQL is not available from Claude Code sessions; …`) holds
+   none of the substrings its arms match, so it reaches `*) echo "network"`, the
+   default that BUG-150, BUG-201 and BUG-292 each document as "transient, retry".
+   Phase 7 reads `network` twice and ends `ci-unread`; Step 0 item 8a runs its fence a
+   second time before calling it a blocker. Neither retry can succeed: the refusal is
+   the session's policy, not the network. This is LESSON-904's failure in another
+   form: an unknown refusal silently acquires the retry class.
+
+Attribution: blame over the root-cause ranges (after unshallowing the clone; on the
+shallow clone every line blamed to the boundary commit, REQ-736) names three REQs:
+REQ-520 (the `gh pr` arms and the classifier's default), REQ-659 (the `--head` list,
+the `--fields` additions and the merge re-reads) and REQ-719 (`pr_checks`). With more
+than one candidate `/bugfix` records nothing and the operator selects; `introduced_by`
+is left as reported until then.
+
+### Fix shape (decided in Phase 2)
+
+**GraphQL first, REST on a policy refusal.** Each GitHub arm still runs its `gh pr`
+command first. When that call fails with the new class `api-refused`, the arm runs the
+same operation once through `gh api` REST, and the caller sees the REST answer in the
+same normalised shape. `ADLC_FORGE_GH_API=rest` skips the GraphQL attempt.
+
+Why this shape and not the others the report lists:
+
+- **REQ-520 BR-3 stays true where it was true.** Wherever GraphQL works (a developer
+  machine, CI), the command, flags and bytes are exactly the pre-fix `gh pr` call. A
+  REST-only backend would have changed every op's output on every install to fix the
+  cloud session.
+- **The REST path is reached only after a refusal that happened before GitHub did
+  anything**, so running the operation again through REST cannot double a create, a
+  merge or a comment.
+- **The contracts hold on the REST path.** `url=`/`state=` normalisation, the
+  `--fields` key=value output and `pr_checks`'s `checks=` contract and exit statuses
+  (ASSUME-034) are produced by the same code that produces them today
+  (`_adlc_forge_json_to_kv`, `_adlc_forge_checks_norm`). `pr_view`'s raw passthrough
+  and `pr_list --json/--jq` are emulated with `gh api --jq` over a mapping from the
+  REST pull object to `gh`'s JSON field names, so a caller's `--jq` expression runs
+  unchanged. That output is shape-compatible, not byte-identical: `gh api` HTML-escapes
+  `<`, `>` and `&` inside JSON strings. A field or flag the REST path cannot map is
+  refused with `feature-unsupported`, never dropped.
+- **`forge_mock.py`, the fence census and the exec matcher need no change of
+  spelling.** The mock short-circuits before any backend; the census reads the
+  adapter's own option set (`PR_OP_VALUE_OPTIONS`), which the REST path parses the
+  same way; the switch is an `ADLC_FORGE_*` name, which the census already refuses a
+  fence to set.
+- **Draft to ready has no public REST route.** The REST path uses the session's CCR
+  route `POST …/pulls/{n}/ccr/ready_for_review`, which is exactly where a GraphQL
+  refusal comes from; elsewhere that route answers 404, which the adapter reports as
+  `feature-unsupported`, not `pr-not-found`.
+
+**The classifier.** A new eighth class, `api-refused`: "the backend refused this API by
+policy; no retry gets past it". Its arm is tried first and matches
+`GraphQL is not available`, words no branch, repository or URL can hold (a ref holds no
+space, LESSON-904), so the proxy's long sentence, which names merges, drafts and pull
+requests, cannot be moved into another class by a later arm. The mock and its scenario
+list learn the class; Phase 7 ends its wait at the first `api-refused` read as
+`ci-unread`, and Step 0 item 8a treats `api-refused` from its fence as a blocker at
+once, without the second run.
 
 ## Resolution
 
-(filled after fix)
+Fixed in the shape Root Cause records: GraphQL first, REST once after a policy refusal,
+and a class of its own for the refusal.
+
+- **`partials/forge.sh`.** A GitHub REST route (`_adlc_forge_gh_api` and one
+  `_adlc_forge_rest_<op>` per op). Each GitHub arm runs its `gh pr` command as before;
+  when it fails with the GraphQL refusal (`_adlc_forge_gh_refused`) the arm runs the op
+  once through `gh api`: `POST/PATCH/GET …/pulls[/{n}]`, `PUT …/merge` (pinned with
+  `sha`), `POST …/issues/{n}/comments`, the head commit's `check-runs` and `status`, and
+  the session's CCR route for draft to ready. `pr_view --json/-q` and `pr_list --json/--jq`
+  build gh's field names from the REST object with `gh api --jq` and run the caller's own
+  program after it; `--fields` and `pr_checks` go through the existing
+  `_adlc_forge_json_to_kv` and `_adlc_forge_checks_norm`. `pr_merge`'s two `gh pr view`
+  re-reads now go through `adlc_forge_pr_view`, so they take the route too (same `gh`
+  argv where GraphQL answers). A field, flag or form the route cannot map is
+  `feature-unsupported`. `ADLC_FORGE_GH_API=rest|graphql` overrides the order.
+- **Classifier.** `api-refused`, an eighth class, tried first: `GraphQL is not available`
+  (was `network`) and `is not enabled for this session`, the proxy's refusal of an
+  out-of-scope repository (was `auth-missing`, by its word "credentials").
+- **Callers.** `/proceed` Phase 7 ends its CI wait at the first `api-refused` read as
+  `ci-unread` (`proceed/phases-6-8-ship.md`, `proceed/SKILL.md`); Step 0 item 8a treats
+  `api-refused` as a blocker without its second run (`proceed/phase-0-setup.md`).
+  `sprint_exec` reads only `merge-blocked-by-policy` and `fence_run` treats every class
+  but `pr-not-found` as unverified, so neither changes. The mock (`forge.sh`'s fixed
+  scenarios, `forge_mock.py`'s `ERROR_CLASSES`) knows the class.
+- **Contracts and generated files.** `partials/forge.md` (class list, "The GitHub REST
+  route", the `api-refused` paragraph), `.adlc/context/conventions.md` (class
+  vocabulary), `CHANGELOG.md`. The fence census goldens gain `gh api`, `git rev-parse`
+  and `sed` in the forge fences' reach; no route changed (`fence_census.py --check`).
+
+Regression tests (`partials/tests/forge.test.sh` section 13, 53 cases, each citing
+BUG-332): the two refusals classify `api-refused`; the mock scenario; with
+`ADLC_FORGE_GH_API=graphql` the refusal reaches the caller; where GraphQL answers there is
+one `gh pr` call and its bytes; and, through a `gh` stub that refuses every `gh pr` call
+with the measured 403 and answers `gh api` from REST fixtures, every op on the REST route.
+Without the fix the first failing assertion is
+`FAIL: BUG-332 classify the GraphQL refusal (expected 'api-refused', got 'network')`, and
+every REST-route case fails with `error_class=network`; with it all 53 pass.
+
+Verified live in this session (read-only): `adlc_forge_pr_view` in both modes and with
+`files`, `adlc_forge_pr_list` with `--jq` and `--limit`, and `adlc_forge_pr_checks`
+answered through REST on PRs #447 and #448; an unknown PR read `pr-not-found`.
+
+Not changed, follow-ups: `/bugfix` Phase 5, `/wrapup` and the workflow engine's Phase 7
+prompt still call `gh pr checks` directly (conventions.md documents them as kept on
+purpose); in a cloud session they meet the same refusal. REST's `Head branch was
+modified` (a `--match-head-commit` mismatch) still reads `network`.
 
 ## Regression Test
 
@@ -98,4 +206,13 @@ when regression tests are off for the project)
 
 ## Files Changed
 
-(filled after fix)
+- `partials/forge.sh` — the GitHub REST route, the `api-refused` arm, the mock scenario
+- `partials/tests/forge.test.sh` — section 13, the BUG-332 regression tests
+- `partials/forge.md` — class list, "The GitHub REST route", the `api-refused` paragraph
+- `tools/adlc/forge_mock.py` — `api-refused` in `ERROR_CLASSES`
+- `proceed/phases-6-8-ship.md`, `proceed/SKILL.md` — Phase 7 ends at the first `api-refused`
+- `proceed/phase-0-setup.md` — Step 0 item 8a: `api-refused` is a blocker at once
+- `.adlc/context/conventions.md` — class vocabulary and the REST route
+- `harness/{antigravity,claude,codex,copilot}/exec-fence-census.json` — regenerated reach
+- `CHANGELOG.md` — Unreleased, Fixed
+- `.adlc/bugs/BUG-332-forge-adapter-graphql-refused-in-cloud-sessions.md` — this report
