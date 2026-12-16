@@ -750,6 +750,7 @@
         "worktree"
       ],
       "reach": [
+        "git",
         "python3"
       ]
     },
@@ -762,6 +763,7 @@
         "worktree"
       ],
       "reach": [
+        "git",
         "python3"
       ]
     },

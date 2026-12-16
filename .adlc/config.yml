@@ -8,3 +8,8 @@ tests:
   map:
     - path: ".adlc/specs/*"
       select: [lint-skills]
+  # Each suite run has a time budget (default 3600s). tools/adlc alone runs for
+  # about 70 minutes here, so it gets two hours; a stuck test still ends the run.
+  suites:
+    "tools/adlc":
+      timeout: 7200

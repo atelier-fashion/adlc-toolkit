@@ -1319,6 +1319,13 @@ TOOLKIT_EXECUTABLES = {
     "$adlc_rgc_py": ("tools/adlc/regression_check.py",),
     "$adlc_tst_py": ("tools/adlc/test_baseline.py",),
 }
+#: Toolkit Python scripts a fence runs by path, ``python3 -E "$ADLC_TOOLKIT_ROOT/<rel>"``,
+#: with every file each one runs: their reach is read too, as TOOLKIT_EXECUTABLES' is
+#: (REQ-743: the full-suite gate runs git and the suites' runners).
+TOOLKIT_SCRIPTS_BY_PATH = {
+    "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
+}
+_TOOLKIT_SCRIPT_WORD = re.compile(r'^"?\$\{?ADLC_TOOLKIT_ROOT\}?/([A-Za-z0-9_./-]+)"?$')
 #: A deny-tier spelling in a toolkit executable that is reach, with why: the exact command,
 #: so an edit to it is a finding again.
 DECLARED_REACH = {
@@ -1973,6 +1980,15 @@ def reach(code, index, adapters, root, denies=None):
                 externals.update(scripts[rel][0])
                 problems.extend(scripts[rel][1])
             return
+        if cmd in ("python3", "python"):
+            for w in words[1:]:
+                m = _TOOLKIT_SCRIPT_WORD.match(w)
+                if m and m.group(1) in TOOLKIT_SCRIPTS_BY_PATH:
+                    for rel in TOOLKIT_SCRIPTS_BY_PATH[m.group(1)]:
+                        if rel not in scripts:
+                            scripts[rel] = script_reach(root, rel, deny_texts)
+                        externals.update(scripts[rel][0])
+                        problems.extend(scripts[rel][1])
         if cmd in EXTERNAL:
             shape = _external_shape(words)
             if shape == "git push" and push_kind(words, func) is None:
