@@ -10,8 +10,8 @@ domain: "adlc"
 stack: ["shell", "github"]
 concerns: ["portability", "harness-agnostic", "silent-failure", "unattended"]
 tags: ["forge-adapter", "graphql", "rest", "gh-pr", "cloud-session", "error-class", "classifier", "draft-pr", "pr-ready", "pr-checks", "pr-merge"]
-introduced_by: []
-attribution: none
+introduced_by: [REQ-520]
+attribution: manual
 regression_tests: []
 regression_waiver: ""
 ---
