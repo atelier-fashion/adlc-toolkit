@@ -2725,7 +2725,7 @@ test('BUG-331: answerFor selects the reply for one halt token (REQ-740 ADR-6)', 
   for (const none of [undefined, null, '', 7, true, ['x'], {}, { 'spec-validation': 7 }, Object.create({ 'spec-validation': 'inherited' })]) {
     assert.ok(!answerFor(none, 'spec-validation'), JSON.stringify(none));
   }
-  assert.deepEqual([...ANSWER_TOKENS], ['spec-validation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']);
+  assert.deepEqual([...ANSWER_TOKENS], ['spec-validation', 'spec-revalidation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']);
 });
 
 test('BUG-331: every halt-prone site reads the answer through answerFor with a known token', () => {
@@ -2742,7 +2742,11 @@ test('BUG-331: every halt-prone site reads the answer through answerFor with a k
   const tokens = [...ENGINE_SRC.matchAll(/answerFor\((?:ans|ev\.ans), '([a-z-]+)'\)/g)].map((m) => m[1]);
   for (const t of tokens) assert.ok(helpers.ANSWER_TOKENS.includes(t), t);
   // The gate's token is the reason it blocks with.
-  assert.match(engineFn('gate'), /const halt = `\$\{spec\.target\}-validation`;[\s\S]*answerFor\(ans, halt\)[\s\S]*blocked\(id, halt,/);
+  assert.match(engineFn('gate'), /const halt = spec\.halt \|\| `\$\{spec\.target\}-validation`;[\s\S]*answerFor\(ans, halt\)[\s\S]*blocked\(id, halt,/);
+  // Each gate a REQ runs has its own halt, and each is a token (BUG-336).
+  const halts = [...ENGINE_SRC.matchAll(/\n {6,8}target: '(spec|arch)',\n(?: {6,8}halt: '([a-z-]+)',)?/g)].map((m) => m[2] || `${m[1]}-validation`);
+  assert.deepEqual(halts, ['spec-validation', 'arch-validation', 'spec-revalidation']);
+  for (const t of halts) assert.ok(helpers.ANSWER_TOKENS.includes(t), t);
   // /sprint tells the operator to key the reply, and names every token.
   const sprint = pySource('sprint', 'SKILL.md');
   assert.ok(sprint.includes("answers: { '<blocked-REQ-id>': { '<its reason>': '<the user's reply>' } }"));
@@ -3183,8 +3187,54 @@ test('second gate numbers attempts from attemptBase', async () => {
     [/phase1-revalidate-spec \(attempt/, { pass: false, reason: 'still vague' }],
   ]) });
   const { term } = await runTo(exhausted);
-  assert.deepEqual([term.state, term.reason], ['blocked', 'spec-validation']);
+  assert.deepEqual([term.state, term.reason], ['blocked', 'spec-revalidation'], 'its own halt, not the first gate\'s (BUG-336)');
   assert.equal(callOf(exhausted, /phase1-adversary-done$/), undefined);
+});
+
+// BUG-336: the second Phase-1 gate (REQ-740 BR-6) raised the first gate's halt,
+// `spec-validation`, so an answer to it also reached the first gate's prompts, which
+// then missed the journal and ran again on the changed spec. It has its own halt now.
+test('BUG-336: the re-validation gate halts as spec-revalidation, and its answer leaves the first gate byte-identical', async () => {
+  const journal = new Map();
+  const reply = 'BR-4 means the owner role, not any admin.';
+  const answered = (prompt) => prompt.endsWith(` — user guidance: ${reply}`);
+  const over = () => [
+    // The first gate needs a fix round, so both its prompt kinds are on the journal.
+    [/phase1-validate-spec \(attempt 1\/3\)$/, { pass: false, reason: 'AC-2 is not testable' }],
+    [/phase1-adversary$/, attacked(af('major', 'BR-1', 'Who may delete is never said.'))],
+    [/phase1-adversary-fix$/, { status: 'ok', specChanged: true }],
+    [/phase1-revalidate-spec \(attempt/, (label, prompt) => (answered(prompt) ? { pass: true } : { pass: false, reason: 'BR-4 is vague' })],
+  ];
+  // First run: the fix pass changed the spec and the second loop fails three times.
+  const first = engineRuntime({ journal, answer: script(over()) });
+  const { term } = await runTo(first);
+  assert.deepEqual([term.state, term.reason], ['blocked', 'spec-revalidation']);
+  assert.ok(helpers.ANSWER_TOKENS.includes(term.reason), 'the halt is a key /sprint may answer');
+  const firstGate = (rt) => rt.calls.filter((c) => /phase1-(validate|fix)-spec /.test(c.label));
+  assert.deepEqual(firstGate(first).map((c) => c.label.replace(/^REQ-9 /, '')),
+    ['phase1-validate-spec (attempt 1/3)', 'phase1-fix-spec (round 1)', 'phase1-validate-spec (attempt 2/3)']);
+  // Resume as sprint/SKILL.md step 4 says: the reply keyed under the reason.
+  const resumed = engineRuntime({ journal, answers: { 'REQ-9': { [term.reason]: reply } }, answer: script(over()) });
+  const out = await runTo(resumed);
+  assert.equal(out.term, null, out.term && JSON.stringify(out.term));
+  assert.equal(out.stoppedAt, 'REQ-9 phase2-architect');
+  // The first gate's prompts are the first run's, byte for byte, so the journal replays them.
+  assert.deepEqual(firstGate(resumed).map((c) => c.prompt), firstGate(first).map((c) => c.prompt));
+  assert.ok(firstGate(resumed).every((c) => c.replayed), 'the first gate replays from the journal');
+  assert.ok(callOf(resumed, /phase1-adversary$/).replayed, 'the adversary is not dispatched again');
+  // The second gate reads the reply, and nothing else does.
+  assert.ok(answered(callOf(resumed, /phase1-revalidate-spec \(attempt 1\/3\)$/).prompt));
+  assert.deepEqual(resumed.calls.filter((c) => c.prompt.includes(reply)).map((c) => c.label),
+    ['REQ-9 phase1-revalidate-spec (attempt 1/3)']);
+  // An answer to the first gate's halt, kept from an earlier resume, does not reach the second gate.
+  const earlier = engineRuntime({ answers: { 'REQ-9': { 'spec-validation': reply } }, answer: script(over()) });
+  assert.deepEqual([(await runTo(earlier)).term.reason], ['spec-revalidation']);
+  assert.ok(earlier.calls.filter((c) => /phase1-re(validate|fix)-spec/.test(c.label)).every((c) => !c.prompt.includes(reply)));
+  // A plain string still names no halt and answers both gates, as before BUG-331.
+  const plain = engineRuntime({ answers: { 'REQ-9': reply }, answer: script(over()) });
+  assert.equal((await runTo(plain)).stoppedAt, 'REQ-9 phase2-architect');
+  assert.ok(answered(callOf(plain, /phase1-validate-spec \(attempt 1\/3\)$/).prompt));
+  assert.ok(answered(callOf(plain, /phase1-revalidate-spec \(attempt 1\/3\)$/).prompt));
 });
 
 test('phase1 attack replays from cache on resume', async () => {
@@ -3279,7 +3329,7 @@ test('every read of the resume reply selects through answerFor with its own key 
     /^const ans = args\.answers\?\.\[id\];$/,
     /^EVIDENCE\.set\(id, \{ repos, tasks: \[\], findings: null, reports: \[\], ans: answerFor\(ans, 'close-out'\) \}\);$/,
     /^ans, \/\/ user guidance on resume \(BR-5\) — the gate reads only its `(spec|arch)-validation` part \(BUG-331\)$/,
-    /^ans, \/\/ the gate reads only its `spec-validation` answer$/,
+    /^ans, \/\/ the gate reads only its `spec-revalidation` answer \(BUG-336\)$/,
     /^const attackHalt = await attackSpec\(id, P, worktree, repos, ans, specGate\.attempts\);$/,
     /^const verifyResult = await verify\(id, P, worktree, repos, ans, PHASE5_LESSONS\);/,
     /^async function (gate|verify|attackSpec)\(.*\bans\b.*\{$/,
@@ -3289,7 +3339,7 @@ test('every read of the resume reply selects through answerFor with its own key 
     /^const guidance = ev\.ans \? ` — user guidance: \$\{ev\.ans\}` : '';$/,
   ];
   for (const line of reads) assert.ok(allowed.some((re) => re.test(line)), line);
-  for (const token of ['spec-validation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']) {
+  for (const token of ['spec-validation', 'spec-revalidation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']) {
     assert.ok(code.includes(token), token);
   }
   // The one read of args.answers stays in runReq.

@@ -375,7 +375,8 @@ def normalize_blocked_reason(reason):
         return ""
     if text in BLOCKED_REASONS:
         return text
-    if text.endswith("-validation") or text.startswith("validation"):
+    # `spec-revalidation` is the workflow engine's second Phase-1 gate (BUG-336).
+    if text.endswith(("-validation", "-revalidation")) or text.startswith("validation"):
         return "validation-exhausted"
     if text.startswith("reflector"):
         return "reflector-questions"

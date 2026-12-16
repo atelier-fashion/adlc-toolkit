@@ -456,12 +456,13 @@ function terminalValue(state, id, reason, detail) {
 }
 
 // ANSWER_TOKENS — the keys a resume answer may carry, one per site that reads it:
-// the two validation gates, the adversary's open questions (REQ-740) and the
-// reflector, each keyed by the `reason` it blocks
+// the three validation gates (Phase 1's, its re-validation after the adversary's
+// fix pass (REQ-740 BR-6, BUG-336) and Phase 3's), the adversary's open questions
+// (REQ-740) and the reflector, each keyed by the `reason` it blocks
 // with, and `close-out`, the retry of a merged REQ's failed close-out (which is not
 // a `blocked` terminal, so it has its own key). /sprint keys the operator's reply
 // under the reason the REQ was blocked with. (BUG-331, REQ-740 ADR-6)
-const ANSWER_TOKENS = Object.freeze(['spec-validation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']);
+const ANSWER_TOKENS = Object.freeze(['spec-validation', 'spec-revalidation', 'arch-validation', 'adversary-questions', 'reflector-questions', 'close-out']);
 
 // answerFor — the part of a REQ's resume answer (`args.answers[id]`, as runReq read
 // it) that the site for halt `token` may read, so an answer resumes only the halt it
@@ -3505,13 +3506,17 @@ async function runReq(id) {
 // of it); on 3× failure RETURNS a `blocked` terminal value (the caller
 // propagates it). NEVER throws. (BR-4, ADR-6)
 //
-//   spec = { label, fixLabel, target:'spec'|'arch', validatePrompt, fixPrompt }
+//   spec = { label, fixLabel, target:'spec'|'arch', halt?, validatePrompt, fixPrompt }
 // `label` groups the validate attempts; `fixLabel` groups the fix rounds — kept
-// distinct so progress output never conflates a validate with its fix.
+// distinct so progress output never conflates a validate with its fix. `halt`
+// (default `<target>-validation`) is the reason the gate blocks with and the key of
+// the answer it reads. Every gate a REQ runs needs its own: REQ-740 BR-6's second
+// Phase-1 gate shares the first's target, so it passes `spec-revalidation`, and an
+// answer to either gate leaves the other's prompts byte-identical. (BUG-336)
 //
 // `ans` (optional) is the user's resume answer for THIS REQ (args.answers[id],
 // ADR-6 / BR-5). The gate reads only the part for the halt it raises,
-// `answerFor(ans, '<target>-validation')` (BUG-331): an answer keyed to another
+// `answerFor(ans, halt)` (BUG-331, BUG-336): an answer keyed to another
 // halt leaves this gate's prompts byte-identical, so they replay. That part is the
 // ONLY thing that makes a resumed gate diverge from the journal cache: it is
 // appended to this gate's halt-prone prompts — the validate prompt and the fix
@@ -3525,8 +3530,8 @@ async function runReq(id) {
 // bound and labels are unchanged.
 // ===========================================================================
 async function gate(id, P, worktree, spec, ans, attemptBase = 0) {
-  // The halt this gate raises, and so the key of the answer it reads. (BUG-331)
-  const halt = `${spec.target}-validation`;
+  // The halt this gate raises, and so the key of the answer it reads. (BUG-331, BUG-336)
+  const halt = spec.halt || `${spec.target}-validation`;
   const reply = answerFor(ans, halt);
   // The guidance suffix: appended to the halt-prone prompts ONLY. Empty when
   // there is no answer, so a first run is byte-identical (cache replays). (BR-5)
@@ -3606,7 +3611,9 @@ async function gate(id, P, worktree, spec, ans, attemptBase = 0) {
 //      this REQ's `adversary-questions` answer is set; then an answer leaf
 //      writes it into the spec and runs `answer` (BR-5).
 //   9. a changed spec goes through a second gate() whose attempts number on from
-//      the first's (BR-6); an unchanged one does not.
+//      the first's (BR-6); an unchanged one does not. It halts, and reads its
+//      answer, as `spec-revalidation`, never as the first gate's `spec-validation`
+//      (BUG-336).
 //  10. done leaf: `check` and `done`, or the REQ is held (BR-9).
 // Only step 8 reads the resume reply, through answerFor, and the second gate
 // selects its own; no other leaf is built from it, so on a resume every leaf
@@ -3808,12 +3815,13 @@ async function attackSpec(id, P, worktree, repos, ans, firstAttempts) {
         label: `${id} phase1-revalidate-spec`,
         fixLabel: `${id} phase1-refix-spec`,
         target: 'spec',
+        halt: 'spec-revalidation', // its own halt and answer key, not the first gate's (BUG-336)
         phase: 1, // REQ-648 validateAttempts.phase1, numbered on from the first loop
         statePath,
         validatePrompt: phase1RevalidatePrompt(id, worktree),
         fixPrompt: phase1RefixPrompt(id, worktree),
       },
-      ans, // the gate reads only its `spec-validation` answer
+      ans, // the gate reads only its `spec-revalidation` answer (BUG-336)
       revalidateFrom !== null ? revalidateFrom : firstAttempts,
     );
     if (again.passed !== true) return again;
