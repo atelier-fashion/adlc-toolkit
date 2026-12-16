@@ -2618,6 +2618,7 @@ function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = fa
     if (merges && / phase8-merge$/.test(label)) return { merged: true };
     if (merges && / phase8-verify$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, state: 'MERGED' }] };
     if (merges && / phase8-close-out$/.test(label)) return { closeOut: 'ok' };
+    if (/ phase1-adversary-stage$/.test(label)) return { record: 'absent' }; // BUG-333: a first run
     if (/ phase1-adversary-(skip|done)$/.test(label)) return { status: 'ok' };
     if (label === 'preflight-eligibility') return { reqs: [{ id: 'REQ-9', eligible: true, integrationBranch: 'main', touchedRepos: ['api'] }] };
     if (/ phase0-worktree$/.test(label)) return { repos: [{ repo: 'api', worktree: SPRINT_WT, integrationBranch: 'main', primary: true, merged: false }] };
@@ -2839,6 +2840,7 @@ function script(over = [], stopAt = /phase2-architect$/) {
     [/phase0-worktree$/, { repos: RT_REPOS }],
     [/lessons-/, null],
     [/(validate-spec|validate-arch|revalidate-spec) \(attempt/, { pass: true }],
+    [/phase1-adversary-stage$/, { record: 'absent' }], // BUG-333: no record, a first run
     [/phase1-adversary-config$/, { attack: 'on' }],
     [/phase1-adversary$/, NO_PROBLEM],
     [/phase1-adversary-record$/, { status: 'ok', spec: RT_SPEC }],
@@ -3020,7 +3022,7 @@ test('could not find a problem reaches phase 2', async () => {
   assert.equal(stoppedAt, 'REQ-9 phase2-architect');
   const labels = labelsOf(rt);
   assert.deepEqual(labels.filter((l) => /^phase1-(adversary|arbiter|revalidate|refix)/.test(l)), [
-    'phase1-adversary-config', 'phase1-adversary', 'phase1-adversary-record', 'phase1-adversary-propose',
+    'phase1-adversary-stage', 'phase1-adversary-config', 'phase1-adversary', 'phase1-adversary-record', 'phase1-adversary-propose',
     'phase1-adversary-fix', 'phase1-adversary-done'], 'no plan, no arbiter and no second gate');
   // The verdict is recorded with no findings; propose records [] and `scope` marks it judged.
   assert.ok(callOf(rt, /phase1-adversary-record$/).prompt.includes(`\n${JSON.stringify(NO_PROBLEM)}\n`));
@@ -3062,7 +3064,7 @@ test('phase1 records specAttack', async () => {
 test('config leaf off records a skip', async () => {
   const off = engineRuntime({ answer: script([[/phase1-adversary-config$/, { attack: 'off' }]]) });
   assert.equal((await runTo(off)).stoppedAt, 'REQ-9 phase2-architect');
-  assert.deepEqual(labelsOf(off).filter((l) => /adversary|phase1-arbiter/.test(l)), ['phase1-adversary-config', 'phase1-adversary-done']);
+  assert.deepEqual(labelsOf(off).filter((l) => /adversary|phase1-arbiter/.test(l)), ['phase1-adversary-stage', 'phase1-adversary-config', 'phase1-adversary-done']);
   assert.ok(off.logs.includes('REQ-9 Phase 1 adversary: skipped — disabled-by-config.'));
   const p = callOf(off, /phase1-adversary-config$/).prompt;
   assert.match(p, /With your FILE tool \(never a shell YAML parse\)/);
@@ -3595,4 +3597,218 @@ test('REQ-743: an unjudged gate blocks at once, and a passing gate reaches Phase
   assert.equal((await runTo(ok)).stoppedAt, 'REQ-9 phase6-open-prs');
   const gate = ok.calls.find((c) => / phase5-tests-gate$/.test(c.label));
   assert.match(gate.prompt, /test_baseline\.py" gate --root "[^"]+" --integration-branch "main" --state/);
+});
+
+// ===========================================================================
+// BUG-333 — under /sprint --workflow, a re-run after an `adversary-findings` hold
+// goes on from the `specAttack.stage` spec_attack.py recorded, as the solo engine's
+// resume table does (proceed/phases-adversary.md "On a resume"). It never dispatches
+// the adversary a second time, so `propose` is never run past `judged`.
+// ===========================================================================
+const { ATTACK_RECORD, attackResume, ATTACK_STAGES } = helpers;
+
+// A `specAttack` record as spec_attack.py writes it. `findings` are stored findings
+// with the fields each stage adds; `extra` sets stage-level keys.
+const BUG333_DELETE = 'Who may delete is never said.';
+function bug333Finding(ref, severity, more = {}) {
+  return { ref, severity, confidence: 'high', location: 'BR-1', breakScenario: BUG333_DELETE,
+    refutationAttempt: 'Looked for a rule that covers it; none does.', ...more };
+}
+function bug333Record(stage, findings, extra = {}) {
+  return { record: 'present', specAttack: { status: 'ran', stage, spec: RT_SPEC, base: 'a'.repeat(64),
+    verdict: findings.length > 0 ? 'found problems' : 'could not find a problem', findings, coverage: RT_COVERAGE,
+    at: '2026-12-16T00:00:00Z', ...extra } };
+}
+const BUG333_NEVER_AGAIN = /^phase1-adversary(-config|-record|-plan|-skip)?$/;
+
+test('BUG-333: ATTACK_RECORD carries the stage leaf\'s reading', () => {
+  assert.deepEqual(schemaErrors(ATTACK_RECORD, { record: 'absent' }), []);
+  assert.deepEqual(schemaErrors(ATTACK_RECORD, bug333Record('judged', [])), []);
+  assert.deepEqual(schemaErrors(ATTACK_RECORD, { record: 'unreadable' }), []);
+  assert.ok(schemaErrors(ATTACK_RECORD, { record: 'none' }).length > 0);
+  assert.ok(schemaErrors(ATTACK_RECORD, {}).length > 0);
+  assert.ok(schemaErrors(ATTACK_RECORD, { record: 'absent', stage: 'judged' }).length > 0);
+});
+
+test('BUG-333: attackResume maps the recorded stage to where the attack goes on', () => {
+  assert.deepEqual(attackResume({ record: 'absent' }), { from: 'start' });
+  for (const reason of ATTACK_SKIP_REASONS) {
+    assert.deepEqual(attackResume({ record: 'present', specAttack: { status: 'skipped', skipReason: reason, at: 't' } }),
+      { from: 'skipped', skipReason: reason });
+  }
+  // Every stage spec_attack.py records is one attackSpec resumes from.
+  for (const stage of ATTACK_STAGES) {
+    const f = stage === 'attacked' ? bug333Finding('A1', 'major') : bug333Finding('A1', 'major', { disposition: 'fixed' });
+    assert.equal(attackResume(bug333Record(stage, [f])).from, stage, stage);
+  }
+  // At `attacked`: the findings alone, shaped as attackFindings shapes the reply's.
+  const at = attackResume(bug333Record('attacked', [bug333Finding('A1', 'major')]));
+  assert.deepEqual(at.findings, attackFindings(attackReply(attacked(af('major', 'BR-1', BUG333_DELETE)))));
+  assert.deepEqual([at.plan, at.final, at.spec], [[], [], RT_SPEC]);
+  // At `proposed`: the recorded plan, as propose recorded it.
+  const pr = attackResume(bug333Record('proposed', [bug333Finding('A1', 'critical', { disposition: 'declined', note: 'BR-1 covers it.' }),
+    bug333Finding('A2', 'minor', { disposition: 'fixed' })]));
+  assert.deepEqual(pr.plan, [{ ref: 'A1', disposition: 'declined', note: 'BR-1 covers it.' }, { ref: 'A2', disposition: 'fixed', note: '' }]);
+  assert.deepEqual(pr.final, []);
+  // From `judged`: the dispositions as attackDispositions gives them, an overturned
+  // decline marked `proposed: declined`.
+  const ju = attackResume(bug333Record('judged', [
+    bug333Finding('A1', 'critical', { disposition: 'fixed', proposed: 'declined', rejected: 'upheld' }),
+    bug333Finding('A2', 'major', { disposition: 'declined', note: 'n', verdict: 'refuted', evidence: [`${RT_SPEC}:9`] }),
+    bug333Finding('A3', 'major', { disposition: 'open-question', note: 'a product choice' })]));
+  assert.deepEqual(ju.final, [
+    { ref: 'A1', severity: 'critical', disposition: 'fixed', proposed: 'declined' },
+    { ref: 'A2', severity: 'major', disposition: 'declined' },
+    { ref: 'A3', severity: 'major', disposition: 'open-question' }]);
+  assert.deepEqual(attackQuestions(ju.findings, ju.final), [`${BUG333_DELETE} (adversary A3)`]);
+  // settle's and answer's facts; an unrecorded change is read as a change.
+  const fx = attackResume(bug333Record('fixed', [], { specChanged: false }));
+  assert.deepEqual([fx.specChanged, fx.revalidateFrom], [false, null]);
+  const an = attackResume(bug333Record('answered', [], { specChanged: true, revalidateFrom: 3 }));
+  assert.deepEqual([an.specChanged, an.revalidateFrom], [true, 3]);
+  assert.equal(attackResume(bug333Record('fixed', [])).specChanged, true);
+  // Nothing the engine cannot read is a stage: the REQ is held instead.
+  const bad = {
+    'no reading': null,
+    'unreadable': { record: 'unreadable' },
+    'absent with a record': { record: 'absent', specAttack: {} },
+    'present with none': { record: 'present' },
+    'an unknown status': { record: 'present', specAttack: { status: 'maybe' } },
+    'an unknown skip reason': { record: 'present', specAttack: { status: 'skipped', skipReason: 'tired' } },
+    'an unknown stage': bug333Record('settled', []),
+    'no spec': (() => { const r = bug333Record('judged', []); delete r.specAttack.spec; return r; })(),
+    'findings not a list': bug333Record('judged', {}),
+    'a bad ref': bug333Record('attacked', [bug333Finding('F1', 'major')]),
+    'a repeated ref': bug333Record('attacked', [bug333Finding('A1', 'major'), bug333Finding('A1', 'minor')]),
+    'a capitalised severity': bug333Record('attacked', [bug333Finding('A1', 'Major')]),
+    'judged with no disposition': bug333Record('judged', [bug333Finding('A1', 'major')]),
+    'proposed with an unknown disposition': bug333Record('proposed', [bug333Finding('A1', 'major', { disposition: 'ignored' })]),
+  };
+  for (const [what, value] of Object.entries(bad)) assert.equal(attackResume(value), null, what);
+});
+
+test('BUG-333: a re-run after an adversary-findings hold goes on from the recorded stage, not from the adversary', async () => {
+  // First run: the attack reaches `judged`, and the fix pass cannot settle it.
+  const held = engineRuntime({ answer: script([
+    [/phase1-adversary$/, attacked(af('major', 'BR-1', BUG333_DELETE))],
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'fixed' }] }],
+    [/phase1-adversary-fix$/, { status: 'refused', outstanding: ['spec attack not settled: A1 is fixed, but the spec at HEAD is the spec the adversary attacked'] }],
+  ]) });
+  const first = (await runTo(held)).term;
+  assert.deepEqual([first.state, first.reason], ['blocked', 'adversary-findings']);
+  assert.match(first.detail.reason, /fix step did not complete/);
+  // The operator repairs it and runs the REQ again (sprint/SKILL.md step 4): a fresh
+  // run, no journal. The state holds the record spec_attack.py wrote, at `judged`.
+  const rerun = engineRuntime({ answer: script([
+    [/phase1-adversary-stage$/, bug333Record('judged', [bug333Finding('A1', 'major', { disposition: 'fixed' })])],
+    [/phase1-adversary$/, () => { throw new Error('BUG-333: the adversary was dispatched a second time'); }],
+    [/phase1-adversary-propose$/, { status: 'failed', outstanding: ['spec_attack: the dispositions were judged (stage judged): they stand'] }],
+    [/phase1-adversary-fix$/, { status: 'ok', specChanged: true, revalidateFrom: 1 }],
+  ]) });
+  const { stoppedAt, term } = await runTo(rerun);
+  assert.equal(term, null, term && JSON.stringify(term));
+  assert.equal(stoppedAt, 'REQ-9 phase2-architect', 'the re-run leaves Phase 1');
+  const attack = labelsOf(rerun).filter((l) => /^phase1-(adversary|arbiter|revalidate)/.test(l));
+  assert.deepEqual(attack, ['phase1-adversary-stage', 'phase1-adversary-fix', 'phase1-revalidate-spec (attempt 1/3)',
+    'phase1-adversary-done']);
+  assert.equal(attack.some((l) => BUG333_NEVER_AGAIN.test(l) || l === 'phase1-adversary-propose'), false);
+  // The fix pass gets the dispositions judge recorded: the same prompt as the first run's.
+  assert.equal(callOf(rerun, /phase1-adversary-fix$/).prompt, callOf(held, /phase1-adversary-fix$/).prompt);
+  assert.ok(rerun.logs.includes('REQ-9 Phase 1 adversary: resuming at the recorded stage judged, 1 finding(s); the adversary is not dispatched again.'));
+});
+
+test('BUG-333: each recorded stage resumes at the step the solo engine\'s resume table names', async () => {
+  const run = async (reading, over = [], answers = {}) => {
+    const rt = engineRuntime({ answers, answer: script([[/phase1-adversary-stage$/, reading],
+      [/phase1-adversary$/, () => { throw new Error('the adversary was dispatched a second time'); }], ...over]) });
+    const out = await runTo(rt);
+    return { rt, ...out, attack: labelsOf(rt).filter((l) => /^phase1-(adversary|arbiter|revalidate)/.test(l)) };
+  };
+  const done = 'phase1-adversary-done';
+  // attacked → the plan, propose, the arbiter on the decline, judge, fix.
+  const att = await run(bug333Record('attacked', [bug333Finding('A1', 'critical')]), [
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'declined', note: 'BR-1 at line 3 covers it.' }] }],
+    [/phase1-arbiter-record$/, { status: 'invalid-output', declined: [] }]]);
+  assert.deepEqual(att.attack, ['phase1-adversary-stage', 'phase1-adversary-plan', 'phase1-adversary-propose', 'phase1-arbiter',
+    'phase1-arbiter-record', 'phase1-adversary-fix', done]);
+  assert.ok(callOf(att.rt, /phase1-adversary-plan$/).prompt.includes(JSON.stringify(attackResume(bug333Record('attacked', [bug333Finding('A1', 'critical')])).findings)));
+  assert.match(callOf(att.rt, /phase1-arbiter$/).prompt, /"ref":"A1","file":"\.adlc\/specs\/REQ-9-delete-records\/requirement\.md","severity":"Critical"/);
+  // proposed → no plan leaf: propose again with the recorded plan, then the arbiter.
+  const pro = await run(bug333Record('proposed', [bug333Finding('A1', 'critical', { disposition: 'declined', note: 'BR-1 at line 3 covers it.' })]));
+  assert.deepEqual(pro.attack, ['phase1-adversary-stage', 'phase1-adversary-propose', 'phase1-arbiter', 'phase1-arbiter-record',
+    'phase1-adversary-fix', done]);
+  assert.ok(callOf(pro.rt, /phase1-adversary-propose$/).prompt.includes(
+    JSON.stringify([{ ref: 'A1', disposition: 'declined', note: 'BR-1 at line 3 covers it.' }])));
+  // questions → halts on the recorded open question; answered, the answer leaf runs.
+  const oq = bug333Record('questions', [bug333Finding('A1', 'major', { disposition: 'open-question', note: 'a product choice' })],
+    { specChanged: false });
+  const ask = await run(oq);
+  assert.deepEqual(ask.term, { state: 'blocked', id: 'REQ-9', reason: 'adversary-questions',
+    detail: { questions: [`${BUG333_DELETE} (adversary A1)`] } });
+  assert.deepEqual(ask.attack, ['phase1-adversary-stage']);
+  const ans = await run(oq, [[/phase1-adversary-answer$/, { status: 'ok', revalidateFrom: 2 }]],
+    { 'REQ-9': { 'adversary-questions': 'Owners only.' } });
+  assert.deepEqual(ans.attack, ['phase1-adversary-stage', 'phase1-adversary-answer', 'phase1-revalidate-spec (attempt 1/3)', done]);
+  // The second loop numbers on from the count answer printed, not from this run's (BR-6).
+  const attemptOf = (r) => callOf(r.rt, /phase1-revalidate-spec \(attempt 1\/3\)$/).prompt.match(/--attempt (\d+)/)[1];
+  assert.equal(attemptOf(ans), '3');
+  // fixed → the second gate only when the spec changed; answered → always.
+  const fixedSame = await run(bug333Record('fixed', [bug333Finding('A1', 'minor', { disposition: 'deferred', note: 'later' })], { specChanged: false }));
+  assert.deepEqual(fixedSame.attack, ['phase1-adversary-stage', done]);
+  const fixedChanged = await run(bug333Record('fixed', [bug333Finding('A1', 'major', { disposition: 'fixed' })], { specChanged: true, revalidateFrom: 1 }));
+  assert.deepEqual(fixedChanged.attack, ['phase1-adversary-stage', 'phase1-revalidate-spec (attempt 1/3)', done]);
+  assert.equal(attemptOf(fixedChanged), '2', 'numbered on from the recorded revalidateFrom');
+  const answered = await run(bug333Record('answered', [bug333Finding('A1', 'major', { disposition: 'open-question', note: 'n' })],
+    { specChanged: true, revalidateFrom: 1 }));
+  assert.deepEqual(answered.attack, ['phase1-adversary-stage', 'phase1-revalidate-spec (attempt 1/3)', done]);
+  // done, or a skip: only the done leaf, which closes nothing twice.
+  for (const reading of [bug333Record('done', [], { specChanged: true, revalidateFrom: 1 }),
+    { record: 'present', specAttack: { status: 'skipped', skipReason: 'disabled-by-config', at: 't' } }]) {
+    const r = await run(reading);
+    assert.equal(r.stoppedAt, 'REQ-9 phase2-architect');
+    assert.deepEqual(r.attack, ['phase1-adversary-stage', done], JSON.stringify(reading));
+  }
+});
+
+test('BUG-333: a stage reading the engine cannot use holds the REQ, and attacks nothing', async () => {
+  for (const [reading, says] of [
+    [null, 'nothing'],
+    [{ record: 'unreadable' }, 'a state file that does not parse'],
+    [bug333Record('judged', [bug333Finding('A1', 'major')]), 'a record the engine cannot read'],
+  ]) {
+    const rt = engineRuntime({ answer: script([[/phase1-adversary-stage$/, reading]]) });
+    const { term } = await runTo(rt);
+    assert.deepEqual([term.state, term.reason], ['blocked', 'adversary-findings'], says);
+    assert.match(term.detail.reason, /the spec attack's stage step did not complete/);
+    assert.equal(term.detail.detail, `the stage leaf reported ${says}`);
+    assert.deepEqual(labelsOf(rt).filter((l) => /adversary|arbiter/.test(l)), ['phase1-adversary-stage'], says);
+  }
+});
+
+test('BUG-333: the stage leaf reads the state file alone, before the config leaf, and replays on a journal resume', async () => {
+  const rt = engineRuntime({ answer: script() });
+  await runTo(rt);
+  const labels = labelsOf(rt);
+  assert.equal(labels.indexOf('phase1-adversary-stage') + 1, labels.indexOf('phase1-adversary-config'));
+  const stage = callOf(rt, /phase1-adversary-stage$/);
+  assert.equal(stage.opts.schema, ATTACK_RECORD);
+  assert.equal(stage.opts.agentType, undefined, 'a generic IO worker');
+  assert.ok(stage.prompt.includes('/root/.adlc/specs/REQ-9-*/pipeline-state.json'), stage.prompt);
+  assert.match(stage.prompt, /READ-ONLY: write nothing and run nothing/);
+  assert.doesNotMatch(stage.prompt, /spec_attack\.py/);
+  // Built from the paths alone: an answer never reaches it, so a resume replays it,
+  // and with it the path the first run took.
+  assert.doesNotMatch(engineFn('attackStagePrompt'), /ans|answer/);
+  const journal = new Map();
+  const over = [[/phase1-adversary$/, attacked(af('major', 'BR-1', UNDO_Q))],
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'open-question', note: 'a product choice' }] }],
+    [/phase1-adversary-fix$/, { status: 'questions', specChanged: true }]];
+  const first = engineRuntime({ journal, answer: script(over) });
+  assert.equal((await runTo(first)).term.reason, 'adversary-questions');
+  // The live state is now at `questions`, but the journal answers the stage leaf.
+  const resumed = engineRuntime({ journal, answers: { 'REQ-9': { 'adversary-questions': 'Owners only.' } },
+    answer: script([[/phase1-adversary-stage$/, () => { throw new Error('the stage leaf was dispatched again'); }], ...over]) });
+  assert.equal((await runTo(resumed)).stoppedAt, 'REQ-9 phase2-architect');
+  assert.deepEqual(resumed.calls.filter((c) => /phase1-adversary(-stage)?$/.test(c.label)).map((c) => c.replayed), [true, true]);
+  assert.equal(resumed.calls.find((c) => !c.replayed).label, 'REQ-9 phase1-adversary-answer');
 });

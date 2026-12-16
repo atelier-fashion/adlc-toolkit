@@ -69,11 +69,53 @@ the adversary leaf. `git blame` attributes the function to `f626aac` (REQ-740).
 
 ## Root Cause
 
-(filled during investigation)
+Prior lessons consulted:
+- LESSON-959 — A resume answer handed to every halt-prone site answers every halt: key it by the halt that asked, and test the resume with the whole engine (score 6)
+- LESSON-961 — A state step that records a claim about an artifact must check the artifact, or the session's word becomes the gate (score 4)
+- LESSON-943 — A carve-out that keeps a refused run alive as blocked reopens every verb blocked allows: the refusal has to travel with the run, checked where each of those verbs acts (score 4)
+- LESSON-930 — An integrity check of state shared with other writers needs chained readings and a check before every step that consumes the state; a fresh snapshot per launch launders whatever changed in between (score 4)
+- LESSON-917 — Printing a secret on a surface makes every caller-supplied field on that surface attack surface: sanitize the whole surface, not the lines you added (score 4)
+
+`attackSpec` (`workflows/adlc-sprint.workflow.js`, lines 3484–3513 at `9e7e708`) dispatches
+the config leaf and then the adversary unconditionally. Its only protection against a
+second attack was the journal: on a `resumeFromRunId` resume, every leaf before the halt
+replays from cache. An `adversary-findings` hold has no answer site, so `sprint/SKILL.md`
+step 4 sends the operator to repair the state and run the REQ again, and that run has no
+journal entries for the held REQ's later leaves. Nothing in the engine then reads the
+`specAttack` record `spec_attack.py` keeps, because the script has no filesystem and no leaf
+was ever asked for it. The re-run goes back to the adversary, `record` reprints the old
+findings (it never records twice), and `propose` refuses a record already at `judged` or
+later (exit 2), which the propose leaf reports as `failed`: held again at the same place.
+
+The solo engine does not have this gap because its session reads `specAttack.stage` first
+(`proceed/phases-adversary.md`, "On a resume"). LESSON-943 names the shape: a hold that keeps
+the run alive (`blocked`) must be checked where each follow-up verb acts, here the re-run.
+LESSON-959's remedy for the test: run the whole engine, block, then run it again. Only the
+first line of the leaf helper is REQ-742's (its usage tally); the root-cause lines are all
+`f626aac` (REQ-740).
 
 ## Resolution
 
-(filled after fix)
+`attackSpec` now reads the record first, through a new stage leaf
+(`phase1-adversary-stage`, schema `ATTACK_RECORD`): a generic IO worker copies
+`specAttack` from the primary-path state file, or reports `absent` or `unreadable`. The pure
+`attackResume` checks the copy by `spec_attack.py _record`'s rules and maps it to the step
+the solo resume table names: no record → the config leaf, as before; skipped → done;
+`attacked` → plan; `proposed` → propose again with the recorded plan, then the arbiter;
+`judged` → the fix pass with the recorded dispositions; `questions` → the halt or the
+answer; `fixed` / `answered` → the second gate when the spec changed; `done` → done. A
+reading the engine cannot use holds the REQ as `adversary-findings` and attacks nothing.
+The adversary, config, record and plan leaves run only when there is no record.
+
+The journal property holds. The stage prompt is built from the REQ's paths alone, never
+from `args.answers`, so a `resumeFromRunId` resume replays it with the first run's reading
+and every leaf after it replays as before. On a first run the stage leaf reads `absent`
+and every other leaf is dispatched with the same label, agentType and prompt as before the
+fix. That was checked by running the whole engine at `9e7e708` and with the fix on three
+scripted first runs (clean, findings with an open question, config off). The one
+difference is the Phase-1 mark's usage tally (REQ-742), which lists the stage leaf because
+it ran. `sprint/SKILL.md` step 4 says a re-run after `adversary-findings` goes on from the
+recorded stage.
 
 ## Regression Test
 
@@ -82,4 +124,12 @@ when regression tests are off for the project)
 
 ## Files Changed
 
-(filled after fix)
+- `workflows/adlc-sprint.workflow.js`: `ATTACK_RECORD` and `attackResume` (PURE block),
+  `attackStagePrompt`, and `attackSpec`'s control flow (stage leaf first, then the step the
+  recorded stage names). The prompt builders and the `ATTACK` schema are unchanged.
+- `workflows/tests/helpers.test.js`: the BUG-333 tests (the schema, `attackResume` stage by
+  stage, a held run then a re-run through the whole engine, every stage's resume path, an
+  unusable reading, the stage leaf's journal replay), and the scripted first-run answer for
+  the stage leaf (`absent`) in the shared answerers and two label lists.
+- `sprint/SKILL.md`: step 4 says an `adversary-findings` re-run goes on from the recorded
+  stage.
