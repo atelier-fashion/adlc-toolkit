@@ -32,6 +32,8 @@ excised acknowledgement fence moves index; a new `architect-preflight` lint chec
 - `harness/copilot/exec-fence-census.json` — the same rewrite
 - `tools/lint-skills/check.py` — `architect-preflight` check
 - `tools/lint-skills/tests/test_architect_preflight.py` — real tree and decoy
+- `README.md` — the Copilot row's count of runner fences (`test_exec_docs` pins it)
+- `.adlc/specs/REQ-662-exec-adapters-copilot-codex-gemini-cursor/architecture.md` — the same count in ADR-21
 
 ## Acceptance Criteria
 
