@@ -410,6 +410,7 @@ def test_validate_retries_rule():
 
 @pytest.mark.parametrize("reason,expected", [
     ("spec-validation", "validation-exhausted"),
+    ("spec-revalidation", "validation-exhausted"),  # BUG-336: Phase 1's second gate
     ("architecture-validation", "validation-exhausted"),
     ("validation-exhausted", "validation-exhausted"),
     ("reflector-questions", "reflector-questions"),

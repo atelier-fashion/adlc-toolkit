@@ -231,12 +231,14 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    - **Re-validation.** A changed spec goes through a second `gate()` whose
      attempts number on from the first loop's (`attemptBase`: 4 to 6 after a
      first loop of 3, BR-6). `gate()` returns `{passed: true, attempts}` on a
-     pass. An unchanged spec is not validated again.
+     pass. An unchanged spec is not validated again. The second gate halts,
+     and reads its answer, as `spec-revalidation`, so an answer to it leaves
+     the first gate's prompts byte-identical and they replay (BUG-336).
    - **Done.** A leaf runs `check` and `done`. A step that does not complete
      holds the REQ as `blocked` / `adversary-findings`.
    - **Resume answers are keyed (ADR-6).** `args.answers[<id>]` may be an object
-     keyed by the halt token it answers (`spec-validation`, `arch-validation`,
-     `adversary-questions`, `reflector-questions`, `close-out`). Each halt site
+     keyed by the halt token it answers (`spec-validation`, `spec-revalidation`,
+     `arch-validation`, `adversary-questions`, `reflector-questions`, `close-out`). Each halt site
      reads only its own key through `answerFor`, so a site with no answer for
      its key builds today's prompt and replays from the journal. A plain string
      is read by every site, as before. No leaf before the attack's halt is built
