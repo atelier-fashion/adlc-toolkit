@@ -138,17 +138,23 @@ def _value(stance, criterion, value, *citations):
     return {"stance": stance, "criterion": criterion, "value": value, "citations": list(citations)}
 
 
-#: minimal and ideal survive; ideal wins speed (2), minimal clarity (1): ideal is recommended.
+#: minimal and ideal survive. Code ranks correct (test:, one group) and speed (benchmark,
+#: lower-is-better: ideal 5.0 before minimal 10.0); the comparator judges clarity alone
+#: (REQ-750), minimal first. ideal wins speed (2), minimal clarity (1): ideal is recommended.
 COMPARATOR = {
+    "values": [_value("minimal", "clarity", "one short line", "diff:pkg/ranker.py:2"),
+               _value("ideal", "clarity", "one finding against it", "attack:A1", "attack:verdict")],
+    "order": [{"criterion": "clarity", "groups": [["minimal"], ["ideal"]]}],
+}
+
+#: REQ-741's comparator reply, which also valued and ordered the measured criteria.
+LEGACY_COMPARATOR = {
     "values": [_value("minimal", "correct", "passes AC-1", "test:acceptance:" + ORDERS),
                _value("ideal", "correct", "passes AC-1", "test:acceptance:" + ORDERS, "test:existing"),
                _value("minimal", "speed", "10.0", "bench:rank-10k"),
-               _value("ideal", "speed", "5.0", "bench:rank-10k"),
-               _value("minimal", "clarity", "one short line", "diff:pkg/ranker.py:2"),
-               _value("ideal", "clarity", "one finding against it", "attack:A1", "attack:verdict")],
+               _value("ideal", "speed", "5.0", "bench:rank-10k")] + COMPARATOR["values"],
     "order": [{"criterion": "correct", "groups": [["minimal", "ideal"]]},
-              {"criterion": "speed", "groups": [["ideal"], ["minimal"]]},
-              {"criterion": "clarity", "groups": [["minimal"], ["ideal"]]}],
+              {"criterion": "speed", "groups": [["ideal"], ["minimal"]]}] + COMPARATOR["order"],
 }
 
 
@@ -210,14 +216,14 @@ def _outside(path):
 class Run:
     """One bake-off, driven verb by verb through both modules' ``main``."""
 
-    def __init__(self, tmp, capsys):
+    def __init__(self, tmp, capsys, spec=SPEC):
         self.tmp = tmp
         self.capsys = capsys
         self.root = tmp / "repo"
         self.root.mkdir()
         _git(self.root, "init", "-q", "-b", "main")
         _commit(self.root, {".gitignore": ".worktrees/\n.adlc/specs/*/pipeline-state.json\n",
-                            SPEC_REL: SPEC, "src/app.py": "VALUE = 1\n"}, "spec")
+                            SPEC_REL: spec, "src/app.py": "VALUE = 1\n"}, "spec")
         self.wt = self.root / ".worktrees" / "REQ-900-fixture"
         _git(self.root, "worktree", "add", "-q", "-b", FEAT, str(self.wt))
         self.W = self.wt / SPEC_DIR / "pipeline-state.json"
@@ -346,6 +352,8 @@ class Run:
         self.ok(self.attack("ideal", FOUND))
 
     def scorecard(self, reply, *flags):
+        if reply is None:
+            return self.i("scorecard", *flags)
         return self.i("scorecard", "--input", self.reply("comparator.json", reply), *flags)
 
     def to_pick(self, reply=COMPARATOR):
@@ -499,11 +507,11 @@ def test_eliminated_entry_never_attacked_or_scored(run):
     run.ok(run.attack("ideal", FOUND))
     raw = run.P.read_bytes()
     scored = copy.deepcopy(COMPARATOR)
-    scored["values"].append(_value("invert", "speed", "7.0", "bench:rank-10k"))
+    scored["values"].append(_value("invert", "clarity", "plain", "diff:pkg/ranker.py:2"))
     rc, out, _ = run.scorecard(scored)
     assert rc == 1 and "entry invert is eliminated (acceptance-failed): an eliminated entry is never scored" in out
     assert run.P.read_bytes() == raw
-    rc, out, _ = run.scorecard(_comparator(order_speed=[["ideal"], ["minimal"], ["invert"]]))
+    rc, out, _ = run.scorecard(_comparator(order_clarity=[["ideal"], ["minimal"], ["invert"]]))
     assert rc == 1 and "never scored" in out and run.P.read_bytes() == raw
     run.ok(run.scorecard(COMPARATOR))
     assert set(run.record()["scorecard"]["values"]) == {"minimal", "ideal"}
@@ -530,8 +538,8 @@ def test_unresolved_citation_is_unverified(run, monkeypatch):
         ("minimal", "clarity", ["diff:pkg/ranker.py:1"], {"minimal": 0, "ideal": 3}),
         ("minimal", "clarity", ["diff:../ranker.py:2"], {"minimal": 0, "ideal": 3}),
         ("ideal", "clarity", ["attack:A9"], {"minimal": 1, "ideal": 2}),
-        ("ideal", "speed", ["bench:nope"], {"minimal": 3, "ideal": 0}),
-        ("minimal", "speed", [], {"minimal": 1, "ideal": 2}),
+        ("minimal", "clarity", ["bench:nope"], {"minimal": 0, "ideal": 3}),
+        ("minimal", "clarity", [], {"minimal": 0, "ideal": 3}),
     ]
     calls = []
     real = I._git
@@ -572,9 +580,9 @@ def test_unresolved_citation_is_unverified(run, monkeypatch):
         es["ideal"]["attack"] = {"status": "skipped", "skipReason": "invalid-output", "at": OLD}
 
     arms = [
-        ("minimal", "correct", ["test:acceptance:tests/acceptance/test_rank.py::nope"], None),
-        ("minimal", "correct", ["test:acceptance:" + ORDERS], failed),
-        ("ideal", "correct", ["test:existing"], no_existing),
+        ("minimal", "clarity", ["test:acceptance:tests/acceptance/test_rank.py::nope"], None),
+        ("minimal", "clarity", ["test:acceptance:" + ORDERS], failed),
+        ("ideal", "clarity", ["test:existing"], no_existing),
         ("ideal", "clarity", ["attack:verdict"], skipped),
     ]
     for stance, criterion, cites, change in arms:
@@ -589,10 +597,10 @@ def test_unresolved_citation_is_unverified(run, monkeypatch):
     run.P.write_bytes(raw)
     # A missing value is unverified too.
     reply = copy.deepcopy(COMPARATOR)
-    reply["values"] = [v for v in reply["values"] if (v["stance"], v["criterion"]) != ("ideal", "speed")]
+    reply["values"] = [v for v in reply["values"] if (v["stance"], v["criterion"]) != ("ideal", "clarity")]
     out = run.ok(run.scorecard(reply))
-    assert "unverified: ideal on speed" in out
-    assert run.record()["scorecard"]["values"]["ideal"]["speed"] == {"value": None, "citations": [], "checked": False}
+    assert "unverified: ideal on clarity" in out
+    assert run.record()["scorecard"]["values"]["ideal"]["clarity"] == {"value": None, "citations": [], "checked": False}
 
 
 def test_scorecard_warns_of_missing_tests_and_runner_config(run):
@@ -617,19 +625,25 @@ def test_equal_top_totals_is_a_tie(run):
     unique top total recommends that stance."""
     run.to_compare()
     raw = run.P.read_bytes()
-    tied = _comparator(order_correct=[["ideal"], ["minimal"]], order_speed=[["minimal"], ["ideal"]])
+    # Equal benchmark values share speed's one group (REQ-750 BR-2), so clarity decides,
+    # and the comparator ties it too.
+    data = _read_json(run.P)
+    for stance in ("minimal", "ideal"):
+        data["innovate"]["entries"][stance]["gateResults"]["benchmarks"]["rank-10k"] = 5.0
+    _write_json(run.P, data)
+    tied = _comparator(order_clarity=[["ideal", "minimal"]])
     out = run.ok(run.scorecard(tied))
     card = run.record()["scorecard"]
-    assert card["totals"] == {"minimal": 3, "ideal": 3}
+    assert card["totals"] == {"minimal": 0, "ideal": 0}
     assert card["recommendation"] == "tie" and card["tie"] == ["minimal", "ideal"]
     assert "recommendation: tie between minimal, ideal; no entry is recommended" in out
     run.ok(run.i("halt", "--key", "pick", "--question", "Pick?"))
     assert run.ok(run.i("pick", "--stance", "minimal")).startswith("pick: minimal (no-recommendation)\n")
     run.P.write_bytes(raw)
-    run.ok(run.scorecard(_comparator(order_speed=[["ideal"]], order_correct=[["minimal"], ["ideal"], ["x"]])))
+    run.ok(run.scorecard(_comparator(order_clarity=[["minimal"], ["ideal"], ["x"]])))
     card = run.record()["scorecard"]
-    assert card["order"]["speed"] == [["minimal", "ideal"]] and card["order"]["correct"] == [["minimal", "ideal"]]
-    assert card["totals"] == {"minimal": 1, "ideal": 0} and card["recommendation"] == "minimal"
+    assert card["order"]["clarity"] == [["minimal", "ideal"]] and card["order"]["correct"] == [["minimal", "ideal"]]
+    assert card["totals"] == {"minimal": 0, "ideal": 2} and card["recommendation"] == "ideal"
 
 
 def test_one_survivor_is_scored_and_recommended(run):
@@ -640,7 +654,7 @@ def test_one_survivor_is_scored_and_recommended(run):
     run.ok(run.attack("minimal", CLEAN))
     assert run.record()["stage"] == "compare"
     reply = {"values": [v for v in COMPARATOR["values"] if v["stance"] == "minimal"],
-             "order": [{"criterion": c, "groups": [["minimal"]]} for c in ("correct", "speed", "clarity")]}
+             "order": [{"criterion": "clarity", "groups": [["minimal"]]}]}
     run.ok(run.scorecard(reply))
     card = run.record()["scorecard"]
     assert card["recommendation"] == "minimal" and card["totals"] == {"minimal": 0}
@@ -660,13 +674,210 @@ def test_scorecard_reply_shape_and_reprint(run):
         assert run.P.read_bytes() == raw
     run.ok(run.scorecard(COMPARATOR))
     raw = run.P.read_bytes()
-    rc, out, err = run.scorecard(_comparator(order_speed=[["minimal"], ["ideal"]]), "--print")
+    rc, out, err = run.scorecard(_comparator(order_clarity=[["ideal"], ["minimal"]]), "--print")
     assert rc == 0 and "recorded already" in err and run.P.read_bytes() == raw
-    assert "| speed (weight 2) | 10.0 (checked, rank 2) | 5.0 (checked, rank 1) |" in out
+    assert "| speed (weight 2) | 10.0 (measured, rank 2) | 5.0 (measured, rank 1) |" in out
     assert "| Acceptance tests | 1 of 1 passed | 1 of 1 passed |" in out
     assert "| Benchmark rank-10k | 10.0 | 5.0 |" in out
     assert "| Attack | could not find a problem | found problems: A1 major, A2 minor |" in out
     assert "| Total | 1 | 2 |" in out
+
+
+# --- REQ-750: measured criteria are ranked by code --------------------------------
+
+def _entries(values, bench="b"):
+    """Entries shaped as innovate_gate.judge_entry records them."""
+    return {s: {"gateResults": {"acceptance": {"passed": 9, "total": 9, "failed": []},
+                                "benchmarks": {bench: v}}} for s, v in values.items()}
+
+
+def _bench_criterion(direction, name="speed", bench="b", weight=2):
+    return {"name": name, "weight": weight, "kind": "benchmark", "source": "measured",
+            "benchmark": bench, "direction": direction}
+
+
+def test_benchmark_criterion_is_ordered_by_recorded_value():
+    """REQ-750 BR-1 / AC-1: values 12, 9 and 30 order 9, 12, 30 when lower is better and
+    30, 12, 9 when higher is better, whatever order the survivors are listed in."""
+    survivors = ["a", "b", "c"]
+    entries = _entries({"a": 12, "b": 9, "c": 30.0})
+    low = I.measured_orders([_bench_criterion("lower-is-better")], survivors, entries)["speed"]
+    assert low["order"] == [["b"], ["a"], ["c"]]
+    assert low["values"] == {"a": 12, "b": 9, "c": 30.0} and low["citations"] == ["bench:b"]
+    high = I.measured_orders([_bench_criterion("higher-is-better")], survivors, entries)["speed"]
+    assert high["order"] == [["c"], ["a"], ["b"]]
+    # The brief's own parse gives the criterion its source and direction.
+    brief, problems = I.parse_brief(SPEC)
+    assert problems == []
+    assert I.brief_criteria(brief) == [
+        {"name": "correct", "weight": 3, "kind": "test", "source": "measured"},
+        {"name": "speed", "weight": 2, "kind": "benchmark", "source": "measured", "benchmark": "rank-10k",
+         "direction": "lower-is-better"},
+        {"name": "clarity", "weight": 1, "kind": "review", "source": "judged"}]
+
+
+def test_equal_benchmark_values_share_a_group():
+    """REQ-750 BR-2 / AC-2: equal values share one group, never broken, and take equal
+    points from the criterion; an int and a float of one value are equal."""
+    criterion = _bench_criterion("lower-is-better")
+    measured = I.measured_orders([criterion], ["a", "b", "c"], _entries({"a": 7, "b": 7.0, "c": 3}))
+    assert measured["speed"]["order"] == [["c"], ["a", "b"]]
+    totals = I.score_totals([criterion], {"speed": measured["speed"]["order"]}, ["a", "b", "c"])
+    assert totals == {"a": 0, "b": 0, "c": 4}
+    # A test: criterion is one group of every survivor (BR-4).
+    test = {"name": "correct", "weight": 3, "kind": "test", "source": "measured"}
+    got = I.measured_orders([test], ["a", "b"], _entries({"a": 1, "b": 2}))["correct"]
+    assert got == {"values": {"a": "9 of 9 passed", "b": "9 of 9 passed"}, "citations": [], "order": [["a", "b"]]}
+
+
+def test_reply_ranking_a_measured_criterion_is_refused(run):
+    """REQ-750 BR-3 / AC-3: a reply that values or orders a benchmark: or test: criterion
+    is refused with a problem naming the criterion (exit 3, the resend rules), and
+    nothing is recorded. Benign: the review-only reply is recorded."""
+    run.to_compare()
+    raw = run.P.read_bytes()
+    rc, out, _ = run.scorecard(LEGACY_COMPARATOR)
+    assert rc == 3 and out.startswith("comparator reply not recorded: value 1 scores correct, a measured criterion")
+    assert run.P.read_bytes() == raw
+    value_only = dict(COMPARATOR, values=COMPARATOR["values"] + [_value("ideal", "speed", "5.0", "bench:rank-10k")])
+    rc, out, _ = run.scorecard(value_only)
+    assert rc == 3 and "value 3 scores speed, a measured criterion" in out and run.P.read_bytes() == raw
+    order_only = dict(COMPARATOR, order=COMPARATOR["order"] + [{"criterion": "speed", "groups": [["minimal"], ["ideal"]]}])
+    rc, out, _ = run.scorecard(order_only)
+    assert rc == 3 and "order 2 scores speed, a measured criterion" in out and run.P.read_bytes() == raw
+    # The check itself, with no measured names, is ADR-12's: the legacy reply passes.
+    assert I.check_score_reply(LEGACY_COMPARATOR, ["correct", "speed", "clarity"])[1] is None
+    run.ok(run.scorecard(COMPARATOR))
+
+
+def test_review_only_reply_records_measured_and_judged_orders(run):
+    """REQ-750 BR-4, BR-6 / AC-4: a reply covering only the review: criterion is recorded;
+    the scorecard holds the measured orders (from the gate's record) and the judged one
+    (from the reply), and totals them as REQ-741 BR-17 does."""
+    run.to_compare()
+    run.ok(run.scorecard(COMPARATOR))
+    card = run.record()["scorecard"]
+    assert card["criteria"] == [{"name": "correct", "weight": 3, "source": "measured"},
+                                {"name": "speed", "weight": 2, "source": "measured"},
+                                {"name": "clarity", "weight": 1, "source": "judged"}]
+    assert card["order"] == {"correct": [["minimal", "ideal"]], "speed": [["ideal"], ["minimal"]],
+                             "clarity": [["minimal"], ["ideal"]]}
+    assert card["values"]["ideal"]["speed"] == {"value": 5.0, "citations": ["bench:rank-10k"], "checked": True}
+    assert card["values"]["minimal"]["speed"]["value"] == 10.0
+    assert card["values"]["minimal"]["correct"] == {"value": "1 of 1 passed", "citations": [], "checked": True}
+    assert card["values"]["minimal"]["clarity"]["checked"] is True
+    assert card["totals"] == I.score_totals(card["criteria"], card["order"], ["minimal", "ideal"])
+    assert card["totals"] == {"minimal": 1, "ideal": 2} and card["recommendation"] == "ideal"
+    # The measured order follows the record, never the reply: swap the recorded values.
+    raw = run.P.read_bytes()
+    data = json.loads(raw)
+    data["innovate"].pop("scorecard")
+    data["innovate"]["stage"] = "compare"
+    data["innovate"]["entries"]["minimal"]["gateResults"]["benchmarks"]["rank-10k"] = 1
+    _write_json(run.P, data)
+    run.ok(run.scorecard(COMPARATOR))
+    assert run.record()["scorecard"]["order"]["speed"] == [["minimal"], ["ideal"]]
+
+
+def test_missing_benchmark_value_refuses_the_build(run):
+    """REQ-750 BR-5 / AC-5: a survivor with no recorded value for a benchmark the brief
+    names refuses the build, naming the entry and the benchmark and the stop; nothing is
+    recorded, the stage stays compare, and it is exit 2, so no comparator resend. Benign:
+    the complete record builds."""
+    run.to_compare()
+    raw = run.P.read_bytes()
+    for broken in (None, "fast", True, float("nan")):
+        data = json.loads(raw)
+        benches = data["innovate"]["entries"]["ideal"]["gateResults"]["benchmarks"]
+        if broken is None:
+            benches.pop("rank-10k")
+        else:
+            benches["rank-10k"] = broken
+        run.P.write_text(json.dumps(data), encoding="utf-8")
+        before = run.P.read_bytes()
+        rc, out, err = run.scorecard(COMPARATOR)
+        assert rc == 2 and out == "", broken
+        assert "entry ideal has no recorded value for benchmark rank-10k" in err and "stop the bake-off" in err
+        assert "entry minimal" not in err
+        assert run.P.read_bytes() == before and run.record()["stage"] == "compare"
+    run.P.write_bytes(raw)
+    run.ok(run.scorecard(COMPARATOR))
+
+
+SPEC_NO_REVIEW = SPEC.replace("| clarity | 1 | review: the code reads plainly |\n", "")
+
+
+def test_no_review_criterion_needs_no_comparator(tmp_path, capsys):
+    """REQ-750 BR-10 / AC-6: with only test: and benchmark: criteria, the scorecard is
+    built with no comparator reply, a reply is refused, and the report says no criterion
+    needed judgement. Benign: the brief with a review: criterion still needs --input."""
+    assert "review:" not in SPEC_NO_REVIEW
+    run = Run(tmp_path, capsys, spec=SPEC_NO_REVIEW)
+    run.to_compare()
+    assert run.record()["cost"]["low"] == 4 and run.record()["cost"]["high"] == 9
+    raw = run.P.read_bytes()
+    rc, _, err = run.scorecard({"values": [], "order": []})
+    assert rc == 2 and "run scorecard without --input" in err and run.P.read_bytes() == raw
+    out = run.ok(run.scorecard(None, "--print"))
+    card = run.record()["scorecard"]
+    assert [c["source"] for c in card["criteria"]] == ["measured", "measured"]
+    assert card["totals"] == {"minimal": 0, "ideal": 2} and card["recommendation"] == "ideal"
+    assert "unverified" not in out and run.record()["stage"] == "pick"
+    report = I.render_report(run.record(), REQ, None)
+    assert "No criterion needed judgement: no comparator was dispatched" in report
+    assert "- correct (weight 3): measured\n- speed (weight 2): measured\n" in report
+
+
+def test_review_criterion_still_needs_the_reply(run):
+    run.to_compare()
+    raw = run.P.read_bytes()
+    rc, _, err = run.scorecard(None)
+    assert rc == 2 and "--input is required" in err and run.P.read_bytes() == raw
+
+
+def test_pick_shows_measured_values_beside_ranks(run):
+    """REQ-750 BR-7 / AC-8: the scorecard lines and the pick's table show each
+    benchmark's raw value beside its rank for every survivor, marked measured; the
+    judged criterion keeps checked/unverified."""
+    run.to_pick()
+    out = run.ok(run.i("scorecard", "--print"))
+    assert "criterion speed (weight 2, measured): ideal (5.0) > minimal (10.0)\n" in out
+    assert "criterion correct (weight 3, measured): minimal = ideal\n" in out
+    assert "criterion clarity (weight 1, judged): minimal > ideal\n" in out
+    assert "| speed (weight 2) | 10.0 (measured, rank 2) | 5.0 (measured, rank 1) |" in out
+    assert "| correct (weight 3) | 1 of 1 passed (measured, rank 1) | 1 of 1 passed (measured, rank 1) |" in out
+    assert "| clarity (weight 1) | one short line (checked, rank 1) | one finding against it (checked, rank 2) |" in out
+
+
+def test_recorded_scorecard_without_source_renders_as_recorded(run):
+    """REQ-750 BR-9 / AC-9: a scorecard recorded before REQ-750 (no source on its
+    criteria, the comparator's text for every value) reprints, prints its table and
+    renders its report with no error and nothing re-ranked; every criterion is marked
+    not recorded, never inferred."""
+    run.to_compare()
+    data = _read_json(run.P)
+    criteria = [{"name": "correct", "weight": 3}, {"name": "speed", "weight": 2}, {"name": "clarity", "weight": 1}]
+    reply, problem = I.check_score_reply(LEGACY_COMPARATOR, [c["name"] for c in criteria])
+    assert problem is None
+
+    class Yes:
+        def check(self, stance, token):
+            return True
+
+    legacy = I.build_scorecard(criteria, ["minimal", "ideal"], reply, Yes())
+    legacy["order"]["speed"] = [["minimal"], ["ideal"]]  # as recorded, against the values
+    data["innovate"]["scorecard"] = legacy
+    data["innovate"]["stage"] = "pick"
+    _write_json(run.P, data)
+    raw = run.P.read_bytes()
+    out = run.ok(run.i("scorecard", "--print"))
+    assert run.P.read_bytes() == raw
+    assert "criterion speed (weight 2): minimal > ideal\n" in out
+    assert "| speed (weight 2) | 10.0 (checked, rank 1) | 5.0 (checked, rank 2) |" in out
+    assert "measured" not in out and "judged" not in out
+    report = I.render_report(run.record(), REQ, None)
+    assert "- correct (weight 3): not recorded\n- speed (weight 2): not recorded\n- clarity (weight 1): not recorded" in report
+    assert "No criterion needed judgement" not in report and "measured" not in report
 
 
 def test_no_existing_suite_shows_why():
@@ -925,7 +1136,11 @@ def test_report_after_ship_and_finish(run):
     assert ("- Gate results: acceptance 1 of 1 passed; existing suite 1 passed, 0 failed twice, 0 missing; "
             "benchmark rank-10k = 5.0") in ideal
     assert "- Attack: found problems: A1 major, A2 minor" in ideal and "  - A1 major (high) `pkg/ranker.py:2`" in ideal
-    assert "- Scorecard: total 2; correct passes AC-1 (checked)" in ideal
+    assert ("- Scorecard: total 2; correct 1 of 1 passed (measured); speed 5.0 (measured); "
+            "clarity one finding against it (checked)") in ideal
+    # REQ-750 BR-8: the report marks each criterion's source.
+    assert "- correct (weight 3): measured\n- speed (weight 2): measured\n- clarity (weight 1): judged\n" in text
+    assert "No criterion needed judgement" not in text
     assert "- State: runner-up" in text.split("## Entry: minimal\n")[1]
     assert "- Elimination reason: acceptance-failed" in text.split("## Entry: invert\n")[1]
     assert "| Total | 1 | 2 |" in text and "Picked: ideal (matched)." in text

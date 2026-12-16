@@ -376,7 +376,9 @@ def dogfood_problems(evidence: Path, tmp: Path) -> list[str]:
             value = ((scorecard.get("values") or {}).get(stance) or {}).get(criterion["name"])
             if not isinstance(value, dict) or not isinstance(value.get("checked"), bool):
                 problems.append("%s on %s has no checked flag" % (stance, criterion["name"]))
-            elif value["checked"] and not value.get("citations"):
+            elif value["checked"] and not value.get("citations") and criterion.get("source") != "measured":
+                # REQ-750: a measured test: criterion's value is the gate's own record and
+                # cites nothing; every other checked value cites at least one thing.
                 problems.append("%s on %s is checked with no citation" % (stance, criterion["name"]))
     # Replay: the recorded comparator reply, through the code's own reply check, order,
     # totals and recommendation, rebuilds the recorded scorecard.
@@ -424,9 +426,9 @@ def scorecard_print_problems(stdout: str, criteria: list, survivors: list) -> li
             problems.append("no printed row for %s" % criterion["name"])
             continue
         cells = row[0].strip("|").split(" | ")[1:]
-        marked = [c for c in cells if re.search(r"\((checked|unverified), rank [0-9]+\)\s*$", c)]
+        marked = [c for c in cells if re.search(r"\((checked|unverified|measured), rank [0-9]+\)\s*$", c)]
         if len(cells) != len(survivors) or len(marked) != len(survivors):
-            problems.append("a value on %s is shown neither checked nor unverified" % criterion["name"])
+            problems.append("a value on %s is shown neither checked, unverified nor measured" % criterion["name"])
     return problems
 
 
@@ -438,7 +440,11 @@ def test_scorecard_print_check_fires():
     assert scorecard_print_problems(good, criteria, survivors) == []
     bad = good.replace(" (unverified, rank 2)", "")
     assert scorecard_print_problems(bad, criteria, survivors) == [
-        "a value on speed is shown neither checked nor unverified"]
+        "a value on speed is shown neither checked, unverified nor measured"]
+    # REQ-750: a measured benchmark cell is marked too.
+    measured = good.replace("(checked, rank 1)", "(measured, rank 1)").replace("(unverified, rank 2)",
+                                                                             "(measured, rank 2)")
+    assert scorecard_print_problems(measured, criteria, survivors) == []
 
 
 @pytest.mark.skipif(not DOGFOOD.is_dir(),

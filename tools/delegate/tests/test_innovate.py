@@ -1011,6 +1011,22 @@ def test_cost_estimate(capsys, ctx):
     assert I.cost_estimate(2) == (4, 8) and I.cost_estimate(4) == (6, 12)
 
 
+def test_cost_counts_no_comparator_without_a_review_criterion(capsys, ctx):
+    """REQ-750 BR-10 / AC-6: a brief whose criteria are all test: or benchmark: needs no
+    comparator, so the estimate counts none. Benign: test_cost_estimate's brief has a
+    review: criterion and counts one."""
+    assert I.cost_estimate(3, comparator=False) == (4, 9)
+    assert I.cost_estimate(3, comparator=True) == I.cost_estimate(3) == (5, 10)
+    brief = BRIEF.replace("| clarity | 1 | review: the code reads plainly |\n", "")
+    assert "review:" not in brief
+    _commit(ctx["wt"], {SPEC_REL: _spec(brief)}, "no review criterion")
+    _to_cost(capsys, ctx)
+    out = _ok(_do(capsys, ctx, "cost"))
+    assert "teams: 3\ncost: 4 to 9 agent runs" in out
+    assert "no comparator: no criterion needs judgement" in out and "one comparator" not in out
+    assert _record_of(ctx)["cost"] == {"teams": 3, "low": 4, "high": 9}
+
+
 # --- the gate and the teams -----------------------------------------------------
 
 def test_prepare_gate_cuts_from_the_req_head(capsys, ctx):

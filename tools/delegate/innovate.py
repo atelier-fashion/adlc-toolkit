@@ -119,6 +119,7 @@ import datetime
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shlex
@@ -236,6 +237,7 @@ SHIPPED_PHASES = ((2, "Architect & Break Into Tasks"), (3, "Validate Architectur
                   (4, "Implement"))
 #: The comparator's reply (ADR-12), each key exactly.
 SCORE_REPLY_KEYS = ("values", "order")
+CRITERION_SOURCES = ("measured", "judged")
 SCORE_VALUE_KEYS = ("stance", "criterion", "value", "citations")
 SCORE_ORDER_KEYS = ("criterion", "groups")
 #: The closed citation grammar (ADR-12), each token checked against the entry's record.
@@ -1578,14 +1580,34 @@ def cmd_phase1_done(args):
     return EXIT_OK
 
 
-def cost_estimate(teams):
+def cost_estimate(teams, *, comparator=True):
     """``(low, high)`` agent runs (BR-7): each team is one agent, the tester runs one
-    to three times a round, each survivor is attacked once, and one comparator."""
-    return teams + 1 + 0 + 1, teams + 3 + teams + 1
+    to three times a round, each survivor is attacked once, and one comparator when a
+    criterion needs judgement (REQ-750 BR-10)."""
+    judge = 1 if comparator else 0
+    return teams + 1 + 0 + judge, teams + 3 + teams + judge
+
+
+def _brief_needs_judgement(repo, record, rel):
+    """Whether the brief Phase 1 recorded has a ``review:`` criterion, read at
+    ``phase1.head`` with the one brief parser (LESSON-716). A brief that cannot be read
+    counts the comparator: an estimate errs high."""
+    head = (record.get("phase1") or {}).get("head")
+    if not (isinstance(head, str) and _SHA_RE.fullmatch(head)):
+        return True
+    spec = _blob_at(repo, head, rel + "/" + SPEC_NAME)
+    if spec is None:
+        return True
+    brief, problems = parse_brief(spec.decode("utf-8", "replace"))
+    if problems or not brief or not brief["criteria"]:
+        return True
+    return any(c["source"] == "judged" for c in brief_criteria(brief))
 
 
 def cmd_cost(args):
     result = {}
+    repo, rel, _, _ = _layout(args.state)
+    comparator = _brief_needs_judgement(repo, _need(RO.read_state(args.state)), rel)
 
     def mutate(data):
         record = _need(data, "in-progress")
@@ -1594,7 +1616,7 @@ def cmd_cost(args):
         teams = len(record.get("stances") or [])
         if not MIN_TEAMS <= teams <= MAX_TEAMS:
             raise UsageError("no confirmed stances are recorded: run phase1-done first")
-        low, high = cost_estimate(teams)
+        low, high = cost_estimate(teams, comparator=comparator)
         cost = record.get("cost") if isinstance(record.get("cost"), dict) else {}
         if (cost.get("teams"), cost.get("low"), cost.get("high")) != (teams, low, high):
             cost = {"teams": teams, "low": low, "high": high}
@@ -1607,8 +1629,9 @@ def cmd_cost(args):
     _out("stances: %s" % ",".join(result["stances"]))
     _out("teams: %d" % cost["teams"])
     _out("cost: %d to %d agent runs (%d teams, each running Phases 2 to 4; the tester 1 to 3 times "
-         "a round; one attack per surviving entry, 0 to %d; one comparator)" % (
-             cost["low"], cost["high"], cost["teams"], cost["teams"]))
+         "a round; one attack per surviving entry, 0 to %d; %s)" % (
+             cost["low"], cost["high"], cost["teams"], cost["teams"],
+             "one comparator" if comparator else "no comparator: no criterion needs judgement"))
     return EXIT_OK
 
 
@@ -2388,11 +2411,14 @@ def parse_json_reply(text):
     return _sibling("arbiter").parse_json(text)
 
 
-def check_score_reply(value, criteria):
+def check_score_reply(value, criteria, measured=()):
     """``(reply, None)`` when ``value`` has ADR-12's closed shape for these criterion
     names, else ``(None, problem)``. The problem names a position, never the reply's
     text. ``reply`` is ``{"values": {(stance, criterion): {value, citations}},
-    "order": {criterion: groups}}``."""
+    "order": {criterion: groups}}``. A value or an order for a ``measured`` criterion is
+    refused by that criterion's name, which is the brief's (REQ-750 BR-3): code ranks
+    it from the gate's record, so a reply cannot set it."""
+    measured = frozenset(measured)
     if not isinstance(value, dict) or set(value) != set(SCORE_REPLY_KEYS):
         return None, "the reply's keys are not exactly values and order"
     values, order = value["values"], value["order"]
@@ -2408,6 +2434,8 @@ def check_score_reply(value, criteria):
             return None, where + " names no stance"
         if criterion not in criteria:
             return None, where + " names a criterion the brief does not have"
+        if criterion in measured:
+            return None, where + _measured_problem(criterion)
         if isinstance(shown, bool) or not isinstance(shown, (str, int, float)):
             return None, where + " has a value that is not text or a number"
         if (not isinstance(cites, list) or len(cites) > MAX_CITATIONS
@@ -2426,11 +2454,18 @@ def check_score_reply(value, criteria):
         criterion, groups = item["criterion"], item["groups"]
         if criterion not in criteria or criterion in out["order"]:
             return None, where + " names a criterion the brief does not have, or one already ordered"
+        if criterion in measured:
+            return None, where + _measured_problem(criterion)
         if not isinstance(groups, list) or len(groups) > 50 or not all(
                 isinstance(g, list) and len(g) <= 50 and all(isinstance(s, str) for s in g) for g in groups):
             return None, where + " has groups that are not a list of lists of stances"
         out["order"][criterion] = groups
     return out, None
+
+
+def _measured_problem(criterion):
+    return (" scores %s, a measured criterion: code ranks it from the gate's record, so the "
+            "reply covers review: criteria only" % _cut(criterion, 80))
 
 
 class CitationChecker:
@@ -2553,14 +2588,73 @@ def recommend(totals, survivors):
     return (names[0], []) if len(names) == 1 else ("tie", names)
 
 
-def build_scorecard(criteria, survivors, reply, checker):
-    """The ``scorecard`` record from a checked reply (ADR-12)."""
+def _finite_number(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def measured_orders(criteria, survivors, entries):
+    """``{criterion: {"values": {stance: value}, "citations": [...], "order": groups}}``
+    for every measured criterion (REQ-750). A ``benchmark:`` criterion's values are each
+    survivor's ``gateResults.benchmarks[<name>]``, grouped by exact equality, best first
+    by the brief's direction (BR-1, BR-2). A ``test:`` criterion is one group of every
+    survivor, each valued by its acceptance counts (BR-4). A survivor with no finite
+    number recorded for a benchmark is a defect of the record: ``_Refused`` names the
+    entry and the benchmark (BR-5)."""
+    out = {}
+    refusals = []
+    for criterion in criteria:
+        if criterion.get("source") != "measured":
+            continue
+        name = criterion["name"]
+        if criterion.get("kind") == "test":
+            values = {}
+            for stance in survivors:
+                results = (entries.get(stance) or {}).get("gateResults") or {}
+                values[stance] = _acceptance_text(results)
+            out[name] = {"values": values, "citations": [], "order": [list(survivors)]}
+            continue
+        bench = criterion.get("benchmark")
+        values = {}
+        for stance in survivors:
+            results = (entries.get(stance) or {}).get("gateResults") or {}
+            benchmarks = results.get("benchmarks") if isinstance(results.get("benchmarks"), dict) else {}
+            value = benchmarks.get(bench)
+            if not _finite_number(value):
+                refusals.append("entry %s has no recorded value for benchmark %s, which the brief names: the "
+                                "record is defective, and the gate check records an entry's values once per "
+                                "head, so stop the bake-off (stop --reason operator; every branch is kept)"
+                                % (stance, _cut(bench, 64)))
+                continue
+            values[stance] = value
+        if refusals:
+            continue
+        distinct = sorted(set(values.values()), reverse=criterion.get("direction") == "higher-is-better")
+        order = [[s for s in survivors if values[s] == v] for v in distinct]
+        out[name] = {"values": values, "citations": ["bench:%s" % bench], "order": order}
+    if refusals:
+        raise _Refused(refusals)
+    return out
+
+
+def build_scorecard(criteria, survivors, reply, checker, measured=None):
+    """The ``scorecard`` record from a checked reply (ADR-12). A criterion whose
+    ``source`` is ``measured`` takes its values and order from ``measured``
+    (``measured_orders``), never from the reply (REQ-750); every other criterion is
+    judged from the reply as ADR-12 says. A criterion list with no ``source`` (a
+    scorecard recorded before REQ-750, replayed) is judged throughout, as it was."""
+    measured = measured or {}
     values = {}
     unverified = {c["name"]: set() for c in criteria}
     for stance in survivors:
         values[stance] = {}
         for criterion in criteria:
             name = criterion["name"]
+            if criterion.get("source") == "measured":
+                given = measured[name]
+                values[stance][name] = {"value": given["values"][stance], "citations": list(given["citations"]),
+                                        "checked": True}
+                continue
             given = reply["values"].get((stance, name))
             if given is None:
                 values[stance][name] = {"value": None, "citations": [], "checked": False}
@@ -2572,11 +2666,14 @@ def build_scorecard(criteria, survivors, reply, checker):
                                         "checked": checked}
             if not values[stance][name]["checked"]:
                 unverified[name].add(stance)
-    order = {c["name"]: rank_order(reply["order"].get(c["name"]), survivors, unverified[c["name"]])
+    order = {c["name"]: ([list(g) for g in measured[c["name"]]["order"]] if c.get("source") == "measured"
+                         else rank_order(reply["order"].get(c["name"]), survivors, unverified[c["name"]]))
              for c in criteria}
     totals = score_totals(criteria, order, survivors)
     recommendation, tie = recommend(totals, survivors)
-    scorecard = {"criteria": [{"name": c["name"], "weight": c["weight"]} for c in criteria],
+    scorecard = {"criteria": [dict({"name": c["name"], "weight": c["weight"]},
+                                   **({"source": c["source"]} if c.get("source") in CRITERION_SOURCES else {}))
+                              for c in criteria],
                  "values": values, "order": order, "totals": totals, "recommendation": recommendation,
                  "at": _iso()}
     if recommendation == "tie":
@@ -2584,12 +2681,30 @@ def build_scorecard(criteria, survivors, reply, checker):
     return scorecard
 
 
+def brief_criteria(brief):
+    """A parsed brief's criteria for the scorecard (REQ-750): each with ``name``,
+    ``weight``, ``kind`` (its measure's) and ``source``, ``measured`` for a
+    ``benchmark:`` or ``test:`` measure and ``judged`` for ``review:``; a benchmark
+    criterion also carries its ``benchmark`` name and the Benchmarks table's
+    ``direction``."""
+    directions = {b["name"]: b["direction"] for b in brief.get("benchmarks") or []}
+    out = []
+    for criterion in brief.get("criteria") or []:
+        kind, _, what = criterion["measure"].partition(": ")
+        item = {"name": criterion["name"], "weight": criterion["weight"], "kind": kind,
+                "source": "judged" if kind == "review" else "measured"}
+        if kind == "benchmark":
+            item.update(benchmark=what, direction=directions.get(what))
+        out.append(item)
+    return out
+
+
 def _brief_criteria(repo, commit, rel):
     spec = _blob_at(repo, commit, rel + "/" + SPEC_NAME)
     brief, problems = parse_brief(spec.decode("utf-8", "replace")) if spec is not None else (None, ["no spec"])
     if problems or not brief["criteria"]:
         raise UsageError("the brief at the gate commit does not parse: %s" % "; ".join(problems[:3]))
-    return [{"name": c["name"], "weight": c["weight"]} for c in brief["criteria"]]
+    return brief_criteria(brief)
 
 
 def _recommendation_line(scorecard):
@@ -2619,13 +2734,46 @@ def entry_warnings(record):
     return lines
 
 
+def _source(criterion):
+    """A criterion's recorded source, or None: a scorecard recorded before REQ-750 has
+    none, and none is ever inferred for it (BR-9)."""
+    source = criterion.get("source") if isinstance(criterion, dict) else None
+    return source if source in CRITERION_SOURCES else None
+
+
+def _source_mark(criterion):
+    return _source(criterion) or "source not recorded"
+
+
+def _shown_value(value):
+    """A recorded value as text: a measured benchmark's number as the gate recorded it."""
+    raw = value.get("value") if isinstance(value, dict) else None
+    if _finite_number(raw):
+        return repr(raw)
+    return raw if isinstance(raw, str) else None
+
+
 def scorecard_lines(scorecard, record=None):
     lines = []
     values = scorecard.get("values") or {}
     for criterion in scorecard.get("criteria") or []:
-        groups = (scorecard.get("order") or {}).get(criterion["name"]) or []
-        lines.append("criterion %s (weight %d): %s" % (_cut(criterion["name"], 80), criterion["weight"],
-                                                     " > ".join(" = ".join(g) for g in groups)))
+        name = criterion["name"]
+        groups = (scorecard.get("order") or {}).get(name) or []
+        if _source(criterion) is None:
+            # Recorded before REQ-750: printed as it was, with no source inferred (BR-9).
+            lines.append("criterion %s (weight %d): %s" % (_cut(name, 80), criterion["weight"],
+                                                         " > ".join(" = ".join(g) for g in groups)))
+            continue
+
+        def shown(stance):
+            value = (values.get(stance) or {}).get(name)
+            raw = value.get("value") if isinstance(value, dict) else None
+            return "%s (%s)" % (stance, _shown_value(value)) if _finite_number(raw) else stance
+
+        # REQ-750 BR-7: a measured benchmark's raw values beside its ranks.
+        lines.append("criterion %s (weight %d, %s): %s" % (
+            _cut(name, 80), criterion["weight"], _source(criterion),
+            " > ".join(" = ".join(shown(s) for s in g) for g in groups)))
     for stance in scorecard.get("totals") or {}:
         for criterion in scorecard.get("criteria") or []:
             if not ((values.get(stance) or {}).get(criterion["name"]) or {}).get("checked"):
@@ -2693,11 +2841,12 @@ def scorecard_table(record, manifest):
         name = criterion["name"]
         groups = (scorecard.get("order") or {}).get(name)
         cells = []
+        measured = _source(criterion) == "measured"
         for stance in names:
             value = ((scorecard.get("values") or {}).get(stance) or {}).get(name) or {}
-            shown = value.get("value") if isinstance(value.get("value"), str) else "(no value)"
-            cells.append("%s (%s, rank %d)" % (shown, "checked" if value.get("checked") else "unverified",
-                                               _rank(groups, stance)))
+            shown = _shown_value(value) or "(no value)"
+            mark = "measured" if measured else ("checked" if value.get("checked") else "unverified")
+            cells.append("%s (%s, rank %d)" % (shown, mark, _rank(groups, stance)))
         row("%s (weight %d)" % (name, criterion["weight"]), cells)
     results = {s: (entries.get(s) or {}).get("gateResults") or {} for s in names}
     row("Acceptance tests", [_acceptance_text(results[s]) for s in names])
@@ -2728,8 +2877,6 @@ def cmd_scorecard(args):
     _need(data, "in-progress")
     if record["stage"] != "compare":
         raise UsageError("the scorecard is recorded at stage compare (stage %s)" % record["stage"])
-    if not args.input:
-        raise UsageError("--input is required: no scorecard is recorded")
     if record.get("pending"):
         raise UsageError("the %s halt is pending: answer it first" % record["pending"])
     commit = _gate_commit(record)
@@ -2739,11 +2886,33 @@ def cmd_scorecard(args):
         raise UsageError("the gate manifest is not readable at %s" % commit)
     declared = [t.get("id") for t in tests if isinstance(t, dict) and isinstance(t.get("id"), str)]
     criteria = _brief_criteria(repo, commit, rel)
-    value, problem = parse_json_reply(_read_reply(args.input))
+    judged = [c["name"] for c in criteria if c["source"] == "judged"]
+    if judged and not args.input:
+        raise UsageError("--input is required: no scorecard is recorded, and the brief's review: criteria "
+                         "need the comparator's reply")
+    if not judged and args.input:
+        raise UsageError("the brief has no review: criterion, so no comparator runs: run scorecard "
+                         "without --input")
+    entries = record.get("entries") or {}
+    survivors = _surviving(record)
+    if not survivors:
+        raise UsageError("no entry survives: there is nothing to score")
+    try:
+        # REQ-750 BR-5: a defect of the record, refused before any reply is read, so the
+        # compare step's resend loop never fires on it (exit 2, not 1 or 3).
+        measured = measured_orders(criteria, survivors, entries)
+    except _Refused as refused:
+        raise UsageError("innovate scorecard refused: " + "; ".join(refused.reasons))
+    if not judged:
+        # REQ-750 BR-10: no criterion needs judgement, so the scorecard is the measured
+        # orders alone and no comparator reply exists.
+        value, problem = {"values": [], "order": []}, None
+    else:
+        value, problem = parse_json_reply(_read_reply(args.input))
     reply = None
     if value is not None:
-        reply, problem = check_score_reply(value, [c["name"] for c in criteria])
-    entries = record.get("entries") or {}
+        reply, problem = check_score_reply(value, [c["name"] for c in criteria],
+                                           measured=[c["name"] for c in criteria if c["source"] == "measured"])
     if reply is not None:
         unknown = sorted({s for s, _ in reply["values"] if s not in entries})
         if unknown:
@@ -2759,11 +2928,8 @@ def cmd_scorecard(args):
         for refusal in refusals:
             _out("innovate scorecard refused: %s" % refusal)
         return EXIT_FAIL
-    survivors = _surviving(record)
-    if not survivors:
-        raise UsageError("no entry survives: there is nothing to score")
     checker = CitationChecker(repo, record, declared)
-    scorecard = build_scorecard(criteria, survivors, reply, checker)
+    scorecard = build_scorecard(criteria, survivors, reply, checker, measured)
     result = {}
 
     def mutate(data):
@@ -3048,8 +3214,10 @@ def _entry_report(record, stance, manifest):
         parts = []
         for criterion in scorecard.get("criteria") or []:
             value = values.get(criterion["name"]) or {}
+            shown = _shown_value(value)
             parts.append("%s %s (%s)" % (_cut(criterion["name"], 80),
-                                         _cut(value.get("value"), VALUE_LIMIT) if value.get("value") else "(no value)",
+                                         _cut(shown, VALUE_LIMIT) if shown else "(no value)",
+                                         "measured" if _source(criterion) == "measured" else
                                          "checked" if value.get("checked") else "unverified"))
         lines.append("- Scorecard: total %s; %s" % ((scorecard.get("totals") or {}).get(stance, 0), "; ".join(parts)))
     else:
@@ -3095,6 +3263,16 @@ def render_report(record, req, manifest):
     lines += ["## Scorecard", ""]
     table = scorecard_table(record, manifest)
     if table:
+        # REQ-750 BR-8: each criterion marked measured or judged; one recorded before
+        # REQ-750 is marked not recorded, never inferred (BR-9).
+        criteria = (record.get("scorecard") or {}).get("criteria") or []
+        for criterion in criteria:
+            lines.append("- %s (weight %d): %s" % (_cut(criterion["name"], 80), criterion["weight"],
+                                                  _source(criterion) or "not recorded"))
+        if criteria and all(_source(c) == "measured" for c in criteria):
+            lines.append("")
+            lines.append("No criterion needed judgement: no comparator was dispatched (BR-10).")
+        lines.append("")
         lines += table
     else:
         lines.append("No scorecard was built: %s." % (
