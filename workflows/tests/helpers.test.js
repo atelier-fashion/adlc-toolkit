@@ -3371,7 +3371,7 @@ test('REQ-744 digestBlockFor gives each member its own block', () => {
     const block = digestBlockFor(built, m.agent);
     assert.match(block, /Diff digest \(pre-computed, REQ-744\)/);
     assert.ok(block.includes(`render --digest '${DIGEST_PATH}' --agent '${m.agent}'`), m.agent);
-    if (m.agent === 'correctness-reviewer') {
+    if (m.agent === 'correctness-reviewer' || m.agent === 'reflector') {
       assert.match(block, /EVERY hunk/);
       assert.doesNotMatch(block, /YOUR SLICE/);
     } else {

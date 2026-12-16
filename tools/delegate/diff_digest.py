@@ -6,7 +6,7 @@ every touched repo, grouped by component, with its hunks, the public surfaces it
 touches and the BR/AC → file map from the tasks' ``## Verification`` blocks.
 Each panel member then gets the digest and a slice of its own domain. A slice is
 the set a reviewer starts from, never a limit on what it may read (BR-2), and
-correctness-reviewer gets every hunk (BR-3). Code decides every slice (BR-11);
+correctness-reviewer and the reflector get every hunk (BR-3). Code decides every slice (BR-11);
 the one model step, a read-only explorer that names the public surfaces, can
 only add a surface that code then finds in a changed file's hunks (BR-1).
 
@@ -62,8 +62,11 @@ PANEL_AGENTS = (
     "test-auditor",
     "security-auditor",
 )
-FULL_DIFF_AGENT = "correctness-reviewer"
-SLICED_AGENTS = tuple(a for a in PANEL_AGENTS if a != FULL_DIFF_AGENT)
+# Members that receive every hunk and no slice (BR-3). The reflector is the panel's
+# independent second look at correctness: the REQ-740 pilot (pilot/README.md) showed
+# a sliced reflector missing an upheld blocking defect only it and correctness raised.
+FULL_DIFF_AGENTS = ("correctness-reviewer", "reflector")
+SLICED_AGENTS = tuple(a for a in PANEL_AGENTS if a not in FULL_DIFF_AGENTS)
 SKIP_REASONS = ("not-run", "subagent-mode", "no-subagents", "explorer-failed", "invalid-output")
 MAX_HUNK_LINES = 400
 MAX_SURFACES = 500
@@ -437,7 +440,6 @@ RULE_TEXT = {
     "test-auditor": "changed source files with their paired test files, and changed test files",
     "architecture-reviewer": "files that change a public surface or a contract (state key, schema, CLI flag, vocabulary token), or that reach into another touched component",
     "quality-reviewer": "every changed file",
-    "reflector": "the files the tasks' Verification blocks map to a BR or AC",
 }
 
 
@@ -463,13 +465,6 @@ def slices(digest):
         if _architecture(entry, others):
             chosen["architecture-reviewer"].append(key)
         chosen["quality-reviewer"].append(key)
-    for paths in digest.get("coverageMap", {}).values():
-        for path in paths:
-            for entry in files:
-                if entry["path"] == path:
-                    key = _key(digest, entry)
-                    if key not in chosen["reflector"]:
-                        chosen["reflector"].append(key)
     result = {}
     for agent in SLICED_AGENTS:
         paths = chosen[agent]
@@ -523,12 +518,15 @@ def render(digest, agent):
             out.append(f"- {rule}: " + (", ".join(f"`{p}`" for p in paths) if paths else "(no changed file)"))
     else:
         out.append("- (no task maps a rule to a changed file)")
-    if agent == FULL_DIFF_AGENT:
+    if agent in FULL_DIFF_AGENTS:
         out += [
             "",
             "### Your scope: the whole diff (full-diff mandate)",
             "You receive every hunk below. No slice narrows you.",
         ]
+        if agent == "reflector":
+            out.append("Use the BR/AC → files map above for your coverage table, and read every hunk "
+                       "for your independent second look at correctness.")
         shown = files
     else:
         piece = slices(digest)[agent]
@@ -581,7 +579,7 @@ def panel_entries(agents_dir, digest=None, failed=None, every=None):
     pieces = slices(digest)
     all_paths = [_key(digest, f) for f in digest["files"]]
     for agent in PANEL_AGENTS:
-        paths = all_paths if agent == FULL_DIFF_AGENT else pieces[agent]["paths"]
+        paths = all_paths if agent in FULL_DIFF_AGENTS else pieces[agent]["paths"]
         entries.append({"agent": agent, "status": "dispatched", "slicePaths": list(paths),
                         "model": _model_of(agents_dir, agent)})
     return entries

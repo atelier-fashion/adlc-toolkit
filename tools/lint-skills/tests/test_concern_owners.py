@@ -41,8 +41,44 @@ def test_a_copy_of_the_tree_passes(tmp_path):
 
 def test_every_panel_agent_owns_a_concern():
     rows = check.parse_concern_owners((ROOT / ".adlc/context/conventions.md").read_text())
-    assert {owner for _l, _c, owner, _h in rows} == set(AGENTS)
-    assert len({concern for _l, concern, _o, _h in rows}) == len(rows) == 6
+    owners = [r for r in rows if not r[1].startswith(check.CONCERN_SECOND_LOOK_PREFIX)]
+    assert {owner for _l, _c, owner, _h in owners} == set(AGENTS)
+    assert len({concern for _l, concern, _o, _h in rows}) == len(rows) == 7
+    second = [r for r in rows if r[1].startswith(check.CONCERN_SECOND_LOOK_PREFIX)]
+    assert [(c, o, h) for _l, c, o, h in second] == [
+        ("second look: logic and edge cases", "reflector", ["Correctness (Second Look)"])]
+
+
+def test_a_second_look_by_another_agent_is_a_finding(tmp_path):
+    root = _tree(tmp_path)
+    conv = root / ".adlc" / "context" / "conventions.md"
+    _edit(conv, "| second look: logic and edge cases | `reflector` |",
+          "| second look: logic and edge cases | `quality-reviewer` |")
+    msgs = _messages(root)
+    assert any("only reflector is the panel's second reader" in m for m in msgs), msgs
+
+
+def test_a_second_look_at_an_unowned_concern_is_a_finding(tmp_path):
+    root = _tree(tmp_path)
+    _edit(root / ".adlc" / "context" / "conventions.md", "| second look: logic and edge cases |",
+          "| second look: performance |")
+    msgs = _messages(root)
+    assert any("second look at 'performance', which no row owns" in m for m in msgs), msgs
+
+
+def test_a_second_look_at_its_own_concern_is_a_finding(tmp_path):
+    root = _tree(tmp_path)
+    _edit(root / ".adlc" / "context" / "conventions.md", "| second look: logic and edge cases |",
+          "| second look: BR/AC completeness and intent |")
+    msgs = _messages(root)
+    assert any("a concern reflector already owns" in m for m in msgs), msgs
+
+
+def test_the_reflector_keeps_its_second_look_at_correctness():
+    """REQ-740 pilot: the reflector's correctness pass caught an upheld blocking defect."""
+    headings = [h for _n, h in check.agent_checklist_headings(
+        (ROOT / "agents" / "reflector.md").read_text(), "reflector")]
+    assert headings == ["BR/AC Coverage", "Correctness (Second Look)", "What the Change Leaves Out", "Completeness"]
 
 
 def test_a_heading_kept_by_another_agent_is_a_finding(tmp_path):

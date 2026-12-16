@@ -256,7 +256,7 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    `--skipped explorer-failed` when the explorer returned nothing) and records
    `verify.panel` (`panel --state`). Each first-pass `reviewPrompt` then carries
    `digestBlockFor(DIGEST_RESULT, m.agent)`: the digest's path and the one `render`
-   command that prints that member's block (every hunk for correctness-reviewer, a
+   command that prints that member's block (every hunk for correctness-reviewer and the reflector, a
    slice for the rest), so no leaf relays the hunks. `digestPathOf` takes a path only
    when it is safe and ends in `adlc/diff-digest.json`. A digest that was not built
    gives every member no block, and the panel reviews the change set as before

@@ -65,14 +65,16 @@ PRs (`atelier-fashion/adlc-toolkit`).
   explorer names and code checks against the hunks, and the BR/AC → file map from the
   tasks), and refuses a digest that leaves out a changed file. Each panel member gets
   the digest and a slice code chose for its concern, a starting set and never a limit;
-  correctness-reviewer gets every hunk. A failed build fails open: the panel runs on the
+  correctness-reviewer and the reflector get every hunk. A failed build fails open: the panel runs on the
   full diff. `verify.panel` (new, shared with REQ-745, `tools/delegate/verify_panel.py`)
   records what each member was given. The six agents' checklists now have one owner
   per concern, held to the table in `conventions.md` by the new `concern-owners` lint:
   correctness-reviewer no longer checks security, architecture-reviewer no longer
   checks test coverage or mocks, and the reflector, now on Sonnet, checks BR/AC
-  completeness and intent with a `coverage:` table in `lite-reviewer`'s format, so
-  `/reflect` is that check too. The workflow engine builds the same digest. New:
+  completeness and intent with a `coverage:` table in `lite-reviewer`'s format, and
+  keeps an independent second look at correctness, the panel's one `second look:` row,
+  after a pilot on REQ-740 showed it catching what the owner missed. `/reflect` is
+  that check too. The workflow engine builds the same digest. New:
   `proceed/phases-digest.md`. The token comparison this change is accepted on waits for
   REQ-742.
 

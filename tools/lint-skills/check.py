@@ -3385,6 +3385,10 @@ CONCERN_PANEL_AGENTS = (
     "security-auditor",
 )
 _BACKTICKED_RE = re.compile(r"`([^`\n]+)`")
+# A deliberate second reader of another owner's concern (the REQ-740 pilot, REQ-744):
+# allowed for this agent only, and only over a concern another row owns.
+CONCERN_SECOND_LOOK_PREFIX = "second look:"
+CONCERN_SECOND_LOOK_AGENT = "reflector"
 _FENCE_LINE_RE = re.compile(r"^[ \t]*(?:```|~~~)")
 
 
@@ -3482,6 +3486,21 @@ def check_concern_owners(root: Path) -> list[Finding]:
                 continue
             heading_row[heading] = (line, owner)
             owned[owner].add(heading)
+    owner_of = {c: o for _l, c, o, _h in rows if not c.startswith(CONCERN_SECOND_LOOK_PREFIX)}
+    for line, concern, owner, _h in rows:
+        if not concern.startswith(CONCERN_SECOND_LOOK_PREFIX):
+            continue
+        target = concern[len(CONCERN_SECOND_LOOK_PREFIX):].strip()
+        if owner != CONCERN_SECOND_LOOK_AGENT:
+            findings.append(Finding(CONCERN_OWNERS_SITE, line, CONCERN_OWNERS_CHECK,
+                                    f"'{concern}' gives {owner} a second look: only "
+                                    f"{CONCERN_SECOND_LOOK_AGENT} is the panel's second reader"))
+        elif target not in owner_of:
+            findings.append(Finding(CONCERN_OWNERS_SITE, line, CONCERN_OWNERS_CHECK,
+                                    f"'{concern}' is a second look at '{target}', which no row owns"))
+        elif owner_of[target] == owner:
+            findings.append(Finding(CONCERN_OWNERS_SITE, line, CONCERN_OWNERS_CHECK,
+                                    f"'{concern}' is a second look at a concern {owner} already owns"))
     for agent in CONCERN_PANEL_AGENTS:
         rel = f"agents/{agent}.md"
         if not owned[agent] and not any(o == agent for _l, _c, o, _h in rows):

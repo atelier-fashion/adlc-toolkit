@@ -2,7 +2,7 @@
 id: REQ-744
 title: "Architecture — Phase 5 diff digest, per-reviewer slices and one owner per concern"
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # Architecture — REQ-744
@@ -60,16 +60,16 @@ the rest with a count, and replaces `surfacesSkipped`. `--skipped` (subagent mod
 no subagents, a reply that does not parse) leaves every `surfaces` empty and
 records the reason (BR-1 benign path, AC-9). Neither stops Phase 5.
 
-`slices --digest F` prints `{ agent: { paths, rationale } }` for the five
-non-correctness members by BR-11's rules (regexes over hunk text and path
-patterns, named constants in the module). correctness-reviewer gets no slice: it
-gets every hunk (BR-3). A slice its rule leaves empty becomes every changed file
+`slices --digest F` prints `{ agent: { paths, rationale } }` for the four
+sliced members by BR-11's rules (regexes over hunk text and path patterns, named
+constants in the module). correctness-reviewer and the reflector get no slice: each
+gets every hunk (BR-3; the reflector since the REQ-740 pilot, `pilot/README.md`). A slice its rule leaves empty becomes every changed file
 with `rationale` saying so (AC-8).
 
 `render --digest F --agent NAME` prints the text block a prompt carries: the
 digest summary (files by component, hunk headers, surfaces, coverage map), the
 agent's slice and rationale, and the hunk bodies — every hunk for
-correctness-reviewer, the slice's hunks for the others (AC-2). Every reviewer is
+correctness-reviewer and the reflector, the slice's hunks for the others (AC-2). Every reviewer is
 told the slice is a starting set and it keeps Read/Grep over the worktree (BR-2).
 
 `panel --digest F --agents-dir D [--failed REASON] [--state S]` builds one
@@ -104,6 +104,13 @@ than `failed`. REQ-745 adds skips through the same module; neither renames a fie
 | conventions | quality-reviewer | Naming Conventions, Logging, Configuration, Code Duplication, Validation Consistency, API Response Format, Import/Export Style |
 | architecture and contracts | architecture-reviewer | Layered Architecture Compliance, Separation of Concerns, API Contract Compliance, Backward Compatibility |
 | BR/AC completeness and intent | reflector | BR/AC Coverage, What the Change Leaves Out, Completeness |
+| second look: logic and edge cases | reflector | Correctness (Second Look) |
+
+**ADR-6 (2026-12-16): the reflector is the panel's one deliberate second reader.** The
+REQ-740 pilot lost an upheld blocking defect that only the old reflector and the old
+correctness-reviewer had raised. The reflector keeps its completeness role and regains
+an independent correctness pass over every hunk, recorded as a `second look:` row, which
+the lint accepts for the reflector alone, over a concern another row owns.
 
 Removed: correctness-reviewer `Security`; architecture-reviewer `Test Coverage`,
 `Mock Completeness` and its response-format bullets (quality's); reflector

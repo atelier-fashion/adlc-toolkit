@@ -479,7 +479,7 @@ panel read the diff once. Neither talks to a delegate.
 
 | Tool | Role |
 |---|---|
-| `diff_digest.py` | `build` lists every changed file of every touched repo, by component, with its hunks and the BR/AC → file map from the tasks' `## Verification` blocks, and refuses a digest that omits a changed file (`validate`). It writes into the git dir (`adlc/diff-digest.json`), never the tree. `surfaces` keeps only the explorer's surface names that occur in a changed file's hunks, or records `surfacesSkipped`. `slices` decides each panel member's starting set by code (REQ-744 BR-11, an empty slice falls back to every file), `render` prints the block a member's prompt carries (every hunk for correctness-reviewer) and `panel` records `verify.panel`. |
+| `diff_digest.py` | `build` lists every changed file of every touched repo, by component, with its hunks and the BR/AC → file map from the tasks' `## Verification` blocks, and refuses a digest that omits a changed file (`validate`). It writes into the git dir (`adlc/diff-digest.json`), never the tree. `surfaces` keeps only the explorer's surface names that occur in a changed file's hunks, or records `surfacesSkipped`. `slices` decides each panel member's starting set by code (REQ-744 BR-11, an empty slice falls back to every file), `render` prints the block a member's prompt carries (every hunk for correctness-reviewer and the reflector) and `panel` records `verify.panel`. |
 | `verify_panel.py` | The `verify.panel` schema shared with REQ-745: `record` validates and writes it atomically, keeping the rest of `verify`; `check` validates the recorded one. `run_outcome.py record-verify` keeps `verify.panel` when it rewrites the findings. |
 
 ## CLAUDE.md routing block

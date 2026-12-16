@@ -2,7 +2,7 @@
 id: REQ-744
 title: "Verification — Phase 5 diff digest and single-owner panel"
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # Verification — REQ-744
@@ -17,8 +17,8 @@ below has run and met both thresholds.
 |---|---|---|
 | BR-1 | met | `tools/delegate/diff_digest.py` `build`/`validate`/`surfaces`; `test_diff_digest.py::test_validate_fails_when_a_file_is_missing`, `::test_skipped_surfaces_keep_every_file`, `::test_surfaces_keep_only_names_found_in_a_changed_line`, `::test_failed_build_is_recorded_on_every_entry`; `proceed/phases-digest.md` "A failed build" |
 | BR-2 | met | `diff_digest.py` `render`; `test_diff_digest.py::test_render_a_sliced_member_holds_its_slice_and_says_it_is_a_starting_set`; `proceed/SKILL.md` Step A; `test_digest_skill_text.py::test_step_a_items_carry_digest_and_slice` |
-| BR-3 | met | `test_diff_digest.py::test_render_correctness_holds_every_hunk`; `test_digest_skill_text.py::test_correctness_gets_every_hunk` |
-| BR-4 | met | the concern-owner table in `.adlc/context/conventions.md`; `tools/lint-skills` `concern-owners`; `test_concern_owners.py`; `reflect/SKILL.md` |
+| BR-3 | met | `test_diff_digest.py::test_render_correctness_holds_every_hunk`, `::test_render_reflector_holds_every_hunk_and_the_coverage_map`; `test_digest_skill_text.py::test_the_reflector_reads_every_hunk_for_its_second_look`; `test_digest_skill_text.py::test_correctness_gets_every_hunk` |
+| BR-4 | met | the concern-owner table in `.adlc/context/conventions.md`, with the reflector's `second look:` row; `tools/lint-skills` `concern-owners`; `test_concern_owners.py::test_a_second_look_by_another_agent_is_a_finding`, `::test_the_reflector_keeps_its_second_look_at_correctness`; `test_concern_owners.py`; `reflect/SKILL.md` |
 | BR-5 | met | `agents/reflector.md` checklist and `coverage:` table; `test_concern_owners.py::test_reflector_coverage_table_matches_lite_reviewer` |
 | BR-6 | met | `agents/reflector.md` Input; `proceed/SKILL.md` pre-pass text unchanged; `test_concern_owners.py::test_reflector_gets_no_advisory_block` |
 | BR-7 | met | `tools/adlc/agents_render.py` `_SHIPPED_DEFAULTS`; `agents/reflector.md` `model: sonnet`; `test_agents_render.py::test_reflector_ships_on_sonnet_and_others_are_unchanged` |
@@ -41,6 +41,14 @@ rendered block into its prompt. The workflow script cannot read a file, and a le
 relaying every hunk six times would be lossy, so each engine prompt carries the
 digest's path and the one `render` command that prints that member's block. The
 block itself is the same text on both engines.
+
+## BR-10 — the pilot so far
+
+The pilot on REQ-740 (`pilot/README.md`) passed the cost threshold (−38.9% over the six
+reviewers) and failed no-loss: F1, an upheld blocking finding the old reflector and old
+correctness-reviewer raised, had no counterpart. The reflector now reads every hunk and
+takes a second look at correctness (BR-3, BR-4, BR-5 amended). The new-panel half of the
+pilot is re-run against this revision, and its cost is measured again.
 
 ## BR-10 — what remains to run
 

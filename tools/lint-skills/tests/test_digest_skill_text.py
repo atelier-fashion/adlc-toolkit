@@ -37,7 +37,9 @@ def test_step_a_items_carry_digest_and_slice():
     assert "Each of the six receives its **digest block**" in text
     for agent, line in items.items():
         assert "digest block" in line, agent
-        if agent != "correctness-reviewer":
+        if agent in ("correctness-reviewer", "reflector"):
+            assert "**every hunk**" in line, agent
+        else:
             assert "slice" in line, agent
     assert "The slice is where you start, never a limit" in text
 
@@ -46,7 +48,14 @@ def test_correctness_gets_every_hunk():
     _text, items = _step_a_items()
     assert "**every hunk**" in items["correctness-reviewer"]
     assert "no routing or slicing narrows it" in items["correctness-reviewer"]
-    assert "correctness-reviewer's\nblock holds every hunk" in DIGEST
+    assert "correctness-reviewer's\nblock and the reflector's hold every hunk" in DIGEST
+
+
+def test_the_reflector_reads_every_hunk_for_its_second_look():
+    """REQ-740 pilot: the reflector's second look at correctness gets the whole diff."""
+    _text, items = _step_a_items()
+    assert "independent second look at correctness" in items["reflector"]
+    assert "correctness-reviewer and the reflector get every hunk and no slice" in DIGEST
 
 
 def test_reflector_still_gets_no_advisory_block():

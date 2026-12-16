@@ -217,10 +217,21 @@ def test_quality_slice_is_every_file_and_reflector_follows_the_coverage_map(repo
         "## Files to Create/Modify\n\n- `docs/guide.md` — x\n\n## Verification\n\n"
         "| rule | kind | artifact | benign_path |\n|---|---|---|---|\n| BR-1 | structural-check | `x` | no |\n",
         encoding="utf-8")
-    pieces = diff_digest.slices(_build(repo, str(tasks)))
+    digest = _build(repo, str(tasks))
+    pieces = diff_digest.slices(digest)
     assert sorted(pieces["quality-reviewer"]["paths"]) == ["docs/guide.md", "tools/pkg/core.py"]
-    assert pieces["reflector"]["paths"] == ["docs/guide.md"]
-    assert "correctness-reviewer" not in pieces
+    # The reflector and correctness-reviewer get every hunk, never a slice (BR-3).
+    assert "correctness-reviewer" not in pieces and "reflector" not in pieces
+    assert digest["coverageMap"] == {"BR-1": ["docs/guide.md"]}  # still in the reflector's block
+
+
+def test_render_reflector_holds_every_hunk_and_the_coverage_map(repo, tmp_path):
+    """REQ-740 pilot: the reflector's second look at correctness reads the whole diff."""
+    _commit(repo, {"tools/pkg/core.py": "import subprocess\n", "docs/guide.md": "Friendly words.\n"})
+    text = diff_digest.render(_build(repo), "reflector")
+    assert "full-diff mandate" in text and "second look at correctness" in text
+    assert "+import subprocess" in text and "+Friendly words." in text
+    assert "### Your slice" not in text
 
 
 # --- render (BR-2, BR-3, AC-2) -----------------------------------------------------------
@@ -275,6 +286,7 @@ def test_panel_entries_validate_and_carry_slices_and_models(repo, tmp_path):
     assert set(by_agent) == set(diff_digest.PANEL_AGENTS)
     assert sorted(by_agent["correctness-reviewer"]["slicePaths"]) == ["docs/guide.md", "tools/pkg/core.py"]
     assert by_agent["security-auditor"]["slicePaths"] == ["tools/pkg/core.py"]
+    assert sorted(by_agent["reflector"]["slicePaths"]) == ["docs/guide.md", "tools/pkg/core.py"]
     assert by_agent["reflector"]["model"] == "sonnet"
     assert all("digest" not in e for e in entries)
 
