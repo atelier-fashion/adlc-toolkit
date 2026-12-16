@@ -1,7 +1,7 @@
 ---
 id: BUG-339
 title: "adlc_reserve_id treats a lost ref-create race (`[remote rejected] ... failed to update ref`) as a degrade, so the loser keeps the number and two machines hold the same id"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-16
 updated: 2026-12-16
@@ -217,3 +217,17 @@ when regression tests are off for the project)
   table and the classifier rule, corrected.
 - `CHANGELOG.md` — `[Unreleased]` `### Fixed` entry.
 - `.adlc/bugs/BUG-339-reserve-id-lost-create-race-degrades.md` — this report.
+
+## Deployment
+
+- Merged: PR #475, squash `f6fe92b`, 2026-12-16.
+- No deploy target: the toolkit has no services or app builds. Consumer projects pick up
+  the fixed `partials/id-alloc.sh` when they re-run `/init` (`/adlc:init` on the plugin
+  install).
+- Lesson: `.adlc/knowledge/lessons/LESSON-975-push-race-loser-has-two-shapes.md`.
+- Still unverified:
+  - what GitHub's and Azure DevOps's receive-pack print for a lost create race (pushing
+    `refs/adlc/ids/*` is refused with HTTP 403 in cloud sessions); an unrecognized shape
+    degrades, and `adlc_recheck_id` still catches a duplicate before push;
+  - git 2.51 and later: their output was read in git's source, not run;
+  - zsh: the tests ran under `sh` (dash) and `bash` only.
