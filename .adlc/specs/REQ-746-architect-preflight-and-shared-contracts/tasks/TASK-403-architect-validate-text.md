@@ -27,6 +27,9 @@ excised acknowledgement fence moves index; a new `architect-preflight` lint chec
 - `templates/task-template.md` — `contracts:` key with a comment
 - `tools/adlc/fence_census.py` — `task_lint.py` in `TOOLKIT_SCRIPTS_BY_PATH`; `EXCISED` key `validate/SKILL.md#3`
 - `harness/claude/exec-fence-census.json` — rewritten by `fence_census --write-goldens` (with the other adapters' goldens)
+- `harness/antigravity/exec-fence-census.json` — the same rewrite
+- `harness/codex/exec-fence-census.json` — the same rewrite
+- `harness/copilot/exec-fence-census.json` — the same rewrite
 - `tools/lint-skills/check.py` — `architect-preflight` check
 - `tools/lint-skills/tests/test_architect_preflight.py` — real tree and decoy
 

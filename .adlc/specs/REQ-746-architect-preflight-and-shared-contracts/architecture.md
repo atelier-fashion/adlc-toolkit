@@ -31,7 +31,10 @@ serial Phase 4 (BR-9).
 - `tools/adlc/adlc.py`
 - `tools/adlc/README.md`
 - `tools/adlc/fence_census.py`
+- `harness/antigravity/exec-fence-census.json`
 - `harness/claude/exec-fence-census.json`
+- `harness/codex/exec-fence-census.json`
+- `harness/copilot/exec-fence-census.json`
 - `architect/SKILL.md`
 - `validate/SKILL.md`
 - `templates/task-template.md`

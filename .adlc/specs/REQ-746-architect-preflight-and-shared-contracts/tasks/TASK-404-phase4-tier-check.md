@@ -27,6 +27,9 @@ its own per-tier trial merge to the same file.
 - `proceed/SKILL.md` — one sentence in Phase 4
 - `agents/task-implementer.md` — Shared Contracts rule in Process, Constraints and Output
 - `harness/claude/exec-fence-census.json` — goldens rewritten for the new fence (all adapters)
+- `harness/antigravity/exec-fence-census.json` — the same rewrite
+- `harness/codex/exec-fence-census.json` — the same rewrite
+- `harness/copilot/exec-fence-census.json` — the same rewrite
 - `tools/lint-skills/check.py` — `architect-preflight` also holds the Phase-4 tier-check fence and the amendment step
 - `tools/lint-skills/tests/test_architect_preflight.py` — Phase-4 cases
 
