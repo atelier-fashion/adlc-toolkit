@@ -1,7 +1,7 @@
 ---
 id: REQ-749
 title: "/innovate sizes the bake-off before Phase 0: code checks whether the brief's criteria can separate entries, a sizer agent proposes the stances and the team count or no bake-off at all, and the operator decides"
-status: draft
+status: approved
 deployable: false
 created: 2026-12-16
 updated: 2026-12-16
