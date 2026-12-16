@@ -103,7 +103,7 @@ an `arbiter` object after it (REQ-723 BR-14). When the state holds a `specAttack
 record, the line carries the adversary's object of counts, before `crossFamily`
 (REQ-740 BR-11). Before all three, the line carries `phaseSeconds`, the wall-clock seconds
 of each completed phase derived from `startedAt` and `phaseHistory` (the worktree copy's
-when the primary-path copy has none yet, so a `pr-ready` or `blocked` line has them too),
+when the primary-path copy has none yet, so a line written before Phase 8 has them too),
 and `phaseAgents` when the state holds `agentUsage` (REQ-742). You pass nothing more.
 
 ```sh
