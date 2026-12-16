@@ -79,5 +79,8 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/test_baseline.py" gate --root 
   operator, naming the `NEW` or `UNJUDGED` lines; in subagent mode (a `/sprint` runner),
   end `blocked` with them. Either way, emit the run-outcome line first (**Run-outcome
   telemetry** R5 in `proceed/phases-telemetry.md`, `blocked`, `other`).
+- A `NEW <suite NAME timed out after Ns>` line means that suite used up its time budget
+  (`tests.timeout` in `.adlc/config.yml`). Treat it as a failure like any other: find the
+  stuck test, or, if the suite is only slow, raise its budget in a separate change to main.
 - **`tests-gate: error`** (rc 2): a dirty tree (commit it), an unreadable state file, or a
   usage error. Correct it and run the gate again. Never a pass.

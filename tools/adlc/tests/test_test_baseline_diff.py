@@ -359,3 +359,12 @@ def test_a_declared_suite_timeout_overrides_the_default():
     assert suites["slow"]["timeout"] == 7
     assert all(s["timeout"] == 50 for n, s in suites.items() if n != "slow")
     assert all(s["timeout"] == tb.DEFAULT_SUITE_TIMEOUT for s in tb.suites_for(".", {}).values())
+
+
+def test_a_timeout_only_entry_keeps_the_discovered_suite():
+    found = tb.discover_suites(".")
+    name = next(iter(found))
+    suites = tb.suites_for(".", {"suites": {name: {"timeout": "9"}}})
+    assert suites[name]["timeout"] == 9
+    assert suites[name]["runner"] == found[name]["runner"]
+    assert suites[name]["path"] == found[name]["path"]

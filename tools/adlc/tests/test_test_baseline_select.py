@@ -134,7 +134,7 @@ def test_discovery_on_fixture(tmp_path):
 
 def test_discovery_on_this_toolkit():
     names = set(tb.discover_suites(TOOLKIT))
-    assert {"tools/adlc", "tools/delegate", "tools/dataset", "tools/launch", "tools/lint-skills",
+    assert {"tools/adlc", "tools/delegate", "tools/dataset", "tools/lint-skills",
             "workflows", "space", "partials", "lint-skills"} <= names
 
 

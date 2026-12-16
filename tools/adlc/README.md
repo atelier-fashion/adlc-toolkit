@@ -2013,8 +2013,8 @@ report in this tree would become a real BUG record.
 ## `test_baseline.py` (REQ-743)
 
 The test baseline and targeted test selection. People run it as `adlc tests`; skill
-fences reach it through `partials/tests-diff.sh` (contract: `partials/tests-diff.md`),
-which runs the installed toolkit's copy. Standard library only, plus the siblings
+fences run the installed toolkit's copy directly (`proceed/phases-tests.md`), and shell
+callers can use `partials/tests-diff.sh` (contract: `partials/tests-diff.md`). Standard library only, plus the siblings
 `harness_yaml.py` and `adlc_home.py`. It refuses a `--root` that contains the engine
 itself, so it never judges its own copy.
 
@@ -2031,6 +2031,13 @@ discovered (`tests/` with `test_*.py`, `*.test.js` or `run.sh`, and
 shapes and test-ID formats. The baseline is cached in
 `<ADLC_HOME>/cache/test-baselines/<baseSha>-<toolSha16>.json`, built lazily per selector
 in a detached worktree at the base, and merged under a lock with an atomic rename.
+
+Each suite's run, at the base and on the branch, has a time budget: `timeout` on its
+`tests.suites` entry (an entry holding only `timeout` keeps the discovered suite and sets
+its budget), else `tests.timeout`, else `DEFAULT_SUITE_TIMEOUT` (3600 seconds). A suite
+out of time has its whole process group killed and is an error naming it: `NEW <suite
+NAME timed out after Ns>` on the branch, an unavailable baseline (`unjudged`) at the
+base. A stuck test never stalls the gate and never passes it.
 
 | Verb | First line | rc |
 |---|---|---|

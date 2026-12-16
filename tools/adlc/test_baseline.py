@@ -45,7 +45,8 @@ path globs to the built-in naming rules. A changed path that no rule covers sele
 every suite whole: selection never silently shrinks coverage.
 
 Each suite's run, at the base and on the branch, has a time budget: ``timeout`` on a
-``tests.suites`` entry, else ``tests.timeout``, else ``DEFAULT_SUITE_TIMEOUT`` seconds.
+``tests.suites`` entry (an entry holding only ``timeout`` sets the budget of a discovered
+suite and keeps the rest of it), else ``tests.timeout``, else ``DEFAULT_SUITE_TIMEOUT``.
 A suite out of time is killed and reported as an error naming it, so a stuck test
 fails the gate rather than stalling it; it never passes.
 """
@@ -303,7 +304,7 @@ def parse_lint(stdout, stderr):
 #: Seconds one suite's run may take, base or branch, when the base config names none.
 #: The gate is mandatory in every pipeline (BR-6), so a stuck test must end the run,
 #: not stall it: a suite out of time is an error naming it, never a pass (BR-3).
-DEFAULT_SUITE_TIMEOUT = 1200
+DEFAULT_SUITE_TIMEOUT = 3600
 
 #: When the suite running now must end (``time.monotonic()``); set by ``run_suite``.
 _deadline = None
@@ -524,6 +525,10 @@ def suites_for(root, config):
                 raise UsageError(f"tests.suites.{name} must be a mapping")
             if str(spec.get("skip", "")).lower() == "true":
                 suites.pop(name, None)
+                continue
+            if set(spec) == {"timeout"} and name in suites:
+                # Only a budget: the discovered suite keeps its runner and path.
+                suites[name]["timeout"] = _timeout_of(spec["timeout"], f"tests.suites.{name}.timeout")
                 continue
             suite = {"name": name, "runner": str(spec.get("runner", "command")),
                      "path": str(spec.get("path", "")), "command": str(spec.get("command", ""))}

@@ -331,6 +331,9 @@ whole suite runs once, at the **full-suite gate** after Step C and Step D, befor
   go in `.adlc/config.yml` `tests.map` (`path` glob, `select` suite or `suite:selector`
   list); a runner the discovery does not find goes in `tests.suites`. Both are read at the
   base commit, so a branch never remaps its own changes.
+- **Every suite run has a time budget** (`tests.timeout`, or `timeout` on a `tests.suites`
+  entry; 3600 seconds when unset). A suite out of time is a failure naming it, never a
+  pass: give a slow suite a bigger budget in config, never a smaller selection.
 - **A failure is pre-existing only when that exact ID fails at the base.** Never argue from
   message text or counts, and never fix a `still` failure in passing: file it (ETHOS #6).
 - **The baseline is the engine's, outside the tree.** It lives in
