@@ -267,9 +267,13 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" prepare-gate 
 
 It prints `gate:` (the gate branch), `worktree:` (the gate worktree) and `base:` (the REQ
 head it was cut from). Keep all three. Exit 2 that says the cost is not confirmed: go
-back to **The cost**. Exit 2 that says to run `prepare-gate --recut`: the REQ head moved
-since the gate was cut and no gate has passed, so a recut is owed. Run the recut fence in
-**The `gate-refused` halt**, then go on. Any other exit 2: show it and stop.
+back to **The cost**. Exit 2 that says to run `rewind` and Phase 1 again: the REQ head is
+not the one Phase 1 validated (a spec edit was committed after it, or a rewind did not
+finish). Rewind with the `rewind` fence of **The Phase-1 plan** (`spec-changed`), run
+Phase 1 again as an `edited` answer does, then come back here. Exit 2 that says to run `prepare-gate --recut`:
+Phase 1 has run on the new head since the gate was cut and no gate has passed, so a recut
+is owed. Run the recut fence in **The `gate-refused` halt**, then go on. Any other exit 2:
+show it and stop.
 
 ### Dispatch the tester
 
@@ -304,8 +308,12 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate_gate.py" gate-che
 - Exit 1 (`gate refused (attempt <n> of 3 in round <r>):` and one `- ` reason per line):
   without a last `gate refused 3 times` line, give the tester every reason and run
   **Dispatch the tester** again. With it, ask the `gate-refused` halt.
-- Exit 2: the gate worktree is missing, its `HEAD` moved after a pass, or the round has
-  no attempt left. Show it and stop.
+- Exit 2 that says the gate worktree has uncommitted or untracked files: the tester left
+  them (a test run's `__pycache__/` or output, say). Show the operator that worktree's
+  `git status --short` and ask whether to discard them; never discard them unasked.
+  Then run this fence again. It is no attempt.
+- Any other exit 2: the gate worktree is missing, its `HEAD` moved after a pass, or the
+  round has no attempt left. Show it and stop.
 
 ### The `gate-refused` halt
 

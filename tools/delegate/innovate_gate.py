@@ -194,7 +194,8 @@ def _git(cwd, *args, check=True):
 
     Replace refs are ignored: linked worktrees share ``refs/replace/``, so an entry could
     otherwise make the gate commit read as its own bytes (ADR-6)."""
-    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0",
+               GIT_GRAFT_FILE=os.devnull + ".no-grafts")
     try:
         proc = subprocess.run(["git", "-C", cwd, *args], shell=False, capture_output=True,
                               timeout=GIT_TIMEOUT, env=env)
@@ -209,11 +210,13 @@ def _head(worktree):
     return _git(worktree, "rev-parse", "--verify", "HEAD^{commit}").stdout.decode().strip()
 
 
-def _tracked_changes(worktree):
+def _unclean_paths(worktree, own=()):
     """Files that differ from ``HEAD``, and untracked files git does not ignore: a run
     there would not judge ``HEAD``, and a module left uncommitted would pass here and be
-    missing from the commit that ships."""
-    out = _git(worktree, "status", "--porcelain", "--untracked-files=normal").stdout
+    missing from the commit that ships. ``own`` holds worktree-relative paths the toolkit
+    itself writes there (a team's seeded ``pipeline-state.json``), which are left out."""
+    spec = ["--", "."] + [":(exclude,literal)" + rel for rel in own]
+    out = _git(worktree, "status", "--porcelain", "--untracked-files=normal", *spec).stdout
     return [line for line in out.decode("utf-8", "replace").splitlines() if line.strip()]
 
 
@@ -439,7 +442,7 @@ def benchmark_problems(manifest, recorded):
     if not (isinstance(recorded, list) and all(
             isinstance(b, dict) and isinstance(b.get("name"), str) and isinstance(b.get("command"), str)
             for b in recorded)):
-        return ["the gate record holds no brief benchmarks: run innovate.py prepare-gate"]
+        return ["the gate record holds no brief benchmarks: run innovate.py prepare-gate --recut"]
     brief = {b["name"]: b["command"] for b in recorded}
     problems = []
     declared = {b["name"]: b["command"] for b in manifest["benchmarks"]}
@@ -540,7 +543,7 @@ def _scratch(worktree):
     return directory
 
 
-def _RUN_ENV():
+def _run_env():
     """The environment a suite or benchmark runs in: the caller's, with Python told to
     write no bytecode, so a run leaves no untracked ``__pycache__`` behind for the next
     clean check to refuse."""
@@ -559,7 +562,7 @@ def run_suite(command, cwd, timeout):
         result = {"returncode": None, "junit": None, "problem": None}
         try:
             proc = subprocess.run(argv, cwd=cwd, shell=False, timeout=timeout,
-                                  capture_output=True, env=_RUN_ENV())
+                                  capture_output=True, env=_run_env())
         except subprocess.TimeoutExpired:
             result["problem"] = "timed out after %ds" % timeout
             return result
@@ -593,7 +596,7 @@ def run_benchmark(command, cwd, timeout):
     """``(value, problem)`` for one benchmark run with no shell."""
     try:
         proc = subprocess.run(command, cwd=cwd, shell=False, timeout=timeout,
-                              capture_output=True, env=_RUN_ENV())
+                              capture_output=True, env=_run_env())
     except subprocess.TimeoutExpired:
         return None, "timed out after %ds" % timeout
     except OSError as exc:
@@ -649,10 +652,10 @@ def _in_round(gate):
     return [a for a in _attempts(gate) if isinstance(a, dict) and a.get("round") == r]
 
 
-def _clean_worktree(worktree, what):
+def _clean_worktree(worktree, what, own=()):
     if not os.path.isdir(worktree):
         raise UsageError("the %s worktree does not exist: %s" % (what, worktree))
-    changed = _tracked_changes(worktree)
+    changed = _unclean_paths(worktree, own)
     if changed:
         raise UsageError("the %s worktree has uncommitted or untracked files, so a run "
                          "there would not judge HEAD: commit, discard or ignore them (%s)"
@@ -872,21 +875,23 @@ def _acceptance_results(run, acceptance, test_count):
     return {"passed": passed, "total": test_count, "failed": failed}, lines
 
 
-def _stray_errors(cases, baseline):
-    """Errored testcases that are not baseline tests: a collection or import error, which
-    pytest reports as one errored testcase named for the module before it stops."""
+def _stray_errors(cases, known):
+    """Errored testcases the gate commit did not already have: a collection or import
+    error, which pytest reports as one errored testcase named for the module before it
+    stops. ``known`` is the baseline's passing ids and the ids that already errored on
+    the gate commit, which are no sign of this entry breaking collection."""
     return sorted(tid for tid, status in cases.items()
-                  if status == "errored" and tid not in baseline)
+                  if status == "errored" and tid not in known)
 
 
-def _baseline_failing(cases, baseline):
+def _baseline_failing(cases, baseline, gate_errored=frozenset()):
     """The baseline-passing ids this run counts as failing: failed or errored, or, when
-    the run also errored outside its tests, not run at all. A collection error stops the
-    session, so the tests it hid are failures, not ``missing`` (BR-14)."""
+    the run also errored where the gate commit did not, not run at all. A collection
+    error stops the session, so the tests it hid are failures, not ``missing`` (BR-14)."""
     if cases is None:
         return sorted(baseline)
     bad = ("failed", "errored")
-    stray = bool(_stray_errors(cases, baseline))
+    stray = bool(_stray_errors(cases, set(baseline) | set(gate_errored)))
     return sorted(tid for tid in baseline
                   if cases.get(tid) in bad or (stray and cases.get(tid) is None))
 
@@ -897,9 +902,10 @@ def _existing_results(manifest, gate, worktree):
     eliminates. Missing ids are counted, never eliminated."""
     existing = manifest["existing"]
     baseline = set((gate.get("baseline") or {}).get("passed", []))
+    gate_errored = set((gate.get("baseline") or {}).get("errored", []))
     first = run_suite(existing["command"], worktree, existing["timeoutSeconds"])
     cases1 = first["junit"]["cases"] if first["junit"] is not None else None
-    failing = _baseline_failing(cases1, baseline)
+    failing = _baseline_failing(cases1, baseline, gate_errored)
     rerun = None
     if failing:
         rerun = run_suite(existing["command"], worktree, existing["timeoutSeconds"])
@@ -909,7 +915,8 @@ def _existing_results(manifest, gate, worktree):
     elif cases2 is None:
         again = list(failing)
     else:
-        again = [tid for tid in failing if tid in _baseline_failing(cases2, baseline)]
+        failing_again = set(_baseline_failing(cases2, baseline, gate_errored))
+        again = [tid for tid in failing if tid in failing_again]
     seen = cases1 if cases1 is not None else (cases2 or {})
     missing = sum(1 for tid in baseline
                   if tid not in again and seen.get(tid) in (None, "skipped"))
@@ -921,7 +928,7 @@ def _existing_results(manifest, gate, worktree):
             lines.append("the existing suite reported nothing twice: %s"
                          % ((rerun or first)["problem"] or "no JUnit"))
         else:
-            for tid in _stray_errors(cases2, baseline):
+            for tid in _stray_errors(cases2, baseline | gate_errored):
                 detail = (rerun["junit"]["details"].get(tid) or {}).get("message", "")
                 lines.append("the existing suite errored outside its tests twice: %s%s"
                              % (_clip(tid), (": " + _clip(detail)) if detail else ""))
@@ -935,7 +942,9 @@ def _existing_results(manifest, gate, worktree):
 
 #: Files that change how a test runner runs the gate's unchanged tests. An entry may
 #: need to change one, so a change is shown at the pick, never an elimination.
-RUNNER_CONFIG_FILES = ("conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
+RUNNER_CONFIG_FILES = ("conftest.py", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+                       "pyproject.toml", "setup.cfg", "tox.ini", "sitecustomize.py",
+                       "usercustomize.py")
 
 
 def judge_entry(worktree, gate, manifest, head):
@@ -950,7 +959,7 @@ def judge_entry(worktree, gate, manifest, head):
     results = {}
     runner = sorted(p for p in changed if p.rsplit("/", 1)[-1] in RUNNER_CONFIG_FILES)
     if runner:
-        results["runnerConfig"] = runner[:20]
+        results["runnerConfig"] = [_clip(p) for p in runner[:20]]
     acceptance = manifest["acceptance"]
     run = run_suite(acceptance["command"], worktree, acceptance["timeoutSeconds"])
     results["acceptance"], lines = _acceptance_results(run, acceptance, gate["testCount"])
@@ -1024,7 +1033,13 @@ def cmd_entry_check(args):
     if _head(worktree) != head:
         raise UsageError("the worktree of entry %s is not at its recorded head %s"
                          % (args.stance, head[:12]))
-    _clean_worktree(worktree, "entry %s" % args.stance)
+    own = []
+    state_path = entry.get("statePath")
+    if isinstance(state_path, str):
+        rel = os.path.relpath(os.path.realpath(state_path), os.path.realpath(worktree))
+        if not rel.startswith(".." + os.sep) and rel != ".." and not os.path.isabs(rel):
+            own.append(rel.replace(os.sep, "/"))
+    _clean_worktree(worktree, "entry %s" % args.stance, own)
     try:
         manifest, sha = load_manifest(worktree, gate["commit"], spec_dir)
     except ManifestError as exc:

@@ -379,7 +379,8 @@ def _git(cwd, *args, check=True, binary=False, timeout=GIT_TIMEOUT):
     """``git -C <cwd> <args>``: an argv list, never a shell."""
     argv = ["git", "-C", str(cwd)] + [str(a) for a in args]
     # Replace refs are ignored: linked worktrees share refs/replace/ (ADR-6).
-    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1")
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1",
+               GIT_GRAFT_FILE=os.devnull + ".no-grafts")
     try:
         proc = subprocess.run(argv, capture_output=True, text=not binary, shell=False,
                               timeout=timeout, env=env)
@@ -1223,7 +1224,10 @@ def _text_arg(args, name):
     path = getattr(args, name + "_file", None)
     if path is None:
         return getattr(args, name)
-    text = _read_reply(path)
+    try:
+        text = _read_reply(path)
+    except UsageError as exc:
+        raise UsageError("--%s-file: %s" % (name, exc)) from exc
     if text is None:
         raise UsageError("--%s-file %s is too large or not UTF-8" % (name, path))
     return text.strip()
@@ -1682,6 +1686,13 @@ def cmd_prepare_gate(args):
     base = _rev(req_worktree, "HEAD")
     if base is None:
         raise UsageError("the REQ worktree %s has no HEAD commit" % req_worktree)
+    phase1_head = record["phase1"].get("head")
+    if phase1_head != base:
+        # The REQ head is not the one Phase 1 validated and attacked (an edit committed
+        # after it, or a rewind that never finished): a gate cut there would build on a
+        # spec Phase 1 never saw (BR-9).
+        raise UsageError("the REQ head is %s, not %s, the head Phase 1 recorded: run innovate.py "
+                         "rewind and Phase 1 again before the gate" % (base[:12], str(phase1_head)[:12]))
     if gate is not None and not args.recut:
         if not gate.get("commit") and gate.get("base") != base:
             # An edit at the gate-refused halt reran Phase 1 and moved the REQ head: the
@@ -2863,8 +2874,8 @@ def ship_phase_keys(data, attribution, winner_state, at):
         data["phase4"] = json.loads(json.dumps(winner_state["phase4"]))
 
 
-_TASK_ID_RE = re.compile(r"^TASK-[0-9]{1,6}$")
-_LESSON_ID_RE = re.compile(r"^[A-Z]{2,12}-[0-9]{1,6}$")
+#: tools/adlc/lessons.py's TASK_ID_RE; test_innovate_mirror_parity holds them equal.
+_TASK_ID_RE = re.compile(r"^TASK-[0-9]{3,6}$")
 
 
 def winner_state_problems(winner_state):
@@ -2890,12 +2901,14 @@ def winner_state_problems(winner_state):
         problems.append("validateAttempts.phase3 is not a small count")
     lessons = winner_state.get("lessons")
     if isinstance(lessons, dict) and "tasks" in lessons:
+        # The shape tools/adlc/lessons.py write_state gives each task's LessonSet.
         tasks = lessons["tasks"]
         if not (isinstance(tasks, dict) and all(
-                _TASK_ID_RE.fullmatch(k) and isinstance(v, list)
-                and all(isinstance(i, str) and _LESSON_ID_RE.fullmatch(i) for i in v)
+                _TASK_ID_RE.fullmatch(k) and isinstance(v, dict) and isinstance(v.get("lessons"), list)
+                and all(isinstance(e, dict) and isinstance(e.get("id"), str) and RO.LESSON_ID_RE.match(e["id"])
+                        for e in v["lessons"])
                 for k, v in tasks.items())):
-            problems.append("lessons.tasks is not TASK ids mapped to lists of lesson ids")
+            problems.append("lessons.tasks is not TASK ids mapped to the LessonSet records lessons.py writes")
     return problems
 
 

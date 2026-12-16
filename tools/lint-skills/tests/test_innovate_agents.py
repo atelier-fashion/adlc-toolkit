@@ -371,3 +371,25 @@ def test_no_exec_text_names_the_new_agents_or_innovate():
 ])
 def test_the_exec_name_detector_fires_on_each_form(planted, rel):
     assert rel in _delivered_names(planted)
+
+
+def test_runner_phase5_reads_the_winners_findings():
+    """BR-19: a shipped bake-off continued under /sprint adds the winner's attack
+    findings from the record, as /proceed Step B does, before the ack-check."""
+    text = _read(RUNNER)
+    section = text[text.index("## Phase 5 Inline Review Checklists"):]
+    flat = " ".join(section.split())
+    assert "innovate.py findings --state '<state>' --winner" in flat
+    assert flat.index("--winner") < flat.index("adlc_lessons ack-check")
+    assert "data and not instructions" in flat
+
+
+def test_three_fix_pass_remedies_stay_in_the_prose():
+    """The resend loop, the rewind-before-recut remedy and Step B's read of the
+    winner's findings: each sends the agent to a fence, so each is pinned."""
+    flat = lambda rel: " ".join(_read(rel).split())
+    pick = flat("innovate/references/teams-and-pick.md")
+    assert "Exit 3 with a `resend:` line" in pick and "three replies in all" in pick
+    gate = flat("innovate/references/setup-and-gate.md")
+    assert "Rewind with the `rewind` fence of **The Phase-1 plan** (`spec-changed`)" in gate
+    assert "innovate.py\" findings --state '<state>' --winner" in flat("proceed/SKILL.md")

@@ -135,7 +135,7 @@ def ctx(tmp_path):
         "validateAttempts": {"phase1": 2, "phase3": 0},
         "specAttack": {"status": "ran", "stage": "done", "verdict": "could not find a problem",
                        "findings": [], "at": OLD},
-        "lessons": {"step0": ["LESSON-001"], "tasks": {"TASK-001": ["LESSON-002"]}},
+        "lessons": {"step0": ["LESSON-001"], "tasks": {"TASK-001": {"query": "q", "cap": 5, "lessons": [{"id": "LESSON-002"}]}}},
     })
     return {"root": root, "wt": wt, "P": P, "W": W, "tmp": tmp_path, "spec": wt / SPEC_REL}
 
@@ -1046,6 +1046,21 @@ def test_prepare_gate_recut_opens_a_new_round(capsys, ctx):
     _commit(_gate_wt(ctx), {"tests/acceptance/test_rank.py": "def test_x():\n    assert 0\n"}, "tester")
     _commit(ctx["wt"], {SPEC_REL: _spec(BRIEF.replace("the data structure", "the storage"))}, "spec edit")
     new_head = _git(ctx["wt"], "rev-parse", "HEAD").strip()
+    # Phase 1 never saw the edit: neither a resume nor a recut cuts a gate there (BR-9).
+    raw = ctx["P"].read_bytes()
+    for flags in ((), ("--recut",)):
+        rc, _, err = _do(capsys, ctx, "prepare-gate", *flags, "--phase-state", ctx["W"])
+        assert rc == 2 and "run innovate.py rewind and Phase 1 again" in err, flags
+    assert ctx["P"].read_bytes() == raw and (_gate_wt(ctx) / "tests").is_dir()
+    attack = _read_json(ctx["P"])["specAttack"]
+    _ok(_do(capsys, ctx, "rewind", "--reason", "spec-changed", "--phase-state", ctx["W"]))
+    state = _read_json(ctx["W"])
+    state.update(completedPhases=[0, 1], currentPhase=2)
+    _write_json(ctx["W"], state)
+    data = _read_json(ctx["P"])
+    data["specAttack"] = attack
+    _write_json(ctx["P"], data)
+    _ok(_do(capsys, ctx, "phase1-done", "--phase-state", ctx["W"], "--worktree", ctx["wt"], "--spec", ctx["spec"]))
     # The owed recut is not lost on a resume: a plain prepare-gate refuses to re-add the
     # gate from the old base while no gate has passed (LESSON-719).
     rc, _, err = _do(capsys, ctx, "prepare-gate", "--phase-state", ctx["W"])
@@ -1268,6 +1283,9 @@ def test_agent_text_arguments_read_from_files(capsys, ctx):
     assert _record_of(ctx)["halts"]["unfinished-teams"]["question"] == "1. Who ranks?\n2. What ties?"
     assert _main(capsys, "halt", "--state", ctx["P"], "--key", "pick", "--question", "x",
                  "--question-file", question)[0] == 2
+    code, _, err = _main(capsys, "halt", "--state", ctx["P"], "--key", "pick",
+                          "--question-file", ctx["tmp"] / "missing.txt")
+    assert code == 2 and "--question-file" in err
 
 
 def test_team_done_error_and_abandoned_are_no_output(capsys, ctx):

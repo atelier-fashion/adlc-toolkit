@@ -720,6 +720,47 @@ def test_entry_check_defensive_refusals(bake, capsys):
     assert bake.runs("acceptance-ideal") == 0 and gate["commit"]
 
 
+def test_entry_own_state_file_is_not_an_unclean_path(bake, capsys):
+    """A team's seeded pipeline-state.json lives untracked in its worktree; in a project
+    whose .gitignore does not name it, entry-check still judges the entry. Any other
+    untracked file there is refused."""
+    bake.passed_gate(capsys)
+    worktree, _ = bake.add_entry("ideal")
+    state = Path(bake.entry("ideal")["statePath"])
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text('{"req": "REQ-900"}\n', encoding="utf-8")
+    assert "pipeline-state" not in (worktree / ".gitignore").read_text() if (worktree / ".gitignore").exists() else True
+    (worktree / "stray.py").write_text("X = 1\n", encoding="utf-8")
+    rc, _, err = bake.entry_check(capsys, "ideal")
+    assert rc == 2 and "stray.py" in err and "pipeline-state" not in err
+    (worktree / "stray.py").unlink()
+    rc, out, err = bake.entry_check(capsys, "ideal")
+    assert rc == 0, out + err
+
+
+def test_a_test_errored_on_the_gate_commit_is_no_collection_error(tmp_path, capsys):
+    """A test that already errored on the gate commit (a fixture that needs a database,
+    say) is recorded and warned of at the gate, and is no sign that an entry broke
+    collection: a baseline test the entry did not run is counted missing, never failed
+    (BR-14). Must-fire: a new stray error still eliminates."""
+    err = "tests.unit.test_db::test_needs_db"
+    bake = Bake.build(tmp_path)
+    bake.commit_gate(existing=BASELINE_EXISTING + [{"id": err, "status": "errored", "message": "no db"}])
+    rc, out, errout = bake.gate_check(capsys)
+    assert rc == 0, out + errout
+    assert "gate: WARNING: the existing suite errored on the gate commit" in out and err in out
+    assert bake.record()["gate"]["baseline"]["errored"] == [err]
+    kept = [c for c in BASELINE_EXISTING if c["id"] != E[3]] + [{"id": err, "status": "errored"}]
+    bake.add_entry("ideal", existing=kept)
+    rc, out, errout = bake.entry_check(capsys, "ideal")
+    assert rc == 0, out + errout
+    assert bake.entry("ideal")["gateResults"]["existing"]["missing"] == 1
+    stray = kept + [{"id": "tests.unit.test_new", "status": "errored", "message": "ImportError"}]
+    bake.add_entry("minimal", existing=stray)
+    rc, out, _ = bake.entry_check(capsys, "minimal")
+    assert rc == 1 and "passed on the gate commit, not run here twice: %s" % E[3] in out
+
+
 def test_existing_suite_with_no_failures_is_not_rerun(bake, capsys):
     bake.passed_gate(capsys)
     bake.add_entry("ideal")

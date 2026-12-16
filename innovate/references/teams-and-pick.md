@@ -173,7 +173,10 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate_gate.py" entry-ch
 
 Exit 0 is a surviving entry, and 1 an eliminated one with its reason. Both are outcomes:
 go on to the next entry. An entry already checked at its head is reprinted, not rerun.
-Exit 2: show it and stop. Then close the gate:
+Exit 2 that says the entry's worktree has uncommitted or untracked files: the team left
+them (its own state file is never counted). Show the operator that worktree's
+`git status --short` and ask whether to discard them; never discard them unasked, then
+run the fence again. Any other exit 2: show it and stop. Then close the gate:
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
