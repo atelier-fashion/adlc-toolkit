@@ -40,4 +40,4 @@ case $rc in
 esac
 ```
 
-Used by: `/proceed` (Phase 4 early gate + Phase 8 pre-merge), `/sprint` (Step 5 merge sequencing), `agents/pipeline-runner.md` (Phase 8 single-repo merge).
+Used by: `/proceed` (Phase 4 early gate + Phase 8 pre-merge; the rolling base check after each Phase-4 tier and at Phase 5 and 7 entry, through `tools/adlc/base_check.py`, REQ-747), `/sprint` (Step 5 merge sequencing), `agents/pipeline-runner.md` (Phase 8 single-repo merge).

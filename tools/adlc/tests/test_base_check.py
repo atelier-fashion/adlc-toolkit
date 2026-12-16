@@ -210,6 +210,25 @@ def test_phase7_conflict_blocks(world, capsys):
     assert not merging(wt) and git(wt, "status", "--porcelain") == ""
 
 
+def test_phase7_unattended_bounded_only(world, capsys):
+    wt, other, state = _conflict(world)
+    assert check(wt, state, "--unattended", phase=7) == 1
+    git(wt, "add", "req.txt")
+    write(wt, "req.txt", "req changed by the REQ\nreq changed on the base\n")
+    git(wt, "add", "req.txt")
+    git(wt, "commit", "-q", "--no-edit")
+    base = ["resolved", "--root", str(wt), "--integration-branch", "main", "--state", str(state),
+            "--phase", "7", "--file", "req.txt", "--resolved-by", "runner"]
+    assert bc.main(base + ["--strategy", "manual"]) == 1
+    assert "bounded keep-both" in capsys.readouterr().out
+    assert bc.main(base + ["--strategy", "both-sides-append"]) == 0
+
+
+def test_ahead_path_globs(world, capsys):
+    wt, other, state = _conflict(world)
+    assert check(wt, state, "--ahead-path", "req.*") == 4
+
+
 def test_phase7_clean_overlap_merges(world, capsys):
     wt, other, state = world
     land(other, "shared.txt", "one\ntwo\nthree\nfour\n")

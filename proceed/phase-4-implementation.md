@@ -64,6 +64,8 @@ If this harness can run subagents, dispatch these agents in parallel; if it cann
 - Implement each task directly in your own context (do not dispatch agents), cd-ing into the target worktree for each task
 - Compute each task's LessonSet before implementing it, exactly as in main mode, and follow the implementer's acknowledgement rule yourself
 
+**Rolling base check (REQ-747).** After each tier completes, once every agent of the tier has returned and before the next tier starts (subagent mode: after each task's commit), run the check in `proceed/phases-base-check.md` with `--phase 4` and that tier. Read that file and follow it. It merges base work that touches this REQ's paths between tiers only, never while an implementer runs (BR-6), and a conflict there is resolved or halts as that file says.
+
 **End-of-phase log**: After each tier completes, emit one line listing finished tasks with their target repos (e.g., `TASK-003 [api] ✓`) and any task-level failures (failed tasks are also written to `phase4.failedTasks`), then each finished task's lessons line (REQ-647 BR-10), recomputed from the state record so it says whether lessons landed while the task ran:
 
 ```sh

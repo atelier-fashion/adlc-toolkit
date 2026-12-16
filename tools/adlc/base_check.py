@@ -9,7 +9,7 @@ written here, never from the model's account (BR-10)::
 
     python3 tools/adlc/base_check.py check     --root WT --integration-branch IB --state FILE
                                                --phase {4,5,7} [--tier N] [--no-fetch]
-                                               [--ahead-path PATH ...]
+                                               [--unattended] [--ahead-path GLOB ...]
     python3 tools/adlc/base_check.py resolved  --root WT --integration-branch IB --state FILE
                                                --phase P [--tier N] --file PATH ...
                                                --resolved-by {runner,user} --strategy S
@@ -21,8 +21,10 @@ written here, never from the model's account (BR-10)::
 ``check`` exit codes: 0 ``none`` or ``merged-base``; 1 ``conflict`` (a merge is left in
 progress for the caller to resolve, then ``resolved`` or ``abort``); 3 ``setup-error``
 (recorded; the run continues, BR-8); 4 ``blocked`` (an in-flight REQ ranked ahead owns
-a conflicting path, BR-5, or the conflict is at Phase 7, BR-6); 2 a usage error or an
-unreadable state file. ``resolved`` exits 0 when it recorded the resolution and 1 when
+a conflicting path, BR-5, or the conflict is at Phase 7 in a solo run, BR-6); 2 a usage
+error or an unreadable state file. ``--unattended`` (a ``/sprint`` runner) makes a Phase-7
+conflict a ``conflict`` like any other, and ``resolved`` then accepts only the bounded
+``both-sides-append`` strategy there (BR-6, BUG-207). ``resolved`` exits 0 when it recorded the resolution and 1 when
 the resolution does not check out (nothing is recorded). ``abort`` and ``footprint``
 exit 0. The first stdout line is always the verdict, ``base-check: <word> …``.
 
@@ -33,6 +35,7 @@ library only.
 
 import argparse
 import datetime
+import fnmatch
 import json
 import os
 import re
@@ -234,9 +237,9 @@ def cmd_check(args):
         return EXIT_OK
     if rc != 1 or not paths:
         return setup_error(f"adlc_trial_merge returned {rc}", rc)
-    ahead = set(args.ahead_path or ())
-    owned = [p for p in paths if p in ahead]
-    if owned or args.phase == 7:
+    ahead = [a for a in (args.ahead_path or ()) if a]
+    owned = [p for p in paths if any(fnmatch.fnmatchcase(p, a) for a in ahead)]
+    if owned or (args.phase == 7 and not args.unattended):
         reason = "in-flight" if owned else "phase-7-conflict"
         append(args.state, "baseChecks", entry(args, "blocked", base_sha, rc, paths, reason=reason,
                                                fetched=fetched))
@@ -279,6 +282,9 @@ def cmd_resolved(args):
     rc, out, _ = _git(root, "rev-parse", "HEAD^2")
     if rc != 0 or out.strip() != base_sha:
         problems.append(f"HEAD is not a merge of origin/{ib} ({(base_sha or '?')[:12]})")
+    if args.phase == 7 and args.strategy != "both-sides-append":
+        problems.append("a Phase-7 conflict may be resolved only by the bounded keep-both rule "
+                        "(--strategy both-sides-append, BR-6); anything else halts")
     for path in args.file:
         lines = _markers(root, path)
         if lines:
@@ -401,6 +407,7 @@ def _parser(verb):
     p.add_argument("--tier", type=int)
     if verb == "check":
         p.add_argument("--no-fetch", action="store_true")
+        p.add_argument("--unattended", action="store_true")
         p.add_argument("--ahead-path", action="append")
     else:
         p.add_argument("--file", action="append")

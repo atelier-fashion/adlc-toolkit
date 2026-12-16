@@ -1,7 +1,7 @@
 ---
 id: TASK-421
 title: "Pipeline text: the base-check companion, its four call points, halt #3 and the baseChecks key"
-status: draft
+status: complete
 parent: REQ-747
 created: 2026-12-16
 updated: 2026-12-16
