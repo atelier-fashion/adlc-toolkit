@@ -72,18 +72,41 @@ A brief that fails any item fails validation, and the report names each missing 
 - [ ] No architectural conflicts with other in-progress requirements
 
 #### Validating Tasks
-- [ ] Every task has valid frontmatter (id, title, status, parent, created, updated, dependencies)
-- [ ] Tasks form a valid DAG — no circular dependencies (including cross-repo dependencies)
-- [ ] Every acceptance criterion from the requirement is covered by at least one task
-- [ ] Each task lists specific files to create/modify
+
+**The mechanical items are decided by code (REQ-746).** Run the task lint first. It is the
+same engine `/architect` Step 4.6 runs before it returns, so the two cannot disagree, and it
+runs from ToolkitRoot, never a copy in the tree under check (LESSON-718). `<requirement.md>`
+is the REQ's spec:
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/task_lint.py" lint --spec "<requirement.md>"
+```
+
+Report every `BLOCKER` line as a **Blocker** and every `WARNING` line as a **Warning**,
+verbatim, and each `note:` line as **Info**. Exit 1 means at least one blocker; exit 2
+(`task-lint: error — …`) is itself a Blocker, "the task lint could not run", never a pass.
+Do not re-check by hand what it decides, and do not soften a line it printed: it reads
+task frontmatter as the pipeline does (an unparseable or repeated line, a missing key, an
+`id` or `parent` that does not match), dependency ids and cycles (cross-repo edges
+included), that each task lists files under `## Files to Create/Modify`, cross-repo
+`repo:` values, the `## Shared Contracts` names each task cites in `contracts:`, and, as
+warnings, BR/AC obligation coverage, benign paths, more than 3 dependencies, a task set
+with no task on the primary, `## Files` coverage and a missing Shared Contracts section.
+
+Then the judgement items, which stay with you:
+- [ ] Every acceptance criterion from the requirement is covered by at least one task (the work, not only a citation)
 - [ ] Tasks are appropriately scoped (not too large, not too granular)
 - [ ] Test requirements are included in task acceptance criteria
-- [ ] Dependencies reference valid task IDs
+- [ ] Every value two or more tasks share is in `## Shared Contracts`, spelled as the code will write it
 
 **Verification obligations (REQ-595)** — three checks over the task set's
 `## Verification` blocks (shape defined in `.adlc/templates/task-template.md`).
 Read the REQ's rules at run time; never carry a copy of them here, because an
-enumeration in a skill rots the moment a spec changes.
+enumeration in a skill rots the moment a spec changes. The task lint above decides
+the first two and prints them as `WARNING … coverage` and `WARNING … benign-path`
+lines; the rules below say what they mean. The third needs a runner's output, so it
+stays here.
 
 A task file with **no** `## Verification` section is valid. Its absence is
 reported by the coverage check below, not treated as a malformed task.
@@ -141,11 +164,8 @@ separate follow-up REQ. The two advisory checks share a posture on purpose — b
 are obligation-shape judgments, and a mixed gate where one new shape check blocks
 and the other does not is incoherent to anyone reading the output.
 
-**Cross-repo tasks** — only applies if `.adlc/config.yml` in the primary repo declares more than one entry under `repos:`. Skip these checks in single-repo mode.
-- [ ] Every task has a `repo:` field in its frontmatter
-- [ ] Every `repo:` value matches an id declared in `.adlc/config.yml` under `repos:`
+**Cross-repo tasks** — only applies if `.adlc/config.yml` in the primary repo declares more than one entry under `repos:`. Skip these checks in single-repo mode. The task lint decides that every task has a `repo:` naming a declared id (Blocker), and warns when no task targets the primary; a warning there passes when a follow-up confirms the primary needs no code changes. These stay with you:
 - [ ] No task modifies files outside its declared `repo:` — all paths under "Files to Create/Modify" live in that repo
-- [ ] At least one task targets the primary repo (even if just spec/doc updates) OR a follow-up confirms the primary needs no code changes
 - [ ] Cross-repo dependencies make sense (e.g., a frontend task depending on a backend task, not the reverse)
 
 #### Validating Implementation
@@ -168,7 +188,7 @@ and the other does not is incoherent to anyone reading the output.
 ### Step 3: Report Results
 1. Display validation results as a checklist with pass/fail for each item
 2. Categorize issues by severity:
-   - **Blocker**: Must fix before advancing (e.g., missing acceptance criteria, circular deps, a vacuous verification run)
+   - **Blocker**: Must fix before advancing (e.g., missing acceptance criteria, a task lint `BLOCKER` line such as a circular dependency, a task lint that could not run, a vacuous verification run)
    - **Warning**: Should fix but won't block (e.g., vague wording, missing edge case, unmapped BR/AC obligations, a detector rule with no benign path)
    - **Info**: Suggestions for improvement
 

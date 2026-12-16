@@ -140,7 +140,7 @@ EXCISED = {
         "before launch, as Step 0 item 4 says for a sprint run; an absent verdict never blocks"),
     "agents/test-auditor.md#1": (
         "an example search, not a step: run `find` yourself with the scope and name filled in"),
-    "validate/SKILL.md#2": (
+    "validate/SKILL.md#3": (
         "the standalone acknowledgement check: inside a pipeline, Phase 5 Step B runs it"),
     "wrapup/SKILL.md#5": _TRANSCRIPT,
     "wrapup/SKILL.md#6": _TRANSCRIPT,
@@ -1324,6 +1324,8 @@ TOOLKIT_EXECUTABLES = {
 #: (REQ-743: the full-suite gate runs git and the suites' runners).
 TOOLKIT_SCRIPTS_BY_PATH = {
     "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
+    # REQ-746: the task lint and the Phase-4 tier check (`git merge-base`, `git diff`).
+    "tools/adlc/task_lint.py": ("tools/adlc/task_lint.py",),
 }
 _TOOLKIT_SCRIPT_WORD = re.compile(r'^"?\$\{?ADLC_TOOLKIT_ROOT\}?/([A-Za-z0-9_./-]+)"?$')
 #: A deny-tier spelling in a toolkit executable that is reach, with why: the exact command,

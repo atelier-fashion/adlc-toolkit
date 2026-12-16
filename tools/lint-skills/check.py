@@ -42,6 +42,10 @@ order:
   ``RELEASING.md`` (``BUILTIN_COLLISION_SURFACES``), no instruction-style bare
   ``/<name>`` for a name in ``BUILTIN_COLLISION_NAMES`` unless the line also
   carries ``/adlc:<name>``.
+* ``check_architect_preflight`` — ``architect-preflight`` (REQ-746) — ``/architect`` runs
+  ``task_lint.py lint`` before Steps 5 and 6, gated on its exit code and at most three
+  runs; ``/validate``'s "Validating Tasks" runs the same fence; Phase 3 still invokes
+  ``/validate``.
 * ``check_retrieval_status_parity`` (BUG-194) — no REQ status a lifecycle skill
   writes is excluded from ``/spec`` retrieval.
 * ``check_lesson_rules_parity`` (REQ-646 BR-4) — ``/wrapup``'s and
@@ -5442,6 +5446,8 @@ def run(root: Path) -> tuple[list[Finding], int]:
     findings.extend(check_exit_class_vocabulary(root))
     findings.extend(check_hook_sources(root))
     findings.extend(check_retired_settings_template(root))
+    # Per-root (REQ-746 BR-2, BR-3, BR-10): the task-lint preflight and the tier check.
+    findings.extend(check_architect_preflight(root))
     # Per-root (REQ-656 BR-11, BR-17): the README's loss tables against the adapters.
     findings.extend(check_harness_loss_tables(root))
     # Per-root (REQ-672 BR-1, BR-10, BR-11): the README's first screen and the newcomer pages.
@@ -6811,6 +6817,103 @@ def check_retired_settings_template(root: Path) -> list[Finding]:
                     f"names the deleted {RETIRED_SETTINGS_TEMPLATE}; the project allowlist "
                     "is rendered from templates/permissions.yml by `adlc harness render "
                     "--harness claude` (REQ-657 BR-6)"))
+    return findings
+
+
+# ---------------------------------------------------------------------------
+# REQ-746: the task-lint preflight and the Shared Contracts tier check
+# ---------------------------------------------------------------------------
+ARCHITECT_PREFLIGHT_CHECK = "architect-preflight"
+#: The engine call each site's fence must make, by its whole-token spelling.
+TASK_LINT_CALL = '/tools/adlc/task_lint.py" lint --spec'
+TIER_CHECK_CALL = '/tools/adlc/task_lint.py" tier-check --root'
+
+
+def _sh_fences(lines: list[str]) -> list[tuple[int, str]]:
+    """``(first_line_number, body)`` of each ```` ```sh ```` fence, matched at line start
+    (LESSON-404): a mention of the call in prose is not a fence that makes it."""
+    out, start, body = [], None, []
+    for number, line in enumerate(lines, start=1):
+        if start is None and line.strip() == "```sh":
+            start, body = number, []
+        elif start is not None and line.strip() == "```":
+            out.append((start, "\n".join(body)))
+            start = None
+        elif start is not None:
+            body.append(line)
+    return out
+
+
+def _heading_lines(lines: list[str], prefix: str) -> list[int]:
+    return [n for n, line in enumerate(lines, start=1) if line.startswith(prefix)]
+
+
+def _section_text(lines: list[str], at: int) -> str:
+    """The text of the ``###``-or-higher section that holds line ``at``."""
+    begin = max([n for n in _heading_lines(lines, "#") if n <= at] or [1])
+    end = min([n for n in _heading_lines(lines, "#") if n > begin] or [len(lines) + 1])
+    return "\n".join(lines[begin - 1:end - 1])
+
+
+def check_architect_preflight(root: Path) -> list[Finding]:
+    """REQ-746 BR-2, BR-3, BR-5, BR-7, BR-8, BR-10 (AC-3): the pipeline runs the task lint and
+    the tier check as code. Inert outside the toolkit checkout (no ``architect/SKILL.md``);
+    once armed, a site that lost its fence or its gate is a finding, never a skip
+    (LESSON-019)."""
+    if not (root / "architect" / "SKILL.md").is_file():
+        return []
+    findings: list[Finding] = []
+
+    def read(rel: str) -> list[str] | None:
+        try:
+            return (root / rel).read_text(encoding="utf-8").splitlines()
+        except OSError:
+            findings.append(Finding(rel, 1, ARCHITECT_PREFLIGHT_CHECK, "missing: REQ-746 reads it"))
+            return None
+
+    def fence_with(lines: list[str], call: str) -> int | None:
+        return next((n for n, body in _sh_fences(lines) if call in body), None)
+
+    arch = read("architect/SKILL.md")
+    if arch is not None:
+        at = fence_with(arch, TASK_LINT_CALL)
+        step5 = (_heading_lines(arch, "### Step 5:") or [0])[0]
+        step6 = (_heading_lines(arch, "### Step 6:") or [0])[0]
+        if at is None:
+            findings.append(Finding("architect/SKILL.md", 1, ARCHITECT_PREFLIGHT_CHECK,
+                                    "no fence runs `task_lint.py lint` (REQ-746 BR-2)"))
+        else:
+            if not step5 or not step6 or not at < step5 < step6:
+                findings.append(Finding("architect/SKILL.md", at, ARCHITECT_PREFLIGHT_CHECK,
+                                        "the task-lint fence must come before `### Step 5:` and "
+                                        "`### Step 6:` (REQ-746 BR-2)"))
+            section = _section_text(arch, at)
+            for needle, why in (("exit code", "gates on the exit code"),
+                                ("at most three", "bounds the runs at three")):
+                if needle not in section:
+                    findings.append(Finding("architect/SKILL.md", at, ARCHITECT_PREFLIGHT_CHECK,
+                                            f"the task-lint step no longer {why} (REQ-746 BR-2)"))
+        joined = "\n".join(arch)
+        for needle in ("**`## Shared Contracts`** (always)", "None — no value crosses a task boundary."):
+            if needle not in joined:
+                findings.append(Finding("architect/SKILL.md", 1, ARCHITECT_PREFLIGHT_CHECK,
+                                        f"Step 3 no longer says `{needle}` (REQ-746 BR-5)"))
+    validate = read("validate/SKILL.md")
+    if validate is not None:
+        at = fence_with(validate, TASK_LINT_CALL)
+        heading = (_heading_lines(validate, "#### Validating Tasks") or [0])[0]
+        nxt = min([n for n in _heading_lines(validate, "#### ") if n > heading] or [len(validate) + 1])
+        if at is None or not heading < at < nxt:
+            findings.append(Finding("validate/SKILL.md", at or 1, ARCHITECT_PREFLIGHT_CHECK,
+                                    "\"Validating Tasks\" does not run the same `task_lint.py lint` "
+                                    "fence (REQ-746 BR-3)"))
+    phases = read("proceed/phases-1-3-validation.md")
+    if phases is not None:
+        heading = (_heading_lines(phases, "### Phase 3") or [0])[0]
+        if not heading or "invoke the `/validate` skill" not in _section_text(phases, heading + 1):
+            findings.append(Finding("proceed/phases-1-3-validation.md", heading or 1,
+                                    ARCHITECT_PREFLIGHT_CHECK,
+                                    "Phase 3 no longer invokes `/validate` in full (REQ-746 BR-10)"))
     return findings
 
 

@@ -1,7 +1,7 @@
 ---
 id: TASK-403
 title: "/architect runs the lint preflight and writes Shared Contracts; /validate runs the same fence; census and lint check"
-status: draft
+status: complete
 parent: REQ-746
 created: 2026-12-16
 updated: 2026-12-16

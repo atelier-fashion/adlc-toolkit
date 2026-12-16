@@ -69,14 +69,24 @@ Before proceeding, verify that `.adlc/context/architecture.md` and `.adlc/contex
    in the worktree) and treat it as the baseline to design around: tasks extend or correct that code
    rather than discard it, and the escalation's trigger names the line it crossed.
 
-### Step 3: Design Architecture (if needed)
-1. If the requirement involves new architectural decisions, create `.adlc/specs/REQ-xxx-*/architecture.md`
+### Step 3: Design Architecture
+1. Create `.adlc/specs/REQ-xxx-*/architecture.md`. Every REQ gets one, because it holds the Shared Contracts below (REQ-746 BR-5); a REQ with no new architectural decision gets a short one: its approach in a paragraph and the section.
 2. Document:
    - **Approach**: High-level design and rationale
    - **Data model changes**: New Firestore collections/fields, GCS metadata
    - **API changes**: New or modified endpoints
    - **Service layer**: New or modified services
    - **Key decisions**: ADRs with rationale (follow the style in `.adlc/context/architecture.md`)
+   - **`## Files`** (optional): one bullet per file the REQ creates or modifies, its path in backticks first. The task lint warns about a path here that no task lists.
+   - **`## Shared Contracts`** (always): every value two or more tasks produce or consume, spelled exactly as the code must write it — a severity scale, a status or blocked-reason token, a state or JSON key, a CLI flag, a verdict line. Implementers see only their own task, so a value with no entry here gets spelled differently by different tasks (REQ-740). Write one table:
+
+     ```markdown
+     | name | kind | values | producers | consumers |
+     |------|------|--------|-----------|-----------|
+     | `severity-scale` | enum | `Critical`, `Major`, `Minor` | TASK-012 | TASK-013, TASK-014 |
+     ```
+
+     `name` is lowercase letters, digits and hyphens; `kind` is one of `enum`, `token`, `key`, `flag`, `schema`, `format`; each value sits in its own backticks, exactly as written in code; producers and consumers are TASK ids. List the spellings that can drift, as they are written where they are used, and keep them distinctive: Phase 4's tier check drops case, `-`, `_`, spaces and a trailing `s` when it compares, so a common word listed as a value (`lint`, `--spec`) turns its ordinary uses into variants. When no value crosses a task boundary, write the heading and the one line `None — no value crosses a task boundary.`
 3. Propose any additions to `.adlc/context/architecture.md` with rationale
 
 ### Step 4: Break Into Tasks
@@ -87,7 +97,7 @@ Before proceeding, verify that `.adlc/context/architecture.md` and `.adlc/contex
    - **Cross-repo mode** (config has siblings): **every task MUST declare a `repo:` field** naming one of the ids under `repos:`. Group files by repo — a single task should not modify files in multiple repos. If a piece of work spans repos (e.g., an API contract change requires matching backend and frontend edits), split it into at least two tasks with an explicit dependency between them.
 4. Create `TASK-xxx-description.md` for each task using the template from `.adlc/templates/task-template.md`
 5. Each task must specify:
-   - **Frontmatter**: id, title, status (`draft`), parent REQ, created/updated dates, dependencies, `repo:` (required in cross-repo mode)
+   - **Frontmatter**: id, title, status (`draft`), parent REQ, created/updated dates, dependencies, `repo:` (required in cross-repo mode), and `contracts:`, an inline list of the Shared Contracts names the task produces or consumes (omit it when there are none). `dependencies` and `contracts` are inline lists (`[TASK-012]`), never block lists: the pipeline's frontmatter reader does not read a block list
    - **Description**: What this task accomplishes
    - **Files to Create/Modify**: Specific file paths with descriptions of changes — all paths must live in the task's target repo
    - **Acceptance Criteria**: Concrete, testable criteria
@@ -183,6 +193,23 @@ make visible.
 genuinely nothing to declare may omit the section — it stays valid, and `/validate`
 reports the gap as an advisory finding rather than blocking. Do not emit an empty
 table.
+
+### Step 4.6: Task-Lint Preflight (REQ-746)
+
+Before the footprint publish and Step 6, run the mechanical task checks as code. `/validate` runs the same engine in Phase 3, so a task set that passes here does not fail Phase 3 on a mechanical item. The engine, `tools/adlc/task_lint.py`, checks frontmatter (read as the pipeline reads it), dependency ids and cycles, file lists, cross-repo `repo:` values and the Shared Contracts each task names in `contracts:` as blockers, and BR/AC coverage, benign paths, the dependency budget and `## Files` coverage as warnings. It runs from ToolkitRoot, never a copy in the tree under check (LESSON-718). `<spec>` is the REQ's `requirement.md`:
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/task_lint.py" lint --spec "<spec>"
+```
+
+Decide by the exit code, never by your reading of the lines (LESSON-616):
+
+- **Exit 0** (`task-lint: pass …`): continue to Step 5. Fix the `WARNING` lines you can; they do not block.
+- **Exit 1** (`task-lint: blocked …`): fix every `BLOCKER` line in the task files or `architecture.md`, then run the fence again.
+- **Exit 2** (`task-lint: error — …`): the lint could not run; correct what the line names and run it again. It is never a pass.
+
+Run it **at most three times** in all. After a run that exits 0, continue. If the third run still exits 1 or 2, continue with the remaining `BLOCKER` lines listed in Step 7's report: under `/proceed`, Phase 3's `/validate` reports them again through its own three-attempt loop. Never return as clean while the last run did not exit 0.
 
 ### Step 5: Publish the File Footprint to the Draft PR(s) (REQ-483 BR-4 / REQ-484)
 
@@ -383,7 +410,7 @@ this skill writes must remain retrievable by `/spec` Step 1.6 (BUG-194).
 2. Update the `updated` date
 
 ### Step 7: Present for Review
-1. Display the architecture decisions (if any)
+1. Display the architecture decisions (if any), and Step 4.6's last verdict line with any `BLOCKER` lines it left
 2. Display the task breakdown as a dependency graph
 3. Summarize the implementation plan
 4. Remind the user to run `/validate` before starting implementation
@@ -402,5 +429,7 @@ this skill writes must remain retrievable by `/spec` Step 1.6 (BUG-194).
 - [ ] Every obligation's `kind` matches its task's surface, and no framework name is
       hardcoded — the artifact shape comes from the repo's declared `stack:` or its
       observed test layout
+- [ ] Step 4.6's task lint exited 0 on its last run (at most three runs), or Step 7 lists its remaining `BLOCKER` lines
+- [ ] `architecture.md` has `## Shared Contracts`, and every task that produces or consumes a listed value names it in `contracts:`
 - [ ] No task has more than 3 dependencies
 - [ ] In cross-repo mode: every task has a `repo:` field naming a valid repo id from `.adlc/config.yml`, and all files in that task live in that repo
