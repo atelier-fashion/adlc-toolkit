@@ -35,6 +35,12 @@ runner          selector                   test ID
 A runner the registry does not know is ``command``: it has no per-test baseline, and a
 failing ``command`` suite is always reported as a new failure (BR-8).
 
+A test ID names the test, never what it printed. A pytest ID stops before `` - ``; a
+``run-sh`` ``<check>`` stops before the line's first diagnostic parenthetical, such as
+`` (= …)``, `` (expected …``, `` (got …`` or `` (<label>: …``, and a ``mktemp``
+directory left in it reads ``<root>/<prefix>.XXXXXX``, so a check's pass and failure
+lines share one ID and a temp path never makes it new (BUG-337, ``runsh_check_name``).
+
 Suites and TestMap (BR-4)
 -------------------------
 Suites are discovered in the tree under check (a ``tests`` directory holding
@@ -240,12 +246,54 @@ def parse_tap(text, file_label):
 _RUNSH_HEADER = re.compile(r"^--- (\S+): (\S+) ---$")
 _RUNSH_LINE = re.compile(r"^(PASS|FAIL): (.*)$")
 
+#: Where a harness line's diagnostics start (BUG-337). Harnesses print a check's name
+#: and then, in parentheses, what it saw: ``check()`` prints ``<name> (= <actual>)`` on a
+#: pass and ``<name> (expected '<want>', got '<actual>')`` on a failure, and other
+#: helpers print ``(got: …)``, ``(no '…' in: …)``, ``(missing '…' in: …)``,
+#: ``(found '…')``, ``(rc=…)``, ``(<label>: …)``, or a measured value such as ``(1s)`` or
+#: ``(200, 201)``. Those values can hold a ``mktemp`` path or vary between runs, so they
+#: never belong in a test ID. A parenthetical that is part of a name,
+#: ``(ADR-3)`` or ``(inconsistent pair)``, opens with none of these and is kept.
+_RUNSH_DIAG = re.compile(
+    r" \((?:[0-9]|= |expected\b|got\b|no '|missing '|found '|rc\b"
+    r"|[A-Za-z_][\w-]*(?: [a-z]+)?(?:=(?!\))|: ))")
+
+
+#: The temp roots ``mktemp`` writes under: ``/tmp`` and macOS's per-user ``T`` directory.
+_TMP_ROOTS = r"(?:/private)?/tmp|(?:/private)?/var/folders/[^/\s]+/[^/\s]+/T"
+
+
+def _mask_mktemp(name):
+    """``<root>/<prefix>.<random>`` → ``<root>/<prefix>.XXXXXX``: a check that names its
+    ``mktemp`` directory (``…_contained: /tmp/adlc-hooks.kmF1Ht/…``) keeps one ID."""
+    roots = _TMP_ROOTS
+    tmpdir = os.environ.get("TMPDIR", "").rstrip("/")
+    if tmpdir:
+        roots += "|" + re.escape(tmpdir)
+    return re.sub(rf"((?:{roots})/[\w-]+(?:\.[\w-]+)*?\.)[A-Za-z0-9]{{6,}}(?![\w.-])",
+                  r"\1XXXXXX", name)
+
+
+def runsh_check_name(text):
+    """A ``PASS:``/``FAIL:`` line's check name: its text up to the first diagnostic,
+    with any ``mktemp`` directory in it masked.
+
+    A check's pass line and failure line then give it one ID, and a value its failure
+    prints (a ``/tmp`` path, a count) cannot make it a new test on every run (BUG-337).
+    """
+    text = text.strip()
+    m = _RUNSH_DIAG.search(text)
+    name = text[:m.start()].rstrip() if m else text
+    return _mask_mktemp(name or text)
+
 
 def parse_run_sh(text, shell=None, harness=None, rc=0):
     """``PASS: <check>`` / ``FAIL: <check>`` lines → ``<shell>:<harness>:<check>`` IDs.
 
     With ``shell`` and ``harness`` the text is one harness's output; without them it
     is ``run.sh``'s, whose ``--- <shell>: <harness> ---`` headers name each block.
+    ``<check>`` is the line's text up to its diagnostics (``runsh_check_name``), so the
+    same check has the same ID whether it passes or fails, on every run (BUG-337).
     A harness that exits non-zero with no ``FAIL:`` line fails as ``<shell>:<harness>``.
     """
     res = Result()
@@ -261,11 +309,12 @@ def parse_run_sh(text, shell=None, harness=None, rc=0):
         m = _RUNSH_LINE.match(line)
         if not m or cur[1] is None:
             continue
-        tid = f"{cur[0]}:{cur[1]}:{m.group(2).strip()}"
+        tid = f"{cur[0]}:{cur[1]}:{runsh_check_name(m.group(2))}"
         if m.group(1) == "FAIL":
             res.failing.add(tid)
+            res.passing.discard(tid)
             failed_blocks.add(cur)
-        else:
+        elif tid not in res.failing:
             res.passing.add(tid)
     res.ran = len(res.failing | res.passing)
     if rc != 0 and harness is not None and (shell, harness) not in failed_blocks:
