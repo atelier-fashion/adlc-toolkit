@@ -7,7 +7,7 @@ created: 2026-12-16
 updated: 2026-12-16
 repo: adlc-toolkit
 dependencies: [TASK-401]
-contracts: [tier-verdict, finding-line-kind, lint-cli, state-integration-branch]
+contracts: [tier-verdict, finding-line-kind, lint-cli, state-integration-branch, tier-check-schema]
 tier: 2
 ---
 

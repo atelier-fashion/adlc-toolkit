@@ -57,6 +57,7 @@ serial Phase 4 (BR-9).
 | `contracts-key` | key | `contracts:` | TASK-400 | TASK-403 |
 | `contracts-heading` | format | `## Shared Contracts`, `None — no value crosses a task boundary.` | TASK-400 | TASK-403 |
 | `state-integration-branch` | key | `integrationBranch` | TASK-404 | TASK-405 |
+| `tier-check-schema` | schema | `TIER_CHECK` | TASK-405 | TASK-405 |
 
 ## Components
 
