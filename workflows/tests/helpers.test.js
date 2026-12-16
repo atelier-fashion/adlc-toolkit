@@ -3406,6 +3406,138 @@ test('an open question is redacted and bounded wherever it goes (REQ-740 Phase 5
   assert.ok(!callOf(rt, /phase1-adversary-fix$/).prompt.includes(secret));
 });
 
+// BUG-335: every field the adversary writes is redacted and cut before it reaches
+// another leaf's prompt, the record leaf's included (LESSON-917). The values are
+// made up, shaped to match the credential chain (LESSON-949).
+const BUG335_SHAPES = [
+  (c) => `ghp_${c.repeat(36)}`,
+  (c) => `sk-${c.repeat(24)}`,
+  (c) => `Bearer ${c.repeat(24)}`,
+  (c) => `GITHUB_TOKEN=${c.repeat(24)}`,
+  (c) => `STRIPE_API_KEY="${c.repeat(24)}"`,
+];
+// [credential, the run of it that must never appear]
+function bug335Secret(i) {
+  const c = 'abcdefghijklmnopqrstuvwxyz'[i];
+  return [BUG335_SHAPES[i % BUG335_SHAPES.length](c), c.repeat(24)];
+}
+function bug335Reply() {
+  const secrets = [];
+  const s = (text) => {
+    const [cred, run] = bug335Secret(secrets.length);
+    secrets.push(run);
+    return `${text} ${cred} ${text}`;
+  };
+  const f = (severity, rule) => ({ severity, confidence: 'high', location: s(rule), breakScenario: s('It breaks:'),
+    refutationAttempt: s('I tried:') });
+  const reply = {
+    verdict: 'found problems',
+    findings: [f('major', 'BR-1'), f('critical', 'BR-2'), f('minor', 'AC-1')],
+    coverage: {
+      lensesRun: [s('spec')],
+      lensesSkipped: [{ lens: s('plan'), reason: s('no plan yet') }],
+      rules: [{ rule: 'BR-1', status: 'attacked' }, { rule: 'BR-2', status: 'attacked' },
+        { rule: 'AC-1', status: 'not-attacked', reason: s('out of reach') }],
+    },
+  };
+  return { reply, secrets };
+}
+
+test('BUG-335: no credential the adversary writes, in any field, reaches another prompt', async () => {
+  const { reply, secrets } = bug335Reply();
+  assert.equal(secrets.length, 13, 'one credential in every free-text field');
+  assert.notEqual(attackReply(reply), null, 'the reply is one record accepts');
+  const rt = engineRuntime({ answer: script([
+    [/phase1-adversary$/, reply],
+    [/phase1-adversary-plan$/, { proposals: [{ ref: 'A1', disposition: 'open-question', note: 'a product choice' },
+      { ref: 'A2', disposition: 'declined', note: 'BR-2 covers it.' }, { ref: 'A3', disposition: 'deferred', note: 'cosmetic' }] }],
+    [/phase1-arbiter$/, { verdicts: [av('A2', 'upheld', 'Critical')], observations: [] }],
+    [/phase1-arbiter-record$/, { status: 'ok', declined: [] }],
+    [/phase1-adversary-fix$/, { status: 'questions', specChanged: true }],
+  ]) });
+  const { term } = await runTo(rt);
+  assert.equal(term.reason, 'adversary-questions');
+  const labels = labelsOf(rt);
+  for (const l of ['phase1-adversary-record', 'phase1-adversary-plan', 'phase1-adversary-propose', 'phase1-arbiter',
+    'phase1-arbiter-record', 'phase1-adversary-fix']) assert.ok(labels.includes(l), l);
+  for (const call of rt.calls.filter((c) => !/phase1-adversary$/.test(c.label))) {
+    for (const run of secrets) assert.ok(!call.prompt.includes(run), `${call.label} carries ${run.slice(0, 4)}…`);
+  }
+  for (const run of secrets) {
+    assert.ok(!JSON.stringify(term).includes(run));
+    assert.ok(!rt.logs.some((l) => l.includes(run)));
+  }
+  // The record leaf still hands `record` a reply it accepts, with every field there,
+  // in the form `record` stores it (decision recorded in BUG-335's root cause).
+  const recP = callOf(rt, /phase1-adversary-record$/).prompt;
+  const line = recP.split('\n').find((l) => l.startsWith('{"verdict"'));
+  const written = JSON.parse(line);
+  assert.deepEqual(written, helpers.attackStoredReply(attackReply(reply)));
+  assert.notEqual(attackReply(written), null);
+  assert.equal(written.findings.length, 3);
+  assert.ok(written.findings.every((x) => x.location.includes('[REDACTED]') && x.breakScenario.includes('[REDACTED]')
+    && x.refutationAttempt.includes('[REDACTED]')));
+  assert.equal(written.coverage.rules[2].reason, 'out of reach [REDACTED] out of reach');
+  // Idempotent, so `record` stores the same text from this copy as from the raw reply.
+  assert.deepEqual(helpers.attackStoredReply(written), written);
+  // An open question carries no control or bidi-format character (review fix).
+  const q = helpers.attackRedact('Who may purge\u001b[2J\u0000 the\u202e log\u2066 now\u0085?');
+  assert.equal(q, 'Who may purge 2J the log now ?');
+  // The fix prompt's location is cut as the report prints it.
+  assert.ok(callOf(rt, /phase1-adversary-fix$/).prompt.includes('"location":"BR-1 [REDACTED] BR-1"'));
+});
+
+test('BUG-335: the ATTACK schema and attackReply bound every string the adversary writes', () => {
+  const { ATTACK_WORD_MAX, ATTACK_FIELD_MAX, ATTACK_TEXT_MAX } = helpers;
+  // Every string in the schema is closed by an enum, a pattern or a maxLength.
+  const open = [];
+  const walk = (node, at) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'string' && !node.enum && !node.pattern && typeof node.maxLength !== 'number') open.push(at);
+    for (const [k, v] of Object.entries(node.properties || {})) walk(v, `${at}.${k}`);
+    if (node.items) walk(node.items, `${at}[]`);
+  };
+  walk(ATTACK, 'reply');
+  assert.deepEqual(open, []);
+  // A deep copy each time: attacked() shares RT_COVERAGE, which the cases change.
+  const base = () => JSON.parse(JSON.stringify(attacked(af('major', 'BR-1', 'Who may delete is never said.'))));
+  const cases = {
+    severity: [(r, n) => { r.findings[0].severity = 'major'.padEnd(n); }, ATTACK_WORD_MAX],
+    confidence: [(r, n) => { r.findings[0].confidence = 'high'.padEnd(n); }, ATTACK_WORD_MAX],
+    location: [(r, n) => { r.findings[0].location = 'x'.repeat(n); }, ATTACK_FIELD_MAX],
+    breakScenario: [(r, n) => { r.findings[0].breakScenario = 'x'.repeat(n); }, ATTACK_TEXT_MAX],
+    refutationAttempt: [(r, n) => { r.findings[0].refutationAttempt = 'x'.repeat(n); }, ATTACK_TEXT_MAX],
+    lensesRun: [(r, n) => { r.coverage.lensesRun = ['x'.repeat(n)]; }, ATTACK_FIELD_MAX],
+    'lensesSkipped.lens': [(r, n) => { r.coverage.lensesSkipped = [{ lens: 'x'.repeat(n), reason: 'r' }]; }, ATTACK_FIELD_MAX],
+    'lensesSkipped.reason': [(r, n) => { r.coverage.lensesSkipped = [{ lens: 'l', reason: 'x'.repeat(n) }]; }, ATTACK_FIELD_MAX],
+    'rules.reason': [(r, n) => { r.coverage.rules = [{ rule: 'BR-1', status: 'not-attacked', reason: 'x'.repeat(n) }]; }, ATTACK_FIELD_MAX],
+  };
+  for (const [what, [set, max]] of Object.entries(cases)) {
+    const at = base();
+    set(at, max);
+    assert.deepEqual(schemaErrors(ATTACK, at), [], `${what} at its bound`);
+    assert.notEqual(attackReply(at), null, `${what} at its bound`);
+    const past = base();
+    set(past, max + 1);
+    assert.ok(schemaErrors(ATTACK, past).some((e) => /maxLength/.test(e)), `${what} past its bound`);
+    assert.equal(attackReply(past), null, `${what} past its bound`);
+  }
+  // What a prompt carries is cut well inside the bounds: record's own cuts.
+  const long = attacked({ ...af('major', 'x'.repeat(ATTACK_FIELD_MAX), 'y'.repeat(ATTACK_TEXT_MAX)),
+    refutationAttempt: 'z'.repeat(ATTACK_TEXT_MAX) });
+  const [stored] = helpers.attackStoredFindings(attackReply(long).findings);
+  assert.equal(stored.location.length, 200);
+  assert.equal(stored.breakScenario.length, helpers.ATTACK_PROSE_LIMIT);
+  assert.equal(stored.refutationAttempt.length, helpers.ATTACK_PROSE_LIMIT);
+  // A field that reduces to nothing keeps the reply one record accepts.
+  const bare = helpers.attackStoredReply(attackReply({ verdict: 'found problems',
+    findings: [{ severity: 'minor', confidence: 'low', location: '<>', breakScenario: '**', refutationAttempt: '``' }],
+    coverage: { lensesRun: ['!'], lensesSkipped: [{ lens: '#', reason: '|' }], rules: [{ rule: 'BR-1', status: 'not-attacked', reason: '~' }] } }));
+  assert.notEqual(attackReply(bare), null);
+  assert.deepEqual(bare.findings[0], { severity: 'minor', confidence: 'low', location: '(no location)',
+    breakScenario: '(empty)', refutationAttempt: '(empty)' });
+});
+
 // ===========================================================================
 // REQ-742 — per-phase leaves: phase marks, the leaf tally and agentUsage.
 // ===========================================================================

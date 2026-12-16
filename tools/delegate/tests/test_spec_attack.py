@@ -1102,6 +1102,56 @@ def test_workflow_reply_check_parity():
                 (f["severity"], f["confidence"]) for f in w["findings"]]
 
 
+def test_workflow_prose_parity():
+    """BUG-335: the engine's ``attackProse`` is :func:`_prose` with no checker, as
+    ``arbiterFreeText`` is ``_free`` with none, so what the engine puts in a prompt is
+    what ``record`` stores. The credentials are made up (LESSON-949)."""
+    texts = ["Two owners (Ana and Ben) share a workspace; Ana's purge isn't checked? 50% + 1 = 2",
+             "STRIPE_API_KEY=fixture0value1not2real", 'GITHUB_TOKEN="gho_abc" and more', "Bearer " + "a" * 30,
+             "AKIA" + "B" * 16 + "!", "ghp_" + "c" * 40, "x" * 1600 + " sk-" + "d" * 30, "y" * 1490 + " sk-" + "e" * 30,
+             "plain <title> & `code` | **bold** # [link](u) ![img](u)", "a  b\tc\nd", "", "[REDACTED] kept",
+             "sk-" + "f" * 19, "caf\u00e9 \u2014 na\u00efve"]
+    got = _engine("const t = JSON.parse(process.argv[3]);"
+                  "process.stdout.write(JSON.stringify(t.map((x) => h.attackProse(x))));", json.dumps(texts))
+    assert got == [S._prose(t) for t in texts]
+    # Idempotent, so record stores the same text from the engine's copy, except where
+    # the cut split a marker: then only the split marker's bracket goes.
+    for g in got:
+        if g.endswith(S.RO.REDACTED[:-1]):
+            assert S._prose(g) == g[:-len(S.RO.REDACTED) + 1].rstrip() + " " + S.RO.REDACTED[1:-1]
+        else:
+            assert S._prose(g) == g
+    assert any(g.endswith(S.RO.REDACTED[:-1]) for g in got), "the split-marker edge is exercised"
+
+
+def test_workflow_stored_reply_parity():
+    """BUG-335: the reply the engine hands the record leaf is the reply ``record``
+    stores, field for field, and ``record`` accepts it and stores the same thing again:
+    redacting it in the prompt loses nothing the record keeps."""
+    cred = lambda c: "sk-" + c * 24  # noqa: E731
+    raw = _reply(_finding("Major", "BR-1 says %s here" % cred("a"), "it breaks with %s in it" % cred("b"),
+                          refutation="I tried GITHUB_TOKEN=%s" % ("c" * 24)),
+                 _finding("minor", "AC-1", "a typo; isn't it? (50%)"))
+    raw["coverage"]["lensesRun"].append("lens %s" % cred("d"))
+    raw["coverage"]["lensesSkipped"][0]["reason"] = "skipped: %s" % cred("e")
+    raw["coverage"]["rules"][1]["reason"] = "restates BR-1 <with> %s" % cred("f")
+    reply, problem = S.check_reply(json.loads(json.dumps(raw)))
+    assert problem is None
+    got = _engine("const r = JSON.parse(process.argv[3]);"
+                  "process.stdout.write(JSON.stringify(h.attackStoredReply(h.attackReply(r))));", json.dumps(raw))
+    strip = lambda fs: [{k: v for k, v in f.items() if k != "ref"} for f in fs]  # noqa: E731
+    assert got["verdict"] == reply["verdict"]
+    assert got["findings"] == strip(S.stored_findings(reply, None))
+    assert got["coverage"] == S.stored_coverage(reply["coverage"], None)
+    again, problem = S.check_reply(json.loads(json.dumps(got)))
+    assert problem is None, "record accepts the reduced reply"
+    assert S.stored_findings(again, None) == S.stored_findings(reply, None)
+    assert S.stored_coverage(again["coverage"], None) == S.stored_coverage(reply["coverage"], None)
+    text = json.dumps(got)
+    for c in "abcdef":
+        assert c * 24 not in text
+
+
 def test_workflow_plan_and_scope_parity():
     """A plan ``attackPlan`` passes is one :func:`proposal_problems` passes, and
     ``attackScope`` prints what :func:`scope_entries` prints for the same record."""
