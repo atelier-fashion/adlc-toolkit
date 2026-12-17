@@ -66,7 +66,7 @@ brief check ─► begin ─► size ──► sizer: dispatch ─► size-promp
    sizing, can never be applied (adversary A4). The `sizing` halt, like `brief`, may be
    asked while the record is `drafting` or `stopped` (a new run's brief step). `answer`
    records the answer on `innovate.sizing.answer` too (`confirm` is recorded as `keep`).
-7. **`apply-sizing --state --spec`** (after `answer … apply`): rewrites the brief's
+7. **`apply-sizing --state --spec`** (after `answer … apply`; `--spec` must be this REQ's `requirement.md`, as `report` checks): rewrites the brief's
    `| Stance | Directive |` table in `<spec>` in place: kept stances first, in brief order,
    with their brief directives, then added stances in proposal order with the proposed
    directives. It reads the file back with `parse_brief` and refuses (rc 1, file restored)
@@ -97,7 +97,16 @@ brief check ─► begin ─► size ──► sizer: dispatch ─► size-promp
 - `round` counts the sizings recorded for the brief step that precedes run `forRun`
   (`innovate.run + 1` when it was written). A sizing for a later brief step (`forRun`
   differs) starts again at round 1, so the count resets only when `start` starts a run
-  (adversary A5). The earlier sizing of the same step is kept in `rounds` for the report.
+  (adversary A5). Every earlier sizing of the same step, the limit's included, is kept in
+  `rounds`, each with its own `answer` and `ran`, for the report, the cost and telemetry.
+- `ran` is true when a sizer agent ran for that sizing (BR-10); a reuse or a `--skipped`
+  record did not, and neither did a reuse that carried the sizing into a later step.
+- **The advice** is the step's first sizing, and **its answer** the first answer given
+  in the step. Telemetry and the cost halt report those two, so an `apply` followed by the
+  re-size it requires keeps both the proposal and the answer (review finding).
+- **Reuse** (BR-9): a reused sizing whose answer is `keep` asks nothing. `begin` clears
+  only a `proceed-instead` answer, and sets `reask`, which asks the halt again on either
+  path, so a later run never ends by itself and never starts unasked.
 - `proposedTeams` is the kept-and-added count for `bake-off`, `0` for `no-bake-off`, absent
   for `skipped`.
 - `answer` is absent on the benign path and until answered.
@@ -111,16 +120,20 @@ record as this run's own draft: the ADR-11 in-flight check, the past-Phase-1 ref
 the `architecture.md`/`tasks` refusal all apply to a later `/innovate REQ-xxx` while
 `/proceed` builds the REQ (adversary A2). `begin` on a `proceed-instead` record begins a
 new brief step as it does after `released`: status `drafting`, stage `brief`, halts
-cleared, and `sizing.answer` cleared, so `size` with the brief unchanged reuses the
+cleared, and `sizing.answer` cleared and `reask` set, so `size` with the brief unchanged reuses the
 recorded sizing and the halt is asked again instead of ending the run (adversary A1).
-`summary` maps the status to `outcome: proceed-instead`, so the `/proceed` run's
+`proceed-instead` is not offered, and `answer` refuses it, while the record is `stopped`
+(a new brief step behind a stopped run): that run's mark, branch and worktrees stand, and
+only `release` clears them (review finding). `summary` maps the status to
+`outcome: proceed-instead`, so the `/proceed` run's
 run-outcome line carries it (BR-11); `record-harness --fresh` never clears `innovate`.
 
 ## Telemetry, cost and report
 
 - **Run-outcome** (BR-11): `SUMMARY_KEYS` gains, after `outcome`, `sizing` (the
   recommendation), `proposedTeams`, `confirmedTeams` (the stance count `phase1-done`
-  recorded, else the brief's stance count at the answer, else `-`) and `sizingAnswer`. Every
+  recorded for this run, never an earlier run's; `0` after `proceed-instead`, which builds
+  no team; else `-`) and `sizingAnswer`, from the advice and its answer. Every
   value a string, `-` when not recorded, no `status` key: `check-run-outcomes.sh` reads the
   line unchanged. `test_run_outcome.py`'s `INNOVATE_KEYS` and `test_innovate.py`'s pin move
   together (AC-11).

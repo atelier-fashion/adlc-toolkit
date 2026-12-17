@@ -81,6 +81,8 @@ Each fence takes its values as single-quoted literals, with every `'` in a value
 - `<brief-path>` — `drafted` when this run drafted the brief, `complete` when the brief
   check found it complete (REQ-749).
 - `<sizer-reply>` — `innovate-sizer.json` beside `<state>`, the sizer's reply as written.
+- `<sizing-question>` — `innovate-sizing-question.json` beside `<state>`, the `sizing`
+  halt's question as plain text (named to match the ignored `innovate-*.json` working files).
 
 Exit codes are the same for every verb of both tools: 0 done, 1 a refusal whose reasons it
 prints one per line (show them to the operator), 2 a usage or order error (stop and show

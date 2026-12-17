@@ -408,6 +408,13 @@ def sizing_problems(skill_text: str, setup_text: str) -> list[str]:
                    "nothing refuses it", "never sent back", "Never dispatch the sizer again"):
         if phrase not in sizing:
             problems.append("the Sizing section does not say: %s" % phrase)
+    # The sizer's text reaches the halt through a file, never a shell literal (LESSON-972).
+    if "--key sizing --question-file '<sizing-question>'" not in sizing or "--key sizing --question '" in sizing:
+        problems.append("the sizing halt does not take its question from a file")
+    # An apply at the brief halt runs apply-sizing before the brief is checked again.
+    step7 = drafting[drafting.index("The `brief` halt."):drafting.index("**Check it again**")]
+    if "`apply-sizing`" not in step7 or step7.index("`apply-sizing`") > step7.index("only then to step 8"):
+        problems.append("the brief halt's apply does not run apply-sizing before the re-check")
     cost = _flat(_section(setup_text, "## The cost (step 6)"))
     if "`sizing:` line" not in cost or "sizing and sizer lines" not in cost:
         problems.append("the cost halt does not show the sizing")
@@ -421,6 +428,10 @@ def test_sizing_runs_before_start():
     sizing = "### Sizing\n" + setup.split("### Sizing\n", 1)[1].split("\n### Start\n", 1)[0]
     moved = setup.replace(sizing + "\n", "", 1).replace("\n## Phase 0 (step 3)", "\n" + sizing + "\n## Phase 0 (step 3)", 1)
     assert any("Sizing section before Start" in p for p in sizing_problems(TEXTS[SKILL], moved))
+    literal = setup.replace("--key sizing --question-file '<sizing-question>'", "--key sizing --question '<lines>'", 1)
+    assert any("from a file" in p for p in sizing_problems(TEXTS[SKILL], literal))
+    skipped = setup.replace("whose `apply-sizing` fence writes the proposed", "which writes the proposed", 1)
+    assert any("apply-sizing" in p for p in sizing_problems(TEXTS[SKILL], skipped))
     no_cost = setup.replace("sizing and sizer lines", "lines", 1)
     assert any("cost halt" in p for p in sizing_problems(TEXTS[SKILL], no_cost))
 

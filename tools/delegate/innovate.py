@@ -134,6 +134,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 
 class UsageError(Exception):
@@ -1158,12 +1159,16 @@ def check_answer(record, key, value):
         word = value.strip().lower()
         if word not in grammar:
             return None, "the %s halt takes %s, not %s" % (key, " | ".join(grammar), _shown(value, 40))
+        if key in SIZING_HALTS and word == "proceed-instead" and record.get("status") == "stopped":
+            return None, ("a stopped run stands behind this brief step, and proceed-instead never clears its "
+                          "mark: answer keep, edited or apply here, or stop asking and clear the mark with "
+                          "/innovate REQ-xxx --release, after which /proceed continues from Phase 2")
         if key in SIZING_HALTS and word == "apply":
-            offered = sizing_offer(record.get("sizing"), key)
+            offered = sizing_offer(record.get("sizing"), key, record.get("status"))
             if "apply" not in offered:
                 return None, ("the %s halt does not offer apply now (it offers %s): apply takes a bake-off "
-                              "proposal that differs from the brief, before the second sizing (BR-6, BR-9)"
-                              % (key, " | ".join(offered)))
+                              "proposal that differs from the brief, before the last sizing of the brief "
+                              "step (BR-6, BR-9)" % (key, " | ".join(offered)))
         return word, None
     if key == "phase1-questions":
         text = _cut(value, _sibling("spec_attack").PROSE_LIMIT, newlines=True)
@@ -1220,11 +1225,12 @@ def cmd_begin(args):
                 record["status"] = "drafting"
             record.update(stage="brief", pending=None, halts={})
             sizing = record.get("sizing")
-            if isinstance(sizing, dict):
+            if isinstance(sizing, dict) and sizing.get("answer") == "proceed-instead":
                 # REQ-749 BR-9: a recorded proceed-instead is never reused to end this
-                # brief step; the sizing is, and its halt is asked again.
+                # brief step; the sizing is, and its halt is asked again on either path.
                 sizing.pop("answer", None)
                 sizing.pop("answeredAt", None)
+                sizing["reask"] = True
             result["what"] = "begun"
         else:
             raise _Unchanged(record)
@@ -1327,6 +1333,7 @@ def cmd_answer(args):
             if isinstance(sizing, dict):
                 sizing["answer"] = "keep" if value == "confirm" else value
                 sizing["answeredAt"] = _iso()
+                sizing.pop("reask", None)
             if value == "proceed-instead":
                 # BR-8: no start, so no mark, worktree, branch or PR (ADR-3).
                 record["status"] = "proceed-instead"
@@ -1388,24 +1395,34 @@ MAX_SIZINGS = 2
 SIZER_REASON_LIMIT = 500
 SIZER_DIRECTIVE_LIMIT = 1500
 SEPARABLE_KINDS = ("benchmark", "review")
-SIZER_REPLY_NAME = "innovate-sizer.json"
+#: Unicode categories a directive may not hold: control, format (bidi overrides,
+#: zero-width), and line or paragraph separators. A directive is one plain line.
+_DIRECTIVE_BAD_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
 BR3_LINE = ("no criterion of the brief can separate the entries: every surviving entry passes every "
             "acceptance test, so each test: criterion scores them all the same, every entry would tie "
             "on every criterion, and the scorecard could not recommend one (BR-3)")
 
 #: The sizer's reply contract (ADR-2), word for word in ``agents/sizer.md`` and in the
-#: prompt ``size-prompt`` builds (AC-13). :func:`check_sizer_reply` is its checker.
-SIZER_CONTRACT = """Reply with one JSON object and nothing else, in one of two shapes.
-
-A bake-off: {"recommendation": "bake-off", "stances": [{"name": "<stance>", "action": "keep", "reason": "<why>"}]}
-- one entry for every stance in the brief, each named exactly once, with the action keep or drop;
-- one more entry for each stance you add, with the action add, a new name that is a slug (^[a-z][a-z0-9-]{1,30}$, unique, and not gate), and a "directive" key: one line of at most 1500 characters, with no | character;
-- every entry has a non-empty "reason";
-- the kept and added stances number 2 to 4.
-
-No bake-off: {"recommendation": "no-bake-off", "reason": "<why>"}
-
-The reply holds no other key, at any level. A reply with any key this contract does not list is refused, and so is a reply that breaks any rule above. A refused reply is recorded skipped and is never sent back to you."""
+#: prompt ``size-prompt`` builds (AC-13). :func:`check_sizer_reply` is its checker, and
+#: the two rules it shares with code are interpolated from the constants code checks.
+SIZER_CONTRACT = (
+    'Reply with one JSON object and nothing else, in one of two shapes.\n'
+    '\n'
+    'A bake-off: {"recommendation": "bake-off", "stances": [{"name": "<stance>", "action": "keep", '
+    '"reason": "<why>"}]}\n'
+    '- one entry for every stance in the brief, each named exactly once, with the action keep or drop;\n'
+    '- one more entry for each stance you add, with the action add, a new name that is a slug ('
+    + STANCE_RE.pattern + ', unique, and not gate), and a "directive" key: one plain line of at most '
+    + str(SIZER_DIRECTIVE_LIMIT) + ' characters, with no | character, no control or invisible character, '
+    'no HTML comment marker and no secret;\n'
+    '- every entry has a non-empty "reason";\n'
+    '- the kept and added stances number ' + str(MIN_TEAMS) + ' to ' + str(MAX_TEAMS) + '.\n'
+    '\n'
+    'No bake-off: {"recommendation": "no-bake-off", "reason": "<why>"}\n'
+    '\n'
+    'The reply holds no other key, at any level. A reply with any key this contract does not list is '
+    'refused, and so is a reply that breaks any rule above. A refused reply is recorded skipped and is '
+    'never sent back to you.')
 
 SIZER_PROMPT = """You are the sizer for an /innovate bake-off of {req}. Read the agent file below by that path and follow it.
 
@@ -1441,14 +1458,22 @@ def brief_digest(text):
 
 
 def _directive_problem(directive):
+    """Why a proposed directive cannot be written into the stance table, or None. What
+    the operator approves at the halt must be exactly what ``apply-sizing`` writes."""
     if not isinstance(directive, str) or not directive.strip():
         return "has no directive"
+    directive = directive.strip()
     if len(directive) > SIZER_DIRECTIVE_LIMIT:
         return "has a directive longer than %d characters" % SIZER_DIRECTIVE_LIMIT
     if "|" in directive:
         return "has a directive with a | character, which would split the stance table"
-    if "\n" in directive or "\r" in directive or _CONTROL.search(directive):
-        return "has a directive that is not one line"
+    if any(unicodedata.category(ch) in _DIRECTIVE_BAD_CATEGORIES for ch in directive) or \
+            len(directive.splitlines()) != 1:
+        return "has a directive that is not one plain line (a control, invisible or separator character)"
+    if "<!--" in directive or "-->" in directive:
+        return "has a directive with an HTML comment marker, which would hide the spec around it"
+    if RO.redact_reason(directive) != directive:
+        return "has a directive holding text the redaction removes, so the halt would not show what is written"
     return None
 
 
@@ -1541,26 +1566,63 @@ def sizing_differs(sizing):
     return set(proposed_stances(sizing)) != set(sizing.get("briefStances") or [])
 
 
-def sizing_offer(sizing, key):
+def sizing_offer(sizing, key, status=None):
     """The answers the ``key`` halt takes now (BR-6, BR-9): ``apply`` only for a
-    ``bake-off`` proposal that differs from the brief, before the second sizing."""
+    ``bake-off`` proposal that differs from the brief, before the last sizing of the
+    brief step; ``proceed-instead`` only when no stopped run stands behind the step
+    (its mark is cleared by ``release``, never by a sizing answer)."""
     first = "confirm" if key == "brief" else "keep"
     offer = [first]
     if (isinstance(sizing, dict) and sizing.get("recommendation") == "bake-off" and sizing_differs(sizing)
             and (RO.as_int(sizing.get("round")) or 1) < MAX_SIZINGS):
         offer.append("apply")
-    return offer + ["edited", "proceed-instead"]
+    offer.append("edited")
+    if status != "stopped":
+        offer.append("proceed-instead")
+    return offer
 
 
 def sizing_halt(sizing, path):
-    """The halt to ask (BR-3, BR-6): the ``brief`` halt on the drafting path, always;
-    on the complete-brief path the ``sizing`` halt when the sizing differs from the
-    brief or no criterion is separable, else none (the benign path, LESSON-440)."""
+    """The halt to ask (BR-3, BR-6, BR-9). A ``keep`` recorded for this brief is reused,
+    and asks nothing; a sizing whose last brief step ended ``proceed-instead`` asks
+    again. Otherwise: the ``brief`` halt on the drafting path, always; on the
+    complete-brief path the ``sizing`` halt when the sizing differs from the brief or no
+    criterion is separable, else none (the benign path, LESSON-440)."""
+    sizing = sizing or {}
+    if sizing.get("reask"):
+        return "brief" if path == "drafted" else "sizing"
+    if sizing.get("answer") == "keep":
+        return "none"
     if path == "drafted":
         return "brief"
-    if sizing_differs(sizing) or not (sizing or {}).get("separable"):
+    if sizing_differs(sizing) or not sizing.get("separable"):
         return "sizing"
     return "none"
+
+
+def step_rounds(sizing):
+    """Every sizing of the current brief step, oldest first."""
+    if not isinstance(sizing, dict):
+        return []
+    return [r for r in sizing.get("rounds") or [] if isinstance(r, dict)] + [sizing]
+
+
+def advice(sizing):
+    """The step's first sizing (the advice) and the first answer given in the step (to
+    it, or to a later round), so a re-size after ``apply`` loses neither (BR-10 to BR-12)."""
+    rounds = step_rounds(sizing)
+    if not rounds:
+        return {}, None
+    answer = next((r.get("answer") for r in rounds if r.get("answer") in SIZING_ANSWERS), None)
+    return rounds[0], answer
+
+
+def _stance_line(entry):
+    action = entry.get("action") if entry.get("action") in SIZING_ACTIONS else "-"
+    line = "%s %s: %s" % (action, _cut(entry.get("name"), 40), _cut(entry.get("reason"), SIZER_REASON_LIMIT))
+    if action == "add":
+        line += " Directive: %s" % _cut(entry.get("directive"), SIZER_DIRECTIVE_LIMIT)
+    return line
 
 
 def sizing_lines(sizing):
@@ -1574,12 +1636,7 @@ def sizing_lines(sizing):
     if recommendation == "no-bake-off":
         return ["sizing: no-bake-off (round %d): %s" % (round_, _cut(sizing.get("reason"), SIZER_REASON_LIMIT))]
     lines = ["sizing: bake-off, %d stances proposed (round %d)" % (len(proposed_stances(sizing)), round_)]
-    for entry in sizing.get("stances") or []:
-        line = "  %s %s: %s" % (entry.get("action"), entry.get("name"), _cut(entry.get("reason"), SIZER_REASON_LIMIT))
-        if entry.get("action") == "add":
-            line += " Directive: %s" % _cut(entry.get("directive"), SIZER_DIRECTIVE_LIMIT)
-        lines.append(line)
-    return lines
+    return lines + ["  " + _stance_line(e) for e in sizing.get("stances") or []]
 
 
 def sizer_runs(record):
@@ -1587,40 +1644,49 @@ def sizer_runs(record):
     sizing = record.get("sizing")
     if not isinstance(sizing, dict) or sizing.get("forRun") != record.get("run"):
         return 0
-    rounds = [r for r in sizing.get("rounds") or [] if isinstance(r, dict)]
-    return sum(1 for r in rounds + [sizing] if r.get("ran") is True)
+    return sum(1 for r in step_rounds(sizing) if r.get("ran") is True)
+
+
+def sizing_summary(record):
+    """``(recommendation, proposedTeams, answer)`` of the step's advice, for the cost
+    halt and the run-outcome line."""
+    first, answer = advice(record.get("sizing"))
+    recommendation = first.get("recommendation") if first.get("recommendation") in SIZING_RECOMMENDATIONS else None
+    proposed = first.get("proposedTeams") if _is_int(first.get("proposedTeams")) else None
+    return recommendation, proposed, answer
 
 
 def sizing_report(record):
-    """The innovation report's ``## Sizing`` section (BR-12)."""
-    sizing = record.get("sizing")
+    """The innovation report's ``## Sizing`` section (BR-12): every round of the step."""
+    rounds = step_rounds(record.get("sizing"))
     lines = ["## Sizing", ""]
-    if not isinstance(sizing, dict):
+    if not rounds:
         return lines + ["No sizing was recorded.", ""]
-    separable = [_cut(n, 80) for n in sizing.get("separable") or [] if isinstance(n, str)]
+    separable = [_cut(n, 80) for n in rounds[-1].get("separable") or [] if isinstance(n, str)]
     lines.append("- Separable criteria: %s" % (", ".join(separable) if separable else "none. " + BR3_LINE))
-    lines.append("- Recommendation: %s (round %s)" % (
-        sizing.get("recommendation") if sizing.get("recommendation") in SIZING_RECOMMENDATIONS else "-",
-        RO.as_int(sizing.get("round")) or 1))
-    if sizing.get("recommendation") == "bake-off":
-        for entry in sizing.get("stances") or []:
-            line = "  - %s %s: %s" % (entry.get("action") if entry.get("action") in SIZING_ACTIONS else "-",
-                                      _cut(entry.get("name"), 40), _cut(entry.get("reason"), SIZER_REASON_LIMIT))
-            if entry.get("action") == "add":
-                line += " Directive: %s" % _cut(entry.get("directive"), SIZER_DIRECTIVE_LIMIT)
-            lines.append(line)
-    elif sizing.get("recommendation") == "no-bake-off":
-        lines.append("  - Reason: %s" % _cut(sizing.get("reason"), SIZER_REASON_LIMIT))
-    else:
-        lines.append("  - Skipped: %s" % (_cut(sizing.get("problem"), 300) or "-"))
-    answer = sizing.get("answer")
-    lines.append("- Answer: %s" % (answer if answer in SIZING_ANSWERS else "none asked (the benign path)"
-                                   if sizing.get("recommendation") != "no-bake-off" else "-"))
+    for sizing in rounds:
+        recommendation = sizing.get("recommendation")
+        lines.append("- Round %s: %s" % (RO.as_int(sizing.get("round")) or 1,
+                                         recommendation if recommendation in SIZING_RECOMMENDATIONS else "-"))
+        if recommendation == "bake-off":
+            lines += ["  - " + _stance_line(e) for e in sizing.get("stances") or []]
+        elif recommendation == "no-bake-off":
+            lines.append("  - Reason: %s" % _cut(sizing.get("reason"), SIZER_REASON_LIMIT))
+        else:
+            lines.append("  - Skipped: %s" % (_cut(sizing.get("problem"), 300) or "-"))
+        answer = sizing.get("answer")
+        if answer in SIZING_ANSWERS:
+            lines.append("  - Answer: %s" % answer)
+        elif recommendation == "bake-off" and not sizing_differs(sizing) and sizing.get("separable"):
+            lines.append("  - Answer: none asked (the benign path)")
+        else:
+            lines.append("  - Answer: none asked")
     return lines + [""]
 
 
-def _sizing_brief(spec_path):
-    """``(text, brief)`` of a spec whose brief is complete, else a refusal."""
+def _sizing_brief(verb, spec_path):
+    """``(text, brief)`` of a spec whose brief is complete, or None after printing the
+    refusal (exit 1)."""
     try:
         with open(spec_path, encoding="utf-8") as handle:
             text = handle.read()
@@ -1628,7 +1694,8 @@ def _sizing_brief(spec_path):
         raise UsageError("cannot read --spec %s: %s" % (spec_path, exc)) from exc
     brief, problems = parse_brief(text)
     if problems:
-        raise _Refused(["the brief is not complete (run the brief check first): %s" % problems[0]])
+        _out("innovate %s refused: the brief is not complete (run the brief check first): %s" % (verb, problems[0]))
+        return None
     return text, brief
 
 
@@ -1654,18 +1721,19 @@ def _new_sizing(record, digest, separable, brief, recommendation, for_run, round
               "at": _iso()}
     old = record.get("sizing")
     if isinstance(old, dict) and old.get("forRun") == for_run:
-        # The earlier sizing of this brief step, kept for the report.
-        sizing["rounds"] = [{k: v for k, v in old.items() if k != "rounds"}]
+        # Every earlier sizing of this brief step, kept for the report, the cost and telemetry.
+        sizing["rounds"] = step_rounds(old)
+        sizing["rounds"][-1] = {k: v for k, v in old.items() if k != "rounds"}
     return sizing
 
 
-def _print_sizing(sizing, path):
+def _print_sizing(sizing, path, status):
     for line in sizing_lines(sizing):
         _out(line)
     halt = sizing_halt(sizing, path)
     _out("halt: %s" % halt)
     if halt != "none":
-        _out("offer: %s" % " | ".join(sizing_offer(sizing, halt)))
+        _out("offer: %s" % " | ".join(sizing_offer(sizing, halt, status)))
 
 
 def _print_separable(separable):
@@ -1676,26 +1744,36 @@ def _print_separable(separable):
         _out("note: %s" % BR3_LINE)
 
 
+def _spec_of_this_req(state_path, spec_path):
+    """``--spec`` must be this REQ's ``requirement.md`` in a checkout (as ``report`` checks)."""
+    _, rel, _, _ = _layout(state_path)
+    spec = os.path.realpath(spec_path)
+    if not (spec.replace(os.sep, "/").endswith("/%s/%s" % (rel, SPEC_NAME)) and os.path.isfile(spec)):
+        raise UsageError("--spec is not %s/%s in a checkout" % (rel, SPEC_NAME))
+    return spec
+
+
 def cmd_size(args):
     """The code part, and whether a sizer runs (BR-2, BR-9)."""
-    try:
-        text, brief = _sizing_brief(args.spec)
-    except _Refused as refused:
-        for reason in refused.reasons:
-            _out("innovate size refused: %s" % reason)
+    _spec_of_this_req(args.state, args.spec)
+    found = _sizing_brief("size", args.spec)
+    if found is None:
         return EXIT_FAIL
+    text, brief = found
     digest, separable = brief_digest(text), separable_criteria(brief)
     result = {}
 
     def mutate(data):
         record = _sizing_record(data)
+        result["status"] = record["status"]
         sizing = record.get("sizing")
         for_run = record["run"] + 1
         if isinstance(sizing, dict) and sizing.get("briefDigest") == digest:
             result["what"] = "reuse"
             if sizing.get("forRun") != for_run:
-                # A later brief step with the brief unchanged: no sizer, and this step's count starts.
-                sizing.update(forRun=for_run, round=1)
+                # A later brief step with the brief unchanged: no sizer runs, so none is
+                # spent, and this step's count starts here.
+                sizing.update(forRun=for_run, round=1, ran=False)
                 sizing.pop("rounds", None)
                 result["sizing"] = sizing
                 return
@@ -1703,7 +1781,9 @@ def cmd_size(args):
         if _rounds_done(sizing, for_run) >= MAX_SIZINGS:
             result["what"] = "limit"
             new = _new_sizing(record, digest, separable, brief, "skipped", for_run, MAX_SIZINGS)
-            new["problem"] = "two sizings are recorded for this brief step, and a third is never dispatched (BR-9)"
+            new["problem"] = ("%d sizings are recorded for this brief step, and no more is ever dispatched "
+                              "(BR-9)" % MAX_SIZINGS)
+            new["ran"] = False
             record["sizing"] = new
             result["sizing"] = new
             return
@@ -1717,18 +1797,17 @@ def cmd_size(args):
     _print_separable(separable)
     _out("sizer: %s" % result["what"])
     if result["what"] != "dispatch":
-        _print_sizing(result["sizing"], args.path)
+        _print_sizing(result["sizing"], args.path, result.get("status"))
     return EXIT_OK
 
 
 def cmd_size_prompt(args):
     """The one sizer prompt (ADR-2): data and the contract, nothing else."""
-    try:
-        text, brief = _sizing_brief(args.spec)
-    except _Refused as refused:
-        for reason in refused.reasons:
-            _out("innovate size-prompt refused: %s" % reason)
+    _spec_of_this_req(args.state, args.spec)
+    found = _sizing_brief("size-prompt", args.spec)
+    if found is None:
         return EXIT_FAIL
+    text, brief = found
     _, _, req, _ = _layout(args.state)
     separable = separable_criteria(brief)
     _out(SIZER_PROMPT.format(
@@ -1742,12 +1821,11 @@ def cmd_size_prompt(args):
 def cmd_size_record(args):
     """Check the sizer's reply and record the sizing (BR-5, BR-9). An invalid reply is
     recorded ``skipped`` with its first problem and exits 3; it is never sent back."""
-    try:
-        text, brief = _sizing_brief(args.spec)
-    except _Refused as refused:
-        for reason in refused.reasons:
-            _out("innovate size-record refused: %s" % reason)
+    _spec_of_this_req(args.state, args.spec)
+    found = _sizing_brief("size-record", args.spec)
+    if found is None:
         return EXIT_FAIL
+    text, brief = found
     if bool(args.input) == bool(args.skipped):
         raise UsageError("pass the sizer's reply with --input, or why it did not run with --skipped")
     digest, separable = brief_digest(text), separable_criteria(brief)
@@ -1767,14 +1845,15 @@ def cmd_size_record(args):
 
     def mutate(data):
         record = _sizing_record(data)
+        result["status"] = record["status"]
         old = record.get("sizing")
         for_run = record["run"] + 1
         if isinstance(old, dict) and old.get("briefDigest") == digest:
             raise _Unchanged(old)
         done = _rounds_done(old, for_run)
         if done >= MAX_SIZINGS:
-            raise UsageError("two sizings are recorded for this brief step: run size, which records the "
-                             "limit (BR-9)")
+            raise UsageError("%d sizings are recorded for this brief step: run size, which records the "
+                             "limit (BR-9)" % MAX_SIZINGS)
         sizing = _new_sizing(record, digest, separable, brief,
                              reply["recommendation"] if reply else "skipped", for_run, done + 1)
         sizing["ran"] = bool(args.input)  # an agent run spent, whatever its reply (BR-10)
@@ -1794,20 +1873,53 @@ def cmd_size_record(args):
     except _Unchanged as unchanged:
         _err("innovate: this brief's sizing is recorded already; it is reprinted, not replaced")
         _print_separable(separable)
-        _print_sizing(unchanged.payload, args.path)
+        _print_sizing(unchanged.payload, args.path, result.get("status"))
         return EXIT_OK
     if args.input and reply is None:
         _err("innovate: the sizer's reply is not valid (%s): recorded skipped, never sent back" % _cut(problem, 200))
     _print_separable(separable)
-    _print_sizing(result["sizing"], args.path)
+    _print_sizing(result["sizing"], args.path, result.get("status"))
     return EXIT_INVALID_OUTPUT if args.input and reply is None else EXIT_OK
+
+
+def _hidden_lines(lines):
+    """The raw line indices the brief parser does not read: inside an HTML comment or a
+    fenced block, by :func:`_visible_lines`' rules (LESSON-716), so the writer finds the
+    table the reader reads."""
+    hidden, fence, comment = set(), None, False
+    for i, line in enumerate(lines):
+        if comment:
+            hidden.add(i)
+            if "-->" in line:
+                comment = False
+            continue
+        if fence is not None:
+            hidden.add(i)
+            match = _FENCE_RE.match(line)
+            if match and match.group(1) == fence:
+                fence = None
+            continue
+        stripped = _COMMENT_RE.sub("", line)
+        if "<!--" in stripped:
+            comment = True
+            if not stripped.split("<!--", 1)[0].strip():
+                hidden.add(i)
+            continue
+        match = _FENCE_RE.match(stripped)
+        if match:
+            fence = match.group(1)
+            hidden.add(i)
+    return hidden
 
 
 def _stance_table_rows(lines):
     """``(header, first row, end)`` line indices of the brief's ``| Stance | Directive |``
-    table in the spec's raw lines, or None."""
+    table in the spec's raw lines, as the brief parser sees the spec, or None."""
+    hidden = _hidden_lines(lines)
     in_brief = False
     for i, line in enumerate(lines):
+        if i in hidden:
+            continue
         heading = _HEADING_RE.match(line)
         if heading and len(heading.group(1)) <= 2:
             if in_brief:
@@ -1815,34 +1927,51 @@ def _stance_table_rows(lines):
             in_brief = len(heading.group(1)) == 2 and heading.group(2).strip().lower() == "innovation brief"
             continue
         if in_brief and line.strip().startswith("|") and [c.lower() for c in _cells(line)] == ["stance", "directive"]:
-            if i + 1 >= len(lines) or not _TABLE_SEP_RE.match(lines[i + 1].strip()):
+            if i + 1 >= len(lines) or i + 1 in hidden or not _TABLE_SEP_RE.match(lines[i + 1].strip()):
                 return None
             end = i + 2
-            while end < len(lines) and lines[end].strip().startswith("|"):
+            while end < len(lines) and end not in hidden and lines[end].strip().startswith("|"):
                 end += 1
             return i, i + 2, end
     return None
 
 
+def _applied_stances(sizing, brief_directives):
+    """The ``(name, directive)`` list ``apply`` writes: kept stances with their brief
+    directives, then added ones with the proposed directives."""
+    added = {e["name"]: e["directive"] for e in sizing.get("stances") or [] if e.get("action") == "add"}
+    return [(n, brief_directives[n] if n in brief_directives else added[n]) for n in proposed_stances(sizing)]
+
+
 def cmd_apply_sizing(args):
     """BR-6, BR-7, ADR-4: the proposed stances replace the brief's stance table, and the
     file is read back with the one parser before it is written."""
+    spec = _spec_of_this_req(args.state, args.spec)
     data = RO.read_state(args.state)
     record = _sizing_record(data)
     sizing = record.get("sizing")
     if not isinstance(sizing, dict) or sizing.get("answer") != "apply":
         raise UsageError("no apply is recorded: answer the brief or sizing halt with apply first")
-    if sizing.get("appliedAt"):
+    found = _sizing_brief("apply-sizing", spec)
+    if found is None:
+        return EXIT_FAIL
+    text, brief = found
+    current = [(s["name"], s["directive"]) for s in brief["stances"]]
+    if sizing.get("appliedAt") or (brief_digest(text) != sizing.get("briefDigest")
+                                   and current == _applied_stances(sizing, dict(current))):
+        # Applied already, also when the spec was written and the record was not.
+        if not sizing.get("appliedAt"):
+            def mark(fresh):
+                rec = _sizing_record(fresh)
+                if isinstance(rec.get("sizing"), dict):
+                    rec["sizing"]["appliedAt"] = _iso()
+            _update(args.state, mark)
         _out("innovate: the sizing is applied already")
         return EXIT_OK
-    try:
-        text, brief = _sizing_brief(args.spec)
-    except _Refused as refused:
-        for reason in refused.reasons:
-            _out("innovate apply-sizing refused: %s" % reason)
-        return EXIT_FAIL
     if brief_digest(text) != sizing.get("briefDigest"):
-        raise UsageError("the brief changed after it was sized: size it again instead of applying")
+        _out("innovate apply-sizing refused: the brief changed after it was sized, so the proposal is not "
+             "for this brief: size it again (Sizing step 1)")
+        return EXIT_FAIL
     lines = text.split("\n")
     where = _stance_table_rows(lines)
     if where is None:
@@ -1854,19 +1983,22 @@ def cmd_apply_sizing(args):
         cells = _cells(line)
         if cells:
             raw.setdefault(cells[0], line)
-    directives = {s["name"]: s["directive"] for s in brief["stances"]}
-    added = {e["name"]: e["directive"] for e in sizing.get("stances") or [] if e.get("action") == "add"}
-    want = proposed_stances(sizing)
-    rows = [raw[n] if n in raw else "| %s | %s |" % (n, added[n]) for n in want]
+    expected = _applied_stances(sizing, dict(current))
+    rows = [raw[n] if n in raw else "| %s | %s |" % (n, d) for n, d in expected]
     new_text = "\n".join(lines[:first] + rows + lines[end:])
     new_brief, problems = parse_brief(new_text)
     got = [(s["name"], s["directive"]) for s in (new_brief or {}).get("stances") or []]
-    expected = [(n, directives[n] if n in directives else added[n]) for n in want]
     if problems or got != expected:
         _out("innovate apply-sizing refused: the rewritten brief does not read back as the proposed stances "
              "(%s); the spec is unchanged" % (problems[0] if problems else "stances %s" % ",".join(n for n, _ in got)))
         return EXIT_FAIL
-    _write_text(args.spec, new_text)
+    try:
+        mode = os.stat(spec).st_mode & 0o7777
+    except OSError:
+        mode = None
+    _write_text(spec, new_text)
+    if mode is not None:
+        os.chmod(spec, mode)  # the rewrite keeps the spec's permissions
 
     def mutate(fresh):
         rec = _sizing_record(fresh)
@@ -1874,8 +2006,8 @@ def cmd_apply_sizing(args):
             rec["sizing"]["appliedAt"] = _iso()
 
     _update(args.state, mutate)
-    _out("applied: %s" % ",".join(want))
-    _out("teams: %d" % len(want))
+    _out("applied: %s" % ",".join(n for n, _ in expected))
+    _out("teams: %d" % len(expected))
     return EXIT_OK
 
 
@@ -2148,7 +2280,7 @@ def cmd_cost(args):
         record["cost"] = cost
         result["sizerRuns"] = sizer_runs(record)
         result["cost"] = cost
-        result["sizing"] = record.get("sizing")
+        result["advice"] = sizing_summary(record)
         result["stances"] = [s["name"] for s in record["stances"]]
 
     _update(args.state, mutate)
@@ -2159,11 +2291,9 @@ def cmd_cost(args):
          "a round; one attack per surviving entry, 0 to %d; one comparator)" % (
              cost["low"], cost["high"], cost["teams"], cost["teams"]))
     # REQ-749 BR-10: the sizing beside the team count, and the sizer's spent run(s).
-    sizing = result.get("sizing") if isinstance(result.get("sizing"), dict) else {}
+    recommendation, proposed, answer = result["advice"]
     _out("sizing: %s, proposed %s teams, answer %s" % (
-        sizing.get("recommendation") if sizing.get("recommendation") in SIZING_RECOMMENDATIONS else "not recorded",
-        sizing.get("proposedTeams") if _is_int(sizing.get("proposedTeams")) else "-",
-        sizing.get("answer") if sizing.get("answer") in SIZING_ANSWERS else "none asked"))
+        recommendation or "not recorded", "-" if proposed is None else proposed, answer or "none asked"))
     _out("sizer: %d agent run(s) already spent before Phase 0, beside the estimate above" % result["sizerRuns"])
     return EXIT_OK
 
@@ -3997,15 +4127,20 @@ def summary(state):
             out["match"] = pick["match"]
     if record["status"] in ("in-progress", "shipped", "stopped", "released", "proceed-instead"):
         out["outcome"] = record["status"]
-    sizing = record.get("sizing") if isinstance(record.get("sizing"), dict) else {}
-    if sizing.get("recommendation") in SIZING_RECOMMENDATIONS:
-        out["sizing"] = sizing["recommendation"]
-    if _is_int(sizing.get("proposedTeams")):
-        out["proposedTeams"] = str(sizing["proposedTeams"])
-    if record.get("stances") and MIN_TEAMS <= len(record["stances"]) <= MAX_TEAMS:
+    recommendation, proposed, answer = sizing_summary(record)
+    if recommendation:
+        out["sizing"] = recommendation
+    if proposed is not None:
+        out["proposedTeams"] = str(proposed)
+    if answer:
+        out["sizingAnswer"] = answer
+    sizing = record.get("sizing") if isinstance(record.get("sizing"), dict) else None
+    if record["status"] == "proceed-instead":
+        out["confirmedTeams"] = "0"  # no team is built (BR-8)
+    elif record.get("stances") and MIN_TEAMS <= len(record["stances"]) <= MAX_TEAMS and (
+            sizing is None or sizing.get("forRun") == record["run"]):
+        # The stances phase1-done confirmed for this run; never an earlier run's.
         out["confirmedTeams"] = str(len(record["stances"]))
-    if sizing.get("answer") in SIZING_ANSWERS:
-        out["sizingAnswer"] = sizing["answer"]
     return out
 
 

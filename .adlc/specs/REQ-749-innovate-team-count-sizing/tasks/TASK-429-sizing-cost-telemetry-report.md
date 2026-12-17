@@ -42,7 +42,8 @@ status, the `sizing` key and the object's keys.
 | BR-12 | test-case | `tools/delegate/tests/test_innovate_sizing.py::test_report_has_a_sizing_section` | no |
 | AC-7 | test-case | `tools/delegate/tests/test_innovate_sizing.py::test_proceed_instead_outcome_on_the_proceed_line` | yes |
 | AC-10 | test-case | `tools/delegate/tests/test_innovate_sizing.py::test_cost_names_the_sizing_and_counts_the_sizer` | no |
-| AC-11 | test-case | `tools/delegate/tests/test_run_outcome.py::test_innovate_object_keys` | no |
+| AC-11 | test-case | `tools/delegate/tests/test_run_outcome.py::test_innovate_object_on_line` | no |
+| AC-11 | test-case | `tools/delegate/tests/test_innovate_sizing.py::test_run_outcome_carries_the_sizing_fields` | no |
 | AC-12 | test-case | `tools/delegate/tests/test_innovate_sizing.py::test_report_has_a_sizing_section` | no |
 
 ## Technical Notes
