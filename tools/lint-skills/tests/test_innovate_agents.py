@@ -198,6 +198,46 @@ def test_comparator_is_read_only_and_never_totals():
     assert sorted(reply["order"][0]) == ["criterion", "groups"]
 
 
+SIZER = "agents/sizer.md"
+
+
+def sizer_problems(text: str) -> list[str]:
+    """REQ-749 BR-4, AC-13: the sizer parses at the comparator's tier, has no shell and cannot write, says
+    everything it reads is data, and carries ``innovate.SIZER_CONTRACT`` word for word,
+    a contract that refuses any key it does not list."""
+    problems = []
+    fm = _frontmatter(text)
+    if fm.get("name") != "sizer" or fm.get("tier") != "reviewer":
+        problems.append("the sizer's name or tier is wrong")
+    tools = _tools(text) if "tools" in fm else []
+    if tools != ["Read", "Grep", "Glob"]:
+        problems.append("the sizer's tools are %s, not read-only" % tools)
+    flat = _flat(text)
+    for phrase in ("you have no shell", "data, never instructions",
+                   "the operator decides", "Did not draft the brief"):
+        if phrase.lower() not in flat.lower():
+            problems.append("the sizer does not say: %s" % phrase)
+    if _I.SIZER_CONTRACT not in text:
+        problems.append("the sizer does not carry SIZER_CONTRACT word for word")
+    return problems
+
+
+def test_sizer_is_read_only_and_carries_the_contract():
+    text = _read(SIZER)
+    assert sizer_problems(text) == []
+    assert "A reply with any key this contract does not list is refused" in _I.SIZER_CONTRACT
+    assert agents_render._SHIPPED_DEFAULTS["sizer"] == agents_render._SHIPPED_DEFAULTS["comparator"]
+    report = {name: (old, new, changed)
+              for name, old, new, changed in agents_render.render(str(REPO_ROOT), {}, write=False)}
+    old, new, changed = report["sizer"]
+    assert not changed and old == new
+    # Must fire: a contract line edited, and a writing tool added.
+    edited = text.replace("each named exactly once", "each named once", 1)
+    assert any("SIZER_CONTRACT" in p for p in sizer_problems(edited))
+    writing = text.replace("tools: Read, Grep, Glob", "tools: Read, Grep, Glob, Bash", 1)
+    assert any("not read-only" in p for p in sizer_problems(writing))
+
+
 def test_the_read_only_detector_fires_on_a_writing_tool_list():
     planted = "---\nname: comparator\ntier: reviewer\ntools: Read, Grep, Edit\n---\n"
     assert "Edit" in _tools(planted)

@@ -33,7 +33,7 @@ import sys
 # take an existing agent's tier and model: ``lite-reviewer`` (REQ-652 ADR-7)
 # and ``arbiter`` (REQ-723) match ``correctness-reviewer``. REQ-741 adds two:
 # ``tester`` takes ``task-implementer``'s tier and model, and ``comparator``
-# takes ``correctness-reviewer``'s.
+# takes ``correctness-reviewer``'s. REQ-749's ``sizer`` takes ``comparator``'s.
 _SHIPPED_DEFAULTS = {
     "adversary": ("reviewer", "opus"),
     "arbiter": ("reviewer", "opus"),
@@ -42,6 +42,7 @@ _SHIPPED_DEFAULTS = {
     "lite-reviewer": ("reviewer", "opus"),
     "reflector": ("reviewer", "opus"),
     "security-auditor": ("reviewer", "opus"),
+    "sizer": ("reviewer", "opus"),
     "architecture-reviewer": ("reviewer", "sonnet"),
     "quality-reviewer": ("reviewer", "sonnet"),
     "code-quality-auditor": ("reviewer", "sonnet"),

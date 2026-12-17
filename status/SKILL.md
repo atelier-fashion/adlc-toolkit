@@ -253,14 +253,15 @@ appended while a halt waits for the operator. Each line under it is one entry,
 
 - **Run**: the run's number for this REQ (`r1`, then one more for each later run after a
   stop), or `-` before the first run starts.
-- **Status**: `drafting`, `in-progress`, `stopped`, `released` or `shipped`. Either
+- **Status**: `drafting`, `in-progress`, `stopped`, `released`, `shipped` or
+  `proceed-instead` (the operator ended the brief step with no bake-off, REQ-749). Either
   `in-progress` or `stopped` is the bake-off's mark: while either is there, `/proceed`
   refuses the REQ and `/sprint` excludes it. A `stopped` row's way forward is
   `/innovate REQ-xxx` for the next run, or `/innovate REQ-xxx --release` to hand the REQ
   back to `/proceed`.
 - **Stage**: where the run is, in order `brief`, `setup`, `phase1`, `cost`, `gate`, `teams`,
   `mechanical`, `attack`, `compare`, `pick`, `ship`, `report`, `done`.
-- **Pending**: the operator halt the run is waiting on (`brief`, `cost`,
+- **Pending**: the operator halt the run is waiting on (`brief`, `sizing`, `cost`,
   `phase1-questions`, `gate-refused`, `unfinished-teams`, `req-branch-moved` or `pick`),
   blank when none; resuming the run asks it again.
 - **Entries**: each stance with its state: `not started`, `building`, `surviving`,

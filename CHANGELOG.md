@@ -58,6 +58,15 @@ PRs (`atelier-fashion/adlc-toolkit`).
   `replay.md`. The fences live in a new companion, `proceed/phases-panel-route.md`; the
   workflow engine routes the same way and the exec engine delivers them. The lite lane, the
   cross-family reviewer and the arbiter are unchanged.
+- **`/innovate` sizes the bake-off before Phase 0 (REQ-749).** Code counts the brief's
+  criteria that can separate entries (a `benchmark:` or `review:` measure; a `test:` one
+  never can) and says so when none can. A new read-only `sizer` agent proposes the stances
+  to keep, drop or add, each with a reason, or no bake-off; `innovate.py` checks its reply
+  against a closed contract and records an invalid one `skipped`. The operator decides at
+  the `brief` halt or a new `sizing` halt (`keep`, `apply`, `edited`, `proceed-instead`);
+  `proceed-instead` ends the run before Phase 0 with a new status that holds nothing, so
+  `/proceed` runs the spec. The sizing shows in the cost halt, the innovation report and
+  four new keys of the run-outcome `innovate` object.
 - **`/proceed` re-checks its base after each Phase-4 tier, at Phase 5 entry and at Phase 7
   entry, and merges in work that already landed before review (REQ-747).** A new engine,
   `tools/adlc/base_check.py`, fetches the integration branch, trial-merges it with

@@ -191,13 +191,16 @@ entry that ships. It lives only in the primary-path copy, as `verify` does; the 
 worktree's copy and a team's seeded state (rule 3c) never hold it. Its writers are
 `tools/delegate/innovate.py`, and `tools/delegate/innovate_gate.py` for the gate's and
 each entry's check results. Absent means no bake-off. Its `status` is one of `drafting`,
-`in-progress`, `stopped`, `released` and `shipped`. The bake-off's mark is a `status` of
+`in-progress`, `stopped`, `released`, `shipped` and `proceed-instead`. The bake-off's mark is a `status` of
 `in-progress` or `stopped`: while it is there, Step 0 item 1 refuses the REQ and every
 `/sprint` engine excludes it, whatever the REQ's status and however long its phase has not
 moved, and only the innovate skill resumes the run or clears the mark. `--release` turns
 `stopped` into `released`, and the ship's last step turns `in-progress` into `shipped`,
-after rule 3c's record and before Phase 5. The rest of the object (`stage`, `run`,
-`pending`, `halts`, `entries` and the others) is the skill's own: `/status` prints it
+after rule 3c's record and before Phase 5. `proceed-instead` (REQ-749) is the end of a
+brief step whose operator chose no bake-off: it is neither the mark nor a draft, so
+nothing refuses `/proceed REQ-xxx`, and the run-outcome object's `outcome` reads
+`proceed-instead`. The rest of the object (`stage`, `run`,
+`pending`, `halts`, `entries`, `sizing` and the others) is the skill's own: `/status` prints it
 through the tool's `status` verb, and no phase reads it for control flow. It is not a run-outcome key, so
 `record-harness --fresh` never clears it and the run number is never reset.
 

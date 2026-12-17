@@ -279,14 +279,16 @@ def _preflight(ctx, *args, env=None, req=REQ, repo=None, now="later"):
 # --- the module itself --------------------------------------------------------
 
 def test_vocabularies_are_closed():
-    assert I.STATUSES == ("drafting", "in-progress", "stopped", "released", "shipped")
+    assert I.STATUSES == ("drafting", "in-progress", "stopped", "released", "shipped", "proceed-instead")
     assert I.MARK_STATUSES == ("in-progress", "stopped")
     assert I.STAGES == ("brief", "setup", "phase1", "cost", "gate", "teams", "mechanical", "attack",
                         "compare", "pick", "ship", "report", "done")
-    assert I.HALT_KEYS == ("brief", "cost", "phase1-questions", "gate-refused", "unfinished-teams",
+    assert I.HALT_KEYS == ("brief", "sizing", "cost", "phase1-questions", "gate-refused", "unfinished-teams",
                            "req-branch-moved", "pick")
     assert set(I.ANSWERS) == set(I.HALT_KEYS)
-    assert I.ANSWERS["brief"] == ("confirm", "edited") and I.ANSWERS["cost"] == ("go", "stop")
+    assert I.ANSWERS["brief"] == ("confirm", "apply", "edited", "proceed-instead")
+    assert I.ANSWERS["sizing"] == ("keep", "apply", "edited", "proceed-instead")
+    assert I.ANSWERS["cost"] == ("go", "stop")
     assert I.ANSWERS["gate-refused"] == ("retry", "edited", "stop")
     assert I.ANSWERS["req-branch-moved"] == ("retry", "stop")
     assert I.ENTRY_STATES == ("building", "eliminated", "surviving", "winner", "runner-up")
@@ -298,7 +300,8 @@ def test_vocabularies_are_closed():
     assert I.BRIEF_FIELDS == ("fixedInterface", "openAxes", "criteria", "benchmarks", "stances")
     assert set(I.SEED_OPTIONAL) < set(I.SEED_KEYS)
     assert I.IN_FLIGHT_SECONDS == 7200
-    assert I.SUMMARY_KEYS == ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
+    assert I.SUMMARY_KEYS == ("run", "stances", "entries", "recommendation", "pick", "match", "outcome",
+                              "sizing", "proposedTeams", "confirmedTeams", "sizingAnswer")
 
 
 def test_exec_terminal_matches_sprint_exec():
@@ -1349,7 +1352,8 @@ def test_summary_strings_only(capsys, ctx):
     out = I.summary(_read_json(ctx["P"]))
     assert out == {"run": "r1", "stances": "minimal,ideal,invert",
                    "entries": "minimal:building;ideal:eliminated:build-failed;invert:building",
-                   "recommendation": "-", "pick": "-", "match": "-", "outcome": "in-progress"}
+                   "recommendation": "-", "pick": "-", "match": "-", "outcome": "in-progress",
+                   "sizing": "-", "proposedTeams": "-", "confirmedTeams": "3", "sizingAnswer": "-"}
     record = _record_of(ctx)
     record["entries"]["minimal"]["state"] = "winner"
     record["entries"]["invert"]["state"] = "runner-up"
