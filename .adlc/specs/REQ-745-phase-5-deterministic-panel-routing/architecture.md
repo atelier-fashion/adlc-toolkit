@@ -83,9 +83,12 @@ it may hold is never lost).
 under review is itself a toolkit: `git -C <root> cat-file -e HEAD:tools/adlc/panel_route.py`.
 When it is (this repository, or a symlink install's own clone), the engine reads
 `tools/adlc/panel_route.py` from the base revision with `git show`, executes that text as a
-fresh module, and hands it the arguments (one level: `ADLC_PANEL_ROUTE_BASE_LOADED=1` stops a
-second hop). A base without the router (this REQ's own run) dispatches everyone with reason
-`no router at <base>`. A branch's edit to the router therefore never routes its own review.
+fresh module, and hands it the arguments. Only one hop happens: the `_ADLC_BASE_LOADED`
+global placed in that module's namespace stops a second. `ADLC_PANEL_ROUTE_BASE_LOADED=1` is set
+only while the base copy runs, for an older base that knows only that guard, and an inherited
+value is never honoured, so a caller's environment cannot turn the hop off. A base without
+the router (this REQ's own run) dispatches everyone with reason `no router at <base>`. A
+branch's edit to the router therefore never routes its own review.
 
 **State (`verify.panel`).** The engine replaces the given repo's entries in one atomic write
 (temp file + `os.replace`, the `run_outcome.write_state` pattern) to the primary-path copy:
