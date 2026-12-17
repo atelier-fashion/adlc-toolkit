@@ -98,7 +98,7 @@ def test_fence_runs_installed_cli():
 
 
 def _sample(token):
-    samples = {"<phase-number>": "3", "<pipeline-state.json>": "/x/state.json",
+    samples = {"<phase-number>": "3", "<run-state>": "/x/run.json", "<state>": "/x/state.json",
                "<attempts>": "", "<run>": "fresh", "<TASK-xxx>": "TASK-901", "<failed>": "",
                "<merged|pr-ready|blocked|failed>": "blocked", "<solo|legacy>": "solo",
                "<token, or empty>": "", "<merge-sha>": "abc1234"}
@@ -115,10 +115,13 @@ def test_every_fence_parses():
 
 
 def test_fences_say_not_on_read():
+    """The note sits in the prose between the previous fence and this one, so no fence
+    borrows a neighbour's (LESSON-899)."""
     for name, body, line in phase_fences():
         text = (PROCEED / name).read_text()
         at = text.index(body)
-        before = " ".join(text[max(0, at - 900):at].split())
+        prior = text.rfind("```", 0, text.rfind("```", 0, at))
+        before = " ".join(text[prior + 3 if prior >= 0 else 0:at].split())
         assert "does not run on reading this file" in before or \
                "do not run on reading this file" in before, (name, line)
 
@@ -148,3 +151,16 @@ e1a844afde6d5c922011d58adf525400dfefd091a676b0b25327a8af9dfe1010
 6ab1f6a132d2e26303253a75ff0817d0105cc9a55d3b28c6b40636ab8771e82a
 461a60db5c3ae3f443d0d177337be52ebb1ce0f23cd65f386bde3bacc2490a1a
 """
+
+
+def test_each_call_names_the_copies_it_writes():
+    """A call that writes a run-outcome or lessons record takes the primary-path copy
+    explicitly; under --exec the runner binds `state` to it and `run_state` to the
+    session's own file (exec_prompt._STATE_NOTE)."""
+    for name, _, line in phase_fences():
+        assert '--state "<run-state>"' in line, (name, line)
+        verb = line.split(CLI, 1)[1].split()[0]
+        if verb in ("end", "task-done", "carry", "terminal"):
+            assert '--outcome-state "<state>"' in line, (name, line)
+        else:
+            assert "--outcome-state" not in line, (name, line)

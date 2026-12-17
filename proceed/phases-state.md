@@ -235,19 +235,19 @@ Each phase in `proceed/SKILL.md` has a one-line **Gate** reminder. The full prot
 
 Every record due at a phase or task boundary is one call, `adlc phase`, the installed
 toolkit's CLI (`tools/adlc/phase_cmd.py`). It makes the boundary's records in one process
-and in a fixed order: the already-recorded check, the gate check (items 2 and 9's order:
-a boundary already recorded is a no-op that reprints its lines and exits 0, never a
-STOP), the gate or `phase4` write stamped at the moment of the call, that boundary's
+and in a fixed order: the already-recorded check (a boundary already recorded is a
+no-op that reprints its lines and exits 0, never a STOP), item 2's gate check (item 9's
+spec-attack condition stays yours to check before Phase 1's call), the gate or `phase4` write stamped at the moment of the call, that boundary's
 run-outcome record (R1, R4 or R5 in `proceed/phases-telemetry.md`), then its lessons
 line. A run-outcome record that fails prints its `run-outcome:` line and the call goes
 on; a gate check that fails prints the STOP message above, writes nothing and exits 1.
 Relay every line it prints. The last lines are `currentPhase=`, `completedPhases=` and
 `currentTask=`, the values the next step reads.
 
-`<pipeline-state.json>` is the run's own state file in the primary worktree,
-`.adlc/specs/REQ-xxx-<slug>/pipeline-state.json`. The call writes the gate and `phase4`
-fields there, and finds the primary-path copy, where the run-outcome and lessons records
-go, from its `repos` block.
+`<run-state>` is the run's own state file, `.adlc/specs/REQ-xxx-<slug>/pipeline-state.json`
+in the primary worktree, where the gate and `phase4` fields live. `<state>` is the
+primary-path copy (above), where the run-outcome and lessons records go. Each fence names
+both copies it touches, and the call writes each record to the copy its step names.
 
 | Boundary | Call |
 |----------|------|
@@ -267,7 +267,7 @@ At Phase 5 it also prints the `Lessons loaded (phase5): …` line.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end "<phase-number>" --state "<pipeline-state.json>" --validate-attempts "<attempts>"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end "<phase-number>" --state "<run-state>" --outcome-state "<state>" --validate-attempts "<attempts>"
 ```
 
 A resume. This fence does not run on reading this file: it runs once, when a resumed run
@@ -275,7 +275,7 @@ is about to start the phase in `currentPhase`. Exit 1 is the STOP above.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase start "<phase-number>" --state "<pipeline-state.json>"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase start "<phase-number>" --state "<run-state>"
 ```
 
 A Phase-4 task. These fences do not run on reading this file: `task-start` runs before the
@@ -286,12 +286,15 @@ user, which records it in `phase4.failedTasks` instead.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-start "<TASK-xxx>" --state "<pipeline-state.json>"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-start "<TASK-xxx>" --state "<run-state>"
 ```
+
+This fence does not run on reading this file either: it runs once the task's commit has
+landed, or once its failure has been surfaced to the user.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-done "<TASK-xxx>" --state "<pipeline-state.json>" --failed "<failed>"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-done "<TASK-xxx>" --state "<run-state>" --outcome-state "<state>" --failed "<failed>"
 ```
 
 Records written at the moment of an event are not boundary records and keep their own

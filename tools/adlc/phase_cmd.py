@@ -11,33 +11,43 @@ boundary's records in one call, in a fixed order, and changes nothing about any 
   (BR-1, BR-4, BR-5);
 - the lessons log-line goes through ``tools/adlc/lessons.py log-line``;
 - the Gate Protocol and ``phase4`` fields, which had no code writer, are written here
-  with the same atomic, merge-preserving write ``run_outcome.py`` uses.
+  through ``run_outcome.py``'s own atomic, merge-preserving ``write_state``.
 
 Verbs (``architecture.md`` holds the table)::
 
-    start N        --state S                       the Gate Protocol check only
-    end N          --state S [--run fresh|resume] [--validate-attempts N]
-                             [--merge-commit SHA] [--engine E] [--usage FILE|-]
-    task-start T   --state S
-    task-done T    --state S [--failed yes|no] [--engine E]
-    carry          --state S                       R4
-    terminal       --terminal T --state S --engine E [--reason R]   R5
+    start N        --state R                        the Gate Protocol check only
+    end N          --state R [--outcome-state P] [--run fresh|resume]
+                             [--validate-attempts N] [--merge-commit SHA]
+                             [--engine workflow --usage FILE|-]
+    task-start T   --state R
+    task-done T    --state R [--outcome-state P] [--failed yes] [--engine workflow]
+    carry          --state R [--outcome-state P]   R4
+    terminal       --state R [--outcome-state P] --terminal T --engine E [--reason R]   R5
 
 Every option takes a value, and an empty value means the option is absent, so a fence
 the exec runner routes binds each one through a quoted placeholder (LESSON-972).
 
-``--state`` is the run's state file in the primary worktree. The primary-path copy is
-``repos[<primary>].path`` joined with this file's ``.adlc/specs/<dir>/`` path; when it
-does not exist, or is this file, every record goes to ``--state``. The Gate Protocol and
-``phase4`` writes go to ``--state``; R1, R4, R5, the lessons log-lines and ``end 8``'s
-terminal record to the primary-path copy, the copies today's steps write them to (BR-1).
+**Two state copies (BR-1).** ``--state`` is the run's own ``pipeline-state.json`` (in the
+primary worktree; under ``--exec``, the session's working copy): the Gate Protocol and
+``phase4`` fields live there. ``--outcome-state`` is the primary-path copy, the file R1,
+R4, R5, the lessons records and ``end 8``'s terminal record go to. Passed explicitly, it
+is used as given, whether or not it exists yet (the wrapper says what a missing one
+means). Left out, it is derived: ``repos[<primary>].path`` joined with the run file's
+``.adlc/specs/<dir>/`` path when that spec directory exists there, else the run file
+itself, the rule ``proceed/phases-telemetry.md`` states.
 
 Order inside a call: the already-recorded check (a boundary already in the state is a
-no-op that reprints its lines and exits 0, BR-9), then the gate check (a failure prints
-the Gate Protocol's STOP message, writes nothing and exits 1, BR-2), then the gate or
-``phase4`` write, stamped now (BR-10), then the run-outcome records, then the lessons
-log-line. A run-outcome record that fails prints its ``run-outcome:`` line and the call
-goes on (BR-4). Every value a later step reads is printed as ``name=<value>`` (BR-6).
+no-op that reprints its lines, its lessons line included, and exits 0, BR-9), then the
+gate check (a failure prints the Gate Protocol's STOP message, writes nothing and exits
+1, BR-2), then the gate or ``phase4`` write, stamped now (BR-10), then the run-outcome
+records, then the lessons log-line. A run-outcome record that fails prints its
+``run-outcome:`` line and the call goes on (BR-4). Every value a later step reads is
+printed as ``name=<value>`` (BR-6).
+
+Two calls tolerate a run file that is not there, because the text has them run where
+that is normal: ``end 0`` before Step 0 item 8 has written it (an early call, BUG-289:
+R1 still runs, no gate field is written, exit 0), and ``terminal`` after Step 8b's
+teardown has removed it (R5 reads only the primary-path copy).
 
 ``--engine workflow`` is the workflow engine, which keeps no Gate Protocol: ``end N``
 there writes the closing phase's ``agentUsage`` entries and its ``phaseHistory`` entry
@@ -49,12 +59,12 @@ cannot be read or written; 2 usage. Stdlib only.
 """
 
 import datetime
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
-import tempfile
 
 #: The phase names a ``phaseHistory`` entry carries, the workflow engine's
 #: ``PHASE_NAMES`` with phase 8 added.
@@ -62,16 +72,17 @@ PHASE_NAMES = ("Create Worktree", "Validate Spec", "Architect", "Validate Archit
                "Implement", "Verify", "Create PR", "PR Cleanup and CI", "Wrapup")
 VERBS = ("start", "end", "task-start", "task-done", "carry", "terminal")
 TERMINALS = ("merged", "pr-ready", "blocked", "failed")
-#: ``solo`` and ``legacy`` keep the Gate Protocol; ``workflow`` does not.
+#: ``solo`` and ``legacy`` keep the Gate Protocol; ``workflow`` does not; ``exec`` is the
+#: exec engine's model, which writes only ``blocked`` and ``failed`` lines.
 ENGINES = ("solo", "legacy", "workflow", "exec")
-#: The engines whose run-outcome line a ``terminal`` call writes (the exec engine's model
-#: writes ``blocked`` and ``failed`` lines; its orchestrator writes the rest).
 TERMINAL_ENGINES = ("solo", "legacy", "exec")
 TASK_RE = re.compile(r"^TASK-[0-9]{3,6}\Z")
 SHA_RE = re.compile(r"^[0-9a-f]{4,40}\Z")
 REASON_RE = re.compile(r"^[a-z0-9-]{0,40}\Z")
-#: A ``phaseHistory`` entry's lessons log-line key, per verb.
-PHASE5_KEY = "phase5"
+#: The ``lessons`` set whose log-line ``end 5`` prints.
+PHASE5_LESSONS_KEY = "phase5"
+#: How long one writer subprocess may run.
+WRITER_TIMEOUT_SECONDS = 120
 
 
 class UsageError(Exception):
@@ -86,46 +97,64 @@ class GateRefused(Exception):
     """Exit 1: the Gate Protocol's STOP."""
 
 
-# --- time, state ----------------------------------------------------------------------
+# --- time, root, state ----------------------------------------------------------------
 
 def _iso_now():
     """The stamp, at the moment of the call (BR-10). Tests replace it to fix the clock."""
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def read_state(path):
+def _toolkit_root():
+    """This CLI's own root, never the tree under change (BR-5, LESSON-718)."""
+    import toolkit_root  # noqa: E402  (stdlib; lazy like every adlc.py import)
+
+    return toolkit_root.toolkit_root()
+
+
+_RUN_OUTCOME = None
+
+
+def _run_outcome_module():
+    """``tools/delegate/run_outcome.py`` from this CLI's own root: its ``write_state`` is
+    the one writer of a ``pipeline-state.json`` layout (ADR-1)."""
+    global _RUN_OUTCOME
+    if _RUN_OUTCOME is None:
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.realpath(__file__)))), "tools", "delegate", "run_outcome.py")
+        spec = importlib.util.spec_from_file_location("adlc_phase_run_outcome", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _RUN_OUTCOME = module
+    return _RUN_OUTCOME
+
+
+def not_found_line(path):
+    """A missing run file, said as BUG-289 says it: what it means and what to do."""
+    return (f"adlc phase: state file not found: {path} (the run's own pipeline-state.json, "
+            "which Step 0 item 8 creates; check the path against "
+            "`.adlc/specs/REQ-xxx-<slug>/pipeline-state.json` in the primary worktree)")
+
+
+def read_state(path, missing_ok=False):
+    ro = _run_outcome_module()
     try:
-        with open(path, encoding="utf-8") as handle:
-            data = json.load(handle)
-    except FileNotFoundError as exc:
-        raise StateError(f"state file not found: {path}") from exc
-    except (OSError, ValueError) as exc:
-        raise StateError(f"cannot read state file {path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise StateError(f"state file {path} is not a JSON object")
-    return data
+        return ro.read_state(path, missing_ok=missing_ok)
+    except ro.RunOutcomeError as exc:
+        if not os.path.exists(path):
+            raise StateError(not_found_line(path)) from exc
+        raise StateError(f"adlc phase: {exc}") from exc
 
 
 def write_state(path, data):
-    """Atomic and merge-preserving: the ``run_outcome.write_state`` layout and rule."""
-    directory = os.path.dirname(os.path.abspath(path))
-    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory,
-                                         prefix=".pipeline-state.", suffix=".tmp", delete=False)
+    ro = _run_outcome_module()
     try:
-        with handle:
-            json.dump(data, handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
-        os.replace(handle.name, path)
-    except OSError as exc:
-        try:
-            os.unlink(handle.name)
-        except OSError:
-            pass
-        raise StateError(f"cannot write state file {path}: {exc}") from exc
+        ro.write_state(path, data)
+    except ro.RunOutcomeError as exc:
+        raise StateError(f"adlc phase: {exc}") from exc
 
 
 def _primary_entry(state):
-    repos = state.get("repos")
+    repos = state.get("repos") if isinstance(state, dict) else None
     if not isinstance(repos, dict):
         return {}
     for entry in repos.values():
@@ -137,39 +166,49 @@ def _primary_entry(state):
     return {}
 
 
-def primary_path_copy(state_path, state):
-    """The primary-path copy of ``state_path`` (``proceed/phases-state.md``), or
-    ``state_path`` itself when that copy does not exist or is the same file."""
+def outcome_copy(opts, state):
+    """The primary-path copy: ``--outcome-state`` when given, else derived from the run
+    file's ``repos`` block when that spec directory exists on the primary checkout, else
+    the run file (``proceed/phases-telemetry.md``)."""
+    if opts["outcome_state"]:
+        return opts["outcome_state"]
+    run_path = opts["state"]
     path = _primary_entry(state).get("path")
     if not isinstance(path, str) or not os.path.isabs(path):
-        return state_path
-    spec_dir = os.path.basename(os.path.dirname(os.path.abspath(state_path)))
-    other = os.path.join(path, ".adlc", "specs", spec_dir, "pipeline-state.json")
-    if not os.path.isfile(other):
-        return state_path
-    if os.path.realpath(other) == os.path.realpath(state_path):
-        return state_path
-    return other
+        return run_path
+    spec_dir = os.path.basename(os.path.dirname(os.path.abspath(run_path)))
+    directory = os.path.join(path, ".adlc", "specs", spec_dir)
+    if not os.path.isdir(directory):
+        return run_path
+    return os.path.join(directory, "pipeline-state.json")
 
 
-def lessons_root(state_path, state):
+def lessons_root(run_path, state):
     """The worktree the lessons corpus is read from: ``repos[<primary>].worktree``, else
-    the worktree that holds ``state_path`` (``<wt>/.adlc/specs/<dir>/pipeline-state.json``)."""
+    the worktree that holds the run file (``<wt>/.adlc/specs/<dir>/pipeline-state.json``)."""
     worktree = _primary_entry(state).get("worktree")
     if isinstance(worktree, str) and os.path.isabs(worktree) and os.path.isdir(worktree):
         return worktree
     return os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(state_path)))))
+        os.path.abspath(run_path)))))
+
+
+def _completed(state):
+    value = state.get("completedPhases")
+    return value if isinstance(value, list) else []
+
+
+def _history(state):
+    value = state.get("phaseHistory")
+    return value if isinstance(value, list) else []
+
+
+def _phase4(state):
+    value = state.get("phase4")
+    return value if isinstance(value, dict) else {}
 
 
 # --- the writers this command calls ---------------------------------------------------
-
-def _toolkit_root():
-    """This CLI's own root, never the tree under change (BR-5, LESSON-718)."""
-    import toolkit_root  # noqa: E402  (stdlib; lazy like every adlc.py import)
-
-    return toolkit_root.toolkit_root()
-
 
 def _relay(proc):
     for line in proc.stdout.splitlines():
@@ -185,7 +224,7 @@ def run_outcome(root, *args, stdin=None):
     wrapper = os.path.join(root, "tools", "delegate", "emit-run-outcome.sh")
     try:
         proc = subprocess.run(["sh", wrapper, *args], input=stdin, capture_output=True,
-                              text=True, timeout=120)
+                              text=True, timeout=WRITER_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"run-outcome: {args[0] if args else 'emit'} could not run ({exc}) — nothing "
               "recorded; telemetry never halts the pipeline, so carry on", file=sys.stderr)
@@ -193,14 +232,14 @@ def run_outcome(root, *args, stdin=None):
     _relay(proc)
 
 
-def lessons_log_line(root, state_path, key, corpus_root):
+def lessons_log_line(root, outcome_path, key, corpus_root):
     """The lessons log-line, as ``adlc_lessons log-line`` prints it. Its failure is one
     ``lessons: unavailable`` line: retrieval never halts a phase."""
     script = os.path.join(root, "tools", "adlc", "lessons.py")
     try:
-        proc = subprocess.run([sys.executable, "-E", script, "log-line", "--state", state_path,
+        proc = subprocess.run([sys.executable, "-E", script, "log-line", "--state", outcome_path,
                                "--key", key, "--root", corpus_root],
-                              capture_output=True, text=True, timeout=120)
+                              capture_output=True, text=True, timeout=WRITER_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"lessons: unavailable — {exc}")
         return
@@ -212,11 +251,6 @@ def lessons_log_line(root, state_path, key, corpus_root):
 
 
 # --- the gate -------------------------------------------------------------------------
-
-def _completed(state):
-    value = state.get("completedPhases")
-    return value if isinstance(value, list) else []
-
 
 def gate_check(state, phase):
     """Gate Protocol item 2: ``currentPhase`` is ``phase`` and the previous phase is in
@@ -242,9 +276,7 @@ def history_entry(phase, now, merge_commit=None):
 def print_values(state):
     print(f"currentPhase={state.get('currentPhase', '')}")
     print("completedPhases=" + ",".join(str(p) for p in _completed(state)))
-    phase4 = state.get("phase4") if isinstance(state.get("phase4"), dict) else {}
-    current = phase4.get("currentTask")
-    print(f"currentTask={current or ''}")
+    print(f"currentTask={_phase4(state).get('currentTask') or ''}")
 
 
 # --- verbs ----------------------------------------------------------------------------
@@ -258,76 +290,123 @@ def cmd_start(opts):
 
 
 def cmd_end(opts):
-    phase, state_path = opts["phase"], opts["state"]
+    phase, run_path = opts["phase"], opts["state"]
     root = _toolkit_root()
     if opts["engine"] == "workflow":
         return _end_workflow(opts, root)
-    state = read_state(state_path)
-    primary = primary_path_copy(state_path, state)
-    if phase == 8:
-        return _end_terminal_record(opts, root, primary)
-    if opts["run"] is not None and phase != 0:
-        raise UsageError("--run goes with end 0 only")
-    if phase in _completed(state):
-        print(f"phase {phase}: already recorded — no gate field written")
-        if phase == 0:
-            # R1 is the run's, not the gate's: a lite run's lane read recorded Step 0 before
-            # this call, and a resume passes `resume`, which keeps a recorded stamp.
-            _r1(opts, root, primary)
-        print_values(state)
-        return 0
-    if opts["run"] is not None and phase != 0:
-        raise UsageError("--run goes with end 0 only")
-    if opts["validate_attempts"] is not None and phase not in (1, 3):
-        raise UsageError("--validate-attempts goes with end 1 or end 3 only")
-    gate_check(state, phase)
-    now = _iso_now()
-    state["completedPhases"] = _completed(state) + [phase]
-    history = state.get("phaseHistory")
-    state["phaseHistory"] = (history if isinstance(history, list) else []) + [history_entry(phase, now)]
-    state["currentPhase"] = phase + 1
-    write_state(state_path, state)
-    print(f"phase {phase} ({PHASE_NAMES[phase]}) completed at {now}")
     if phase == 0:
-        _r1(opts, root, primary)
-    if opts["validate_attempts"] is not None:
-        run_outcome(root, "record-validate", "--state", primary, "--phase", str(phase),
-                    "--attempt", str(opts["validate_attempts"]))
+        return _end_0(opts, root)
+    state = read_state(run_path)
+    outcome = outcome_copy(opts, state)
+    if phase == 8:
+        return _end_terminal_record(opts, state, outcome)
+    if phase in _completed(state):
+        print(f"phase {phase}: already recorded — nothing written")
+    else:
+        gate_check(state, phase)
+        now = _iso_now()
+        state["completedPhases"] = _completed(state) + [phase]
+        state["phaseHistory"] = _history(state) + [history_entry(phase, now)]
+        state["currentPhase"] = phase + 1
+        write_state(run_path, state)
+        print(f"phase {phase} ({PHASE_NAMES[phase]}) completed at {now}")
+        if opts["validate_attempts"] is not None:
+            run_outcome(root, "record-validate", "--state", outcome, "--phase", str(phase),
+                        "--attempt", str(opts["validate_attempts"]))
     if phase == 5:
-        lessons_log_line(root, primary, PHASE5_KEY, lessons_root(state_path, state))
+        lessons_log_line(root, outcome, PHASE5_LESSONS_KEY, lessons_root(run_path, state))
     print_values(state)
     return 0
 
 
-def _r1(opts, root, primary):
+def _r1(opts, root, outcome):
     """R1 (REQ-648 BR-10): the harness stamp; ``--fresh`` on a fresh run, read by the caller
     from the progress record (LESSON-719)."""
     mode = ["--fresh"] if opts["run"] == "fresh" else []
-    run_outcome(root, "record-harness", "--state", primary, "--toolkit-root", root, *mode)
+    run_outcome(root, "record-harness", "--state", outcome, "--toolkit-root", root, *mode)
 
 
-def _end_terminal_record(opts, root, primary):
-    """Step 8b item 2: the terminal record, in the primary-path copy, which R4 filled."""
-    state = read_state(primary)
-    if 8 in _completed(state) and state.get("completed") is True:
+def _end_0(opts, root):
+    """Step 0's boundary: the gate update, then R1. R1 is the run's, not the gate's: it
+    runs when Step 0 is already recorded (a lite run's lane read records it first; a
+    resume passes ``resume``, which keeps a stamp), and when the run file is not there
+    yet (an early call, BUG-289), in which case no gate field is written and the call
+    exits 0."""
+    run_path = opts["state"]
+    state = read_state(run_path, missing_ok=True)
+    if state is None:
+        print(not_found_line(run_path) + " — not a blocker: no gate field is written; "
+              "run this call again at the end of Step 0")
+        _r1(opts, root, outcome_copy(opts, {}))
+        return 0
+    outcome = outcome_copy(opts, state)
+    if 0 in _completed(state):
+        print("phase 0: already recorded — no gate field written")
+    else:
+        gate_check(state, 0)
+        now = _iso_now()
+        state["completedPhases"] = _completed(state) + [0]
+        state["phaseHistory"] = _history(state) + [history_entry(0, now)]
+        state["currentPhase"] = 1
+        write_state(run_path, state)
+        print(f"phase 0 ({PHASE_NAMES[0]}) completed at {now}")
+    _r1(opts, root, outcome)
+    try:
+        stamp = read_state(outcome, missing_ok=True) or {}
+    except StateError:
+        stamp = {}
+    harness = stamp.get("harness") if isinstance(stamp.get("harness"), dict) else {}
+    print(f"harness={harness.get('version', '')} {harness.get('sha', '')}".rstrip())
+    print_values(state)
+    return 0
+
+
+def _end_terminal_record(opts, run_state, outcome):
+    """Step 8b item 2: the terminal record, in the primary-path copy. ``/wrapup`` writes
+    it; this call writes each of its five fields only where it is missing, so a partial
+    record is completed and a whole one is left byte for byte (BUG-193, LESSON-719). The
+    gate is the run file's, the copy the Gate Protocol keeps."""
+    state = read_state(outcome)
+    gate_state = run_state if "currentPhase" in run_state else state
+    repos = state.get("repos")
+    if not isinstance(repos, dict):
+        repos = run_state.get("repos") if isinstance(run_state.get("repos"), dict) else {}
+    touched = [e for e in repos.values() if isinstance(e, dict) and e.get("touched", True) is not False]
+    has_entry = any(isinstance(h, dict) and h.get("phase") == 8 for h in _history(state))
+    done = (state.get("completed") is True and state.get("currentPhase") == 8
+            and 8 in _completed(state) and has_entry
+            and all(e.get("merged") is True for e in touched))
+    if done:
         print("phase 8: already recorded — nothing written")
         print_values(state)
         return 0
-    gate_check(state, 8)
+    if 8 not in _completed(gate_state) and 8 not in _completed(state):
+        gate_check(gate_state, 8)
     now = _iso_now()
-    state["completed"] = True
-    state["currentPhase"] = 8
-    state["completedPhases"] = _completed(state) + [8]
-    history = state.get("phaseHistory")
-    state["phaseHistory"] = (history if isinstance(history, list) else []) + [
-        history_entry(8, now, opts["merge_commit"])]
-    repos = state.get("repos")
-    if isinstance(repos, dict):
-        for entry in repos.values():
-            if isinstance(entry, dict) and entry.get("touched", True) is not False:
-                entry["merged"] = True
-    write_state(primary, state)
-    print(f"phase 8 ({PHASE_NAMES[8]}) completed at {now}: completed=true")
+    filled = []
+    if state.get("completed") is not True:
+        state["completed"] = True
+        filled.append("completed")
+    if state.get("currentPhase") != 8:
+        state["currentPhase"] = 8
+        filled.append("currentPhase")
+    if 8 not in _completed(state):
+        base = _completed(state) or [p for p in _completed(gate_state) if p != 8]
+        state["completedPhases"] = list(base) + [8]
+        filled.append("completedPhases")
+    if not has_entry:
+        state["phaseHistory"] = _history(state) + [history_entry(8, now, opts["merge_commit"])]
+        filled.append("phaseHistory")
+    if not isinstance(state.get("repos"), dict) and repos:
+        state["repos"] = json.loads(json.dumps(repos))
+    for entry in (state.get("repos") or {}).values():
+        if isinstance(entry, dict) and entry.get("touched", True) is not False \
+                and entry.get("merged") is not True:
+            entry["merged"] = True
+            if "merged" not in filled:
+                filled.append("merged")
+    write_state(outcome, state)
+    print(f"phase 8 ({PHASE_NAMES[8]}) terminal record: wrote {', '.join(filled)}")
     print_values(state)
     return 0
 
@@ -361,9 +440,9 @@ def _end_workflow(opts, root):
 
 
 def cmd_task_start(opts):
-    state_path, task = opts["state"], opts["task"]
-    state = read_state(state_path)
-    phase4 = state.get("phase4") if isinstance(state.get("phase4"), dict) else {}
+    run_path, task = opts["state"], opts["task"]
+    state = read_state(run_path)
+    phase4 = _phase4(state)
     if task in (phase4.get("completedTasks") or []):
         print(f"{task}: already completed — nothing written")
         print_values(state)
@@ -374,69 +453,73 @@ def cmd_task_start(opts):
     phase4.setdefault("failedTasks", [])
     phase4["currentTask"] = task
     state["phase4"] = phase4
-    write_state(state_path, state)
+    write_state(run_path, state)
     print(f"phase4: {task} started")
     print_values(state)
     return 0
 
 
 def cmd_task_done(opts):
-    state_path, task = opts["state"], opts["task"]
+    run_path, task = opts["state"], opts["task"]
     failed = opts["failed"] == "yes"
     workflow = opts["engine"] == "workflow"
-    state = read_state(state_path)
-    phase4 = state.get("phase4") if isinstance(state.get("phase4"), dict) else {}
+    state = read_state(run_path)
+    phase4 = _phase4(state)
     key = "failedTasks" if failed else "completedTasks"
+    lessons = not workflow and not failed
     if task in (phase4.get(key) or []):
         print(f"{task}: already recorded in phase4.{key} — nothing written")
-        print_values(state)
-        return 0
-    if not workflow:
-        gate_check(state, 4)
-    phase4 = dict(phase4)
-    phase4["completedTasks"] = list(phase4.get("completedTasks") or [])
-    phase4["failedTasks"] = list(phase4.get("failedTasks") or [])
-    phase4[key].append(task)
-    if not failed:
-        phase4["failedTasks"] = [t for t in phase4["failedTasks"] if t != task]
-    if workflow:
-        phase4.setdefault("currentTask", None)
-    elif phase4.get("currentTask") in (task, None):
-        phase4["currentTask"] = None
-    state["phase4"] = phase4
-    write_state(state_path, state)
-    print(f"phase4: {task} {'failed' if failed else 'completed'}")
-    if not workflow and not failed:
-        root = _toolkit_root()
-        lessons_log_line(root, primary_path_copy(state_path, state), f"tasks.{task}",
-                         lessons_root(state_path, state))
+    elif failed and task in (phase4.get("completedTasks") or []):
+        # A completed task's commit has landed: a later failure belongs to another task.
+        print(f"{task}: already completed — not recorded as failed")
+        lessons = True
+    else:
+        if not workflow:
+            gate_check(state, 4)
+        phase4 = dict(phase4)
+        phase4["completedTasks"] = list(phase4.get("completedTasks") or [])
+        phase4["failedTasks"] = list(phase4.get("failedTasks") or [])
+        phase4[key].append(task)
+        if not failed:
+            phase4["failedTasks"] = [t for t in phase4["failedTasks"] if t != task]
+        if workflow:
+            phase4.setdefault("currentTask", None)
+        elif phase4.get("currentTask") in (task, None):
+            phase4["currentTask"] = None
+        state["phase4"] = phase4
+        write_state(run_path, state)
+        print(f"phase4: {task} {'failed' if failed else 'completed'}")
+    if lessons and not workflow:
+        lessons_log_line(_toolkit_root(), outcome_copy(opts, state), f"tasks.{task}",
+                         lessons_root(run_path, state))
     print_values(state)
     return 0
 
 
 def cmd_carry(opts):
-    """R4 (Step 8b): copy the worktree copy's keys the primary-path copy lacks."""
-    state_path = opts["state"]
-    state = read_state(state_path)
-    primary = primary_path_copy(state_path, state)
-    root = _toolkit_root()
-    if primary == state_path:
+    """R4 (Step 8b): copy the run file's keys the primary-path copy lacks."""
+    run_path = opts["state"]
+    state = read_state(run_path)
+    outcome = outcome_copy(opts, state)
+    if os.path.realpath(outcome) == os.path.realpath(run_path):
         print("carried: (nothing — the run has one state file)")
+        print(f"outcomeState={outcome}")
         return 0
-    run_outcome(root, "record-carry", "--state", primary, "--from", state_path)
+    run_outcome(_toolkit_root(), "record-carry", "--state", outcome, "--from", run_path)
+    print(f"outcomeState={outcome}")
     return 0
 
 
 def cmd_terminal(opts):
-    """R5: the run-outcome line, built by run_outcome.py from the primary-path copy."""
-    state_path = opts["state"]
+    """R5: the run-outcome line, built by run_outcome.py from the primary-path copy. The
+    run file may be gone (Step 8b's teardown ran first): R5 reads only the other copy."""
+    run_path = opts["state"]
     try:
-        state = read_state(state_path)
+        state = read_state(run_path, missing_ok=True) or {}
     except StateError:
         state = {}
-    primary = primary_path_copy(state_path, state) if state else state_path
-    root = _toolkit_root()
-    run_outcome(root, "--state", primary, "--terminal", opts["terminal"],
+    outcome = outcome_copy(opts, state)
+    run_outcome(_toolkit_root(), "--state", outcome, "--terminal", opts["terminal"],
                 "--engine", opts["engine"], "--reason", opts["reason"] or "")
     print(f"terminal={opts['terminal']}")
     return 0
@@ -450,57 +533,63 @@ COMMANDS = {
 USAGE = ("usage: adlc phase start N | end N | task-start TASK | task-done TASK | carry | "
          "terminal --terminal T  --state FILE [options]")
 
-#: Each option, the verbs that take it, and its value check. An empty value is absent.
+#: Each option's value check. An empty value is absent.
 OPTIONS = {
     "--state": None,
+    "--outcome-state": None,
     "--run": ("fresh", "resume"),
     "--validate-attempts": "count",
     "--merge-commit": "sha",
     "--engine": ENGINES,
     "--usage": None,
-    "--failed": ("yes", "no"),
+    "--failed": ("yes",),
     "--reason": "reason",
     "--terminal": TERMINALS,
 }
 
 
+def _read_options(rest):
+    opts, positional, i = {}, [], 0
+    while i < len(rest):
+        token = rest[i]
+        if not token.startswith("--"):
+            positional.append(token)
+            i += 1
+            continue
+        name, eq, value = token.partition("=")
+        if name not in OPTIONS:
+            raise UsageError(f"unknown option {name}; {USAGE}")
+        if not eq:
+            if i + 1 >= len(rest):
+                raise UsageError(f"{name} needs a value")
+            i += 1
+            value = rest[i]
+        rule = OPTIONS[name]
+        key = name[2:].replace("-", "_")
+        if value == "":
+            opts[key] = None
+        elif isinstance(rule, tuple) and value not in rule:
+            raise UsageError(f"{name} must be one of {', '.join(rule)}")
+        elif rule == "count" and not (value.isdigit() and int(value) > 0):
+            raise UsageError(f"{name} must be a positive integer")
+        elif rule == "sha" and not SHA_RE.match(value):
+            raise UsageError(f"{name} must be a commit sha")
+        elif rule == "reason" and not REASON_RE.match(value):
+            raise UsageError(f"{name} must be a halt token")
+        else:
+            opts[key] = int(value) if rule == "count" else value
+        i += 1
+    return opts, positional
+
+
 def parse(argv):
     if not argv or argv[0] not in VERBS:
         raise UsageError(USAGE)
-    verb, rest = argv[0], list(argv[1:])
-    opts = {"verb": verb, "phase": None, "task": None, "terminal": None, "state": None,
-            "run": None, "validate_attempts": None, "merge_commit": None, "engine": None,
-            "usage": None, "failed": None, "reason": None}
-    positional = []
-    i = 0
-    while i < len(rest):
-        token = rest[i]
-        if token.startswith("--"):
-            name, eq, value = token.partition("=")
-            if name not in OPTIONS:
-                raise UsageError(f"unknown option {name}; {USAGE}")
-            if not eq:
-                if i + 1 >= len(rest):
-                    raise UsageError(f"{name} needs a value")
-                i += 1
-                value = rest[i]
-            rule = OPTIONS[name]
-            key = name[2:].replace("-", "_")
-            if value == "" and name != "--state":
-                opts[key] = None
-            elif isinstance(rule, tuple) and value not in rule:
-                raise UsageError(f"{name} must be one of {', '.join(rule)}")
-            elif rule == "count" and not (value.isdigit() and int(value) > 0):
-                raise UsageError(f"{name} must be a positive integer")
-            elif rule == "sha" and not SHA_RE.match(value):
-                raise UsageError(f"{name} must be a commit sha")
-            elif rule == "reason" and not REASON_RE.match(value):
-                raise UsageError(f"{name} must be a halt token")
-            else:
-                opts[key] = int(value) if rule == "count" else value
-        else:
-            positional.append(token)
-        i += 1
+    verb = argv[0]
+    given, positional = _read_options(list(argv[1:]))
+    opts = {"verb": verb, "phase": None, "task": None}
+    for name in OPTIONS:
+        opts[name[2:].replace("-", "_")] = given.get(name[2:].replace("-", "_"))
     if not opts["state"]:
         raise UsageError("--state is required: the run's pipeline-state.json")
     wanted = 1 if verb in ("start", "end", "task-start", "task-done") else 0
@@ -519,22 +608,31 @@ def parse(argv):
             raise UsageError(f"terminal needs --terminal, one of {', '.join(TERMINALS)}")
         if opts["engine"] not in TERMINAL_ENGINES:
             raise UsageError(f"terminal needs --engine, one of {', '.join(TERMINAL_ENGINES)}")
-    if opts["terminal"] is not None and verb != "terminal":
-        raise UsageError("--terminal goes with the terminal verb only")
+    # Every option belongs to the verbs that read it; checked here, from argv alone, so a
+    # replay and a first call refuse the same misuse.
+    phase = opts["phase"]
+    rules = (
+        ("terminal", verb == "terminal"),
+        ("reason", verb == "terminal"),
+        ("run", verb == "end" and phase == 0),
+        ("validate_attempts", verb == "end" and phase in (1, 3)),
+        ("merge_commit", verb == "end" and phase == 8),
+        ("failed", verb == "task-done"),
+        ("usage", opts["engine"] == "workflow"),
+        ("outcome_state", verb in ("end", "task-done", "carry", "terminal")
+         and opts["engine"] != "workflow"),
+    )
+    for key, allowed in rules:
+        if opts[key] is not None and not allowed:
+            raise UsageError(f"--{key.replace('_', '-')} does not go with this call")
     if opts["engine"] is None:
         opts["engine"] = "solo"
     if opts["engine"] == "exec" and verb != "terminal":
         raise UsageError("--engine exec goes with terminal only")
     if opts["engine"] == "workflow" and verb not in ("end", "task-done"):
         raise UsageError("--engine workflow goes with end and task-done only")
-    if opts["usage"] is not None and opts["engine"] != "workflow":
-        raise UsageError("--usage goes with --engine workflow")
-    if opts["merge_commit"] is not None and not (verb == "end" and opts["phase"] == 8):
-        raise UsageError("--merge-commit goes with end 8 only")
-    if opts["failed"] is not None and verb != "task-done":
-        raise UsageError("--failed goes with task-done only")
-    if opts["reason"] is not None and verb != "terminal":
-        raise UsageError("--reason goes with terminal only")
+    if opts["engine"] == "workflow" and verb == "end" and phase == 8:
+        raise UsageError("--engine workflow has no end 8: its merge is its own")
     return opts
 
 
@@ -550,7 +648,7 @@ def main(argv=None):
         print(str(exc))
         return 1
     except StateError as exc:
-        print(f"adlc phase: {exc}", file=sys.stderr)
+        print(str(exc), file=sys.stderr)
         return 1
 
 

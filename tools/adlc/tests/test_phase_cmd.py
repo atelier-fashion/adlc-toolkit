@@ -434,3 +434,193 @@ def test_end_0_on_a_lite_run_still_stamps(tmp_path):
     stamp = load(pp)["harness"]
     assert phase_cmd.main(["end", "0", "--state", wt, "--run", "resume"]) == 0
     assert load(pp)["harness"] == stamp
+
+
+# --- Phase-5 review fixes ------------------------------------------------------------
+
+def _at(wt, phase, done=None):
+    data = load(wt)
+    data.update(currentPhase=phase, completedPhases=list(range(phase)) if done is None else done)
+    run_outcome.write_state(wt, data)
+
+
+def test_terminal_after_teardown_reads_the_outcome_copy(tmp_path, runlog):
+    """Step 8b runs R5 after the worktree is removed: the call reads only --outcome-state."""
+    wt, pp = make_run(tmp_path)
+    _at(wt, 8)
+    assert phase_cmd.main(["carry", "--state", wt, "--outcome-state", pp]) == 0
+    os.remove(wt)
+    assert phase_cmd.main(["terminal", "--state", wt, "--outcome-state", pp, "--terminal", "merged",
+                           "--engine", "solo"]) == 0
+    line = log_lines(runlog)[-1]
+    assert line["terminal"] == "merged" and line["req"] == "REQ-900"
+
+
+def test_early_end_0_is_not_a_blocker(tmp_path, capsys):
+    """BUG-289: R1 run before Step 0 item 8 has written the run file exits 0, writes no gate
+    field, says it is not a blocker, and still stamps the outcome copy that exists."""
+    wt, pp = make_run(tmp_path)
+    os.remove(wt)
+    assert phase_cmd.main(["end", "0", "--state", wt, "--outcome-state", pp, "--run", "fresh"]) == 0
+    out = capsys.readouterr().out
+    assert "state file not found" in out and "not a blocker" in out
+    assert not os.path.exists(wt)
+    assert "harness" in load(pp)
+
+
+def test_missing_run_file_elsewhere_says_what_it_is(tmp_path, capsys):
+    assert phase_cmd.main(["end", "2", "--state", str(tmp_path / "x" / "pipeline-state.json")]) == 1
+    err = capsys.readouterr().err
+    assert "state file not found" in err and "Step 0 item 8 creates" in err
+
+
+def _terminal_ready(tmp_path):
+    wt, pp = make_run(tmp_path)
+    _at(wt, 8)
+    assert phase_cmd.main(["carry", "--state", wt, "--outcome-state", pp]) == 0
+    return wt, pp
+
+
+def test_end_8_fills_only_what_wrapup_left_out(tmp_path):
+    wt, pp = _terminal_ready(tmp_path)
+    data = load(pp)
+    data.update(completed=True, currentPhase=8, completedPhases=list(range(9)))
+    run_outcome.write_state(pp, data)  # /wrapup wrote three fields, not merged or the entry
+    assert phase_cmd.main(["end", "8", "--state", wt, "--outcome-state", pp,
+                           "--merge-commit", "abc1234"]) == 0
+    rec = load(pp)
+    assert rec["completedPhases"] == list(range(9))  # no second 8
+    assert [h["phase"] for h in rec["phaseHistory"]].count(8) == 1
+    assert rec["phaseHistory"][-1]["mergeCommit"] == "abc1234"
+    assert rec["repos"]["repo"]["merged"] is True
+
+
+def test_end_8_with_8_appended_but_not_completed(tmp_path):
+    wt, pp = _terminal_ready(tmp_path)
+    data = load(pp)
+    data.update(completedPhases=list(range(9)), completed=False)
+    run_outcome.write_state(pp, data)
+    assert phase_cmd.main(["end", "8", "--state", wt, "--outcome-state", pp]) == 0
+    rec = load(pp)
+    assert rec["completed"] is True and rec["completedPhases"].count(8) == 1
+
+
+def test_end_8_matches_the_hand_written_record(tmp_path, monkeypatch):
+    """AC-1 for Phase 8: R4 then the terminal record, against record-carry and Step 8b
+    item 2's five fields written by hand."""
+    wt_a, pp_a = _terminal_ready(tmp_path / "a")
+    wt_b, pp_b = make_run(tmp_path / "b")
+    _at(wt_b, 8)
+    wrapper("record-carry", "--state", pp_b, "--from", wt_b)
+    data = load(pp_b)
+    data.update(completed=True, currentPhase=8, completedPhases=list(range(9)))
+    data["phaseHistory"].append({"phase": 8, "name": "Wrapup", "completedAt": "x",
+                                 "mergeCommit": "abc1234"})
+    data["repos"]["repo"]["merged"] = True
+    run_outcome.write_state(pp_b, data)
+    assert phase_cmd.main(["end", "8", "--state", wt_a, "--outcome-state", pp_a,
+                           "--merge-commit", "abc1234"]) == 0
+
+    def norm(path, base):
+        return strip_ts(json.loads(json.dumps(load(path)).replace(str(base), "<base>")))
+
+    assert norm(pp_a, tmp_path / "a") == norm(pp_b, tmp_path / "b")
+
+
+def test_outcome_copy_routing(tmp_path):
+    wt, pp = make_run(tmp_path)
+    state = load(wt)
+    opts = {"state": wt, "outcome_state": None}
+    assert phase_cmd.outcome_copy(opts, state) == pp
+    assert phase_cmd.outcome_copy({"state": wt, "outcome_state": "/given"}, state) == "/given"
+    # The spec directory not on the primary checkout: the run file is the one copy.
+    os.remove(pp)
+    os.rmdir(os.path.dirname(pp))
+    assert phase_cmd.outcome_copy(opts, state) == wt
+    # A run whose state names no primary path: one copy.
+    assert phase_cmd.outcome_copy(opts, {}) == wt
+
+
+def test_workflow_usage_from_stdin(tmp_path, monkeypatch):
+    import io
+    wt, pp = make_run(tmp_path)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+        [{"phase": 3, "agent": "phase3-validate-arch", "tokens": None}])))
+    assert phase_cmd.main(["end", "3", "--state", pp, "--engine", "workflow", "--usage", "-"]) == 0
+    rec = load(pp)
+    assert rec["agentUsage"][0]["agent"] == "phase3-validate-arch"
+    assert rec["phaseHistory"][-1]["phase"] == 3
+
+
+def test_task_done_failed_on_the_solo_engine(tmp_path, capsys):
+    wt, pp = make_run(tmp_path)
+    _at(wt, 4)
+    assert phase_cmd.main(["task-start", "TASK-901", "--state", wt]) == 0
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt, "--failed", "yes"]) == 0
+    assert load(wt)["phase4"] == {"currentTask": None, "completedTasks": [], "failedTasks": ["TASK-901"]}
+    before = open(wt, "rb").read()
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt, "--failed", "yes"]) == 0
+    assert open(wt, "rb").read() == before
+    # A completed task is never also recorded as failed.
+    assert phase_cmd.main(["task-start", "TASK-902", "--state", wt]) == 0
+    assert phase_cmd.main(["task-done", "TASK-902", "--state", wt]) == 0
+    assert phase_cmd.main(["task-done", "TASK-902", "--state", wt, "--failed", "yes"]) == 0
+    p4 = load(wt)["phase4"]
+    assert "TASK-902" in p4["completedTasks"] and "TASK-902" not in p4["failedTasks"]
+
+
+def _record_task_lessons(pp, task):
+    data = load(pp)
+    data["lessons"]["tasks"] = {task: {"query": {"components": ["adlc/x"]}, "lessons": [
+        {"id": "LESSON-901", "title": "t", "path": ".adlc/knowledge/lessons/LESSON-901-t.md",
+         "component": "adlc/x", "score": 5}], "cap": 15, "retrievedAt": "2026-12-17T10:00:00Z"}}
+    data["lessons"]["phase5"] = dict(data["lessons"]["tasks"][task])
+    run_outcome.write_state(pp, data)
+
+
+def test_lessons_lines_match_the_log_line_engine(tmp_path, capsys):
+    """BR-1: task-done and end 5 print the line `adlc_lessons log-line` prints, from the
+    outcome copy, and an already-recorded call prints it again (BR-9)."""
+    wt, pp = make_run(tmp_path)
+    _record_task_lessons(pp, "TASK-901")
+    wt_root = load(wt)["repos"]["repo"]["worktree"]
+
+    def engine(key):
+        return subprocess.run([sys.executable, "-E", LESSONS, "log-line", "--state", pp, "--key", key,
+                               "--root", wt_root], capture_output=True, text=True).stdout.strip()
+
+    _at(wt, 4)
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt]) == 0
+    out = capsys.readouterr().out
+    assert engine("tasks.TASK-901") in out and "LESSON-901" in out
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt]) == 0
+    assert engine("tasks.TASK-901") in capsys.readouterr().out
+    _at(wt, 5)
+    assert phase_cmd.main(["end", "5", "--state", wt]) == 0
+    assert engine("phase5") in capsys.readouterr().out
+    assert phase_cmd.main(["end", "5", "--state", wt]) == 0
+    assert engine("phase5") in capsys.readouterr().out
+
+
+def test_runs_installed_lessons_engine(tmp_path, monkeypatch, capsys):
+    fake = tmp_path / "installed"
+    (fake / "tools" / "adlc").mkdir(parents=True)
+    (fake / "tools" / "adlc" / "lessons.py").write_text("import sys\nprint('stub lessons ' + ' '.join(sys.argv[1:3]))\n")
+    monkeypatch.setattr(phase_cmd, "_toolkit_root", lambda: str(fake))
+    wt, pp = make_run(tmp_path / "run")
+    _at(wt, 4)
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt]) == 0
+    assert "stub lessons log-line --state" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["end", "1", "--state", "x", "--run", "fresh"],
+    ["end", "2", "--state", "x", "--validate-attempts", "2"],
+    ["end", "8", "--state", "x", "--run", "fresh"],
+    ["end", "3", "--state", "x", "--merge-commit", "abc1234"],
+    ["start", "3", "--state", "x", "--outcome-state", "y"],
+    ["end", "8", "--state", "x", "--engine", "workflow"],
+])
+def test_misplaced_options_refused_before_any_read(argv):
+    """The checks read argv alone, so a replay and a first call refuse alike."""
+    assert phase_cmd.main(argv) == 2

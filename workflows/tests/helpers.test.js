@@ -3595,7 +3595,7 @@ test('BUG-335: the ATTACK schema and attackReply bound every string the adversar
 // ===========================================================================
 // REQ-742 — per-phase leaves: phase marks, the leaf tally and agentUsage.
 // ===========================================================================
-const { USAGE_AGENT_NAME_RE, PHASE_NAMES, BOUNDARY_MODEL, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally,
+const { USAGE_AGENT_NAME_RE, PHASE_NAMES, BOUNDARY_MODEL, BOUNDARY_TASK_ID_RE, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally,
   usageEntries } = helpers;
 
 test('REQ-742 agentNameOf always gives a name run_outcome.py accepts, and the patterns are equal', () => {
@@ -4108,7 +4108,7 @@ test('REQ-748 boundary leaves: one adlc phase leaf per phase and per task, each 
   // runs one `adlc phase` call on the Haiku tier, and no other leaf writes those records.
   const base = sprintLeaves({ merges: true });
   const leaves = (label, prompt) => {
-    if (/ phase2-architect$/.test(label)) return { tasks: [{ id: 'TASK-1', title: 'one' }, { id: 'TASK-2', title: 'two' }] };
+    if (/ phase2-architect$/.test(label)) return { tasks: [{ id: 'TASK-101', title: 'one' }, { id: 'TASK-102', title: 'two' }] };
     if (/ phase4-completed-read$/.test(label)) return { completedTasks: [] };
     return base(label, prompt);
   };
@@ -4117,14 +4117,14 @@ test('REQ-748 boundary leaves: one adlc phase leaf per phase and per task, each 
   const marks = run.calls.filter((c) => / phase\d-mark$/.test(c.label));
   const tasks = run.calls.filter((c) => / phase4-state-TASK-\d+$/.test(c.label));
   assert.equal(marks.length, 8);
-  assert.deepEqual(tasks.map((c) => c.label), ['REQ-9 phase4-state-TASK-1', 'REQ-9 phase4-state-TASK-2']);
+  assert.deepEqual(tasks.map((c) => c.label), ['REQ-9 phase4-state-TASK-101', 'REQ-9 phase4-state-TASK-102']);
   for (const c of [...marks, ...tasks]) {
     assert.equal(c.model, BOUNDARY_MODEL, c.label);
     assert.equal(c.prompt.split(PHASE_CALL).length - 1, 1, `one adlc phase call in ${c.label}`);
     assert.match(c.prompt, /--engine workflow/);
     assert.ok(!/emit-run-outcome\.sh|record-phase|record-agent-usage/.test(c.prompt), c.label);
   }
-  for (const c of tasks) assert.match(c.prompt, /phase task-done TASK-\d+ --engine workflow/);
+  for (const c of tasks) assert.match(c.prompt, /phase task-done 'TASK-\d+' --engine workflow/);
   // No other leaf runs a boundary call: the count is the boundaries.
   const callers = run.calls.filter((c) => c.prompt.includes(PHASE_CALL));
   assert.equal(callers.length, marks.length + tasks.length);
@@ -4144,4 +4144,20 @@ test('REQ-748 no base check in a boundary leaf', async () => {
   const checks = run.calls.filter((c) => / phase[57]-base-check$/.test(c.label));
   assert.equal(checks.length, 2);
   for (const c of checks) assert.ok(!c.prompt.includes(PHASE_CALL), c.label);
+});
+
+test('REQ-748 a task id that is not TASK-nnn never reaches a boundary leaf\'s shell line', async () => {
+  // The id is the architect leaf's output. A hostile one dispatches no state leaf; a TASK-nnn
+  // id beside it still does (must-not-fire on the legitimate id).
+  const base = sprintLeaves({ merges: true });
+  const leaves = (label, prompt) => {
+    if (/ phase2-architect$/.test(label)) return { tasks: [{ id: "TASK-101;$(touch x)", title: 'bad' }, { id: 'TASK-102', title: 'ok' }] };
+    if (/ phase4-completed-read$/.test(label)) return { completedTasks: [] };
+    return base(label, prompt);
+  };
+  const run = await runEngine({ reqs: ['REQ-9'], answers: {} }, leaves);
+  const states = run.calls.filter((c) => / phase4-state-/.test(c.label));
+  assert.deepEqual(states.map((c) => c.label), ['REQ-9 phase4-state-TASK-102']);
+  assert.ok(!run.calls.some((c) => c.prompt.includes('touch x') && c.prompt.includes(PHASE_CALL)));
+  assert.ok(BOUNDARY_TASK_ID_RE.test('TASK-102') && !BOUNDARY_TASK_ID_RE.test('TASK-1'));
 });

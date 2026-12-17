@@ -47,7 +47,7 @@ SAMPLES = {
     "base_phase": "4", "tier": "0", "context": "solo", "ahead_path": "docs/*.md", "file": "a.md",
     "resolved_by": "runner", "strategy": "manual",
     # REQ-748: the boundary call.
-    "phase_number": "3", "run": "fresh", "attempts": "", "failed": "",
+    "phase_number": "3", "run": "fresh", "run_state": "{cwd}/run-state.json", "attempts": "", "failed": "",
 }
 FILE_SAMPLES = {"NEW_BODY": "A body.\n", "lane_escalated": "a reason", "MAPPER_PATHS": "a/b.py\n"}
 HOSTILE = ("$(touch {s})", "`touch {s}`", "x;touch {s}", "x\ntouch {s}", "--force", "main",

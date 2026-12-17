@@ -2937,12 +2937,15 @@ function usageEntries(phase, leaves) {
   return (leaves || []).map((l) => ({ phase, agent: l.agent, tokens: l.tokens === undefined ? null : l.tokens }));
 }
 
-// The phases runReq marks, with the names /proceed's Gate Protocol gives them.
-// Phase 8's entry is the close-out's own (REQ-648), so it is not marked here.
 // REQ-748 BR-8: the model a boundary leaf runs on. The leaf makes one `adlc phase` call and
 // relays its lines, so the cheapest tier does it.
 const BOUNDARY_MODEL = 'haiku';
+// The task id a boundary leaf's shell line may carry: phase_cmd.py's TASK_RE. An id is model
+// output (the architect leaf's), so one outside it never reaches a shell.
+const BOUNDARY_TASK_ID_RE = /^TASK-[0-9]{3,6}$/;
 
+// The phases runReq marks, with the names /proceed's Gate Protocol gives them.
+// Phase 8's entry is the close-out's own (REQ-648), so it is not marked here.
 const PHASE_NAMES = Object.freeze(['Create Worktree', 'Validate Spec', 'Architect', 'Validate Architecture',
   'Implement', 'Verify', 'Create PR', 'PR Cleanup and CI']);
 
@@ -2987,7 +2990,7 @@ if (typeof module !== 'undefined') module.exports = {
   // BUG-333 — a re-run resumes the spec attack from its recorded stage.
   ATTACK_RECORD, attackResume,
   // REQ-742 — per-phase leaves.
-  USAGE_AGENT_NAME_RE, PHASE_NAMES, BOUNDARY_MODEL, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally, usageEntries,
+  USAGE_AGENT_NAME_RE, PHASE_NAMES, BOUNDARY_MODEL, BOUNDARY_TASK_ID_RE, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally, usageEntries,
   // REQ-743 — the full-suite gate.
   TESTS_GATE, TESTS_GATE_MAX_LEAVES, testsGateNext, testsGateCombine,
   // REQ-747 — the rolling base check.
@@ -4433,7 +4436,7 @@ function phase4StatePrompt(id, worktree, task) {
     'pure state write: do not modify code or run tests.',
     '',
     ...phaseFenceLines(worktree),
-    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-done ${task.id} --engine workflow \\`,
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-done '${task.id}' --engine workflow \\`,
     `    --state "<${worktree}/.adlc/specs/${id}-*/pipeline-state.json resolved>"`,
   ].join('\n');
 }
@@ -5324,13 +5327,19 @@ async function implement(id, P, worktree, tasks, taskLessonSets, onTierEnd) {
     // Record this task as completed in pipeline-state.json.phase4 via an IO
     // agent (the script cannot touch the filesystem). Done per-task so a resume
     // after a mid-tier interruption replays only the unfinished tasks.
-    await reqLeaf(phase4StatePrompt(id, worktree, task), {
-      ...P,
-      label: `${id} phase4-state-${task.id}`,
-      effort: 'low',
-      model: BOUNDARY_MODEL, // REQ-748 BR-8: an I/O leaf, on the Haiku tier
-      // Default subagent (no agentType) — a generic state-write IO worker.
-    });
+    // REQ-748: the id reaches a shell line only when it is a TASK-nnn id; one that is not
+    // (model output) is logged, and the task's record is left to the resume read.
+    if (BOUNDARY_TASK_ID_RE.test(String(task.id))) {
+      await reqLeaf(phase4StatePrompt(id, worktree, task), {
+        ...P,
+        label: `${id} phase4-state-${task.id}`,
+        effort: 'low',
+        model: BOUNDARY_MODEL, // REQ-748 BR-8: an I/O leaf, on the Haiku tier
+        // Default subagent (no agentType) — a generic state-write IO worker.
+      });
+    } else {
+      log(`${id} Phase 4: ${task.id} is not a TASK-nnn id, so its completion is not recorded.`);
+    }
 
     // REQ-747 BR-1/BR-6: the tier is done and no implementer runs, so the base check runs.
     if (onTierEnd && tierEnds.has(task.id)) {
@@ -6502,8 +6511,9 @@ async function recordCrossFamilySkip(id, P, worktree, repos, repo, reason) {
 // installed toolkit's CLI, which resolves every writer it runs from its own root (BR-5).
 function phaseFenceLines(dir) {
   return [
-    `Run ONE shell fence from ${dir}: the ToolkitRoot root line, then the one command below,`,
-    'in the SAME fence. It always prints what it recorded; relay its lines.',
+    `Run ONE shell fence from ${dir}: the ToolkitRoot root line (conventions.md "Bash in skills"),`,
+    'then the one command below, in the SAME fence. It always prints what it recorded; relay',
+    'its lines.',
   ];
 }
 

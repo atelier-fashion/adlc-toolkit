@@ -233,8 +233,10 @@ survives step 3's teardown.
    (REQ-748, `proceed/phases-state.md` "The boundary call"). It targets the
    **primary repo's** copy at
    `<repos[<primary>].path>/.adlc/specs/REQ-xxx-*/pipeline-state.json` — never
-   the worktree's, which step 3 is about to delete — and when `/wrapup` already
-   wrote the record it changes nothing. All five must hold:
+   the worktree's, which step 3 is about to delete. It writes each field below
+   only where it is missing, and when `/wrapup` wrote all five it changes nothing.
+   `<run-state>` is the worktree's state file and `<state>` the primary repo's copy.
+   All five must hold:
    - `"completed": true`
    - `"currentPhase": 8`
    - `8` appended to `completedPhases`
@@ -250,7 +252,7 @@ survives step 3's teardown.
 
    ```sh
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end 8 --state "<pipeline-state.json>" --merge-commit "<merge-sha>"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end 8 --state "<run-state>" --outcome-state "<state>" --merge-commit "<merge-sha>"
    ```
 3. Remove the worktree in each touched repo using the absolute path from state: `git -C <repo-path> worktree remove <repos[<id>].worktree>`. Do NOT use the relative `.worktrees/REQ-xxx` form here. Then delete the local feature branch the squash-merge left behind (`git -C <repo-path> branch -D <branch>`): the merge deleted only the remote one (BUG-252).
 4. Emit the run-outcome line (REQ-648 BR-2): `proceed/phases-telemetry.md`

@@ -113,59 +113,82 @@
       ]
     },
     {
-      "id": "proceed/phases-state.md#1:fe141b66",
+      "id": "proceed/phases-state.md#1:7f32606c",
       "route": "runner",
       "placeholders": [
         "attempts",
         "phase_number",
+        "run_state",
         "state"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },
     {
-      "id": "proceed/phases-state.md#2:050bb9ea",
+      "id": "proceed/phases-state.md#2:695b990f",
       "route": "runner",
       "placeholders": [
         "phase_number",
-        "state"
+        "run_state"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },
     {
-      "id": "proceed/phases-state.md#3:227b686a",
+      "id": "proceed/phases-state.md#3:ce3053f4",
       "route": "runner",
       "placeholders": [
-        "state",
+        "run_state",
         "task"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },
     {
-      "id": "proceed/phases-state.md#4:ce478109",
+      "id": "proceed/phases-state.md#4:4d88bfdc",
       "route": "runner",
       "placeholders": [
         "failed",
+        "run_state",
         "state",
         "task"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },
     {
-      "id": "proceed/phases-telemetry.md#1:d3f0a21d",
+      "id": "proceed/phases-telemetry.md#1:c37156a0",
       "route": "runner",
       "placeholders": [
         "run",
+        "run_state",
         "state"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },
@@ -194,14 +217,19 @@
       "reason": "the findings record is your own JSON, and the runner binds no here-document: carry the Phase-5 findings in your final report instead"
     },
     {
-      "id": "proceed/phases-telemetry.md#4:cb1f3579",
+      "id": "proceed/phases-telemetry.md#4:5ffc9934",
       "route": "runner",
       "placeholders": [
         "reason",
+        "run_state",
         "state",
         "terminal"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },
@@ -585,6 +613,10 @@
         "worktree"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },

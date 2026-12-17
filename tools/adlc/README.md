@@ -2142,7 +2142,7 @@ after a clone move.
 
 ## `phase_cmd.py` (REQ-748)
 
-`adlc phase <verb> --state <the run's pipeline-state.json>` performs, in one process and
+`adlc phase <verb> --state <the run's pipeline-state.json> [--outcome-state <the primary-path copy>]` performs, in one process and
 in a fixed order, every record the `/proceed` text makes at one boundary. It changes no
 record: the run-outcome records go through `tools/delegate/emit-run-outcome.sh` and the
 lessons log-line through `lessons.py log-line`, both run from this CLI's own toolkit root
@@ -2160,7 +2160,7 @@ are written here, atomically.
 | `end 8 [--merge-commit SHA]` | the terminal record, in the primary-path copy |
 | `terminal --terminal T --engine solo\|legacy\|exec [--reason R]` | R5 |
 
-A boundary the state already records is a no-op that reprints its lines and exits 0; it is
+The gate and `phase4` fields go to `--state`; the run-outcome and lessons records and `end 8`'s terminal record to `--outcome-state` (derived from `--state`'s `repos` block when left out). A boundary the state already records is a no-op that reprints its lines and exits 0; it is
 checked before the gate, so a replayed `end 3` never meets the STOP. A gate check that
 fails prints the Gate Protocol's STOP message, writes nothing and exits 1. A run-outcome
 record that fails prints its `run-outcome:` line and the call goes on. Each option takes a

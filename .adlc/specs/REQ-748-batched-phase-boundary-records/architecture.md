@@ -52,15 +52,23 @@ call per transition (AC-4).
 
 ### State copies (BR-1, adversary A3)
 
-`--state` is the run's state file in the primary worktree. The CLI derives the
-primary-path copy from `repos[<primary>].path` plus the state file's path
-relative to its worktree; when that file does not exist, or is the same file,
-both records go to `--state`. Gate and `phase4` writes go to `--state`; R1, R4,
-R5, the lessons log-lines and `end 8`'s terminal record go to the primary-path
-copy, the targets today's fences and Step 8b item 2 name. `end 8` checks the
-gate on the primary-path copy, which R4 completed.
+Each fence names both copies it touches: `--state "<run-state>"`, the run's own
+`pipeline-state.json` (in the primary worktree; under `--exec`, the session's working
+copy), where the Gate Protocol and `phase4` fields live, and `--outcome-state "<state>"`,
+the primary-path copy, where R1, R4, R5, the lessons records and `end 8`'s terminal record
+go. Passing both explicitly is what lets the exec runner bind `state` to the parent copy,
+as it always has, and `run_state` to the session's own file (`exec_prompt._STATE_NOTE`),
+and what lets R5 run after Step 8b's teardown has removed the run file. Left out (the
+workflow engine), the outcome copy is derived from `repos[<primary>].path` when that spec
+directory exists on the primary checkout, else it is the run file. `end 8` checks the gate
+on the run file and writes each of the terminal record's five fields to the outcome copy
+only where it is missing.
 
 ### Idempotence and failure (BR-2, BR-4, BR-9)
+
+`end 0` before the run file exists (an early call, BUG-289) runs R1, writes no gate field,
+prints the not-found line with `not a blocker`, and exits 0; `terminal` with no run file
+reads only the outcome copy.
 
 The already-recorded check runs first: `end N` on a state whose
 `completedPhases` holds N prints `phase N: already recorded` and its lines and
