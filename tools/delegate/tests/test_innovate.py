@@ -279,14 +279,16 @@ def _preflight(ctx, *args, env=None, req=REQ, repo=None, now="later"):
 # --- the module itself --------------------------------------------------------
 
 def test_vocabularies_are_closed():
-    assert I.STATUSES == ("drafting", "in-progress", "stopped", "released", "shipped")
+    assert I.STATUSES == ("drafting", "in-progress", "stopped", "released", "shipped", "proceed-instead")
     assert I.MARK_STATUSES == ("in-progress", "stopped")
     assert I.STAGES == ("brief", "setup", "phase1", "cost", "gate", "teams", "mechanical", "attack",
                         "compare", "pick", "ship", "report", "done")
-    assert I.HALT_KEYS == ("brief", "cost", "phase1-questions", "gate-refused", "unfinished-teams",
+    assert I.HALT_KEYS == ("brief", "sizing", "cost", "phase1-questions", "gate-refused", "unfinished-teams",
                            "req-branch-moved", "pick")
     assert set(I.ANSWERS) == set(I.HALT_KEYS)
-    assert I.ANSWERS["brief"] == ("confirm", "edited") and I.ANSWERS["cost"] == ("go", "stop")
+    assert I.ANSWERS["brief"] == ("confirm", "apply", "edited", "proceed-instead")
+    assert I.ANSWERS["sizing"] == ("keep", "apply", "edited", "proceed-instead")
+    assert I.ANSWERS["cost"] == ("go", "stop")
     assert I.ANSWERS["gate-refused"] == ("retry", "edited", "stop")
     assert I.ANSWERS["req-branch-moved"] == ("retry", "stop")
     assert I.ENTRY_STATES == ("building", "eliminated", "surviving", "winner", "runner-up")

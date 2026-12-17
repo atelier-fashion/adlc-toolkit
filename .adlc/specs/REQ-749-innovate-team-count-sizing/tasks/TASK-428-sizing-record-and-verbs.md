@@ -1,7 +1,7 @@
 ---
 id: TASK-428
 title: "innovate.py sizes the brief: separable criteria, the sizer's reply check, the sizing record, the halts and proceed-instead"
-status: draft
+status: complete
 parent: REQ-749
 created: 2026-12-17
 updated: 2026-12-17
