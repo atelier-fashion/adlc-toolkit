@@ -317,6 +317,15 @@ PLACEHOLDERS = dict([
     _ph("path", "file", _REL_OR_ABS, multi=True, path=True),
     _ph("runner|user", "resolved_by", r"runner|user"),
     _ph("strategy", "strategy", r"manual|both-sides-append"),
+    # REQ-748 (proceed/phases-state.md "The boundary call"): the phase a boundary call closes
+    # or starts, Step 0's run mode, the last /validate attempt (empty away from Phases 1
+    # and 3) and a failed task's mark (empty, or yes). phase_cmd.py validates each again;
+    # an empty value is an absent option (LESSON-972).
+    _ph("run-state", "run_state", _PATH, path=True, scope="state"),
+    _ph("phase-number", "phase_number", r"[0-8]"),
+    _ph("run", "run", r"fresh|resume"),
+    _ph("attempts", "attempts", r"(?:[1-9][0-9]{0,2})?"),
+    _ph("failed", "failed", r"(?:yes)?"),
 ])
 #: Literal tokens the text tells the model to replace, treated as placeholders.
 LITERAL_PLACEHOLDERS = dict([
@@ -1343,6 +1352,15 @@ TOOLKIT_SCRIPTS_BY_PATH = {
     "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
     # REQ-747: the rolling base check runs git and the toolkit's own trial-merge partial.
     "tools/adlc/base_check.py": ("tools/adlc/base_check.py", "partials/trial-merge.sh"),
+    # REQ-748: `adlc.py phase` runs the run-outcome wrapper and the lessons engine, so the
+    # boundary fences' reach is theirs (LESSON-019: the guard follows the indirection). The
+    # dispatcher itself is not scanned: its usage table names every subcommand's words,
+    # the exec engine's deny-tier `sprint-exec` verbs among them, though a fence that runs
+    # `adlc.py phase` or `adlc.py harness family` reaches none of them. The modules it hands
+    # those calls to are scanned instead (an over-approximation for `harness family`).
+    "tools/adlc/adlc.py": ("tools/adlc/phase_cmd.py",
+                           "tools/delegate/emit-run-outcome.sh", "tools/delegate/run_outcome.py",
+                           "tools/adlc/lessons.py"),
 }
 _TOOLKIT_SCRIPT_WORD = re.compile(r'^"?\$\{?ADLC_TOOLKIT_ROOT\}?/([A-Za-z0-9_./-]+)"?$')
 #: A deny-tier spelling in a toolkit executable that is reach, with why: the exact command,

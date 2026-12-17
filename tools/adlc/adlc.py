@@ -96,6 +96,13 @@ def _cmd_tests(argv):
     return test_baseline.main(argv)
 
 
+def _cmd_phase(argv):
+    """Lazy-import the boundary records and delegate to its main() (REQ-748)."""
+    import phase_cmd  # noqa: E402  (lazy so --version works even if it breaks)
+
+    return phase_cmd.main(argv)
+
+
 # Data-driven subcommand registry. Adding a command = appending one entry;
 # dispatch below never changes. Each handler takes the remaining argv (the
 # args AFTER the subcommand name) and returns an int exit code.
@@ -132,6 +139,11 @@ SUBCOMMANDS = {
         "handler": _cmd_tests,
         "help": "test baseline and targeted selection: select | diff | gate --base REF "
                 "[--full] [--state FILE] (REQ-743)",
+    },
+    "phase": {
+        "handler": _cmd_phase,
+        "help": "every record due at a phase or task boundary, in one call: start | end | "
+                "task-start | task-done | carry | terminal --state FILE (REQ-748)",
     },
 }
 

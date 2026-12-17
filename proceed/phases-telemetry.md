@@ -13,30 +13,42 @@ Every terminal appends one flat JSON line to `~/Library/Logs/adlc-run-outcomes.l
 (`$ADLC_RUN_OUTCOMES_LOG`). `tools/delegate/run_outcome.py` builds it from the
 primary-path state; you never compute a field. You supply only the terminal, the
 engine (`solo` for a direct `/proceed`, `legacy` in subagent mode), a halt token,
-and, at Phase 5, the consolidated findings. Each fence below runs
-`"$DELEGATE_TOOLS"/emit-run-outcome.sh`, which always exits 0: relay the one line
-it prints and continue, because telemetry never halts the pipeline (BR-3).
+and, at Phase 5, the consolidated findings. R2 and R3 run
+`"$DELEGATE_TOOLS"/emit-run-outcome.sh`; R1, R4 and R5 fall at a phase boundary, so each is
+one `adlc phase` call that also makes that boundary's other records (REQ-748,
+`proceed/phases-state.md` "The boundary call") and runs the same wrapper itself. The
+wrapper always exits 0: relay the line it prints and continue, because telemetry never
+halts the pipeline (BR-3).
 `<state>` is the primary-path `pipeline-state.json` named in `proceed/phases-state.md`
 ("Pipeline State Tracking") (the worktree's copy when that spec directory does not exist on the
-primary checkout).
+primary checkout). `<run-state>` is the run's own state file in the primary worktree,
+`.adlc/specs/REQ-xxx-<slug>/pipeline-state.json`, where the gate fields live: an
+`adlc phase` call takes both, writes the gate there and the record here.
 
 No fence here runs on reading this file: each waits for the step that names it, and the
-first, R1, waits for Step 0 item 8. On a fresh run `<state>` does not exist until item 7's
+first, R1, waits for the end of Step 0. On a fresh run `<state>` does not exist until item 7's
 lessons fence (`proceed/phase-0-setup.md`) has created it. A `run-outcome: state file not found`
 line therefore means only that the file is not there yet; it is never a blocker, a
 `setup-error` or a reason to stop. If the lessons fence has not run, run it, then run this
-fence again; if the line prints a second time, relay it and continue (BUG-289).
+fence again; if the line prints a second time, relay it and continue (BUG-289). R1's call
+run before Step 0 item 8 has written `<run-state>` also prints an `adlc phase: state file
+not found` line that ends `not a blocker`: it writes no gate field, exits 0, and is run
+again at the end of Step 0.
 
-**R1 — the harness stamp** (Step 0 item 8 in `proceed/phase-0-setup.md`, before item 8a's push). `<mode>` is
-`--fresh` on a fresh run and empty on a resume: the same decision Step 0 item 7
-makes for the lessons, read from the progress record and never from whether a
-`harness` key exists (LESSON-719). `--fresh` also clears the `validateAttempts`,
-`verify`, `lessonsWritten`, `crossFamilyReview`, `arbiter` and `specAttack` an earlier run of this REQ left behind.
+**R1 — the harness stamp** (the end of Step 0, `proceed/phase-0-setup.md` "After completing
+Step 0"). It is Step 0's boundary call: `adlc phase end 0` checks the gate, records Step 0
+in `completedPhases` and `phaseHistory`, then stamps the harness into `<state>`. `<run>` is
+`fresh` on a fresh run and `resume` on a resume: the same decision Step 0 item 7 makes for
+the lessons, read from the progress record and never from whether a `harness` key exists
+(LESSON-719). `fresh` also clears the `validateAttempts`, `verify`, `lessonsWritten`,
+`crossFamilyReview`, `arbiter` and `specAttack` an earlier run of this REQ left behind. On
+a resume whose Step 0 is already recorded the call writes no gate field, and R1 with
+`resume` keeps the stamp already there.
+This fence does not run on reading this file: it waits for Step 0's last item.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-if [ -f .adlc/partials/delegate-tools-path.sh ]; then . .adlc/partials/delegate-tools-path.sh; else . "$ADLC_TOOLKIT_ROOT/partials/delegate-tools-path.sh"; fi
-"$DELEGATE_TOOLS"/emit-run-outcome.sh record-harness --state "<state>" --toolkit-root "$ADLC_TOOLKIT_ROOT" <mode>
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end 0 --state "<run-state>" --outcome-state "<state>" --run "<run>"
 ```
 
 **R2 — a validation attempt** (Phases 1 and 3, before each `/validate`). The
@@ -81,11 +93,12 @@ ADLC_VERIFY_JSON
 **R4 — carry the run's state** (Phase 8 Step 8b, before `/wrapup`). It copies
 every key of the worktree copy that the primary-path copy lacks, so the record
 the line is built from survives teardown; the primary-path copy's own keys win.
+It is no phase boundary, so it keeps its moment as the `carry` call. This fence does not
+run on reading this file: it waits for Step 8b.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-if [ -f .adlc/partials/delegate-tools-path.sh ]; then . .adlc/partials/delegate-tools-path.sh; else . "$ADLC_TOOLKIT_ROOT/partials/delegate-tools-path.sh"; fi
-"$DELEGATE_TOOLS"/emit-run-outcome.sh record-carry --state "<state>" --from "<repos[primary].worktree>/.adlc/specs/REQ-xxx-<slug>/pipeline-state.json"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase carry --state "<run-state>" --outcome-state "<state>"
 ```
 
 **R5 — the line itself.** Run it once at each terminal this run reaches: after
@@ -115,12 +128,13 @@ writes one `failed` line from the solo engine whose `outcome` reads `stopped`.
 Before all four, the line carries `phaseSeconds`, the wall-clock seconds of each completed
 phase derived from `startedAt` and `phaseHistory` (the worktree copy's when the
 primary-path copy has none yet, so a line written before Phase 8 has them too), and
-`phaseAgents` when the state holds `agentUsage` (REQ-742). You pass nothing more.
+`phaseAgents` when the state holds `agentUsage` (REQ-742). You pass nothing more. The
+call reads only `<state>`, so it runs after Step 8b's teardown has removed `<run-state>`.
+This fence does not run on reading this file: it waits for a terminal.
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-if [ -f .adlc/partials/delegate-tools-path.sh ]; then . .adlc/partials/delegate-tools-path.sh; else . "$ADLC_TOOLKIT_ROOT/partials/delegate-tools-path.sh"; fi
-"$DELEGATE_TOOLS"/emit-run-outcome.sh --state "<state>" --terminal <merged|pr-ready|blocked|failed> --engine <solo|legacy> --reason "<token, or empty>"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase terminal --state "<run-state>" --outcome-state "<state>" --terminal "<merged|pr-ready|blocked|failed>" --engine "<solo|legacy>" --reason "<token, or empty>"
 ```
 
 The terminal `rejected` and the reason `aborted` are written by the exec engine only
