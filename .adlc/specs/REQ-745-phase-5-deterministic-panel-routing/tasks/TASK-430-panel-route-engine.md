@@ -1,7 +1,7 @@
 ---
 id: TASK-430
 title: "panel_route.py: the router, its rules, the verify.panel record, check and replay"
-status: draft
+status: complete
 parent: REQ-745
 created: 2026-12-17
 updated: 2026-12-17
