@@ -1,0 +1,114 @@
+"""REQ-745 TASK-432: the panel route in the /proceed text and in exec runs.
+
+The companion holds the router's fences and is delivered to exec runs with the rest of
+``/proceed``. Phase 5 routes before Step A, every fix pass is re-routed (BR-10), Phase 6 runs
+the route check beside the other binding checks and puts the rendered skips in the PR body
+(BR-8), and the lite lane, the cross-family reviewer and the arbiter text are untouched
+(BR-11).
+"""
+
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+
+import exec_adapter as ea  # noqa: E402
+import exec_prompt as ep  # noqa: E402
+import fence_census as fc  # noqa: E402
+
+TOOLKIT = os.path.realpath(os.path.join(HERE, "..", "..", ".."))
+REL = "proceed/phases-panel-route.md"
+ENGINE = '"$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py"'
+
+
+def _read(rel):
+    with open(os.path.join(TOOLKIT, rel), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _fences(text):
+    return re.findall(r"^```sh\n(.*?)^```", text, re.S | re.M)
+
+
+def test_companion_fences_run_the_installed_engine():
+    fences = _fences(_read(REL))
+    verbs = [re.search(r"panel_route\.py\" ([a-z-]+)", f).group(1) for f in fences]
+    assert verbs == ["route", "record-all", "route", "reroute", "check", "pr-section"]
+    for body in fences:
+        assert fc.ROOT_LINE in body
+        assert "command python3 -E " + ENGINE in body
+        # never a copy in the tree under review (BR-9, LESSON-718)
+        assert ".adlc/" not in body and "./tools" not in body
+    assert "--inline" in fences[2]
+    assert "--candidate-dim '<candidate-dim>'" in fences[0]
+
+
+def test_skill_points_at_the_companion():
+    skill = _read("proceed/SKILL.md")
+    assert ("Read `proceed/phases-panel-route.md` and follow it before you continue."
+            in skill)
+    # The pointer sits after the pre-pass and before the LessonSet that Step A shares.
+    assert (skill.index("phases-panel-route.md") > skill.index("Resolve telemetry mode and emit")
+            and skill.index("phases-panel-route.md") < skill.index("**Phase-5 LessonSet"))
+    assert "**routed agents**" in skill
+    assert len(skill.splitlines()) <= 500
+
+
+def test_reroute_after_every_fix_pass():
+    text = _read(REL)
+    section = text[text.index("## After every fix pass"):text.index("## Phase 6")]
+    for pass_name in ("Step C's", "pass-2 fix", "full-suite gate"):
+        assert pass_name in section, pass_name
+    assert "whatever the severity" in section
+    assert "never skips a reviewer that was\ndispatched" in section
+    skill = _read("proceed/SKILL.md")
+    step_d = skill[skill.index("**Step D — Re-verify"):]
+    assert "re-route first" in step_d.split("\n", 1)[0]
+
+
+def test_pr_section_in_phase6():
+    ship = _read("proceed/phases-6-8-ship.md")
+    phase6 = ship[ship.index("### Phase 6"):ship.index("### Phase 7")]
+    assert '`proceed/phases-panel-route.md` "Phase 6"' in phase6
+    assert "## Verify" in phase6 and "### Panel route" in phase6
+    text = _read(REL)
+    assert "pr-section --state '<state>'" in text
+    skill = _read("proceed/SKILL.md")
+    assert "and the panel route's (`proceed/phases-panel-route.md` \"Phase 6\")" in skill
+
+
+def test_lite_cross_family_arbiter_untouched():
+    # BR-11: the lite lane's Phase 5 and the two other reviewers' companions name no route.
+    for rel in ("proceed/phases-lite.md", "proceed/phases-cross-family.md",
+                "proceed/phases-arbiter.md"):
+        assert "panel_route" not in _read(rel) and "panel route" not in _read(rel), rel
+    text = _read(REL)
+    assert "**Full lane only:**" in text
+    skill = _read("proceed/SKILL.md")
+    lite = skill[skill.index("**Lite lane:** none of the rest of this phase runs"):]
+    assert "panel route" not in lite.split("\n", 1)[0]
+
+
+def test_state_documents_verify_panel():
+    state = _read("proceed/phases-state.md")
+    assert "`verify.panel` is optional and additive (REQ-745)" in state
+    runner = _read("agents/pipeline-runner.md")
+    assert "proceed/phases-panel-route.md" in runner
+
+
+def test_companion_delivered_to_exec():
+    assert REL in ep.PIPELINE_SOURCES
+    assert REL in fc.PIPELINE_FILES
+    routes = {r["id"].split(":")[0]: r["route"] for r in fc.census(TOOLKIT)
+              if r["id"].startswith(REL)}
+    assert routes == {REL + "#%d" % n: "runner" for n in range(1, 7)}
+    text = dict(ep.pipeline_parts(TOOLKIT, ea.load("claude", TOOLKIT)))[REL]
+    for n in range(1, 7):
+        assert REL + "#%d" % n in text, n
+
+
+def test_reach_declares_the_engine():
+    assert fc.TOOLKIT_SCRIPTS_BY_PATH["tools/adlc/panel_route.py"] == (
+        "tools/adlc/panel_route.py", "tools/adlc/harness_yaml.py", "tools/adlc/lane_check.py")

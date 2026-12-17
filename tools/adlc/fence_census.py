@@ -317,6 +317,16 @@ PLACEHOLDERS = dict([
     _ph("path", "file", _REL_OR_ABS, multi=True, path=True),
     _ph("runner|user", "resolved_by", r"runner|user"),
     _ph("strategy", "strategy", r"manual|both-sides-append"),
+    # REQ-745 (proceed/phases-panel-route.md): how many repos the REQ touches, each dimension
+    # the pre-pass forwarded a candidate in (none is no flag), the error line a failed
+    # route printed, recorded as the reason the whole panel ran, and the base the router
+    # reads its rules from: `origin/` and the integration branch, never an option. The
+    # engine validates each again; none reaches a shell.
+    _ph("touched-repos", "touched_repos", r"[1-9][0-9]?"),
+    _ph("base-ref", "base_ref", r"origin/" + _BRANCH, path=True),
+    _ph("candidate-dim", "candidate_dim", r"quality|architecture|test-coverage|security",
+        multi=True),
+    _ph("route-error", "route_error", _LINE),
 ])
 #: Literal tokens the text tells the model to replace, treated as placeholders.
 LITERAL_PLACEHOLDERS = dict([
@@ -1343,6 +1353,10 @@ TOOLKIT_SCRIPTS_BY_PATH = {
     "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
     # REQ-747: the rolling base check runs git and the toolkit's own trial-merge partial.
     "tools/adlc/base_check.py": ("tools/adlc/base_check.py", "partials/trial-merge.sh"),
+    # REQ-745: the panel router runs git, and reads its YAML subset and the lane check's
+    # blocked paths from beside itself.
+    "tools/adlc/panel_route.py": ("tools/adlc/panel_route.py", "tools/adlc/harness_yaml.py",
+                                  "tools/adlc/lane_check.py"),
 }
 _TOOLKIT_SCRIPT_WORD = re.compile(r'^"?\$\{?ADLC_TOOLKIT_ROOT\}?/([A-Za-z0-9_./-]+)"?$')
 #: A deny-tier spelling in a toolkit executable that is reach, with why: the exact command,

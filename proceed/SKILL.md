@@ -316,6 +316,8 @@ _adlc_emit_step_telemetry proceed-phase-5 Phase-5-Verify "$flag"
 
 **In subagent mode (`/sprint` pipeline-runner)**: do NOT dispatch the delegate pre-pass. Subagents cannot reliably reach a parent's shell env for `adlc-read`, and the pre-pass would be skipped or fail unpredictably. Skip the entire pre-pass block in subagent mode and run the reviewer checklists as before.
 
+**Panel route (REQ-745), full lane.** Read `proceed/phases-panel-route.md` and follow it before you continue. It holds the router's fences, which Step A, subagent mode, every fix pass and Phase 6 run where they name them: code picks which reviewers each repo's diff needs, and records every skip. Nothing in this file replaces it.
+
 **Phase-5 LessonSet (REQ-647 BR-3) — both modes, once per REQ.** Before Step A, compute the one set the six agents share in every touched repo: the lessons corpus lives in the primary, and `lessons.phase5` is a single record. Infer the components of the changed paths of **every** touched repo's diff the way `/review` Step 1 item 7a does — the **most specific** component of each path (`partials/forge.sh` → `adlc/partials/forge`); the engine adds the ancestors — and pass each as `--component`. The set is scored with the `/spec` Step 1.6 rule (not `/review`'s inclusion filter), top 15, topped up with the most recent lessons when fewer than 5 score. `--base` makes a lesson file this diff adds or modifies carry no escalation standing, as `/review` Step 1 item 7f does. `--root` is the primary worktree; the state file is the primary-path copy:
 
 ```sh
@@ -332,7 +334,7 @@ Then continue with **Step A — Single-gate parallel dispatch** unchanged.
 
 **Main conversation mode** — parallel agents:
 
-**Step A — Single-gate parallel dispatch**. This whole step is ONE gate. In cross-repo mode, dispatch **6 agents × N touched repos** — all in a **single assistant message**. In single-repo mode, dispatch **6 agents** in a single message as before. Do NOT report findings, do NOT pause, do NOT log progress between agent returns — wait until all have returned, then consolidate in Step B.
+**Step A — Single-gate parallel dispatch**. This whole step is ONE gate. In cross-repo mode, dispatch each touched repo's **routed agents** (its panel route's `dispatch` lines: the reflector, correctness-reviewer and every reviewer not skipped) — all in a **single assistant message**. In single-repo mode, dispatch the routed agents in a single message as before. Do NOT report findings, do NOT pause, do NOT log progress between agent returns — wait until all have returned, then consolidate in Step B.
 
 The six agents match the dimensions covered by `/review` (correctness, quality, architecture, test coverage, security) plus the reflector self-assessment:
 
@@ -350,7 +352,7 @@ Every one of the six also receives the **Phase-5 LessonSet's loaded text** compu
 **Cross-family reviewer (REQ-722), in Step A.** In the same message, run `proceed/phases-cross-family.md` "Step A" once per touched repo. The six prompts above are unchanged: the `<cross-family-findings>` block it prints goes to Step B only, never to any of the six (BR-7).
 
 **Subagent mode** — sequential inline review:
-For each touched repo, run the reflector checklist, then correctness, quality, architecture (with cross-repo context), test-auditor, and security-auditor checklists sequentially in your own context. Read each checklist from `.adlc/agents/<name>.md`; when `.adlc/agents/` is absent, say that `/init` (`/adlc:init` on the plugin install) vendors it and read `$ADLC_TOOLKIT_ROOT/agents/<name>.md` instead, never an improvised checklist. Do NOT dispatch sub-agents. The Phase-5 LessonSet above is the lesson input to every checklist, the reflector's included: read its loaded text instead of grepping the lessons directory.
+For each touched repo, run its panel route's Subagent-mode fence, then the reflector checklist, then correctness, quality, architecture (with cross-repo context), test-auditor, and security-auditor checklists sequentially in your own context, skipping each the route skipped. Read each checklist from `.adlc/agents/<name>.md`; when `.adlc/agents/` is absent, say that `/init` (`/adlc:init` on the plugin install) vendors it and read `$ADLC_TOOLKIT_ROOT/agents/<name>.md` instead, never an improvised checklist. Do NOT dispatch sub-agents. The Phase-5 LessonSet above is the lesson input to every checklist, the reflector's included: read its loaded text instead of grepping the lessons directory.
 Before the checklists, run the record-only fence in `proceed/phases-cross-family.md` "Subagent mode" once per touched repo: it records `skipped` / `subagent-mode` and sends nothing.
 Then run the arbiter's record-only fence in `proceed/phases-arbiter.md` "Subagent mode" once: it records the arbiter `skipped` / `subagent-mode`, so Step C declines nothing and fixes every Critical and must-fix Major.
 
@@ -394,7 +396,7 @@ Every `cross-family` finding ends `fixed`, `deferred` under item 2, or `declined
 
 The arbiter's verdicts bind this step: a finding is declined only on a `refuted` verdict, an `upheld` Critical or must-fix finding is fixed, a dispute is halt #5 in a solo run only, and after a skipped arbiter nothing is declined (`proceed/phases-arbiter.md` "Step C").
 
-**Step D — Re-verify (conditional)**: Re-run ONLY the 5 reviewer agents (not reflector) if Critical or must-fix Major items were fixed — up to 1 confirmation loop. Skip if only minor fixes were applied. Scope re-verify to the (repo, dimension) pairs that had fixes: e.g., if correctness fixes landed only in the api repo, rerun correctness-reviewer for that repo only. In subagent mode, re-run the corresponding reviewer checklists inline. The cross-family reviewer is not re-run: it is no dimension, so no pair names it, and these reviewers confirm its fixes (`proceed/phases-cross-family.md` "Step D").
+**Step D — Re-verify (conditional)**: After every fix pass, re-route first (`proceed/phases-panel-route.md` "After every fix pass"): a reviewer it now dispatches runs here whatever was fixed. Re-run ONLY the 5 reviewer agents (not reflector) if Critical or must-fix Major items were fixed — up to 1 confirmation loop. Skip if only minor fixes were applied. Scope re-verify to the (repo, dimension) pairs that had fixes: e.g., if correctness fixes landed only in the api repo, rerun correctness-reviewer for that repo only. In subagent mode, re-run the corresponding reviewer checklists inline. The cross-family reviewer is not re-run: it is no dimension, so no pair names it, and these reviewers confirm its fixes (`proceed/phases-cross-family.md` "Step D").
 
 When Step D re-verified, arbiter pass 2 runs before the fixes are recorded: one more R3, a pass-2 scope over what the re-verify raised or kept, its verdicts, and one fix pass, with no further re-verify and no pass 3 (`proceed/phases-arbiter.md` "Step D").
 
@@ -413,7 +415,7 @@ When Step D re-verified, arbiter pass 2 runs before the fixes are recorded: one 
 **First, on the full lane:** `cross_family.py check-dispositions` must exit 0 (`proceed/phases-cross-family.md`
 "Phase 6"). Exit 1 sends you back to Phase 5 Step C for the findings it lists; it is not a halt point.
 So must the arbiter's binding check, the same way (`proceed/phases-arbiter.md` "Phase 6"),
-and the spec attack's, `spec_attack.py`'s `check` (`proceed/phases-adversary.md` "Phase 6").
+and the spec attack's, `spec_attack.py`'s `check` (`proceed/phases-adversary.md` "Phase 6"), and the panel route's (`proceed/phases-panel-route.md` "Phase 6").
 
 Push each touched repo's accumulated commits, then **flip the draft PR opened at Step 0
 (step 8a) to ready** with `adlc_forge_pr_ready <prNumber>` (read `prNumber`/`prUrl` from
