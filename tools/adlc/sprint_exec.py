@@ -339,6 +339,10 @@ def pid_alive(pid):
 
 
 PS = shutil.which("ps", path="/bin:/usr/bin") or "ps"
+#: The straggler sweep's ``ps`` options: every process, with its environment, at full width,
+#: in BSD letters with no dash, which procps-ng (Linux) and macOS both read. ``eww -axo``
+#: is macOS-only: procps-ng refuses it ("must set personality to get -x option") (BUG-340).
+PS_ARGS = ("axeww", "-o", "pid=,command=")
 
 #: Beside ``ADLC_EXEC_RUN`` in every child's environment: a digest of the run directory, so the
 #: straggler sweep is one run's own. A digest, because the directory's path is kept from the
@@ -632,15 +636,28 @@ def _trust_reading(path, fmt=None, key=None, unplaced=None):
     return snap[0], snap[1], None
 
 
+class SweepUnavailable(RuntimeError):
+    """``ps`` could not list processes, so whether a run left any is unknown (BUG-340)."""
+
+
 def stragglers(req, tag=None):
     """Live processes still carrying ``ADLC_EXEC_RUN=<req>`` in their environment and, when
     ``tag`` is given, ``ADLC_EXEC_RUN_TAG=<tag>`` beside it.
 
     The REQ id alone is not unique on a machine: two projects number their requirements
     alike, and two orchestrators may run the same id at once. A run's tag is, so the sweep
-    that ends a run names both and never reaches another run's processes."""
-    res = subprocess.run([PS, "eww", "-axo", "pid=,command="], stdout=subprocess.PIPE,
-                         stderr=subprocess.DEVNULL, universal_newlines=True, errors="replace")
+    that ends a run names both and never reaches another run's processes.
+
+    Raises :class:`SweepUnavailable` when ``ps`` cannot list processes: an empty list would
+    say none are left when none were looked for (BUG-340)."""
+    try:
+        res = subprocess.run([PS] + list(PS_ARGS), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, universal_newlines=True, errors="replace")
+    except OSError as exc:
+        raise SweepUnavailable("%s could not run: %s" % (PS, exc))
+    if res.returncode != 0:
+        why = (res.stderr.strip().splitlines() or ["no message"])[0]
+        raise SweepUnavailable("%s exited %d: %s" % (PS, res.returncode, _one_line(why)))
     needles = ["ADLC_EXEC_RUN=%s" % req]
     if tag:
         needles.append("%s=%s" % (RUN_TAG_ENV, tag))
@@ -2800,8 +2817,18 @@ class Orchestrator(object):
                 os.killpg(pid, signal.SIGTERM)
         except OSError:
             pass
+        unlisted = []
+
+        def sweep():
+            # Unknown is not none: a sweep that could not list processes holds the run for a
+            # person, as a survivor does (BUG-340).
+            try:
+                return stragglers(run.req, run_tag(run.path))
+            except SweepUnavailable as exc:
+                unlisted[:] = ["unknown: the sweep could not list processes (%s)" % exc]
+                return []
         deadline = time.time() + 2
-        left = stragglers(run.req, run_tag(run.path))
+        left = sweep()
         while left and time.time() < deadline:
             for other in left:
                 try:
@@ -2809,7 +2836,7 @@ class Orchestrator(object):
                 except OSError:
                     pass
             time.sleep(0.1)
-            left = stragglers(run.req, run_tag(run.path))
+            left = sweep()
         for other in left:
             try:
                 os.kill(other, signal.SIGKILL)
@@ -2817,12 +2844,13 @@ class Orchestrator(object):
                 pass
         if left:
             time.sleep(0.2)
-            left = stragglers(run.req, run_tag(run.path))
+            left = sweep()
         try:
             if pid:
                 os.killpg(pid, signal.SIGKILL)
         except OSError:
             pass
+        left = left + unlisted
         if left:
             run.doc.setdefault("notes", []).append("stragglers survived the sweep: %s" % left)
         return left

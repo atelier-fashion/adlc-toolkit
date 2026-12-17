@@ -696,6 +696,45 @@ def test_a_straggler_that_survives_is_surfaced(box, monkeypatch):
     assert "stragglers survived" in json.dumps(run.read_primary_state()["blockers"])
 
 
+def _failing_ps(tmp_path):
+    """A `ps` that refuses its options, as procps-ng refused `eww -axo` (BUG-340)."""
+    ps = tmp_path / "ps"
+    ps.write_text("#!/bin/sh\necho 'error: must set personality to get -x option' >&2\nexit 1\n")
+    ps.chmod(0o755)
+    return str(ps)
+
+
+def test_bug340_the_sweep_options_list_processes_here():
+    """BUG-340: the sweep's `ps` options are ones this machine's `ps` accepts, with each
+    process's environment. procps-ng refused `eww -axo`, the sweep read its empty output as
+    no stragglers, and a run's leftovers were never swept on Linux."""
+    res = subprocess.run([se.PS] + list(se.PS_ARGS), stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, universal_newlines=True)
+    assert res.returncode == 0, res.stderr
+    assert any(line.strip().split(None, 1)[0] == str(os.getpid())
+               for line in res.stdout.splitlines() if line.strip()), res.stdout[:500]
+
+
+def test_bug340_a_ps_that_fails_is_not_read_as_no_stragglers(tmp_path, monkeypatch):
+    """BUG-340: a `ps` that cannot list processes raises, naming its message, and never
+    answers "none left"."""
+    import pytest
+    monkeypatch.setattr(se, "PS", _failing_ps(tmp_path))
+    with pytest.raises(se.SweepUnavailable, match="must set personality"):
+        se.stragglers("REQ-901")
+
+
+def test_bug340_an_unlisted_sweep_holds_the_run(box, monkeypatch, tmp_path):
+    """BUG-340: when the sweep cannot list processes, the run is held for a person, as a
+    survivor holds it, with the reason in its blockers."""
+    monkeypatch.setattr(se, "PS", _failing_ps(tmp_path))
+    orch = box.go(shared=True)
+    run = orch.runs["REQ-901"]
+    assert run.status == "blocked"
+    blockers = json.dumps(run.read_primary_state()["blockers"])
+    assert "the sweep could not list processes" in blockers and "must set personality" in blockers
+
+
 def test_bad_exec_config_is_refused(tmp_path):
     for text, word in (("    child_gh_token: ghp_not-a-name!\n", "NAME of a variable"),
                        ("    allow_extra: [pytest]\n", "argv lists"),
