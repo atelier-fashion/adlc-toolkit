@@ -238,7 +238,8 @@ def run_outcome(root, *args, stdin=None):
     call goes on (BR-4)."""
     wrapper = os.path.join(root, "tools", "delegate", "emit-run-outcome.sh")
     try:
-        proc = subprocess.run(["sh", wrapper, *args], input=stdin, capture_output=True,
+        # Run by its path, as the fences it replaces ran it (an executable, `#!/bin/sh`).
+        proc = subprocess.run([wrapper, *args], input=stdin, capture_output=True,
                               text=True, timeout=WRITER_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"run-outcome: {args[0] if args else 'emit'} could not run ({exc}) — nothing "

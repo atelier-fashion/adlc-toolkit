@@ -321,6 +321,7 @@ def test_runs_installed_writers(tmp_path, monkeypatch):
     seen = tmp_path / "seen"
     (fake / "tools" / "delegate" / "emit-run-outcome.sh").write_text(
         f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{seen}"\necho "stub: $1"\n')
+    os.chmod(fake / "tools" / "delegate" / "emit-run-outcome.sh", 0o755)
     monkeypatch.setattr(phase_cmd, "_toolkit_root", lambda: str(fake))
     wt, pp = make_run(tmp_path / "run")
     assert phase_cmd.main(["end", "0", "--state", wt, "--run", "fresh"]) == 0
