@@ -37,14 +37,17 @@ criterion. A recorded scorecard from before this REQ prints and reports without 
 | rule | kind | artifact | benign_path |
 |------|------|----------|-------------|
 | BR-7 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_pick_shows_measured_values_beside_ranks` | no |
-| BR-8 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_report_marks_each_criterion_source` | no |
+| BR-8 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_report_after_ship_and_finish` | no |
+| BR-8 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_no_review_criterion_needs_no_comparator` | no |
 | BR-9 | test-case | `tools/lint-skills/tests/test_innovate_census.py::test_dogfood_evidence_scorecard_is_cited` | yes |
 | BR-9 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_recorded_scorecard_without_source_renders_as_recorded` | yes |
-| BR-10 | test-case | `tools/delegate/tests/test_innovate.py::test_cost_counts_no_comparator_without_a_review_criterion` | yes |
+| BR-10 | test-case | `tools/delegate/tests/test_innovate.py::test_cost_counts_no_comparator_without_a_review_criterion` | no |
+| BR-10 | test-case | `tools/delegate/tests/test_innovate.py::test_cost_counts_the_comparator_when_the_brief_cannot_be_read` | yes |
 | AC-6 | test-case | `tools/delegate/tests/test_innovate.py::test_cost_counts_no_comparator_without_a_review_criterion` | yes |
 | AC-6 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_no_review_criterion_needs_no_comparator` | no |
 | AC-8 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_pick_shows_measured_values_beside_ranks` | no |
 | AC-9 | test-case | `tools/lint-skills/tests/test_innovate_census.py::test_dogfood_evidence_scorecard_is_cited` | yes |
+| AC-9 | test-case | `tools/lint-skills/tests/test_innovate_census.py::test_replay_rebuilds_a_scorecard_with_measured_criteria` | no |
 | AC-9 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_recorded_scorecard_without_source_renders_as_recorded` | yes |
 
 ## Technical Notes

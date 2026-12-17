@@ -723,6 +723,35 @@ def test_benchmark_criterion_is_ordered_by_recorded_value():
         {"name": "clarity", "weight": 1, "kind": "review", "source": "judged"}]
 
 
+def test_directions_are_read_from_the_brief_at_the_gate_base(run):
+    """REQ-750 BR-1: the benchmarks' directions come from the brief at the gate's base,
+    the brief the gate read its benchmarks from; a spec the gate commit changed does
+    not re-rank them. With no valid recorded base, the gate commit's brief is read."""
+    run.to_compare()
+    data = _read_json(run.P)
+    base = data["innovate"]["gate"]["base"]
+    # The base brief says higher is better: minimal (10.0) now ranks first on speed.
+    _commit(run.wt, {SPEC_REL: SPEC.replace("| lower-is-better |", "| higher-is-better |")}, "flip")
+    flipped = _git(run.wt, "rev-parse", "HEAD")
+    data["innovate"]["gate"]["base"] = flipped
+    _write_json(run.P, data)
+    raw = run.P.read_bytes()
+    run.ok(run.scorecard(COMPARATOR))
+    assert run.record()["scorecard"]["order"]["speed"] == [["minimal"], ["ideal"]]
+    # A malformed base falls back to the gate commit, whose brief is lower-is-better.
+    for bad in ("not-a-sha", None):
+        data = json.loads(raw)
+        data["innovate"]["gate"]["base"] = bad
+        _write_json(run.P, data)
+        run.ok(run.scorecard(COMPARATOR))
+        assert run.record()["scorecard"]["order"]["speed"] == [["ideal"], ["minimal"]], bad
+    data = json.loads(raw)
+    data["innovate"]["gate"]["base"] = base
+    _write_json(run.P, data)
+    run.ok(run.scorecard(COMPARATOR))
+    assert run.record()["scorecard"]["order"]["speed"] == [["ideal"], ["minimal"]]
+
+
 def test_build_scorecard_names_a_measured_criterion_with_no_order():
     """A measured criterion with no measured order is a caller's error, named, never a
     bare KeyError."""

@@ -529,3 +529,27 @@ def test_replay_rebuilds_a_scorecard_with_measured_criteria():
     rebuilt = I.build_scorecard(card["criteria"], ["x", "y"], reply, _Recorded(card), replayed)
     for key in ("criteria", "values", "order", "totals", "recommendation"):
         assert rebuilt[key] == card[key], key
+
+
+@pytest.mark.skipif(not DOGFOOD.is_dir(), reason="dogfood-innovate/ is absent")
+def test_all_measured_reads_the_recorded_sources(tmp_path):
+    """REQ-750 BR-10: comparator.json may be absent only when every recorded criterion is
+    measured. A mixed or source-less scorecard still needs it."""
+    def evidence(criteria):
+        directory = tmp_path / str(len(list(tmp_path.iterdir())))
+        directory.mkdir()
+        # The recorded run's own record, so the state has the writer's shape (LESSON-963).
+        data = _evidence_state(DOGFOOD)
+        data["innovate"]["scorecard"]["criteria"] = criteria
+        (directory / "state.json").write_text(json.dumps(data), encoding="utf-8")
+        return directory
+    measured = {"name": "speed", "weight": 2, "source": "measured"}
+    judged = {"name": "clarity", "weight": 1, "source": "judged"}
+    assert _all_measured(evidence([measured])) is True
+    assert _all_measured(evidence([measured, judged])) is False
+    assert _all_measured(evidence([{"name": "speed", "weight": 2}])) is False
+    assert _all_measured(evidence([])) is False
+    missing = [p for p in dogfood_problems(evidence([measured]), tmp_path / "x") if "comparator.json" in p]
+    assert missing == []
+    missing = [p for p in dogfood_problems(evidence([measured, judged]), tmp_path / "y") if "comparator.json" in p]
+    assert missing == ["missing comparator.json"]

@@ -38,6 +38,7 @@ no comparator reply.
 | rule | kind | artifact | benign_path |
 |------|------|----------|-------------|
 | BR-1 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_benchmark_criterion_is_ordered_by_recorded_value` | no |
+| BR-1 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_directions_are_read_from_the_brief_at_the_gate_base` | yes |
 | BR-2 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_equal_benchmark_values_share_a_group` | no |
 | BR-3 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_reply_ranking_a_measured_criterion_is_refused` | yes |
 | BR-4 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_review_only_reply_records_measured_and_judged_orders` | no |

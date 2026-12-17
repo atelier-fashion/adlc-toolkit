@@ -2770,13 +2770,20 @@ def _source_mark(criterion):
     return _source(criterion) or "not recorded"
 
 
-def _shown_value(value, criterion):
+def _measured_number(criterion, value):
+    """A measured criterion's recorded number (BR-7), or None."""
+    raw = value.get("value") if isinstance(value, dict) else None
+    return raw if _source(criterion) == MEASURED and _finite_number(raw) else None
+
+
+def _shown_value(criterion, value):
     """A recorded value as text, or None. A measured criterion's number is shown as the
     gate recorded it (BR-7); any other criterion's value is shown only when it is text,
-    as it was before REQ-750, so a recorded scorecard renders as it did (BR-9)."""
+    as the pick table showed it before REQ-750 (BR-9)."""
+    number = _measured_number(criterion, value)
+    if number is not None:
+        return repr(number)
     raw = value.get("value") if isinstance(value, dict) else None
-    if _source(criterion) == MEASURED and _finite_number(raw):
-        return repr(raw)
     return raw if isinstance(raw, str) else None
 
 
@@ -2790,10 +2797,9 @@ def _value_mark(criterion, value):
 def _ranked(criterion, values, stance):
     """A stance in a criterion's order line, with a measured benchmark's raw value (BR-7)."""
     value = (values.get(stance) or {}).get(criterion["name"])
-    raw = value.get("value") if isinstance(value, dict) else None
-    if _source(criterion) == MEASURED and _finite_number(raw):
-        return "%s (%r)" % (stance, raw)
-    return stance
+    if _measured_number(criterion, value) is None:
+        return stance
+    return "%s (%s)" % (stance, _shown_value(criterion, value))
 
 
 def scorecard_lines(scorecard, record=None):
@@ -2876,7 +2882,7 @@ def scorecard_table(record, manifest):
         cells = []
         for stance in names:
             value = ((scorecard.get("values") or {}).get(stance) or {}).get(name) or {}
-            cells.append("%s (%s, rank %d)" % (_shown_value(value, criterion) or "(no value)",
+            cells.append("%s (%s, rank %d)" % (_shown_value(criterion, value) or "(no value)",
                                                _value_mark(criterion, value), _rank(groups, stance)))
         row("%s (weight %d)" % (name, criterion["weight"]), cells)
     results = {s: (entries.get(s) or {}).get("gateResults") or {} for s in names}
@@ -3249,7 +3255,7 @@ def _entry_report(record, stance, manifest):
         parts = []
         for criterion in scorecard.get("criteria") or []:
             value = values.get(criterion["name"]) or {}
-            shown = _shown_value(value, criterion)
+            shown = _shown_value(criterion, value)
             parts.append("%s %s (%s)" % (_cut(criterion["name"], 80),
                                          _cut(shown, VALUE_LIMIT) if shown else "(no value)",
                                          _value_mark(criterion, value)))
@@ -3301,7 +3307,7 @@ def render_report(record, req, manifest):
         # REQ-750 is marked not recorded, never inferred (BR-9).
         criteria = (record.get("scorecard") or {}).get("criteria") or []
         for criterion in criteria:
-            lines.append("- %s (weight %s): %s" % (_code(criterion.get("name")), criterion.get("weight"),
+            lines.append("- %s (weight %d): %s" % (_code(criterion["name"]), criterion["weight"],
                                                   _source_mark(criterion)))
         if criteria and all(_source(c) == MEASURED for c in criteria):
             lines.append("")
