@@ -1,10 +1,10 @@
 ---
 id: REQ-746
 title: "/architect runs the mechanical task checks as code before it returns, writes the shared contracts every task must spell exactly, and Phase 4 checks each tier against them"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
-updated: 2026-12-16
+updated: 2026-12-17
 component: "adlc/architect"
 domain: "adlc"
 stack: ["python", "markdown"]
