@@ -322,9 +322,9 @@ TABLE = (
         "Phase 6's ready fence"),
     row("adlc_forge_pr_checks", ("proceed/SKILL.md",), "runner", "Phase 7's CI fence"),
     row("adlc_alloc_id", (fc.CLOSEOUT_FILE,), "runner", "the ASSUME and LESSON id fences"),
-    row("adlc_lessons", ("proceed/SKILL.md",), "runner",
-        "Phase 5's log line is Phase 4's `log-line` fence with the phase5 key",
-        "adlc_lessons log-line"),
+    row("adlc phase", ("proceed/*.md",), "runner",
+        "REQ-748's boundary call: every one the text names is a runner fence of "
+        "`proceed/phases-state.md` or `proceed/phases-telemetry.md`, which run the installed CLI"),
     row("test_baseline.py", ("agents/task-implementer.md", "proceed/phases-state.md"), "runner",
         "targeted mode and the full-suite gate are the two fences of `proceed/phases-tests.md`, "
         "which run the installed engine (REQ-743)"),
