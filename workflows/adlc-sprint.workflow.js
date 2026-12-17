@@ -1110,6 +1110,70 @@ function withRerouted(pairs, rerouted) {
   return out;
 }
 
+// PANEL_RAN — what the `panel-ran` leaf reports: the exit code of
+// `panel_route.py ran` and the one line it printed. Closed. The engine only logs
+// it: a `ran` that did not land leaves a rerouted entry un-run, and Phase 6's
+// `check` then holds the REQ (contract item 2), so the failure is never silent.
+const PANEL_RAN = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['exit'],
+  properties: {
+    exit: { type: 'integer' },
+    line: { type: 'string' },
+  },
+};
+
+// PANEL_BRANCH_RE / panelRepoValid(r, repoWt) — pure JS, REQ-745: whether a repo
+// record may be put in a panel fence. The repo id is isRepoId's, the integration
+// branch matches PANEL_BRANCH_RE, and the worktree is an absolute path with no `'`,
+// newline or other control character (panelWorktreeValid). The record comes from an
+// agent (Phase 0), so anything else never reaches a shell line (LESSON-008): the
+// route records the whole panel, and Phase 6 reports the check refused.
+const PANEL_BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$/;
+function panelWorktreeValid(p) {
+  // eslint-disable-next-line no-control-regex
+  return typeof p === 'string' && p.startsWith('/') && !/['\u0000-\u001f\u007f]/.test(p);
+}
+function panelRepoValid(r, repoWt) {
+  if (!r || typeof r !== 'object' || !isRepoId(r.repo)) return false;
+  if (typeof r.integrationBranch !== 'string' || !PANEL_BRANCH_RE.test(r.integrationBranch)) return false;
+  return panelWorktreeValid(repoWt);
+}
+
+// panelStateArg(statePath) — the `--state` placeholder of every panel fence, in
+// double quotes as openPRsPrompt spells its own, and with no apostrophe in it, so a
+// leaf that copies it into a single-quoted shell word cannot end that word early.
+function panelStateArg(statePath) {
+  return `"<${statePath} resolved; the worktree copy when that spec directory does not exist>"`;
+}
+
+// panelAgentOf(dim) — the routable reviewer a FINDINGS dimension belongs to, or null.
+function panelAgentOf(dim) {
+  return PANEL_ROUTABLE.find((a) => panelDimensionOf(a) === dim) || null;
+}
+
+// panelLateHold(consolidated, lateByRepo) — pure JS, REQ-745 BR-10: the hold lines
+// for the reviewers a re-route dispatched after the LAST fix pass (the pass-2 fix,
+// or the full-suite gate's fix), which no fix pass follows. `lateByRepo` is
+// `{ [repo]: dimension[] }`, the dimensions dispatched late. A blocking finding of
+// one of them (`consolidated.blocking`, the existing blocking rule) gives one line,
+// `<repo> <agent>: <severity> <title>`, made inert by holdLines. Null when none
+// blocks. Pure.
+function panelLateHold(consolidated, lateByRepo) {
+  const late = lateByRepo && typeof lateByRepo === 'object' ? lateByRepo : {};
+  const raw = [];
+  for (const f of (consolidated && Array.isArray(consolidated.blocking) ? consolidated.blocking : [])) {
+    if (!f || typeof f !== 'object' || !Object.prototype.hasOwnProperty.call(late, f.repo)) continue;
+    const dims = Array.isArray(f.dimensions) ? f.dimensions : (f.dimension ? [f.dimension] : []);
+    const agents = dims.filter((d) => (late[f.repo] || []).includes(d)).map(panelAgentOf).filter(Boolean);
+    if (agents.length === 0) continue;
+    raw.push(`${f.repo} ${agents.join(' ')}: ${f.severity || ''} ${f.title || '(untitled finding)'}`);
+  }
+  const lines = holdLines(raw);
+  return lines.length > 0 ? lines : null;
+}
+
 // ===========================================================================
 // REQ-722 — the cross-family reviewer in the engine (BR-1, BR-7, BR-12).
 //
@@ -3185,6 +3249,7 @@ if (typeof module !== 'undefined') module.exports = {
   // REQ-745 — the routed Phase-5 panel.
   PANEL_ROUTE, PANEL_REROUTE, PANEL_ROUTE_AGENTS, PANEL_ROUTABLE, PANEL_ROUTE_RULES,
   panelDimensionOf, routeCandidateDims, routeOutcome, routedMembers, rerouteOutcome, reroutedDims, withRerouted,
+  PANEL_RAN, PANEL_BRANCH_RE, panelWorktreeValid, panelRepoValid, panelStateArg, panelAgentOf, panelLateHold,
 };
 // ==== END PURE ====
 
@@ -3707,11 +3772,19 @@ async function runReq(id) {
   // REQ-647 BR-6 (c) — the Phase-5 LessonSet, from the diff, before the fan-out.
   const PHASE5_LESSONS = await retrieveLessons(id, P, lessonsPrompt(id, worktree, repos, 'phase5'), 'phase5', LESSONS);
   log(`${id} ${lessonsLogLine('phase5', PHASE5_LESSONS)}`);
-  const verifyResult = await verify(id, P, worktree, repos, ans, PHASE5_LESSONS); // Phase 5 — panel
-  if (verifyResult !== true) return verifyResult;    // reflector-question halt
+  const panelCarry = {}; // REQ-745 BR-10: verify()'s route state, for the gate's re-route
+  const verifyResult = await verify(id, P, worktree, repos, ans, PHASE5_LESSONS, panelCarry); // Phase 5 — panel
+  if (verifyResult !== true) return verifyResult;    // reflector-question or panel-route halt
   // REQ-743 BR-6: the full suite once, on the committed tree, before any PR is readied.
-  const gateResult = await fullSuiteGate(id, P, worktree, repos);
+  const gateInfo = { fixes: 0 };
+  const gateResult = await fullSuiteGate(id, P, worktree, repos, gateInfo);
   if (gateResult !== true) return gateResult;        // test failures: blocked (BR-11)
+  // REQ-745 BR-10: a gate fix is a return to Step C, so the router runs again and
+  // every reviewer it no longer skips is dispatched; a blocking finding holds.
+  if (gateInfo.fixes > 0) {
+    const lateResult = await panelRerouteAfterGate(id, P, worktree, repos, panelCarry);
+    if (lateResult !== true) return lateResult;      // panel-route hold
+  }
   await markPhase(id, P, worktree, repos, 5);         // REQ-742: the gate is Phase 5's exit
   const PR_STATE = await openPRs(id, P, repos, worktree); // Phase 6 — open PR(s)
   // REQ-722 BR-8: a cross-family finding with no disposition stops the REQ here,
@@ -5112,7 +5185,9 @@ function testsGateFixPrompt(id, worktree, failures) {
 // fullSuiteGate — REQ-743 BR-6, BR-9, BR-11. Returns true on a pass; otherwise a
 // `blocked` terminal ('test-failures'), the /sprint form of the "test failures"
 // error handling. At most TESTS_GATE_MAX_LEAVES gate rounds; a fix leaf runs between.
-async function fullSuiteGate(id, P, worktree, repos) {
+// `gateInfo` (optional) counts the fix leaves dispatched in `fixes`, so runReq knows
+// to re-route the panel (REQ-745 BR-10).
+async function fullSuiteGate(id, P, worktree, repos, gateInfo) {
   const statePath = lessonsStatePath(id, worktree, repos);
   const touched = (repos || []).filter((r) => r && r.worktree);
   const targets = touched.length ? touched : [{ repo: id, worktree }];
@@ -5138,6 +5213,7 @@ async function fullSuiteGate(id, P, worktree, repos) {
     log(`${id} Phase 5: full-suite gate round ${round} — ${next}`);
     if (next === 'pass') return true;
     if (next !== 'fix' || round === TESTS_GATE_MAX_LEAVES) break;
+    if (gateInfo && typeof gateInfo === 'object') gateInfo.fixes = (gateInfo.fixes || 0) + 1;
     try {
       await reqLeaf(testsGateFixPrompt(id, worktree, lastFailures), {
         ...P,
@@ -5288,8 +5364,11 @@ function openPRsPrompt(id, repos, worktree) {
   const pr = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py"';
   // REQ-745 BR-10: one route check per touched repo, over its whole diff at its base.
   const touched = Math.max(1, (repos || []).length);
-  const panelChecks = (repos || []).map((r) => `  ${pr} check --root '${r.worktree}' --base 'origin/${
-    r.integrationBranch || '<integrationBranch-unresolved>'}' --state ${stateArg} --repo-id '${r.repo}' --touched-repos ${touched}`);
+  // A record panelRepoValid refuses is never put in the fence: the check line is an
+  // instruction to report it refused instead.
+  const panelChecks = (repos || []).map((r) => (panelRepoValid(r, r && r.worktree)
+    ? `  ${pr} check --root '${r.worktree}' --base 'origin/${r.integrationBranch}' --state ${stateArg} --repo-id '${r.repo}' --touched-repos '${touched}'`
+    : '  (one touched repo has an invalid repo record: run nothing for it, and set panelCheck to "refused" with the line `invalid repo record` in panelOutstanding)'));
   return [
     `Phase 6 for ${id}: open the pull request(s) for this REQ. One PR per touched`,
     'repo, each based on that repo\'s RESOLVED integration branch — NEVER hardcode',
@@ -5348,7 +5427,7 @@ function openPRsPrompt(id, repos, worktree) {
     `  ${arb} pr-section \\`,
     `    --state ${stateArg}`,
     'Its stdout starts with `## Arbiter`. Then, in ONE more fence the same way, render',
-    'the panel route\'s section once (REQ-745 BR-5):',
+    'the panel route\'s section once (REQ-745 BR-8):',
     `  ${pr} pr-section --state ${stateArg}`,
     'Its stdout starts with `### Panel route`. Put all four VERBATIM into EVERY PR body',
     'below, in that order: the adversary section, then the cross-family one, then the',
@@ -5602,13 +5681,17 @@ async function implement(id, P, worktree, tasks, taskLessonSets, onTierEnd) {
 // after the pass-1 fix its rerouted reviewers join that repo's Step D re-check
 // (withRerouted, even when fixedPairs names none); after the pass-2 fix they run
 // once over the diff and join the final consolidation, and no further loop
-// follows. An untrusted re-route dispatches every reviewer still skipped and is
-// recorded with `record-all`. The full-suite gate's fix loop (runTestsGate) runs
-// after verify() returns and is not re-routed here: Phase 6 runs `panel_route.py
-// check` per repo over the final diff (openPRsPrompt), and panelHold holds the REQ
-// as `panel-route` when a recorded skip no longer holds, before any PR is opened.
-// The repair is the re-route (`panel_route.py reroute`, proceed/phases-panel-route.md)
-// and the reviewers it prints, dispatched over the diff; then the REQ runs again (BR-10).
+// follows: a blocking finding of theirs holds the REQ as `panel-route`
+// (panelLateHold). An untrusted re-route dispatches every reviewer still skipped and
+// is recorded with `record-all --rerouted`, which flips the recorded skips. After
+// each dispatch of rerouted reviewers a `panel-ran` leaf records which of them ran
+// (`panel_route.py ran`). The full-suite gate's fix loop (fullSuiteGate) runs after
+// verify() returns; when it ran a fix and then passed, runReq re-routes once more
+// from what verify() left in `panelCarry` (panelRerouteAfterGate), with the same
+// bounded hold. Phase 6 runs `panel_route.py check` per repo over the final diff
+// (openPRsPrompt), and panelHold holds the REQ as `panel-route` when a recorded skip
+// no longer holds, a rerouted reviewer is not recorded as run, or the tree is dirty,
+// before any PR is opened (BR-10).
 //
 // On resume with an answer to THIS REQ's reflector question
 // (`answerFor(ans, 'reflector-questions')`), the reflector halt is SKIPPED: we do
@@ -5620,8 +5703,11 @@ async function implement(id, P, worktree, tasks, taskLessonSets, onTierEnd) {
 // This is the surgical resume divergence for the Phase-5 halt. (ADR-6, BR-5)
 //
 // Returns `true` when the panel is clean / non-blocking (the REQ proceeds to
-// Phase 6); returns a `{state:'blocked'}` value on a reflector question.
-async function verify(id, P, worktree, repos, ans, lessonSet) {
+// Phase 6); returns a `{state:'blocked'}` value on a reflector question, or
+// (`panel-route`) on a blocking finding of a reviewer rerouted after the pass-2 fix.
+// `panelCarry` (optional, an object) receives the route state the gate's re-route
+// needs; the return contract does not change.
+async function verify(id, P, worktree, repos, ans, lessonSet, panelCarry) {
   // The reply to the reflector halt, and nothing else (BUG-331): the halt check,
   // the apply trigger and the fix guidance below read only this.
   const reflectorReply = answerFor(ans, 'reflector-questions');
@@ -5658,6 +5744,12 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
   const skippedByRepo = {};
   for (const repoId of Object.keys(routeByRepo)) {
     skippedByRepo[repoId] = Object.keys(routeByRepo[repoId].skipped).map(panelDimensionOf);
+  }
+  // REQ-745 BR-10: what the full-suite gate's re-route needs after verify() returns
+  // (panelRerouteAfterGate). `skippedByRepo` is shared, so it holds what is still
+  // skipped once the fix passes below have re-routed.
+  if (panelCarry && typeof panelCarry === 'object') {
+    Object.assign(panelCarry, { skippedByRepo, PANEL, MANIFEST, advisoryByRepo, lessonSet });
   }
 
   // REQ-722: one cross-family reviewer leaf per touched repo, ONCE per run — the
@@ -5828,6 +5920,13 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
       reran[repoId] = reranDimensions(members, results);
       reverified[repoId] = (results || []).filter(Boolean);
     }
+    // REQ-745 BR-10: each rerouted reviewer that ran in Step D is recorded `ran`.
+    const reroutedRan = {};
+    for (const repoId of Object.keys(rerouted)) {
+      const got = (reran[repoId] || []).filter((d) => rerouted[repoId].includes(d));
+      if (got.length > 0) reroutedRan[repoId] = got;
+    }
+    await recordPanelRan(id, P, worktree, repos, reroutedRan, 1);
 
     // Merge the re-verified reviewer findings over the original panel result:
     // for a re-checked (repo,dimension) the fresh findings REPLACE the stale
@@ -5853,6 +5952,7 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
     // `unresolved` and listed in the PR body, never a halt. A null report fixes nothing.
     let fixedRefs = [];
     let after = second;
+    let lateHold = null;
     if (consolidated.blocks) {
       let report = null;
       try {
@@ -5870,42 +5970,34 @@ async function verify(id, P, worktree, repos, ans, lessonSet) {
       // reviewer the router no longer skips is dispatched ONCE over the diff and its
       // findings join the consolidation as a Step D re-check's would (merged over
       // `merged`, ranked, blocking recomputed with both passes' verdicts). Bounded: no
-      // re-route, re-verify, arbiter pass or fix follows this; what it raises is
-      // recorded below and reaches the PR body like any finding pass 2 left open.
+      // re-route, re-verify, arbiter pass or fix follows this. What it raises is
+      // recorded below; a blocking finding of theirs then holds the REQ as
+      // `panel-route` (panelLateHold), since nothing would fix or gate it. Each one
+      // that ran is recorded `ran` (dispatchRerouted).
       const late = await runPanelReroute(id, P, worktree, repos, skippedByRepo, 2);
-      const lateFound = {};
-      for (const repoId of Object.keys(late)) {
-        const r = repos.find((x) => x.repo === repoId) || {};
-        const repoWt = r.worktree || worktree;
-        const byDim = advisoryByRepo[repoId] || {};
-        const members = PANEL.filter((m) => m.dimension !== 'reflector' && late[repoId].includes(m.dimension));
-        if (members.length === 0) continue;
-        const results = await parallel(
-          members.map((m) => () =>
-            reqLeaf(reviewPrompt(
-              id, repoWt, m, repoId,
-              m.dimension === 'architecture' ? MANIFEST : null,
-              byDim[m.dimension],
-              lessonSet, // REQ-647 BR-3
-            ), {
-              ...P,
-              label: `${id} phase5-reroute-pass2-${repoId}-${m.dimension}`,
-              schema: FINDINGS,
-              agentType: agentTypeFor(m.agent, AGENT_NS),
-            }),
-          ),
-        );
-        lateFound[repoId] = (results || []).filter(Boolean);
-      }
+      const lateFound = (await dispatchRerouted(id, P, worktree, repos, late,
+        { PANEL, MANIFEST, advisoryByRepo, lessonSet }, 2)).found;
       if (Object.keys(lateFound).length > 0) {
         after = dedupeAndRank(escalateByLessons(mergeReverified(merged, joinCrossFamily(lateFound, null)), lessonSet));
         consolidated = recomputeBlocking(after, [pass1, pass2]);
+        // REQ-745 BR-10: nothing fixes or gates what these reviewers raised, so a
+        // blocking one holds the REQ (below, once the record is written).
+        lateHold = panelLateHold(consolidated, late);
       }
     }
     // REQ-648 BR-4: the re-verify point — `fixed` per the workflow rule, with each
     // finding's fate from the verdicts (declined, fixed in pass 2, unresolved), loops 1.
     await recordVerify(id, P, worktree, repos,
       markWorkflowFixed(firstConsolidation, after, { passes: [pass1, pass2], fixedRefs }), 1, 'reverified');
+    if (lateHold) {
+      if (EVIDENCE.has(id)) EVIDENCE.get(id).findings = consolidated.findings;
+      log(`${id} Phase 5: a reviewer rerouted after the pass-2 fix raised a blocking finding — ${lateHold.join('; ')}`);
+      return blocked(id, 'panel-route', {
+        reason: 'a reviewer the panel re-route dispatched after the pass-2 fix raised a blocking finding, '
+          + 'and no fix pass follows, so the REQ is held (REQ-745 BR-10)',
+        detail: lateHold.join('\n'),
+      });
+    }
   }
 
   // Surface the consolidated outcome for progress/journal visibility. The actual
@@ -6128,10 +6220,11 @@ async function runCrossFamily(id, P, worktree, repos) {
 
 // panelRoutePrompt — the `route` or `reroute` leaf for one repo. Built only from the
 // REQ id, the Phase-0 repo records and the validated candidate dimensions, never
-// from args.answers, so a resume replays it from the journal. `r.repo` passed
-// isRepoId before this is called.
+// from args.answers, so a resume replays it from the journal. The caller checked
+// panelRepoValid(r, repoWt) first, so the repo id, the branch and the worktree are
+// safe in a single-quoted shell word.
 function panelRoutePrompt(id, verb, r, repoWt, statePath, touched, candidateDims) {
-  const base = `origin/${r.integrationBranch || '<integrationBranch-unresolved>'}`;
+  const base = `origin/${r.integrationBranch}`;
   const dims = (candidateDims || []).map((d) => ` --candidate-dim '${d}'`).join('');
   const schema = verb === 'route' ? 'PANEL_ROUTE' : 'PANEL_REROUTE';
   return [
@@ -6140,7 +6233,7 @@ function panelRoutePrompt(id, verb, r, repoWt, statePath, touched, candidateDims
     'Run ONE shell fence from the worktree: the ToolkitRoot root line, then, in the SAME',
     'fence, the installed router from ToolkitRoot ONLY (never a copy in the worktree,',
     'LESSON-718):',
-    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ${verb} --root '${repoWt}' --base '${base}' --state '<${statePath} resolved; the worktree's copy when that spec directory does not exist>' --repo-id '${r.repo}' --touched-repos ${touched}${dims} --json`,
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ${verb} --root '${repoWt}' --base '${base}' --state ${panelStateArg(statePath)} --repo-id '${r.repo}' --touched-repos '${touched}'${dims} --json`,
     '',
     `It prints ONE JSON line on stdout. Return ONLY that line, as the ${schema} schema object.`,
     'You are a pass-through: do not route, judge, add, drop, reword or reorder an entry,',
@@ -6151,26 +6244,46 @@ function panelRoutePrompt(id, verb, r, repoWt, statePath, touched, candidateDims
 
 // panelRecordAllPrompt — the `record-all` leaf: the whole panel was dispatched for
 // this repo, so record six dispatched entries. `why` is one of the engine's fixed
-// reasons below (no quote, no shell character).
-function panelRecordAllPrompt(id, r, statePath, why) {
+// reasons below (no quote, no shell character). `rerouted` (after a fix pass whose
+// re-route was not trusted) adds `--rerouted`: the skips Step A recorded become
+// `dispatched` with `rerouted: true` instead of being replaced (contract item 4).
+function panelRecordAllPrompt(id, r, statePath, why, rerouted) {
   return [
     `Phase 5 panel record for ${id}, repo ${r.repo} (REQ-745 ADR-4): the whole panel is`,
     'dispatched, so record it. You are READ-ONLY apart from the one state write the',
     'command below makes itself. Run ONE shell fence: the ToolkitRoot root line, then, in',
     'the SAME fence, the installed router from ToolkitRoot ONLY:',
-    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" record-all --state '<${statePath} resolved; the worktree's copy when that spec directory does not exist>' --repo-id '${r.repo}' --reason '${why}'`,
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" record-all --state ${panelStateArg(statePath)} --repo-id '${r.repo}' --reason '${why}'${rerouted ? ' --rerouted' : ''}`,
     '',
     'Relay the one line it prints.',
   ].join('\n');
 }
 
-async function recordWholePanel(id, P, worktree, repos, r, why) {
+// panelRanPrompt — the `panel-ran` leaf: the rerouted reviewers named ran over the
+// diff, so `panel_route.py ran` marks their rerouted entries `ran: true` (contract
+// item 1); Phase 6's `check` refuses a rerouted entry that is not. `agents` are
+// PANEL_ROUTABLE names and `r.repo` passed isRepoId.
+function panelRanPrompt(id, r, statePath, agents) {
+  const named = (agents || []).filter((a) => PANEL_ROUTABLE.includes(a)).map((a) => ` --agent '${a}'`).join('');
+  return [
+    `Phase 5 panel ran for ${id}, repo ${r.repo} (REQ-745 BR-10): the rerouted reviewers`,
+    'named below ran over the diff, so record that. You are READ-ONLY apart from the one',
+    'state write the command below makes itself. Run ONE shell fence:',
+    'the ToolkitRoot root line, then, in the SAME fence, the installed router from ToolkitRoot ONLY:',
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ran --state ${panelStateArg(statePath)} --repo-id '${r.repo}'${named}`,
+    '',
+    'Return the PANEL_RAN schema object: `exit` (the fence\'s exit code) and `line` (the',
+    'one line it printed, stdout or stderr, verbatim). Never re-run it with other arguments.',
+  ].join('\n');
+}
+
+async function recordWholePanel(id, P, worktree, repos, r, why, rerouted) {
   if (!isRepoId(r.repo)) {
     log(`${id} Phase 5 panel route: the repo id is not one the record accepts; the whole panel runs unrecorded.`);
     return;
   }
   try {
-    await reqLeaf(panelRecordAllPrompt(id, r, lessonsStatePath(id, worktree, repos), why), {
+    await reqLeaf(panelRecordAllPrompt(id, r, lessonsStatePath(id, worktree, repos), why, rerouted), {
       ...P,
       label: `${id} phase5-panel-route-record-all-${r.repo}`,
       // Default workflow subagent (no agentType) — a generic IO worker.
@@ -6180,17 +6293,93 @@ async function recordWholePanel(id, P, worktree, repos, r, why) {
   }
 }
 
+// The label stem of a re-route after fix pass `pass` (1, 2 or 'gate').
+function panelPassStem(pass) {
+  return pass === 2 ? '-pass2' : pass === 'gate' ? '-gate' : '';
+}
+
+// recordPanelRan(id, P, worktree, repos, ranByRepo, pass) — one `panel-ran` leaf per
+// repo in `ranByRepo` (`{ [repo]: dimension[] }`, the rerouted reviewers whose
+// dispatch returned a result). A failure is logged, never fatal: the entry stays
+// un-run and Phase 6's check holds the REQ (BR-10).
+async function recordPanelRan(id, P, worktree, repos, ranByRepo, pass) {
+  const statePath = lessonsStatePath(id, worktree, repos);
+  for (const repoId of Object.keys(ranByRepo || {})) {
+    const agents = (ranByRepo[repoId] || []).map(panelAgentOf).filter(Boolean);
+    if (agents.length === 0 || !isRepoId(repoId)) continue;
+    const r = repos.find((x) => x.repo === repoId) || { repo: repoId };
+    let value = null;
+    try {
+      value = await reqLeaf(panelRanPrompt(id, r, statePath, agents), {
+        ...P,
+        label: `${id} phase5-panel-ran${panelPassStem(pass)}-${repoId}`,
+        schema: PANEL_RAN,
+        // Default workflow subagent (no agentType) — a generic IO worker.
+      });
+    } catch (e) {
+      log(`${id} Phase 5 panel ran (${repoId}): leaf threw — ${e && e.message ? e.message : String(e)}`);
+      continue;
+    }
+    if (!value || value.exit !== 0) {
+      log(`${id} Phase 5 panel ran (${repoId}): ${agents.join(', ')} not recorded as run`
+        + `${value && typeof value.line === 'string' ? ` — ${holdLines([value.line]).join('')}` : ''}; Phase 6's check will hold.`);
+    }
+  }
+}
+
+// dispatchRerouted(id, P, worktree, repos, late, ctx, pass) — the reviewers a
+// re-route dispatched after the pass-2 fix or the full-suite gate's fix, ONCE each
+// over the diff (no Step D, arbiter pass or fix follows). `late` is
+// `{ [repo]: dimension[] }`; `ctx` is `{PANEL, MANIFEST, advisoryByRepo, lessonSet}`.
+// Returns `{ found: { [repo]: FINDINGS[] }, ran: { [repo]: dimension[] } }`, `ran`
+// the dimensions whose dispatch returned their own result. Records `ran` itself.
+async function dispatchRerouted(id, P, worktree, repos, late, ctx, pass) {
+  const { PANEL, MANIFEST, advisoryByRepo, lessonSet } = ctx;
+  const found = {};
+  const ran = {};
+  for (const repoId of Object.keys(late || {})) {
+    const r = repos.find((x) => x.repo === repoId) || {};
+    const repoWt = r.worktree || worktree;
+    const byDim = (advisoryByRepo || {})[repoId] || {};
+    const members = PANEL.filter((m) => m.dimension !== 'reflector' && late[repoId].includes(m.dimension));
+    if (members.length === 0) continue;
+    const results = await parallel(
+      members.map((m) => () =>
+        reqLeaf(reviewPrompt(
+          id, repoWt, m, repoId,
+          m.dimension === 'architecture' ? MANIFEST : null,
+          byDim[m.dimension],
+          lessonSet, // REQ-647 BR-3
+        ), {
+          ...P,
+          label: `${id} phase5-reroute${panelPassStem(pass)}-${repoId}-${m.dimension}`,
+          schema: FINDINGS,
+          agentType: agentTypeFor(m.agent, AGENT_NS),
+        }),
+      ),
+    );
+    found[repoId] = (results || []).filter(Boolean);
+    const got = reranDimensions(members, results);
+    if (got.length > 0) ran[repoId] = got;
+  }
+  await recordPanelRan(id, P, worktree, repos, ran, pass);
+  return { found, ran };
+}
+
 // runPanelRoute(id, P, worktree, repos, advisoryByRepo) — one `panel-route` leaf per
 // touched repo; returns { [repo]: routeOutcome(...) }. An untrusted outcome is
-// recorded with `record-all` and routes nothing (ADR-4). One log line per repo.
+// recorded with `record-all` and routes nothing (ADR-4). A repo record
+// panelRepoValid refuses is never put in a fence: the whole panel runs and is
+// recorded. One log line per repo.
 async function runPanelRoute(id, P, worktree, repos, advisoryByRepo) {
   const statePath = lessonsStatePath(id, worktree, repos);
   const out = {};
   for (const r of repos) {
     const repoWt = r.worktree || worktree;
     const dims = routeCandidateDims((advisoryByRepo || {})[r.repo]);
+    const valid = panelRepoValid(r, repoWt);
     let value = null;
-    if (isRepoId(r.repo)) {
+    if (valid) {
       try {
         value = await reqLeaf(panelRoutePrompt(id, 'route', r, repoWt, statePath, repos.length, dims), {
           ...P,
@@ -6203,21 +6392,26 @@ async function runPanelRoute(id, P, worktree, repos, advisoryByRepo) {
       }
     }
     const outcome = routeOutcome(value, r.repo, dims);
-    if (!outcome.trusted) await recordWholePanel(id, P, worktree, repos, r, 'the route leaf returned no trusted result');
+    if (!outcome.trusted) {
+      await recordWholePanel(id, P, worktree, repos, r, valid
+        ? 'the route leaf returned no trusted result' : 'invalid repo record');
+    }
     const skips = Object.keys(outcome.skipped);
     log(outcome.trusted
       ? `${id} Phase 5 panel route (${r.repo}): ${skips.length ? `skipped ${skips.map((a) => `${a} (${outcome.skipped[a].rule})`).join(', ')}` : 'no reviewer skipped'}.`
-      : `${id} Phase 5 panel route (${r.repo}): no trusted route; the whole panel runs.`);
+      : `${id} Phase 5 panel route (${valid ? r.repo : 'invalid repo record'}): no trusted route; the whole panel runs.`);
     out[r.repo] = outcome;
   }
   return out;
 }
 
 // runPanelReroute(id, P, worktree, repos, skippedByRepo, pass) — after fix pass
-// `pass` (1 or 2), one `panel-reroute` leaf per repo that still has a skipped
-// reviewer; returns { [repo]: dimension[] } of the reviewers to dispatch now, and
-// removes them from `skippedByRepo`. An untrusted re-route dispatches every
-// reviewer still skipped and records the whole panel (ADR-4). BR-10.
+// `pass` (1, 2, or 'gate' for the full-suite gate's fix), one `panel-reroute` leaf
+// per repo that still has a skipped reviewer; returns { [repo]: dimension[] } of the
+// reviewers to dispatch now, and removes them from `skippedByRepo`. An untrusted
+// re-route (or a repo record panelRepoValid refuses) dispatches every reviewer still
+// skipped and records the whole panel with `record-all --rerouted`, which flips the
+// recorded skips rather than erasing them (ADR-4, contract item 4). BR-10.
 async function runPanelReroute(id, P, worktree, repos, skippedByRepo, pass) {
   const statePath = lessonsStatePath(id, worktree, repos);
   const out = {};
@@ -6226,25 +6420,55 @@ async function runPanelReroute(id, P, worktree, repos, skippedByRepo, pass) {
     if (still.length === 0) continue;
     const repoWt = r.worktree || worktree;
     let value = null;
-    try {
-      value = await reqLeaf(panelRoutePrompt(id, 'reroute', r, repoWt, statePath, repos.length, []), {
-        ...P,
-        label: `${id} phase5-panel-reroute${pass === 2 ? '-pass2' : ''}-${r.repo}`,
-        schema: PANEL_REROUTE,
-        // Default workflow subagent (no agentType) — a generic IO worker.
-      });
-    } catch (e) {
-      log(`${id} Phase 5 panel reroute (${r.repo}): leaf threw — ${e && e.message ? e.message : String(e)}`);
+    if (panelRepoValid(r, repoWt)) {
+      try {
+        value = await reqLeaf(panelRoutePrompt(id, 'reroute', r, repoWt, statePath, repos.length, []), {
+          ...P,
+          label: `${id} phase5-panel-reroute${panelPassStem(pass)}-${r.repo}`,
+          schema: PANEL_REROUTE,
+          // Default workflow subagent (no agentType) — a generic IO worker.
+        });
+      } catch (e) {
+        log(`${id} Phase 5 panel reroute (${r.repo}): leaf threw — ${e && e.message ? e.message : String(e)}`);
+      }
     }
     const o = rerouteOutcome(value, r.repo);
     const dims = o.trusted ? o.dims.filter((d) => still.includes(d)) : still.slice();
-    if (!o.trusted) await recordWholePanel(id, P, worktree, repos, r, 'the re-route leaf returned no trusted result');
+    if (!o.trusted) await recordWholePanel(id, P, worktree, repos, r, 'the re-route leaf returned no trusted result', true);
     skippedByRepo[r.repo] = still.filter((d) => !dims.includes(d));
-    log(`${id} Phase 5 panel reroute after fix pass ${pass} (${r.repo}): `
+    log(`${id} Phase 5 panel reroute after ${pass === 'gate' ? 'the full-suite gate fix' : `fix pass ${pass}`} (${r.repo}): `
       + `${o.trusted ? '' : 'no trusted re-route; '}${dims.length ? `dispatching ${dims.join(', ')}` : 'none'}.`);
     if (dims.length > 0) out[r.repo] = dims;
   }
   return out;
+}
+
+// panelRerouteAfterGate(id, P, worktree, repos, carry) — REQ-745 BR-10: the full-suite
+// gate ran a fix leaf and then passed, so the router runs again over the whole diff
+// for each repo that still has a recorded skip (runPanelReroute, pass 'gate'), and
+// every reviewer it no longer skips is dispatched once over that diff
+// (dispatchRerouted). No fix loop follows: a blocking finding of one of them
+// (panelLateHold) holds the REQ as `panel-route`, bounded and fail-closed. `carry`
+// is what verify() left in its `panelCarry` argument; without it nothing was
+// skipped. Returns true or a `blocked` terminal.
+async function panelRerouteAfterGate(id, P, worktree, repos, carry) {
+  if (!carry || !carry.skippedByRepo) return true;
+  const late = await runPanelReroute(id, P, worktree, repos, carry.skippedByRepo, 'gate');
+  if (Object.keys(late).length === 0) return true;
+  const { found } = await dispatchRerouted(id, P, worktree, repos, late, carry, 'gate');
+  const ranked = dedupeAndRank(escalateByLessons(joinCrossFamily(found, null), carry.lessonSet));
+  if (EVIDENCE.has(id)) {
+    const ev = EVIDENCE.get(id);
+    ev.findings = [...(Array.isArray(ev.findings) ? ev.findings : []), ...ranked.findings];
+  }
+  const lines = panelLateHold(ranked, late);
+  if (!lines) return true;
+  log(`${id} Phase 5: a reviewer rerouted after the full-suite gate fix raised a blocking finding — ${lines.join('; ')}`);
+  return blocked(id, 'panel-route', {
+    reason: 'a reviewer the panel re-route dispatched after the full-suite gate fix raised a blocking finding, '
+      + 'and no fix pass follows, so the REQ is held (REQ-745 BR-10)',
+    detail: lines.join('\n'),
+  });
 }
 
 // dedupeAndRank(), dedupeKey(), cmp(), validateCitations(), sanitizeDescription(), candidatesByDimension(), reflectorQuestions(), fixedPairs(), mergeReverified(), panelMembers() — inlined in the PURE block above (pure; unit-tested via node:test). (REQ-474, ADR-10)

@@ -47,7 +47,7 @@ SAMPLES = {
     "base_phase": "4", "tier": "0", "context": "solo", "ahead_path": "docs/*.md", "file": "a.md",
     "resolved_by": "runner", "strategy": "manual",
     # REQ-745: the panel route.
-    "touched_repos": "1", "candidate_dim": "security", "route_error": "the route failed",
+    "touched_repos": "1", "candidate_dim": "security", "rerouted_agent": "security-auditor",
     "base_ref": "origin/main",
 }
 FILE_SAMPLES = {"NEW_BODY": "A body.\n", "lane_escalated": "a reason", "MAPPER_PATHS": "a/b.py\n"}

@@ -35,14 +35,21 @@ def _fences(text):
 def test_companion_fences_run_the_installed_engine():
     fences = _fences(_read(REL))
     verbs = [re.search(r"panel_route\.py\" ([a-z-]+)", f).group(1) for f in fences]
-    assert verbs == ["route", "record-all", "route", "reroute", "check", "pr-section"]
+    assert verbs == ["route", "record-all", "route", "record-all", "reroute", "reroute", "ran",
+                     "check", "pr-section"]
     for body in fences:
         assert fc.ROOT_LINE in body
         assert "command python3 -E " + ENGINE in body
         # never a copy in the tree under review (BR-9, LESSON-718)
         assert ".adlc/" not in body and "./tools" not in body
-    assert "--inline" in fences[2]
+    # Subagent mode has its own literal fences: no prose adds a bare flag (LESSON-972).
+    assert [("--inline" in f) for f in fences] == [False, False, True, True, False, True,
+                                                   False, False, False]
     assert "--candidate-dim '<candidate-dim>'" in fences[0]
+    assert "--reason 'route-failed'" in fences[1] and "--reason 'route-failed'" in fences[3]
+    assert "--agent '<rerouted-agent>'" in fences[6]
+    text = _read(REL)
+    assert "add `--inline`" not in text and "leave the flag out" not in text
 
 
 def test_skill_points_at_the_companion():
@@ -62,7 +69,11 @@ def test_reroute_after_every_fix_pass():
     for pass_name in ("Step C's", "pass-2 fix", "full-suite gate"):
         assert pass_name in section, pass_name
     assert "whatever the severity" in section
-    assert "never skips a reviewer that was\ndispatched" in section
+    assert "never skips a reviewer that was dispatched" in section.replace("\n", " ")
+    # A re-routed reviewer counts only once `ran` records it (P5), and the fix is committed
+    # first, since the router reads the committed tree (P3).
+    assert "Commit the fix, then run this fence" in section
+    assert "a re-routed reviewer counts only once\nit has run" in section
     skill = _read("proceed/SKILL.md")
     step_d = skill[skill.index("**Step D — Re-verify"):]
     assert "re-route first" in step_d.split("\n", 1)[0]
@@ -103,9 +114,9 @@ def test_companion_delivered_to_exec():
     assert REL in fc.PIPELINE_FILES
     routes = {r["id"].split(":")[0]: r["route"] for r in fc.census(TOOLKIT)
               if r["id"].startswith(REL)}
-    assert routes == {REL + "#%d" % n: "runner" for n in range(1, 7)}
+    assert routes == {REL + "#%d" % n: "runner" for n in range(1, 10)}
     text = dict(ep.pipeline_parts(TOOLKIT, ea.load("claude", TOOLKIT)))[REL]
-    for n in range(1, 7):
+    for n in range(1, 10):
         assert REL + "#%d" % n in text, n
 
 

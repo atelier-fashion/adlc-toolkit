@@ -89,13 +89,6 @@ whose skip no longer holds, and is not a halt point either.
      ## Test Coverage
      [Summary of tests added/modified in THIS repo]
 
-     ## Verify
-     [Per-repo findings, how many were fixed and any deferred. On the full lane, then
-      what the panel route's PR-section fence prints, verbatim; it starts with
-      `### Panel route` (fence: `proceed/phases-panel-route.md` "Phase 6"). Never
-      written by hand: it lists each skipped reviewer with its repo, rule and reason,
-      or says the whole panel was dispatched.]
-
      ## Adversary
      [On the full lane, replace this heading and line with what the spec attack's
       PR-section fence prints, verbatim; it starts with this heading (fence:
@@ -115,6 +108,13 @@ whose skip no longer holds, and is not a halt point either.
       "Phase 6"). Never written by hand: it gives the verdict counts per pass, every
       refuted finding with its evidence, rejected verdicts, unresolved findings and the
       skip reason when the arbiter did not run.]
+
+     ## Verify
+     [Per-repo findings, how many were fixed and any deferred. On the full lane, then
+      what the panel route's PR-section fence prints, verbatim; it starts with
+      `### Panel route` (fence: `proceed/phases-panel-route.md` "Phase 6"). Never
+      written by hand: it lists each skipped reviewer with its repo, rule and reason,
+      or says the whole panel was dispatched.]
 
      ## Reflection Notes
      [Key observations from the reflect phase — risks, assumptions, follow-ups]

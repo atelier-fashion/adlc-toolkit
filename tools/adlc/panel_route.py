@@ -9,10 +9,12 @@ skip (BR-1): the pipeline text runs a fence and dispatches what this prints::
                                                   [--touched-repos N] [--candidate-dim DIM]...
                                                   [--inline] [--json]
     python3 -E tools/adlc/panel_route.py record-all --state S --repo-id ID --reason TEXT [--inline]
+                                                  [--rerouted]
     python3 -E tools/adlc/panel_route.py reroute  --root W --base REV --state S --repo-id ID
                                                   [--touched-repos N] [--inline] [--json]
     python3 -E tools/adlc/panel_route.py check    --root W --base REV --state S --repo-id ID
                                                   [--touched-repos N]
+    python3 -E tools/adlc/panel_route.py ran      --state S --repo-id ID --agent A [--agent A]...
     python3 -E tools/adlc/panel_route.py pr-section --state S
     python3 -E tools/adlc/panel_route.py replay   --panel F --root R --base REV --head REV
 
@@ -23,21 +25,26 @@ object line instead). Exit 0 on a route, 2 on a usage or I/O error, with nothing
 the caller then runs ``record-all``, which writes the whole panel dispatched.
 
 ``reroute`` turns every recorded skip the current diff now routes to into a dispatch
-(``rerouted: true``), never the reverse. ``check`` writes nothing and exits 1 with one
-``panel check: <repo> <agent> skipped by <rule> no longer holds`` line per stale skip.
+(``rerouted: true``), never the reverse; ``ran`` records that a rerouted reviewer was
+dispatched (``ran: true``). ``check`` writes nothing and exits 1 with one line per problem:
+uncommitted changes in the work tree, an ambiguous base, a stale skip
+(``panel check: <repo> <agent> skipped by <rule> no longer holds``) or a rerouted reviewer
+not recorded as run.
 ``replay`` routes a recorded panel run's diff and lists each upheld finding raised only
 by skipped reviewers (``lost …``, exit 1), then each rule's fire count (BR-13).
 
 Fail toward dispatch (ADR-4): an unclassified path, a change to ``.adlc/config.yml`` or a
-``.gitattributes``, an empty diff, a config that does not parse, a git read that fails or
-anything nobody planned for dispatches every reviewer. reflector and
+``.gitattributes``, an empty diff, uncommitted changes in the work tree, an ambiguous base,
+a config that does not parse, a git read that fails or anything nobody planned for
+dispatches every reviewer. reflector and
 correctness-reviewer are never routable (BR-2).
 
 Where the code and inputs come from (BR-9, LESSON-718): the fence runs the installed
 toolkit's copy. When the tree under review is itself a toolkit (``HEAD`` holds this file),
-the installed copy executes the router as committed at ``--base`` instead (one hop;
-``ADLC_PANEL_ROUTE_BASE_LOADED=1`` stops a second), and a base without a router
-dispatches everyone. ``harness_yaml`` and ``lane_check`` are loaded by path from the
+the installed copy executes the router as committed at ``--base`` instead (one hop: the
+``_ADLC_BASE_LOADED`` global it is handed stops a second; ``ADLC_PANEL_ROUTE_BASE_LOADED=1``
+is set only while it runs, for a base copy that knows only that), and a base without a
+router, or one that fails, prints nothing or returns no exit code, dispatches everyone. ``harness_yaml`` and ``lane_check`` are loaded by path from the
 installed copy's directory, never from ``sys.path``; ``.adlc/config.yml`` and
 ``.gitattributes`` are read at the base revision, never from the worktree. Standard
 library only; every git call is a list argv with ``-C <root>``, never a shell.
@@ -45,6 +52,7 @@ library only; every git call is a list argv with ``-C <root>``, never a shell.
 
 import argparse
 import datetime
+import fnmatch
 import importlib.util
 import json
 import os
@@ -60,6 +68,12 @@ HERE = globals().get("_ADLC_INSTALL_DIR") or os.path.dirname(os.path.realpath(__
 TOOLKIT_ROOT = os.path.dirname(os.path.dirname(HERE))
 SELF_RELPATH = "tools/adlc/panel_route.py"
 BASE_LOADED_ENV = "ADLC_PANEL_ROUTE_BASE_LOADED"
+#: The re-entry guard handed to a base-revision copy in its exec namespace. An inherited
+#: ``ADLC_PANEL_ROUTE_BASE_LOADED`` is never honoured: a caller's environment cannot turn
+#: the hop off (P11).
+BASE_LOADED_GLOBAL = "_ADLC_BASE_LOADED"
+#: How much of an agent file is read for its ``model:`` front matter.
+AGENT_HEAD_BYTES = 8192
 
 EXIT_OK, EXIT_LISTED, EXIT_USAGE = 0, 1, 2
 
@@ -90,9 +104,20 @@ CODE_EXT = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bash",
             ".go", ".rs", ".java", ".kt", ".swift", ".c", ".h", ".cc", ".cpp", ".hpp", ".php",
             ".pl", ".ps1", ".lua")
 DATA_EXT = (".yml", ".yaml", ".json", ".toml", ".ini", ".cfg", ".xml", ".csv", ".lock")
+#: A prose-extension file a build tool executes: code, never prose (matched by basename,
+#: case-insensitively).
+BUILD_FILES = ("cmakelists.txt",)
+#: Dependency manifests on top of lane_check.DEPENDENCY_FILES (basename globs, matched
+#: case-insensitively): a file a package tool installs from grants access, never prose.
+EXTRA_DEPENDENCY_FILES = ("*requirements*.txt", "*constraints*.txt")
+#: Directories whose files a package tool installs from (``pip -r requirements/dev.txt``).
+DEPENDENCY_DIRS = ("requirements", "constraints")
 INSTRUCTION_FILES = ("agents.md", "claude.md", "gemini.md")
 #: Markdown under these directories is read by a harness as instructions, never prose.
 HARNESS_DIRS = (".claude", ".codex", ".gemini", ".github", ".cursor", ".agents")
+#: Markdown an agent reads as project context (matched lower-cased): never prose.
+CONTEXT_FILES = (".adlc/ethos.md",)
+CONTEXT_PREFIXES = (".adlc/context/", ".adlc/knowledge/", "partials/")
 #: BR-4: files that grant or configure access, on top of lane_check.DEFAULT_BLOCKED_PATHS
 #: and the base's lanes.lite.blocked_paths. Matched case-insensitively.
 ACCESS_PATHS = ("templates/permissions.yml", "templates/hooks.yml", "harness/**",
@@ -122,7 +147,10 @@ TEST_PATHSPECS = (":(glob,icase)**/tests/**", ":(glob,icase)**/test/**",
                   ":(glob,icase)**/*.spec.*")
 GENERATED_ATTRS = ("linguist-generated", "linguist-vendored")
 
-_FENCE_OPEN_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+_QUOTE_RE = re.compile(r"^[ \t]*>[ ]?")
+_LIST_MARK_RE = re.compile(r"^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+")
+_FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
+_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _ZERO_RE = re.compile(r"^0+$")
@@ -139,6 +167,21 @@ class RouteError(Exception):
 
 def _now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _esc(text):
+    """``text`` with every control character written as ``\\xNN``: a path or reason never
+    breaks a printed line (P10)."""
+    return _CTRL_RE.sub(lambda m: "\\x%02x" % ord(m.group()), str(text))
+
+
+def _say(line):
+    print(_esc(line))
+
+
+def _warn(lines):
+    for line in lines:
+        print(_esc(line), file=sys.stderr)
 
 
 # --- helpers loaded by path from the installed copy ---------------------------
@@ -172,18 +215,29 @@ _GIT_OPTS = ("--no-replace-objects", "--no-optional-locks", "-c", "core.fsmonito
              "-c", "core.quotePath=false")
 
 
+_ENV_NOTED = []
+
+
 def _git_env():
     try:
         return _sibling("lane_check")._git_env()
-    except Exception:
+    except Exception as exc:
+        if not _ENV_NOTED:
+            _ENV_NOTED.append(True)
+            _warn(["panel route: lane_check._git_env could not be loaded (%s); git runs with "
+                   "the inherited environment" % exc])
         return None
 
 
-def _git(root, *args):
+def _git(root, *args, env_extra=None):
     """``(rc, stdout bytes, stderr text)``; never raises on a non-zero exit."""
+    env = _git_env()
+    if env_extra:
+        env = dict(os.environ if env is None else env)
+        env.update(env_extra)
     try:
         proc = subprocess.run(["git", *_GIT_OPTS, "-C", root, *args], stdin=subprocess.DEVNULL,
-                              capture_output=True, env=_git_env())
+                              capture_output=True, env=env)
     except (OSError, ValueError) as exc:
         return 127, b"", str(exc)
     return proc.returncode, proc.stdout, proc.stderr.decode("utf-8", "replace")
@@ -211,11 +265,66 @@ def repo_root(root):
 def resolve(root, ref, flag="--base"):
     if not ref or ref.startswith("-"):
         raise UsageError("%s is not a usable revision: %r" % (flag, ref))
-    rc, out, _ = _git(root, "rev-parse", "--verify", "-q", ref + "^{commit}")
+    rc, out, _ = _git(root, "rev-parse", "--verify", "-q", "--end-of-options", ref + "^{commit}")
     sha = _text(out).strip()
     if rc != 0 or not _SHA_RE.match(sha):
         raise UsageError("%s does not name a commit in %s: %r" % (flag, root, ref))
     return sha
+
+
+_REV_NAME_RE = re.compile(r"^((?:[^~^:@]|@(?!\{))+)(.*)$", re.S)
+_REF_KINDS = ("refs/heads/", "refs/remotes/", "refs/tags/")
+
+
+def resolve_base(root, ref):
+    """``(sha, None)``, or ``(None, reason)`` when ``ref``'s name is ambiguous (P2).
+
+    A ``<remote>/<branch>`` name with that remote configured resolves to
+    ``refs/remotes/<remote>/<branch>`` only, never a local branch of the same name; any
+    other short name must be at most one of ``refs/heads/``, ``refs/remotes/`` and
+    ``refs/tags/``. A full ref, a sha or ``HEAD`` resolves as given.
+    """
+    if not ref or ref.startswith("-"):
+        raise UsageError("--base is not a usable revision: %r" % (ref,))
+    m = _REV_NAME_RE.match(ref)
+    if not m or m.group(1).startswith("refs/") or m.group(1) == "HEAD":
+        return resolve(root, ref), None
+    name, suffix = m.group(1), m.group(2)
+    rc, out, err = _git(root, "for-each-ref", "--format=%(refname)",
+                        *(kind + name for kind in _REF_KINDS))
+    if rc != 0:
+        raise UsageError("the refs named %r could not be listed: %s" % (name, err.strip()))
+    refs = {r for r in _text(out).splitlines() if r in {kind + name for kind in _REF_KINDS}}
+    rc, out, err = _git(root, "remote")
+    if rc != 0:
+        raise UsageError("the remotes could not be listed: %s" % err.strip())
+    remote = any(name.startswith(r + "/") for r in _text(out).split())
+    ambiguous = "base %s is ambiguous" % ref
+    if remote and "refs/remotes/" + name in refs:
+        full = "refs/remotes/" + name
+    elif remote and refs:
+        return None, ambiguous  # a local branch or tag shaped like a remote branch
+    elif len(refs) > 1:
+        return None, ambiguous
+    elif refs:
+        full = next(iter(refs))
+    else:
+        full = name  # a sha, or a name git resolves without a branch, remote or tag
+    return resolve(root, full + suffix), None
+
+
+#: Why ``route`` dispatches everyone on a dirty work tree (P3, contract item 3).
+DIRTY_REASON = "uncommitted changes in the work tree (commit before routing)"
+
+
+def work_tree_problem(root):
+    """``None`` when ``git status`` sees nothing to commit (ignored files do not count),
+    else the ``panel check`` problem text."""
+    rc, out, err = _git(root, "status", "--porcelain", "-z", "--untracked-files=all")
+    if rc != 0:
+        return "the work tree status could not be read (%s)" % (err.strip().splitlines() or
+                                                                   ["git exit %d" % rc])[-1]
+    return "the work tree has uncommitted changes" if out.strip(b"\0") else None
 
 
 def merge_base(root, a, b):
@@ -290,28 +399,77 @@ def parse_hunks(patch):
     return binary, removed, added, texts
 
 
+def _fence_opener(line):
+    """``(quote depth, column, marker)`` when ``line`` opens a fence, else ``None``.
+
+    Blockquote markers and list-item markers are stripped first, in any order and any
+    indentation (``> ```sh``, ``1. ```sh``, ``- > ~~~``), so every fence a renderer would
+    show opens one here; one it would not (an indented code block) may open one too: the
+    over-count only dispatches. A backtick fence's info string holds no backtick
+    (CommonMark): ```` ```x``` is inline code. ```` opens nothing.
+    """
+    exp = line.expandtabs(4)
+    rest, depth = exp, 0
+    while True:
+        m = _QUOTE_RE.match(rest)
+        if m:
+            depth += 1
+            rest = rest[m.end():]
+            continue
+        m = _LIST_MARK_RE.match(rest)
+        if m:
+            rest = rest[m.end():]
+            continue
+        break
+    body = rest.lstrip(" \t")
+    m = _FENCE_RE.match(body)
+    if not m or (m.group(1)[0] == "`" and "`" in m.group(2)):
+        return None
+    return depth, len(exp) - len(body), m.group(1)
+
+
+def _fence_closes(line, depth, column, marker):
+    """True only for a line that certainly closes the fence: the same blockquote depth,
+    the same column, and a run of the marker at least as long. Anything less certain keeps
+    the fence open (an unclosed fence runs to the end: the over-count only dispatches)."""
+    exp = line.expandtabs(4)
+    rest, d = exp, 0
+    while True:
+        m = _QUOTE_RE.match(rest)
+        if not m:
+            break
+        d += 1
+        rest = rest[m.end():]
+    body = rest.lstrip(" \t")
+    if d != depth or len(exp) - len(body) != column:
+        return False
+    run = body.rstrip(" \t\r")
+    return len(run) >= len(marker) and set(run) == {marker[0]}
+
+
+def _strip_bom(text):
+    return text[1:] if text.startswith("\ufeff") else text
+
+
 def fence_lines(text):
-    """Line numbers (1-based) inside a fenced block, delimiters included. Any indentation
-    opens a fence (a list item's fence is still a fence: the over-count dispatches)."""
-    inside, lines, marker = False, set(), None
-    for no, line in enumerate(text.split("\n"), 1):
-        if not inside:
-            m = _FENCE_OPEN_RE.match(line)
-            if m:
-                inside, marker = True, m.group(1)
+    """Line numbers (1-based) inside a fenced block, delimiters included."""
+    inside, lines = None, set()
+    for no, line in enumerate(_strip_bom(text).split("\n"), 1):
+        if inside is None:
+            inside = _fence_opener(line)
+            if inside is not None:
                 lines.add(no)
         else:
             lines.add(no)
-            stripped = line.strip()
-            if stripped and set(stripped) == {marker[0]} and len(stripped) >= len(marker):
-                inside = False
+            if _fence_closes(line, *inside):
+                inside = None
     return lines
 
 
 def frontmatter_lines(text):
     """Line numbers of a leading ``---`` front matter, delimiters included; an unclosed
-    one runs to the end of the file."""
-    rows = text.split("\n")
+    one runs to the end of the file. A leading byte-order mark is skipped."""
+    rows = _strip_bom(text).split("\n")
     if not rows or rows[0].rstrip() != "---":
         return set()
     for no, line in enumerate(rows[1:], 2):
@@ -428,6 +586,23 @@ def is_test_file(path):
         or ".test." in base or ".spec." in base
 
 
+def is_dependency(path):
+    """A dependency manifest or lockfile (lane_check's list plus
+    :data:`EXTRA_DEPENDENCY_FILES`, by basename, case-insensitively), or a file under a
+    ``requirements/`` or ``constraints/`` directory: a package tool installs from it (P1)."""
+    segs = path.lower().split("/")
+    names = tuple(_sibling("lane_check").DEPENDENCY_FILES) + EXTRA_DEPENDENCY_FILES
+    return any(fnmatch.fnmatchcase(segs[-1], n.lower()) for n in names) \
+        or any(s in DEPENDENCY_DIRS for s in segs[:-1])
+
+
+def is_context_md(path):
+    """``.adlc/ETHOS.md``, ``.adlc/context/**``, ``.adlc/knowledge/**`` and
+    ``partials/**``: text an agent reads as project instructions (P17)."""
+    low = path.lower()
+    return low in CONTEXT_FILES or low.startswith(CONTEXT_PREFIXES)
+
+
 def is_instruction(path):
     low = path.lower()
     base = posixpath.basename(low)
@@ -437,6 +612,8 @@ def is_instruction(path):
 
 def classify(root, ch, revs, blobs, skill_cache, binary):
     """``code`` | ``prose`` | ``harness-md`` | ``data`` | ``unclassified``."""
+    if _CTRL_RE.search(ch.path):
+        return "unclassified"  # P10: a control character in a path is nobody's plan
     modes = {ch.old_mode, ch.new_mode} - {"000000"}
     if modes & {"120000", "160000"} or binary or not modes <= {"100644", "100755"}:
         return "unclassified"
@@ -444,14 +621,20 @@ def classify(root, ch, revs, blobs, skill_cache, binary):
     ext = posixpath.splitext(low)[1]
     if "100755" in modes:
         return "code"
-    oid = ch.new_oid or ch.old_oid
-    if oid and _blob(root, oid, blobs).startswith("#!"):
-        return "code"
+    for oid in (ch.old_oid, ch.new_oid):  # a shebang on either side (P29)
+        if oid and _strip_bom(_blob(root, oid, blobs)).startswith("#!"):
+            return "code"
     segs = low.split("/")
     if ext in PROSE_EXT:
+        # P1: a build file or a dependency manifest with a prose extension is never prose.
+        if segs[-1] in BUILD_FILES:
+            return "code"
+        if is_dependency(ch.path):
+            return "data"
         # BR-4's exclusions: text a harness reads as instructions is never prose.
-        if posixpath.basename(low) == "skill.md" or "agents" in segs[:-1] \
-                or is_instruction(ch.path) or segs[0] in HARNESS_DIRS \
+        if segs[-1] == "skill.md" or "agents" in segs[:-1] \
+                or is_instruction(ch.path) or is_context_md(ch.path) \
+                or any(s in HARNESS_DIRS for s in segs[:-1]) \
                 or _skill_dirs(root, revs, ch.path, skill_cache):
             return "harness-md"
         return "prose"
@@ -493,15 +676,41 @@ def named_by_test(root, base_sha, path):
     return hits is None or bool(hits)
 
 
-def generated_paths(root, base_sha, paths):
-    """BR-7: the paths ``.gitattributes`` at the base marks linguist-generated or -vendored."""
+def generated_paths(root, base_sha, paths, notes):
+    """BR-7: the paths ``.gitattributes`` at the base marks linguist-generated or -vendored.
+
+    Only the base's ``.gitattributes`` counts: ``core.attributesFile`` and the system file
+    are switched off (P18), and a non-empty ``$GIT_DIR/info/attributes``, which the branch's
+    checkout can write and git always reads, makes nothing generated. Every failure makes
+    nothing generated, so quality-reviewer runs; each appends a line to ``notes``."""
     if not paths:
         return set()
-    rc, out, _ = _git(root, "check-attr", "--source=" + base_sha, "-z", *GENERATED_ATTRS,
-                      "--", *paths)
+    rc, out, _ = _git(root, "rev-parse", "--git-path", "info/attributes")
+    info = os.path.join(root, _text(out).strip()) if rc == 0 and out.strip() else None
+    try:
+        local = info is None or os.path.getsize(info) > 0
+    except OSError:
+        local = False  # absent
+    if local:
+        notes.append("panel route: quality-reviewer dispatched: %s is not empty or cannot "
+                     "be found, so no attribute at the base is trusted"
+                     % (info or "$GIT_DIR/info/attributes"))
+        return set()
+    rc, out, err = _git(root, "-c", "core.attributesFile=" + os.devnull, "check-attr",
+                        "--source=" + base_sha, "-z", *GENERATED_ATTRS, "--", *paths,
+                        env_extra={"GIT_ATTR_NOSYSTEM": "1"})
     if rc != 0:
+        last = (err.strip().splitlines() or ["git exit %d" % rc])[-1]
+        why = "git check-attr --source is unsupported (git < 2.40)" \
+            if "unknown option" in err or "usage:" in err \
+            else "git check-attr failed (%s)" % last
+        notes.append("panel route: quality-reviewer dispatched: %s, so no path counts as "
+                     "generated" % why)
         return set()  # unknown: nothing is generated, so quality-reviewer runs
     toks = out.split(b"\0")
+    if toks[-1:] != [b""] or (len(toks) - 1) % 3:
+        notes.append("panel route: quality-reviewer dispatched: unexpected git check-attr output")
+        return set()
     marked = set()
     for i in range(0, len(toks) - 2, 3):
         path, _attr, value = (_text(t) for t in toks[i:i + 3])
@@ -517,13 +726,14 @@ class Facts(object):
         self.components = set()
         self.surface = []         # why the public surface changed
         self.generated = set()
+        self.notes = []           # stderr lines (a fact read the safe way)
 
 
 def gather(root, base_sha, head_sha, base_label, inputs):
     facts = Facts()
     mb = merge_base(root, base_sha, head_sha)
     raw = _git_ok(root, "diff", "--raw", "-z", "--no-renames", "--no-color", "--no-ext-diff",
-                  "--ignore-submodules=none", mb, head_sha, "--", what="git diff --raw")
+                  "--no-textconv", "--ignore-submodules=none", mb, head_sha, "--", what="git diff --raw")
     changes = parse_raw(raw)
     if not changes:
         facts.everyone = "empty diff against %s" % base_label
@@ -536,8 +746,11 @@ def gather(root, base_sha, head_sha, base_label, inputs):
         if low in INPUT_FILES or posixpath.basename(low) in INPUT_BASENAMES:
             facts.everyone = "%s changed: a project input the rules read at the base (BR-9)" % ch.path
             return facts
-        patch = _text(_git_ok(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames",
-                              "--ignore-submodules=none", mb, head_sha, "--",
+        if _CTRL_RE.search(ch.path):
+            facts.everyone = "%s is a path with a control character (BR-3)" % ch.path
+            return facts
+        patch = _text(_git_ok(root, "diff", "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+                              "--no-renames", "--ignore-submodules=none", mb, head_sha, "--",
                               ":(literal)" + ch.path, what="git diff of %s" % ch.path))
         binary, removed, added, texts = parse_hunks(patch)
         cls = classify(root, ch, revs, blobs, skill_cache, binary)
@@ -545,7 +758,8 @@ def gather(root, base_sha, head_sha, base_label, inputs):
             facts.everyone = "%s is a path no rule classifies (BR-3)" % ch.path
             return facts
         fact = {"path": ch.path, "cls": cls, "fence": False, "frontmatter": False,
-                "test": is_test_file(ch.path), "access": _match(ch.path, access), "named": False}
+                "test": is_test_file(ch.path), "named": False,
+                "access": _match(ch.path, access) or is_dependency(ch.path)}
         if posixpath.splitext(low)[1] in PROSE_EXT:
             old = _blob(root, ch.old_oid, blobs) if ch.old_oid else ""
             new = _blob(root, ch.new_oid, blobs) if ch.new_oid else ""
@@ -562,25 +776,29 @@ def gather(root, base_sha, head_sha, base_label, inputs):
                 facts.surface.append("%s changes a public-surface line" % ch.path)
                 break
         facts.paths.append(fact)
-    facts.generated = generated_paths(root, base_sha, [f["path"] for f in facts.paths])
+    facts.generated = generated_paths(root, base_sha, [f["path"] for f in facts.paths],
+                                      facts.notes)
     return facts
 
 
 # --- the decision --------------------------------------------------------------------
 
 class Route(object):
-    """``skips``: {agent: (rule, reason)}; ``everyone``: why nothing was skipped, or None."""
+    """``skips``: {agent: (rule, reason)}; ``everyone``: why nothing was skipped, or None;
+    ``problems``: what ``check`` reports before its stale skips (a dirty work tree, an
+    ambiguous base)."""
 
-    def __init__(self, skips=None, everyone=None, notes=()):
+    def __init__(self, skips=None, everyone=None, notes=(), problems=()):
         self.skips = dict(skips or {})
         self.everyone = everyone
         self.notes = list(notes)
+        self.problems = list(problems)
         self.fired = [rule for rule, agent in RULES if agent in self.skips
                       and self.skips[agent][0] == rule]
 
     @classmethod
-    def all(cls, reason, notes=()):
-        return cls({}, everyone=reason, notes=notes)
+    def all(cls, reason, notes=(), problems=()):
+        return cls({}, everyone=reason, notes=notes, problems=problems)
 
     def dispatched(self):
         return [a for a in PANEL if a not in self.skips]
@@ -624,6 +842,7 @@ def compute_route(root, base_sha, head_sha, base_label, touched_repos=1, candida
         if inputs.everyone:
             return Route.all(inputs.everyone, notes)
         facts = gather(root, base_sha, head_sha, base_label, inputs)
+        notes.extend(facts.notes)
         if facts.everyone:
             return Route.all(facts.everyone, notes)
         skips = decide(facts, touched_repos)
@@ -706,7 +925,7 @@ def agent_model(agent, inline=False):
         model = "inherit"
         try:
             with open(os.path.join(TOOLKIT_ROOT, "agents", agent + ".md"), encoding="utf-8") as fh:
-                rows = fh.read(8192).split("\n")
+                rows = fh.read(AGENT_HEAD_BYTES).split("\n")
             if rows and rows[0].strip() == "---":
                 for row in rows[1:]:
                     if row.strip() == "---":
@@ -743,56 +962,96 @@ def _public(entry):
 
 def _line(entry):
     if entry["status"] == "skipped":
-        return "skip %s %s: %s" % (entry["agent"], entry["rule"], entry["reason"])
-    return "dispatch %s %s" % (entry["agent"], entry["model"])
+        return _esc("skip %s %s: %s" % (entry["agent"], entry["rule"], entry["reason"]))
+    return _esc("dispatch %s %s" % (entry["agent"], entry["model"]))
 
 
 # --- verbs -----------------------------------------------------------------------------
 
-def _warn(lines):
-    for line in lines:
-        print(line, file=sys.stderr)
+def preflight(args):
+    """``(root, base sha or None, forced route or None)`` for route/reroute/check.
+
+    The route is forced to the whole panel, with a ``check`` problem per cause, when the
+    work tree has uncommitted or untracked changes (the route reads commits only, P3) or
+    the base's name is ambiguous (P2). The installed copy runs this before any base hop.
+    """
+    root = repo_root(args.root)
+    base_sha, ambiguous = resolve_base(root, args.base)
+    resolve(root, "HEAD", "HEAD")
+    problems, reasons = [], []
+    dirty = work_tree_problem(root)
+    if dirty:
+        problems.append(dirty)
+        reasons.append(DIRTY_REASON if dirty.endswith("uncommitted changes") else dirty)
+    if ambiguous:
+        problems.append(ambiguous)
+        reasons.append(ambiguous)
+    if problems:
+        return root, base_sha, Route.all("; ".join(reasons), problems=problems)
+    return root, base_sha, None
 
 
 def _routing(args, forced=None):
     """``(root, route)`` for route/reroute/check; ``forced`` replaces the computed route."""
-    root = repo_root(args.root)
-    base_sha = resolve(root, args.base)
-    head_sha = resolve(root, "HEAD", "HEAD")
     if forced is not None:
-        return root, forced
+        return repo_root(args.root), forced
+    root, base_sha, pre = preflight(args)
+    if pre is not None:
+        return root, pre
+    head_sha = resolve(root, "HEAD", "HEAD")
     return root, compute_route(root, base_sha, head_sha, args.base, args.touched_repos,
                                [d for d in (getattr(args, "candidate_dim", None) or ()) if d])
+
+
+def _write(path, state):
+    try:
+        write_state(path, state)
+    except OSError as exc:
+        raise UsageError("the state file could not be written: %s" % exc)
+
+
+def _record_route(args, route, state):
+    """Replace the repo's entries with ``route`` and write the state; the entries."""
+    entries = entries_for(route, args.repo_id, args.inline)
+    set_repo_entries(state, args.repo_id, entries)
+    _write(args.state, state)
+    _warn(route.notes)
+    if route.everyone:
+        _warn(["panel route: %s whole panel dispatched (%s)" % (args.repo_id, route.everyone)])
+    return entries
 
 
 def cmd_route(args, forced=None):
     _, route = _routing(args, forced)
     state = read_state(args.state)
-    entries = entries_for(route, args.repo_id, args.inline)
-    set_repo_entries(state, args.repo_id, entries)
-    try:
-        write_state(args.state, state)
-    except OSError as exc:
-        raise UsageError("the state file could not be written: %s" % exc)
-    _warn(route.notes)
-    if route.everyone:
-        _warn(["panel route: %s whole panel dispatched (%s)" % (args.repo_id, route.everyone)])
+    entries = _record_route(args, route, state)
     if args.json:
         print(json.dumps({"repo": args.repo_id, "entries": [_public(e) for e in entries]}))
     else:
         for e in entries:
-            print(_line(e))
+            _say(_line(e))
     return EXIT_OK
 
 
 def cmd_record_all(args):
     state = read_state(args.state)
-    set_repo_entries(state, args.repo_id, entries_for(Route.all(args.reason), args.repo_id, args.inline))
-    try:
-        write_state(args.state, state)
-    except OSError as exc:
-        raise UsageError("the state file could not be written: %s" % exc)
-    print("panel route: %s whole panel dispatched (%s)" % (args.repo_id, args.reason))
+    mine = [e for e in panel_of(state) if e.get("repo") == args.repo_id]
+    if getattr(args, "rerouted", False) and mine:
+        # Contract item 4: a reroute that failed. Every recorded skip is dispatched and
+        # marked rerouted (its rule and reason kept); every other entry stays as it is.
+        at = _now()
+        for e in mine:
+            if e.get("status") == "skipped":
+                e["status"] = "dispatched"
+                e["model"] = agent_model(e.get("agent"), args.inline)
+                e["rerouted"] = True
+                e["at"] = at
+        state["verify"]["panel"] = panel_of(state)
+    else:
+        set_repo_entries(state, args.repo_id,
+                         entries_for(Route.all(args.reason), args.repo_id, args.inline))
+    _write(args.state, state)
+    _say("panel route: %s whole panel dispatched (%s)" % (args.repo_id, args.reason))
     return EXIT_OK
 
 
@@ -802,8 +1061,18 @@ def cmd_reroute(args, forced=None):
     entries = panel_of(state)
     mine = [e for e in entries if e.get("repo") == args.repo_id]
     if not mine:
-        _warn(["panel route: no verify.panel entries for %s: the whole panel counts as "
-               "dispatched" % args.repo_id])
+        # P20: nothing was recorded for this repo, so route it afresh and record that.
+        _warn(["panel route: no verify.panel entries for %s: routed afresh" % args.repo_id])
+        fresh = _record_route(args, route, state)
+        if args.json:
+            print(json.dumps({"repo": args.repo_id,
+                              "dispatch": [e["agent"] for e in fresh
+                                           if e["status"] == "dispatched"
+                                           and e["agent"] in ROUTABLE]}))
+        else:
+            for e in fresh:
+                _say(_line(e))
+        return EXIT_OK
     flipped = []
     at = _now()
     for e in mine:
@@ -811,39 +1080,69 @@ def cmd_reroute(args, forced=None):
             e["status"] = "dispatched"
             e.pop("rule", None)
             e.pop("reason", None)
+            e.pop("ran", None)
             e["model"] = agent_model(e.get("agent"), args.inline)
             e["rerouted"] = True
             e["at"] = at
             flipped.append(e)
     if flipped:
         state["verify"]["panel"] = entries
-        try:
-            write_state(args.state, state)
-        except OSError as exc:
-            raise UsageError("the state file could not be written: %s" % exc)
+        _write(args.state, state)
     _warn(route.notes)
+    if route.everyone:
+        _warn(["panel route: %s whole panel dispatched (%s)" % (args.repo_id, route.everyone)])
     if args.json:
         print(json.dumps({"repo": args.repo_id, "dispatch": [e["agent"] for e in flipped]}))
     elif flipped:
         for e in flipped:
-            print("dispatch %s %s" % (e["agent"], e["model"]))
+            _say("dispatch %s %s" % (e["agent"], e["model"]))
     else:
         print("reroute: none")
     return EXIT_OK
 
 
+def not_run_lines(state, repo):
+    """Contract item 2: a rerouted entry nobody recorded as run (``ran``)."""
+    return ["panel check: %s %s rerouted but not recorded as run" % (repo, e.get("agent"))
+            for e in panel_of(state) if e.get("repo") == repo and e.get("rerouted")
+            and e.get("ran") is not True]
+
+
 def cmd_check(args, forced=None):
     _, route = _routing(args, forced)
     state = read_state(args.state)
-    stale = [e for e in panel_of(state) if e.get("repo") == args.repo_id
-             and e.get("status") == "skipped" and e.get("agent") not in route.skips]
-    if not stale:
+    lines = ["panel check: %s %s" % (args.repo_id, p) for p in route.problems]
+    lines += ["panel check: %s %s skipped by %s no longer holds"
+              % (args.repo_id, e.get("agent"), e.get("rule"))
+              for e in panel_of(state) if e.get("repo") == args.repo_id
+              and e.get("status") == "skipped" and e.get("agent") not in route.skips]
+    if not globals().get(BASE_LOADED_GLOBAL):
+        # A base-loaded copy leaves this to the installed copy that ran it (base_hop).
+        lines += not_run_lines(state, args.repo_id)
+    if not lines:
         print("panel check: ok")
         return EXIT_OK
-    for e in stale:
-        print("panel check: %s %s skipped by %s no longer holds"
-              % (args.repo_id, e.get("agent"), e.get("rule")))
+    for line in lines:
+        _say(line)
     return EXIT_LISTED
+
+
+def cmd_ran(args):
+    """Contract item 1: record that each named rerouted reviewer was dispatched."""
+    state = read_state(args.state)
+    agents = list(dict.fromkeys(args.agent))
+    mine = [e for e in panel_of(state) if e.get("repo") == args.repo_id and e.get("rerouted")]
+    missing = [a for a in agents if not any(e.get("agent") == a for e in mine)]
+    if missing:
+        _warn(["panel route: %s %s was not rerouted" % (args.repo_id, a) for a in missing])
+        return EXIT_USAGE
+    for e in mine:
+        if e.get("agent") in agents:
+            e["ran"] = True
+    state["verify"]["panel"] = panel_of(state)
+    _write(args.state, state)
+    _say("panel ran: %s %s" % (args.repo_id, " ".join(agents)))
+    return EXIT_OK
 
 
 def cmd_pr_section(args):
@@ -857,11 +1156,11 @@ def cmd_pr_section(args):
     skipped = [e for e in entries if e.get("status") == "skipped"]
     rerouted = [e for e in entries if e.get("status") == "dispatched" and e.get("rerouted")]
     for e in skipped:
-        print("- %s skipped in %s: %s — %s" % (e.get("agent"), e.get("repo"), e.get("rule"),
-                                              e.get("reason")))
+        _say("- %s skipped in %s: %s — %s" % (e.get("agent"), e.get("repo"), e.get("rule"),
+                                             e.get("reason")))
     for e in rerouted:
-        print("- %s in %s: skipped at first, dispatched after a fix pass (rerouted)"
-              % (e.get("agent"), e.get("repo")))
+        _say("- %s in %s: skipped at first, dispatched after a fix pass (rerouted)"
+             % (e.get("agent"), e.get("repo")))
     if not skipped:
         print("All six reviewers dispatched.")
     return EXIT_OK
@@ -899,7 +1198,7 @@ def cmd_replay(args):
                 rules = sorted({route.skips[a][0] for a in agents})
                 lost.append("lost %s %s %s" % (f.get("ref", "?"), ",".join(agents), ",".join(rules)))
     for line in lost:
-        print(line)
+        _say(line)
     for rule, _agent in RULES:
         n = len(runs) if rule in route.fired else 0
         print("rule %s fired %d" % (rule, n))
@@ -910,27 +1209,55 @@ def cmd_replay(args):
 
 # --- BR-9: the router as committed at the base ----------------------------------------
 
-def base_hop(args, argv, runner):
+class _Capture(object):
+    """Holds what the base router prints, so a run that fails or prints nothing is
+    replaced whole by the installed copy's fallback (P11)."""
+    encoding = "utf-8"
+
+    def __init__(self):
+        self.parts = []
+
+    def write(self, text):
+        self.parts.append(text)
+        return len(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return False
+
+    def text(self):
+        return "".join(self.parts)
+
+
+def base_hop(args, argv, runner, verb):
     """Run the base revision's router when the tree under review is a toolkit.
 
     ``None`` means no hop (run the installed copy's own verb). Otherwise the verb's exit
-    code: the base router's, or the installed copy's whole-panel route when the base has
-    no router or its router fails.
+    code: the base router's, or the installed copy's whole-panel route when the work tree
+    is dirty, the base is ambiguous, the base has no router, or its router fails, prints
+    nothing or returns no exit code (``check``: one ``panel check`` line, exit 1).
     """
-    if os.environ.get(BASE_LOADED_ENV) == "1":
-        return None
-    root = repo_root(args.root)
+    if globals().get(BASE_LOADED_GLOBAL):
+        return None  # this is the base copy: never a second hop
+    root, base_sha, forced = preflight(args)
+    if forced is not None:
+        return runner(args, forced)
     if _git(root, "cat-file", "-e", "HEAD:" + SELF_RELPATH)[0] != 0:
         return None
-    base_sha = resolve(root, args.base)
-    rc, text, _ = _git(root, "show", "%s:%s" % (base_sha, SELF_RELPATH))
+    rc, text, _ = _git(root, "cat-file", "blob", "%s:%s" % (base_sha, SELF_RELPATH))
     if rc != 0:
         return runner(args, Route.all("no router at %s" % args.base))
     namespace = {"__name__": "_adlc_panel_route_base",
                  "__file__": os.path.join(HERE, "panel_route.py"),
-                 "_ADLC_INSTALL_DIR": HERE, "__builtins__": __builtins__}
+                 "_ADLC_INSTALL_DIR": HERE, BASE_LOADED_GLOBAL: True,
+                 "__builtins__": __builtins__}
     previous = os.environ.get(BASE_LOADED_ENV)
-    os.environ[BASE_LOADED_ENV] = "1"
+    os.environ[BASE_LOADED_ENV] = "1"  # only for a base copy that knows just the env var
+    captured, real_stdout = _Capture(), sys.stdout
+    result, failure = None, None
+    sys.stdout = captured
     try:
         code = compile(_text(text), "%s:%s" % (args.base, SELF_RELPATH), "exec")
         exec(code, namespace)  # the base revision's router, never the branch's (LESSON-718)
@@ -938,18 +1265,33 @@ def base_hop(args, argv, runner):
     except SystemExit as exc:
         result = exc.code
     except Exception as exc:
-        result = None
         failure = "the router at %s failed (%s: %s)" % (args.base, type(exc).__name__, exc)
-    else:
-        failure = None
     finally:
+        sys.stdout = real_stdout
         if previous is None:
             os.environ.pop(BASE_LOADED_ENV, None)
         else:
             os.environ[BASE_LOADED_ENV] = previous
-    if failure:
+    out = captured.text()
+    if failure is None and (isinstance(result, bool) or not isinstance(result, int)):
+        failure = "the router at %s returned no exit code (%r)" % (args.base, result)
+    if failure is None and not out.strip():
+        failure = "the router at %s printed nothing (exit %d)" % (args.base, result)
+    if verb == "check":
+        extra = not_run_lines(read_state(args.state), args.repo_id)
+        if failure:
+            for line in ["panel check: %s %s" % (args.repo_id, failure)] + extra:
+                _say(line)
+            return EXIT_LISTED
+        if extra:
+            kept = [ln for ln in out.splitlines() if ln != "panel check: ok"]
+            for line in kept + extra:
+                _say(line)
+            return EXIT_LISTED if result == EXIT_OK else result
+    elif failure:
         return runner(args, Route.all(failure))
-    return result if isinstance(result, int) else EXIT_USAGE
+    sys.stdout.write(out)
+    return result
 
 
 # --- CLI ---------------------------------------------------------------------------------
@@ -974,6 +1316,13 @@ def _dim(value):
     return value
 
 
+def _routable(value):
+    if value not in ROUTABLE:
+        raise argparse.ArgumentTypeError("--agent must be one of %s, got %r"
+                                         % (", ".join(ROUTABLE), value))
+    return value
+
+
 def _repo_id(value):
     if not value or not value.strip() or "\n" in value:
         raise argparse.ArgumentTypeError("--repo-id must be a non-empty single line")
@@ -986,7 +1335,7 @@ def _parser(verb):
         p.add_argument("--root", required=True)
         p.add_argument("--base", required=True)
         p.add_argument("--touched-repos", type=_touched, default=1)
-    if verb in ("route", "reroute", "check", "record-all"):
+    if verb in ("route", "reroute", "check", "record-all", "ran"):
         p.add_argument("--repo-id", required=True, type=_repo_id)
     if verb != "replay":
         p.add_argument("--state", required=True)
@@ -1000,6 +1349,9 @@ def _parser(verb):
         p.add_argument("--candidate-dim", action="append", type=_dim)
     if verb == "record-all":
         p.add_argument("--reason", required=True)
+        p.add_argument("--rerouted", action="store_true")
+    if verb == "ran":
+        p.add_argument("--agent", action="append", required=True, type=_routable)
     if verb == "replay":
         p.add_argument("--panel", action="append", required=True)
         p.add_argument("--root", required=True)
@@ -1009,7 +1361,8 @@ def _parser(verb):
 
 
 VERBS = {"route": cmd_route, "record-all": cmd_record_all, "reroute": cmd_reroute,
-         "check": cmd_check, "pr-section": cmd_pr_section, "replay": cmd_replay}
+         "check": cmd_check, "ran": cmd_ran, "pr-section": cmd_pr_section,
+         "replay": cmd_replay}
 ROUTED_VERBS = ("route", "reroute", "check")
 
 
@@ -1021,15 +1374,15 @@ def main(argv=None):
             raise UsageError("usage: panel_route.py <%s> …" % "|".join(VERBS))
         args = _parser(verb).parse_args(argv[1:])
         if verb in ROUTED_VERBS:
-            hopped = base_hop(args, argv, VERBS[verb])
+            hopped = base_hop(args, argv, VERBS[verb], verb)
             if hopped is not None:
                 return hopped
         return VERBS[verb](args)
     except UsageError as exc:
-        print("panel route: error: %s" % exc, file=sys.stderr)
+        _warn(["panel route: error: %s" % exc])
         return EXIT_USAGE
     except Exception as exc:  # an error nobody planned for is never a route
-        print("panel route: error: %s: %s" % (type(exc).__name__, exc), file=sys.stderr)
+        _warn(["panel route: error: %s: %s" % (type(exc).__name__, exc)])
         return EXIT_USAGE
 
 

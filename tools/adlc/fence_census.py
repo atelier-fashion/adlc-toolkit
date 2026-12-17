@@ -318,15 +318,16 @@ PLACEHOLDERS = dict([
     _ph("runner|user", "resolved_by", r"runner|user"),
     _ph("strategy", "strategy", r"manual|both-sides-append"),
     # REQ-745 (proceed/phases-panel-route.md): how many repos the REQ touches, each dimension
-    # the pre-pass forwarded a candidate in (none is no flag), the error line a failed
-    # route printed, recorded as the reason the whole panel ran, and the base the router
-    # reads its rules from: `origin/` and the integration branch, never an option. The
-    # engine validates each again; none reaches a shell.
-    _ph("touched-repos", "touched_repos", r"[1-9][0-9]?"),
+    # the pre-pass forwarded a candidate in (empty when none: one quoted value, never a
+    # flag the prose drops, LESSON-972), the base the router reads its rules from (`origin/`
+    # and the integration branch, never an option), and each re-routed reviewer `ran`
+    # records. The engine validates each again; none reaches a shell.
+    _ph("touched-repos", "touched_repos", r"[1-9][0-9]{0,2}"),
     _ph("base-ref", "base_ref", r"origin/" + _BRANCH, path=True),
-    _ph("candidate-dim", "candidate_dim", r"quality|architecture|test-coverage|security",
+    _ph("candidate-dim", "candidate_dim", r"(?:quality|architecture|test-coverage|security)?",
         multi=True),
-    _ph("route-error", "route_error", _LINE),
+    _ph("rerouted-agent", "rerouted_agent",
+        r"quality-reviewer|architecture-reviewer|test-auditor|security-auditor", multi=True),
 ])
 #: Literal tokens the text tells the model to replace, treated as placeholders.
 LITERAL_PLACEHOLDERS = dict([
