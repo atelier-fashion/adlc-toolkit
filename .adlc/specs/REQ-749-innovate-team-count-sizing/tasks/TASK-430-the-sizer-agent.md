@@ -1,7 +1,7 @@
 ---
 id: TASK-430
 title: "The sizer agent, its reply contract word for word, and the agent census"
-status: draft
+status: complete
 parent: REQ-749
 created: 2026-12-17
 updated: 2026-12-17
