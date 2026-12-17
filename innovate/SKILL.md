@@ -10,8 +10,8 @@ You run a bake-off for one requirement (REQ-741). Phase 0 and Phase 1 run as `/p
 runs them. Then a tester that belongs to no team writes a gate suite that fails on the
 gate commit, and two to four teams build the spec in parallel from that commit, each under
 its own stance. Code runs the gate on every entry and eliminates what fails; the adversary
-attacks each survivor's diff; a comparator builds a scorecard whose every value cites its
-evidence; and the operator picks the winner. The winner's branch becomes the REQ branch,
+attacks each survivor's diff; code ranks the measured criteria and a comparator judges the
+review criteria, every value citing its evidence; and the operator picks the winner. The winner's branch becomes the REQ branch,
 and the REQ continues at `/proceed` Phase 5 with the full review panel.
 
 You hold no logic the tools decide. `tools/delegate/innovate.py` and
@@ -78,6 +78,11 @@ Each fence takes its values as single-quoted literals, with every `'` in a value
   REQ's spec directory in `<req-worktree>`.
 - `<spec>` — the REQ's `requirement.md`: under the `spec:` directory `preflight` prints
   before Phase 0, and under the REQ's spec directory in `<req-worktree>` from Phase 0 on.
+- `<brief-path>` — `drafted` when this run drafted the brief, `complete` when the brief
+  check found it complete (REQ-749).
+- `<sizer-reply>` — `innovate-sizer.json` beside `<state>`, the sizer's reply as written.
+- `<sizing-question>` — `innovate-sizing-question.json` beside `<state>`, the `sizing`
+  halt's question as plain text (named to match the ignored `innovate-*.json` working files).
 
 Exit codes are the same for every verb of both tools: 0 done, 1 a refusal whose reasons it
 prints one per line (show them to the operator), 2 a usage or order error (stop and show
@@ -90,7 +95,11 @@ no worktree, branch or PR behind.
 
 1. **Refusals.** `preflight`, then the `brief` check (**Refusals** below).
 2. **Brief.** The brief drafted from the spec and confirmed at the `brief` halt, when the
-   spec does not already carry a complete one (BR-4, BR-5).
+   spec does not already carry a complete one (BR-4, BR-5). Then the brief is sized before
+   `start` (REQ-749): code counts the criteria that can separate the entries, a `sizer`
+   agent proposes the stances to keep, drop or add, or no bake-off, and the operator
+   decides at the `brief` or `sizing` halt. `proceed-instead` ends the run here, before
+   Phase 0, and the REQ goes through `/proceed`.
 3. **Phase 0.** `start` sets the in-progress mark, then Phase 0 runs as `/proceed` runs
    it, as `/proceed REQ-xxx --full` on a lite spec (BR-9).
 4. **Brief commit.** The confirmed brief committed on the REQ branch, before Phase 1 reads
@@ -104,15 +113,17 @@ no worktree, branch or PR behind.
 8. **Teams.** One team per stance, in parallel, each in its own worktree (BR-11).
 9. **Mechanical gate.** `entry-check` on every built entry (BR-13, BR-14).
 10. **Attack.** The adversary's diff lens on each surviving entry (BR-16).
-11. **Compare.** The comparator's scorecard, checked and totalled by code (BR-17).
+11. **Compare.** Code ranks the `benchmark:` and `test:` criteria from the gate's values;
+    the comparator judges the `review:` criteria, and runs only when the brief has one;
+    code checks and totals the scorecard (BR-17, REQ-750).
 12. **Pick.** The operator's pick at the `pick` halt (BR-18).
 13. **Ship or stop.** The ship to `/proceed` Phase 5 (BR-19, BR-20), or the stop.
 
 Steps 2 to 7 are in `innovate/references/setup-and-gate.md`, and steps 8 to 13 in
 `innovate/references/teams-and-pick.md`.
 
-Every step that dispatches an agent dispatches it as a subagent: the tester, the teams,
-the adversary and the comparator each need a context that has not seen another's work, so
+Every step that dispatches an agent dispatches it as a subagent: the sizer, the tester, the
+teams, the adversary and the comparator each need a context that has not seen another's work, so
 none of them is ever run inline in your own context (BR-22).
 
 This step requires a harness that can run subagents: if this harness cannot, or you are a subagent, stop here and say so, and run each REQ with `/proceed` instead. Agent names are bare on the symlink install and `adlc:`-prefixed on the plugin install (`adlc:<name>`): before dispatching, check which form the Agent tool lists and use that one, and do not wait for an error, because a name it does not list can silently run a generic agent without the checklist; if neither form is listed, say which agent is missing and stop.
@@ -180,14 +191,14 @@ It prints `run:`, `status:`, `stage:` and `pending:`, and for a pending halt its
 | Recorded | Where you resume |
 |---|---|
 | `pending` set | ask that halt again, with the question it printed; the answer goes only to `answer --key <pending>` (the `pick` halt's goes to `pick`) |
-| stage `brief` | **The brief** in the setup companion |
+| stage `brief` | **The brief** in the setup companion, then its **Sizing**: `size` reuses a sizing recorded for an unchanged brief and dispatches no sizer |
 | stage `setup` / `phase1` | Phase 0 or Phase 1 by `/proceed`'s own resume rules, then on from the brief commit or Phase 1 |
 | stage `cost` | **The cost** in the setup companion: run `cost`, then ask the `cost` halt |
 | stage `gate` | **The gate** in the setup companion, from its resume rule: `gate-check` reruns nothing on a commit it already passed |
 | stage `teams` | **The teams** in the teams companion: `teams-todo`, the `unfinished-teams` halt for any it lists, then dispatch only those |
 | stage `mechanical` | **The mechanical gate**: `entry-check` for each built entry; one already checked at its head is reprinted, not rerun |
 | stage `attack` | **The attack**: only the survivors with no recorded attack |
-| stage `compare` | **The compare**: the comparator runs only when no scorecard is recorded |
+| stage `compare` | **The compare**: the comparator runs only when no scorecard is recorded and the brief has a `review:` criterion |
 | stage `pick` | **The pick**: ask the `pick` halt with the recorded scorecard |
 | stage `ship` / `report` | **The ship**, from the first of its steps whose effect is not on disk or on the remote |
 | stage `done` | nothing: the REQ continues under `/proceed REQ-xxx` at Phase 5, whose Step B reads the winner's attack findings from the record |

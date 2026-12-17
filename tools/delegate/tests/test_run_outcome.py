@@ -111,7 +111,8 @@ def assert_structural(line):
 OPTIONAL_TAILS = [[k for i, k in enumerate(RO.OPTIONAL_KEYS) if mask & (1 << i)]
                   for mask in range(1 << len(RO.OPTIONAL_KEYS))]
 #: The `innovate` object's keys, in emission order (REQ-741 BR-21, ADR-10).
-INNOVATE_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
+INNOVATE_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", "outcome",
+                 "sizing", "proposedTeams", "confirmedTeams", "sizingAnswer")
 
 
 def assert_phase_seconds_shape(obj):
@@ -157,7 +158,12 @@ def assert_innovate_shape(obj):
     assert isinstance(obj, dict)
     assert tuple(obj) == INNOVATE_KEYS == inn.SUMMARY_KEYS
     assert all(isinstance(v, str) for v in obj.values()), obj
-    assert obj["outcome"] in ("in-progress", "shipped", "stopped", "released", "-"), obj["outcome"]
+    assert obj["outcome"] in ("in-progress", "shipped", "stopped", "released", "proceed-instead", "-"), \
+        obj["outcome"]
+    # REQ-749 BR-11: the sizing's four fields, each a closed value or a count.
+    assert obj["sizing"] in ("bake-off", "no-bake-off", "skipped", "-"), obj["sizing"]
+    assert obj["sizingAnswer"] in ("keep", "apply", "edited", "proceed-instead", "-"), obj["sizingAnswer"]
+    assert all(obj[k] == "-" or obj[k].isdigit() for k in ("proposedTeams", "confirmedTeams")), obj
     assert obj["match"] in inn.PICK_MATCHES + ("-",), obj["match"]
     assert obj["run"] == "-" or re.match(r"^r[0-9]+\Z", obj["run"]), obj["run"]
     assert "status" not in obj and not set(obj) & set(RO.KEYS)
@@ -2049,7 +2055,8 @@ SHIPPED_RUN = _innovate(
                                                  "at": "2026-12-15T00:00:00Z"})
 SHIPPED_OBJECT = {"run": "r2", "stances": "minimal,ideal,invert",
                   "entries": "minimal:runner-up;ideal:winner;invert:eliminated:gate-files-changed",
-                  "recommendation": "ideal", "pick": "ideal", "match": "matched", "outcome": "shipped"}
+                  "recommendation": "ideal", "pick": "ideal", "match": "matched", "outcome": "shipped",
+                  "sizing": "-", "proposedTeams": "-", "confirmedTeams": "3", "sizingAnswer": "-"}
 #: A run no entry survived: every entry eliminated, no recommendation, no pick.
 STOPPED_RUN = _innovate(
     "stopped", stage="mechanical", run=1, stopReason="no-survivors", outcome="stopped",
@@ -2059,7 +2066,8 @@ STOPPED_RUN = _innovate(
 STOPPED_OBJECT = {"run": "r1", "stances": "minimal,ideal,invert",
                   "entries": "minimal:eliminated:build-failed;ideal:eliminated:acceptance-failed;"
                              "invert:eliminated:existing-tests-failed",
-                  "recommendation": "-", "pick": "-", "match": "-", "outcome": "stopped"}
+                  "recommendation": "-", "pick": "-", "match": "-", "outcome": "stopped",
+                  "sizing": "-", "proposedTeams": "-", "confirmedTeams": "3", "sizingAnswer": "-"}
 
 #: The line for a REQ-740 state with every optional object but `innovate`, captured from
 #: run_outcome.py as it stood before REQ-741 (commit 5a8ce6a).
@@ -2100,7 +2108,8 @@ def test_innovate_object_on_line(tmp_path, monkeypatch):
     assert rec["innovate"] == SHIPPED_OBJECT == inn.summary(state)
     assert re.search(r',"elapsed_s":"[0-9]+","innovate":\{"run":"r2","stances":"minimal,ideal,invert",'
                      r'"entries":"minimal:runner-up;ideal:winner;invert:eliminated:gate-files-changed",'
-                     r'"recommendation":"ideal","pick":"ideal","match":"matched","outcome":"shipped"\},'
+                     r'"recommendation":"ideal","pick":"ideal","match":"matched","outcome":"shipped",'
+                     r'"sizing":"-","proposedTeams":"-","confirmedTeams":"3","sizingAnswer":"-"\},'
                      r'"adversary":\{', out.stdout)
     # the rest of the line is the line without the object
     built = RO.build_record(state, "merged", "solo", now=NOW)

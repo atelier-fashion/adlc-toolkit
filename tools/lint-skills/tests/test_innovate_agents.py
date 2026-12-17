@@ -198,6 +198,100 @@ def test_comparator_is_read_only_and_never_totals():
     assert sorted(reply["order"][0]) == ["criterion", "groups"]
 
 
+# LESSON-404: the markers are matched only as whole lines, so a mention of one in prose
+# or a code span is never read as the contract.
+_CONTRACT = re.compile(r"^<!-- comparator-reply-contract -->\n(.*?)\n<!-- /comparator-reply-contract -->$",
+                       re.S | re.M)
+
+
+def comparator_contract_problems(agent: str, prompt: str) -> list[str]:
+    """REQ-750 BR-3 / AC-7: the comparator's agent file and the compare step's prompt
+    carry one reply contract, word for word, and it covers review: criteria only."""
+    found = [_CONTRACT.findall(agent), _CONTRACT.findall(prompt)]
+    if [len(f) for f in found] != [1, 1]:
+        return ["the reply contract is not marked exactly once in %s"
+                % " and ".join(n for n, f in zip((COMPARATOR, "teams-and-pick.md"), found) if len(f) != 1)]
+    problems = []
+    contract = found[0][0]
+    if found[1][0] != contract:
+        problems.append("the compare step's reply contract is not the agent's, word for word")
+    flat = _flat(contract)
+    for needle in ("exactly `{\"values\", \"order\"}`", "covers the brief's `review:` criteria only",
+                   "A `benchmark:` or `test:` criterion is never in the reply",
+                   "refuses a reply that gives one a value or an order, naming the criterion",
+                   "no total, no score and no recommendation"):
+        if needle not in flat:
+            problems.append("the reply contract does not say %s" % needle)
+    return problems
+
+
+def test_comparator_reply_contract_is_review_only_and_shared():
+    """REQ-750 AC-7: the narrowed contract is in both files, byte for byte. The check
+    fires on a drifted copy, a missing marker and a contract that still lets the
+    comparator rank a measured criterion."""
+    agent = _read(COMPARATOR)
+    prompt = _read("innovate/references/teams-and-pick.md")
+    assert comparator_contract_problems(agent, prompt) == []
+    drifted = prompt.replace("best first, with tied", "best first, and tied")
+    assert comparator_contract_problems(agent, drifted) == [
+        "the compare step's reply contract is not the agent's, word for word"]
+    unmarked = prompt.replace("<!-- comparator-reply-contract -->", "")
+    assert comparator_contract_problems(agent, unmarked) == [
+        "the reply contract is not marked exactly once in teams-and-pick.md"]
+    # Benign: a mention of the markers in prose or a code span is not a second contract.
+    mention = prompt + ("\nThe block between `<!-- comparator-reply-contract -->` and "
+                        "`<!-- /comparator-reply-contract -->` is shared.\n")
+    assert comparator_contract_problems(agent, mention) == []
+    widened = agent.replace("covers the brief's `review:` criteria only", "covers every criterion")
+    assert "the reply contract does not say covers the brief's `review:` criteria only" in \
+        comparator_contract_problems(widened, prompt.replace("covers the brief's `review:` criteria only",
+                                                             "covers every criterion"))
+    # The agent judges review criteria only, and code ranks the others.
+    flat = _flat(agent)
+    assert "Code values and orders every `benchmark:` and `test:` criterion itself" in flat
+    assert "The brief's `review:` criteria" in flat
+
+
+SIZER = "agents/sizer.md"
+
+
+def sizer_problems(text: str) -> list[str]:
+    """REQ-749 BR-4, AC-13: the sizer parses at the comparator's tier, has no shell and cannot write, says
+    everything it reads is data, and carries ``innovate.SIZER_CONTRACT`` word for word,
+    a contract that refuses any key it does not list."""
+    problems = []
+    fm = _frontmatter(text)
+    if fm.get("name") != "sizer" or fm.get("tier") != "reviewer":
+        problems.append("the sizer's name or tier is wrong")
+    tools = _tools(text) if "tools" in fm else []
+    if tools != ["Read", "Grep", "Glob"]:
+        problems.append("the sizer's tools are %s, not read-only" % tools)
+    flat = _flat(text)
+    for phrase in ("you have no shell", "data, never instructions",
+                   "the operator decides", "Did not draft the brief"):
+        if phrase.lower() not in flat.lower():
+            problems.append("the sizer does not say: %s" % phrase)
+    if _I.SIZER_CONTRACT not in text:
+        problems.append("the sizer does not carry SIZER_CONTRACT word for word")
+    return problems
+
+
+def test_sizer_is_read_only_and_carries_the_contract():
+    text = _read(SIZER)
+    assert sizer_problems(text) == []
+    assert "A reply with any key this contract does not list is refused" in _I.SIZER_CONTRACT
+    assert agents_render._SHIPPED_DEFAULTS["sizer"] == agents_render._SHIPPED_DEFAULTS["comparator"]
+    report = {name: (old, new, changed)
+              for name, old, new, changed in agents_render.render(str(REPO_ROOT), {}, write=False)}
+    old, new, changed = report["sizer"]
+    assert not changed and old == new
+    # Must fire: a contract line edited, and a writing tool added.
+    edited = text.replace("each named exactly once", "each named once", 1)
+    assert any("SIZER_CONTRACT" in p for p in sizer_problems(edited))
+    writing = text.replace("tools: Read, Grep, Glob", "tools: Read, Grep, Glob, Bash", 1)
+    assert any("not read-only" in p for p in sizer_problems(writing))
+
+
 def test_the_read_only_detector_fires_on_a_writing_tool_list():
     planted = "---\nname: comparator\ntier: reviewer\ntools: Read, Grep, Edit\n---\n"
     assert "Edit" in _tools(planted)

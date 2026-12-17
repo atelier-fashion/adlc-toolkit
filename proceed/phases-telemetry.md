@@ -118,7 +118,9 @@ record, the line carries the adversary's object of counts, before `crossFamily`
 (REQ-741 BR-21), the line carries the emitter's `innovate` object first among the
 bake-off and review objects, before the adversary's: its keys are `run` (`r<n>`), `stances`,
 `entries` (`<stance>:<state>[:<reason>]`, `;`-joined), `recommendation`, `pick`,
-`match` and `outcome` (`in-progress`, `shipped`, `stopped` or `released`), every
+`match`, `outcome` (`in-progress`, `shipped`, `stopped`, `released` or
+`proceed-instead`), then the sizing's `sizing` (`bake-off`, `no-bake-off` or `skipped`),
+`proposedTeams`, `confirmedTeams` and `sizingAnswer` (REQ-749 BR-11), every
 value is a string (`-` for what is not recorded yet), and it has no `status` key, so
 `check-run-outcomes.sh` reads the line as it would without it. The winner's line is
 this run's own Phase-8 line, whose `outcome` reads `shipped`, and a stopped bake-off

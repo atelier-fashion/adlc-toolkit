@@ -297,6 +297,17 @@ EVIDENCE_FILES = ("README.md", "requirement.md", "innovation-report.md", "scorec
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
+def _all_measured(evidence: Path) -> bool:
+    """REQ-750 BR-10: a run whose criteria were all measured dispatched no comparator,
+    so it has no comparator.json."""
+    try:
+        card = I._record(_evidence_state(evidence)).get("scorecard") or {}
+    except Exception:  # noqa: BLE001 - an unreadable state is reported by the checks below
+        return False
+    criteria = card.get("criteria") or []
+    return bool(criteria) and all(c.get("source") == "measured" for c in criteria)
+
+
 def _evidence_state(evidence: Path) -> dict:
     data = json.loads((evidence / "state.json").read_text(encoding="utf-8"))
     return data if isinstance(data, dict) and "innovate" in data else {"innovate": data}
@@ -332,8 +343,26 @@ def _replay_print(tmp: Path, data: dict, record: dict) -> subprocess.CompletedPr
                            "--print"], capture_output=True, text=True, timeout=60)
 
 
+def _recorded_measured(scorecard: dict) -> dict:
+    """REQ-750: the measured orders a scorecard recorded, in ``measured_orders``' shape,
+    so a replay rebuilds them as they were (code ranked them from the gate's record)."""
+    values = scorecard.get("values") or {}
+    out = {}
+    for criterion in scorecard.get("criteria") or []:
+        if criterion.get("source") != "measured":
+            continue
+        name = criterion["name"]
+        cells = {s: (v.get(name) or {}) for s, v in values.items()}
+        first = next(iter(cells.values()), {})
+        out[name] = {"values": {s: c.get("value") for s, c in cells.items()},
+                     "citations": list(first.get("citations") or []),
+                     "order": (scorecard.get("order") or {}).get(name) or []}
+    return out
+
+
 def dogfood_problems(evidence: Path, tmp: Path) -> list[str]:
-    problems = ["missing %s" % name for name in EVIDENCE_FILES if not (evidence / name).is_file()]
+    problems = ["missing %s" % name for name in EVIDENCE_FILES if not (evidence / name).is_file()
+                and not (name == "comparator.json" and _all_measured(evidence))]
     if problems:
         return problems
     readme = (evidence / "README.md").read_text(encoding="utf-8")
@@ -376,15 +405,21 @@ def dogfood_problems(evidence: Path, tmp: Path) -> list[str]:
             value = ((scorecard.get("values") or {}).get(stance) or {}).get(criterion["name"])
             if not isinstance(value, dict) or not isinstance(value.get("checked"), bool):
                 problems.append("%s on %s has no checked flag" % (stance, criterion["name"]))
-            elif value["checked"] and not value.get("citations"):
+            elif value["checked"] and not value.get("citations") and criterion.get("source") != "measured":
+                # REQ-750: a measured test: criterion's value is the gate's own record and
+                # cites nothing; every other checked value cites at least one thing.
                 problems.append("%s on %s is checked with no citation" % (stance, criterion["name"]))
     # Replay: the recorded comparator reply, through the code's own reply check, order,
     # totals and recommendation, rebuilds the recorded scorecard.
-    reply_value = json.loads((evidence / "comparator.json").read_text(encoding="utf-8"))
-    reply, problem = I.check_score_reply(reply_value, [c["name"] for c in criteria])
+    measured = _recorded_measured(scorecard)
+    if (evidence / "comparator.json").is_file():
+        reply_value = json.loads((evidence / "comparator.json").read_text(encoding="utf-8"))
+    else:
+        reply_value = {"values": [], "order": []}
+    reply, problem = I.check_score_reply(reply_value, [c["name"] for c in criteria], measured=list(measured))
     if reply is None:
         return problems + ["comparator.json: " + problem]
-    rebuilt = I.build_scorecard(criteria, survivors, reply, _Recorded(scorecard))
+    rebuilt = I.build_scorecard(criteria, survivors, reply, _Recorded(scorecard), measured)
     for key in ("values", "order", "totals", "recommendation", "tie"):
         if rebuilt.get(key) != scorecard.get(key):
             problems.append("the replayed scorecard's %s differs from the recorded one" % key)
@@ -399,11 +434,32 @@ def dogfood_problems(evidence: Path, tmp: Path) -> list[str]:
     for line in proc.stdout.splitlines():
         if any(line.startswith("| %s (weight" % c["name"]) for c in criteria) and line not in printed:
             problems.append("scorecard.txt lacks the row %r" % line[:80])
+        # BR-9: each criterion's order line is the one the run printed, apart from the
+        # source mark REQ-750 adds (a criterion recorded with no source reads
+        # "not recorded"; none is inferred).
+        if line.startswith("criterion "):
+            criterion = next((c for c in criteria if line.startswith("criterion %s (weight" % c["name"])), None)
+            mark = ", %s)" % (criterion.get("source") or "not recorded") if criterion else None
+            if criterion and criterion.get("source") is None and line.replace(mark, ")", 1) not in printed:
+                problems.append("scorecard.txt lacks the order line %r" % line[:80])
     # The run-outcome line carries the innovate object with the run's stances.
     lines = [json.loads(ln) for ln in
              (evidence / "run-outcome.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not lines or not isinstance(lines[-1].get("innovate"), dict):
         problems.append("run-outcome.jsonl carries no innovate object")
+    # AC-9: the recorded run renders through today's report code with no error, and
+    # each criterion recorded with no source is marked not recorded (BR-9).
+    try:
+        rendered = I.render_report(record, "REQ-001", None)
+    except Exception as exc:  # noqa: BLE001 - any failure to render is the finding
+        problems.append("render_report raised %s on the recorded run" % type(exc).__name__)
+        rendered = ""
+    for criterion in criteria:
+        want = "- `%s` (weight %d): %s" % (criterion["name"], criterion["weight"],
+                                          criterion.get("source") or "not recorded")
+        if rendered and want not in rendered:
+            problems.append("the rendered report does not mark %s %s" % (
+                criterion["name"], criterion.get("source") or "not recorded"))
     report = (evidence / "innovation-report.md").read_text(encoding="utf-8")
     for stance, entry in sorted(entries.items()):
         if entry.get("branch") and entry["branch"] not in report:
@@ -424,9 +480,9 @@ def scorecard_print_problems(stdout: str, criteria: list, survivors: list) -> li
             problems.append("no printed row for %s" % criterion["name"])
             continue
         cells = row[0].strip("|").split(" | ")[1:]
-        marked = [c for c in cells if re.search(r"\((checked|unverified), rank [0-9]+\)\s*$", c)]
+        marked = [c for c in cells if re.search(r"\((checked|unverified|measured), rank [0-9]+\)\s*$", c)]
         if len(cells) != len(survivors) or len(marked) != len(survivors):
-            problems.append("a value on %s is shown neither checked nor unverified" % criterion["name"])
+            problems.append("a value on %s is shown neither checked, unverified nor measured" % criterion["name"])
     return problems
 
 
@@ -438,7 +494,11 @@ def test_scorecard_print_check_fires():
     assert scorecard_print_problems(good, criteria, survivors) == []
     bad = good.replace(" (unverified, rank 2)", "")
     assert scorecard_print_problems(bad, criteria, survivors) == [
-        "a value on speed is shown neither checked nor unverified"]
+        "a value on speed is shown neither checked, unverified nor measured"]
+    # REQ-750: a measured benchmark cell is marked too.
+    measured = good.replace("(checked, rank 1)", "(measured, rank 1)").replace("(unverified, rank 2)",
+                                                                             "(measured, rank 2)")
+    assert scorecard_print_problems(measured, criteria, survivors) == []
 
 
 @pytest.mark.skipif(not DOGFOOD.is_dir(),
@@ -447,3 +507,49 @@ def test_scorecard_print_check_fires():
 @pytest.mark.skipif(not HAS_GIT, reason="git not installed")
 def test_dogfood_evidence_scorecard_is_cited(tmp_path):
     assert dogfood_problems(DOGFOOD, tmp_path) == []
+
+
+def test_replay_rebuilds_a_scorecard_with_measured_criteria():
+    """REQ-750: a scorecard recorded after REQ-750 (criteria with a source, measured
+    orders built by code) is rebuilt exactly from what it recorded, with no
+    comparator reply when no criterion is judged (LESSON-963: the writer's own
+    shape)."""
+    criteria = [{"name": "speed", "weight": 2, "kind": "benchmark", "source": "measured",
+                 "benchmark": "b", "direction": "lower-is-better"},
+                {"name": "correct", "weight": 3, "kind": "test", "source": "measured"}]
+    entries = {s: {"gateResults": {"acceptance": {"passed": 2, "total": 2, "failed": []},
+                                   "benchmarks": {"b": v}}} for s, v in (("x", 3), ("y", 1.5))}
+    measured = I.measured_orders(criteria, ["x", "y"], entries)
+    reply, problem = I.check_score_reply({"values": [], "order": []}, ["speed", "correct"],
+                                         measured=list(measured))
+    assert problem is None
+    card = I.build_scorecard(criteria, ["x", "y"], reply, _Recorded({}), measured)
+    replayed = _recorded_measured(card)
+    assert replayed == measured
+    rebuilt = I.build_scorecard(card["criteria"], ["x", "y"], reply, _Recorded(card), replayed)
+    for key in ("criteria", "values", "order", "totals", "recommendation"):
+        assert rebuilt[key] == card[key], key
+
+
+@pytest.mark.skipif(not DOGFOOD.is_dir(), reason="dogfood-innovate/ is absent")
+def test_all_measured_reads_the_recorded_sources(tmp_path):
+    """REQ-750 BR-10: comparator.json may be absent only when every recorded criterion is
+    measured. A mixed or source-less scorecard still needs it."""
+    def evidence(criteria):
+        directory = tmp_path / str(len(list(tmp_path.iterdir())))
+        directory.mkdir()
+        # The recorded run's own record, so the state has the writer's shape (LESSON-963).
+        data = _evidence_state(DOGFOOD)
+        data["innovate"]["scorecard"]["criteria"] = criteria
+        (directory / "state.json").write_text(json.dumps(data), encoding="utf-8")
+        return directory
+    measured = {"name": "speed", "weight": 2, "source": "measured"}
+    judged = {"name": "clarity", "weight": 1, "source": "judged"}
+    assert _all_measured(evidence([measured])) is True
+    assert _all_measured(evidence([measured, judged])) is False
+    assert _all_measured(evidence([{"name": "speed", "weight": 2}])) is False
+    assert _all_measured(evidence([])) is False
+    missing = [p for p in dogfood_problems(evidence([measured]), tmp_path / "x") if "comparator.json" in p]
+    assert missing == []
+    missing = [p for p in dogfood_problems(evidence([measured, judged]), tmp_path / "y") if "comparator.json" in p]
+    assert missing == ["missing comparator.json"]
