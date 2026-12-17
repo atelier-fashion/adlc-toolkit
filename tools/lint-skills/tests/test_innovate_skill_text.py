@@ -366,8 +366,9 @@ def test_brief_drafted_confirmed_committed_before_phase1():
     refused before anything is written (BR-5)."""
     brief = _section(TEXTS[SETUP], "## The brief (step 2)")
     verbs = [v for _t, v, _f in calls(brief)]
-    assert verbs == ["roster", "begin", "halt", "answer", "start"], verbs
-    assert "--key brief" in brief and "'<confirm|edited>'" in brief
+    assert verbs == ["roster", "begin", "halt", "answer", "size", "size-prompt", "size-record", "halt",
+                     "answer", "apply-sizing", "start"], verbs
+    assert "--key brief" in brief and "'<confirm|apply|edited|proceed-instead>'" in brief
     drafting = _flat(_section(TEXTS[SETUP], "### Drafting it"))
     assert "Check it again" in drafting and drafting.index("Begin the record") < drafting.index("The `brief` halt")
     br5 = drafting[drafting.index("The fixed interface."):drafting.index("The rest.")]
@@ -379,6 +380,49 @@ def test_brief_drafted_confirmed_committed_before_phase1():
     lines = TEXTS[SETUP].splitlines()
     assert (lines.index("## Phase 0 (step 3)") < lines.index("## The brief commit (step 4)")
             < lines.index("## Phase 1 (step 5)"))
+
+
+def sizing_problems(skill_text: str, setup_text: str) -> list[str]:
+    """REQ-749 BR-1, AC-14: the sizing is in the brief step, after the brief is drafted or
+    found complete and before `start`; the drafting path sizes before the `brief` halt;
+    `proceed-instead` ends the run before Phase 0; the cost halt shows the sizing."""
+    problems = []
+    order = _flat(_section(skill_text, "## The order (BR-2)"))
+    step2 = re.search(r"2\. \*\*Brief\.\*\*(.*?)3\. \*\*", order)
+    if not step2 or "sized before `start`" not in step2.group(1) or "`sizer`" not in step2.group(1):
+        problems.append("step 2 of the order does not size the brief before start")
+    brief = _section(setup_text, "## The brief (step 2)")
+    lines = brief.splitlines()
+    if "### Sizing" not in lines or "### Start" not in lines or lines.index("### Sizing") > lines.index("### Start"):
+        problems.append("the brief step has no Sizing section before Start")
+        return problems
+    complete = _flat(_section(setup_text, "### A complete brief"))
+    if not ("`begin`" in complete and complete.index("`begin`") < complete.index("**Sizing**")
+            < complete.index("`start`")):
+        problems.append("the complete-brief path does not run begin, Sizing, then start")
+    drafting = _flat(_section(setup_text, "### Drafting it"))
+    if not drafting.index("**Size it.**") < drafting.index("The `brief` halt."):
+        problems.append("the drafting path does not size before the brief halt")
+    sizing = _flat(_section(setup_text, "### Sizing"))
+    for phrase in ("before `start`", "Nothing is applied without them", "no worktree, branch, PR or in-progress mark",
+                   "nothing refuses it", "never sent back", "Never dispatch the sizer again"):
+        if phrase not in sizing:
+            problems.append("the Sizing section does not say: %s" % phrase)
+    cost = _flat(_section(setup_text, "## The cost (step 6)"))
+    if "`sizing:` line" not in cost or "sizing and sizer lines" not in cost:
+        problems.append("the cost halt does not show the sizing")
+    return problems
+
+
+def test_sizing_runs_before_start():
+    assert sizing_problems(TEXTS[SKILL], TEXTS[SETUP]) == []
+    # Must fire: the Sizing section moved after Start, and the cost halt without the sizing.
+    setup = TEXTS[SETUP]
+    sizing = "### Sizing\n" + setup.split("### Sizing\n", 1)[1].split("\n### Start\n", 1)[0]
+    moved = setup.replace(sizing + "\n", "", 1).replace("\n## Phase 0 (step 3)", "\n" + sizing + "\n## Phase 0 (step 3)", 1)
+    assert any("Sizing section before Start" in p for p in sizing_problems(TEXTS[SKILL], moved))
+    no_cost = setup.replace("sizing and sizer lines", "lines", 1)
+    assert any("cost halt" in p for p in sizing_problems(TEXTS[SKILL], no_cost))
 
 
 def test_cost_halt_before_gate():

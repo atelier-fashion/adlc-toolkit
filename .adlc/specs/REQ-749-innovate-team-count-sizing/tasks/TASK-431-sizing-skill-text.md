@@ -1,7 +1,7 @@
 ---
 id: TASK-431
 title: "/innovate's skill text runs the sizing step in the brief step"
-status: draft
+status: complete
 parent: REQ-749
 created: 2026-12-17
 updated: 2026-12-17
