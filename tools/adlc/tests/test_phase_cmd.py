@@ -1,0 +1,409 @@
+"""REQ-748 TASK-446: ``adlc phase``, every record due at a boundary in one call.
+
+Each fixture is a run's two state copies: the primary-path copy (``<primary>/.adlc/specs/
+<dir>/pipeline-state.json``, which the lessons and run-outcome records go to) and the run's
+own file in the primary worktree (the Gate Protocol and ``phase4`` fields). "Today's
+separate writers" are what the skill text did before this command: the Gate Protocol's
+update as its item 3 words it, and one ``emit-run-outcome.sh`` / ``lessons.py`` call per
+record. The command must leave both copies and the run-outcome log equal to that, ignoring
+timestamps (AC-1).
+"""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+ADLC_DIR = os.path.dirname(HERE)
+ROOT = os.path.dirname(os.path.dirname(ADLC_DIR))
+sys.path.insert(0, ADLC_DIR)
+sys.path.insert(0, os.path.join(ROOT, "tools", "delegate"))
+
+import phase_cmd  # noqa: E402
+import run_outcome  # noqa: E402
+
+WRAPPER = os.path.join(ROOT, "tools", "delegate", "emit-run-outcome.sh")
+LESSONS = os.path.join(ROOT, "tools", "adlc", "lessons.py")
+SPEC_DIR = "REQ-900-fixture"
+TS_KEYS = {"completedAt", "retrievedAt", "consolidatedAt", "at", "startedAt"}
+
+
+class Clock:
+    """A fixed clock: each read is one minute after the last."""
+
+    def __init__(self, start=0):
+        self.minute = start
+
+    def __call__(self):
+        self.minute += 1
+        return f"2026-12-17T10:{self.minute:02d}:00Z"
+
+
+@pytest.fixture(autouse=True)
+def runlog(tmp_path, monkeypatch):
+    log = tmp_path / "run-outcomes.log"
+    monkeypatch.setenv("ADLC_RUN_OUTCOMES_LOG", str(log))
+    return log
+
+
+def make_run(base, started="2026-12-17T10:00:00Z"):
+    """A primary repo path and its worktree, each with this REQ's state copy."""
+    primary = base / "repo"
+    worktree = primary / ".worktrees" / "REQ-900"
+    for root in (primary, worktree):
+        (root / ".adlc" / "specs" / SPEC_DIR).mkdir(parents=True)
+        (root / ".adlc" / "knowledge" / "lessons").mkdir(parents=True)
+    run = {
+        "req": "REQ-900", "branch": "feat/REQ-900-fixture", "startedAt": started,
+        "completed": False, "currentPhase": 0, "completedPhases": [], "phaseHistory": [],
+        "integrationBranch": "main",
+        "repos": {"repo": {"primary": True, "path": str(primary), "worktree": str(worktree),
+                           "branch": "feat/REQ-900-fixture", "integrationBranch": "main",
+                           "touched": True, "merged": False}},
+        "mergeOrder": ["repo"],
+        "phase4": {"currentTask": None, "completedTasks": [], "failedTasks": []},
+    }
+    lessons = {"lessons": {"step0": {"query": {}, "lessons": [], "cap": 10,
+                                     "retrievedAt": started}}}
+    wt_state = worktree / ".adlc" / "specs" / SPEC_DIR / "pipeline-state.json"
+    pp_state = primary / ".adlc" / "specs" / SPEC_DIR / "pipeline-state.json"
+    wt_state.write_text(json.dumps(run, indent=2) + "\n")
+    pp_state.write_text(json.dumps(lessons, indent=2) + "\n")
+    return str(wt_state), str(pp_state)
+
+
+def strip_ts(value):
+    if isinstance(value, dict):
+        return {k: ("<ts>" if k in TS_KEYS else strip_ts(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [strip_ts(v) for v in value]
+    return value
+
+
+def load(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def call(*argv, clock=None, monkeypatch=None):
+    if clock is not None:
+        monkeypatch.setattr(phase_cmd, "_iso_now", clock)
+    return phase_cmd.main(list(argv))
+
+
+# --- today's separate writers ---------------------------------------------------------
+
+def wrapper(*args, stdin=None):
+    return subprocess.run(["sh", WRAPPER, *args], input=stdin, capture_output=True, text=True)
+
+
+def today_gate(path, phase, now):
+    """Gate Protocol item 3, as the model wrote it."""
+    data = load(path)
+    data["completedPhases"].append(phase)
+    data["phaseHistory"].append({"phase": phase, "name": phase_cmd.PHASE_NAMES[phase],
+                                 "completedAt": now})
+    data["currentPhase"] = phase + 1
+    run_outcome.write_state(path, data)
+
+
+def today_run(wt, pp, clock, tasks=("TASK-901", "TASK-902")):
+    """A full-lane run through the separate fences, Phases 0 to 7 and the halt line."""
+    today_gate(wt, 0, clock())
+    wrapper("record-harness", "--state", pp, "--toolkit-root", ROOT, "--fresh")
+    wrapper("record-validate", "--state", pp, "--phase", "1", "--attempt", "1")
+    today_gate(wt, 1, clock())
+    today_gate(wt, 2, clock())
+    wrapper("record-validate", "--state", pp, "--phase", "3", "--attempt", "2")
+    today_gate(wt, 3, clock())
+    for task in tasks:
+        data = load(wt)
+        data["phase4"]["currentTask"] = task
+        run_outcome.write_state(wt, data)
+        data = load(wt)
+        data["phase4"]["completedTasks"].append(task)
+        data["phase4"]["currentTask"] = None
+        run_outcome.write_state(wt, data)
+    for phase in (4, 5, 6, 7):
+        today_gate(wt, phase, clock())
+    wrapper("--state", pp, "--terminal", "pr-ready", "--engine", "solo", "--reason", "")
+
+
+def phase_run(wt, pp, clock, monkeypatch, tasks=("TASK-901", "TASK-902")):
+    """The same run through ``adlc phase``. Returns every call made."""
+    monkeypatch.setattr(phase_cmd, "_iso_now", clock)
+    calls = []
+
+    def go(*argv):
+        calls.append(argv)
+        assert phase_cmd.main(list(argv)) == 0, argv
+
+    go("end", "0", "--state", wt, "--run", "fresh")
+    wrapper("record-validate", "--state", pp, "--phase", "1", "--attempt", "1")  # R2 stays
+    go("end", "1", "--state", wt, "--validate-attempts", "1")
+    go("end", "2", "--state", wt)
+    wrapper("record-validate", "--state", pp, "--phase", "3", "--attempt", "2")  # R2 stays
+    go("end", "3", "--state", wt, "--validate-attempts", "2")
+    for task in tasks:
+        go("task-start", task, "--state", wt)
+        go("task-done", task, "--state", wt)
+    for phase in (4, 5, 6, 7):
+        go("end", str(phase), "--state", wt)
+    go("terminal", "pr-ready", "--state", wt, "--engine", "solo", "--reason", "")
+    return calls
+
+
+def log_lines(log):
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def strip_line(record):
+    return {k: v for k, v in record.items() if k not in ("timestamp", "elapsed_s")}
+
+
+# --- BR-1 / AC-1 ---------------------------------------------------------------------
+
+def test_end_matches_separate_writers(tmp_path, monkeypatch, runlog):
+    wt_a, pp_a = make_run(tmp_path / "a")
+    wt_b, pp_b = make_run(tmp_path / "b")
+    today_run(wt_a, pp_a, Clock())
+    lines_a = log_lines(runlog)
+    runlog.unlink()
+    phase_run(wt_b, pp_b, Clock(), monkeypatch)
+    lines_b = log_lines(runlog)
+
+    def norm(path, other_root):
+        text = json.dumps(load(path)).replace(str(other_root), "<base>")
+        return strip_ts(json.loads(text))
+
+    assert norm(wt_a, tmp_path / "a") == norm(wt_b, tmp_path / "b")
+    assert norm(pp_a, tmp_path / "a") == norm(pp_b, tmp_path / "b")
+    assert len(lines_a) == len(lines_b) == 1
+    assert strip_line(lines_a[0]) == strip_line(lines_b[0])
+
+
+# --- BR-2 / AC-2 ---------------------------------------------------------------------
+
+def test_gate_violation_writes_nothing(tmp_path, capsys):
+    wt, pp = make_run(tmp_path)
+    data = load(wt)
+    data.update(currentPhase=4, completedPhases=[0, 1, 2, 3])
+    run_outcome.write_state(wt, data)
+    before = (open(wt, "rb").read(), open(pp, "rb").read())
+    for argv in (("start", "5"), ("end", "5"), ("end", "6")):
+        assert phase_cmd.main([*argv, "--state", wt]) == 1
+        assert "STOP" in capsys.readouterr().out
+        assert (open(wt, "rb").read(), open(pp, "rb").read()) == before
+    # Benign path: the phase the state is at starts, and nothing is written.
+    assert phase_cmd.main(["start", "4", "--state", wt]) == 0
+    assert "gate: phase 4 may start" in capsys.readouterr().out
+    assert (open(wt, "rb").read(), open(pp, "rb").read()) == before
+
+
+def test_task_outside_phase_4_is_refused(tmp_path):
+    wt, _ = make_run(tmp_path)
+    before = open(wt, "rb").read()
+    assert phase_cmd.main(["task-start", "TASK-901", "--state", wt]) == 1
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt]) == 1
+    assert open(wt, "rb").read() == before
+
+
+# --- BR-4 / AC-3 ---------------------------------------------------------------------
+
+def test_failed_run_outcome_write_continues(tmp_path, capsys):
+    wt, pp = make_run(tmp_path)
+    data = load(wt)
+    data.update(currentPhase=3, completedPhases=[0, 1, 2])
+    run_outcome.write_state(wt, data)
+    with open(pp, "w") as fh:
+        fh.write("{ not json")
+    assert phase_cmd.main(["end", "3", "--state", wt, "--validate-attempts", "2"]) == 0
+    err = capsys.readouterr().err
+    assert "run-outcome: record-validate failed" in err
+    after = load(wt)
+    assert after["currentPhase"] == 4 and after["completedPhases"] == [0, 1, 2, 3]
+
+
+def test_unreadable_run_state_is_exit_1(tmp_path):
+    assert phase_cmd.main(["end", "1", "--state", str(tmp_path / "missing.json")]) == 1
+
+
+# --- BR-9 / AC-6 ---------------------------------------------------------------------
+
+def test_repeat_is_noop(tmp_path, capsys):
+    wt, pp = make_run(tmp_path)
+    data = load(wt)
+    data.update(currentPhase=3, completedPhases=[0, 1, 2])
+    run_outcome.write_state(wt, data)
+    # Benign path: the first call writes.
+    assert phase_cmd.main(["end", "3", "--state", wt]) == 0
+    assert load(wt)["currentPhase"] == 4
+    capsys.readouterr()
+    before = (open(wt, "rb").read(), open(pp, "rb").read())
+    # The repeat is a no-op, never BR-2's STOP, though currentPhase is no longer 3.
+    assert phase_cmd.main(["end", "3", "--state", wt, "--validate-attempts", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "already recorded" in out and "currentPhase=4" in out and "STOP" not in out
+    assert (open(wt, "rb").read(), open(pp, "rb").read()) == before
+
+
+def test_task_done_repeat_is_noop(tmp_path):
+    wt, _ = make_run(tmp_path)
+    data = load(wt)
+    data.update(currentPhase=4, completedPhases=[0, 1, 2, 3])
+    run_outcome.write_state(wt, data)
+    assert phase_cmd.main(["task-start", "TASK-901", "--state", wt]) == 0
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt]) == 0
+    before = open(wt, "rb").read()
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", wt]) == 0
+    assert phase_cmd.main(["task-start", "TASK-901", "--state", wt]) == 0
+    assert open(wt, "rb").read() == before
+    assert load(wt)["phase4"] == {"currentTask": None, "completedTasks": ["TASK-901"],
+                                  "failedTasks": []}
+
+
+def test_end_8_terminal_record_and_repeat(tmp_path):
+    wt, pp = make_run(tmp_path)
+    data = load(wt)
+    data.update(currentPhase=8, completedPhases=list(range(8)))
+    run_outcome.write_state(wt, data)
+    assert phase_cmd.main(["carry", "--state", wt]) == 0
+    assert phase_cmd.main(["end", "8", "--state", wt, "--merge-commit", "abc1234"]) == 0
+    rec = load(pp)
+    assert rec["completed"] is True and rec["currentPhase"] == 8 and rec["completedPhases"][-1] == 8
+    assert rec["phaseHistory"][-1]["mergeCommit"] == "abc1234"
+    assert rec["repos"]["repo"]["merged"] is True
+    before = open(pp, "rb").read()
+    assert phase_cmd.main(["end", "8", "--state", wt, "--merge-commit", "abc1234"]) == 0
+    assert open(pp, "rb").read() == before
+
+
+# --- BR-10 / AC-7 --------------------------------------------------------------------
+
+def test_phase_seconds_unchanged(tmp_path, monkeypatch, runlog):
+    wt_a, pp_a = make_run(tmp_path / "a")
+    wt_b, pp_b = make_run(tmp_path / "b")
+    today_run(wt_a, pp_a, Clock())
+    # The line reads phaseHistory from the primary-path copy once R4 carried it there.
+    wrapper("record-carry", "--state", pp_a, "--from", wt_a)
+    wrapper("--state", pp_a, "--terminal", "blocked", "--engine", "solo", "--reason", "other")
+    a = log_lines(runlog)[-1]
+    runlog.unlink()
+    phase_run(wt_b, pp_b, Clock(), monkeypatch)
+    assert phase_cmd.main(["carry", "--state", wt_b]) == 0
+    assert phase_cmd.main(["terminal", "blocked", "--state", wt_b, "--engine", "solo",
+                           "--reason", "other"]) == 0
+    b = log_lines(runlog)[-1]
+    assert a["phaseSeconds"] == b["phaseSeconds"]
+    assert b["phaseSeconds"]  # the line carries phase timings at all
+
+
+# --- BR-6 ----------------------------------------------------------------------------
+
+def test_prints_name_value_lines(tmp_path, capsys):
+    wt, _ = make_run(tmp_path)
+    assert phase_cmd.main(["end", "0", "--state", wt, "--run", "fresh"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert "currentPhase=1" in out and "completedPhases=0" in out and "currentTask=" in out
+    assert any(line.startswith("harness: ") for line in out)
+
+
+# --- BR-5 ----------------------------------------------------------------------------
+
+def test_runs_installed_writers(tmp_path, monkeypatch):
+    """Every record runs the writer under the CLI's own toolkit root, never the tree's."""
+    fake = tmp_path / "installed"
+    (fake / "tools" / "delegate").mkdir(parents=True)
+    seen = tmp_path / "seen"
+    (fake / "tools" / "delegate" / "emit-run-outcome.sh").write_text(
+        f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{seen}"\necho "stub: $1"\n')
+    monkeypatch.setattr(phase_cmd, "_toolkit_root", lambda: str(fake))
+    wt, pp = make_run(tmp_path / "run")
+    assert phase_cmd.main(["end", "0", "--state", wt, "--run", "fresh"]) == 0
+    assert phase_cmd.main(["terminal", "blocked", "--state", wt, "--engine", "solo",
+                           "--reason", "other"]) == 0
+    lines = seen.read_text().splitlines()
+    assert lines[0] == f"record-harness --state {pp} --toolkit-root {fake} --fresh"
+    assert lines[1] == f"--state {pp} --terminal blocked --engine solo --reason other"
+
+
+def test_adlc_dispatches_phase():
+    proc = subprocess.run([sys.executable, os.path.join(ADLC_DIR, "adlc.py"), "phase"],
+                          capture_output=True, text=True)
+    assert proc.returncode == 2 and "adlc phase" in proc.stderr
+    proc = subprocess.run([sys.executable, os.path.join(ADLC_DIR, "adlc.py"), "--help"],
+                          capture_output=True, text=True)
+    assert "phase" in proc.stdout
+
+
+@pytest.mark.parametrize("argv", [
+    ["end", "9", "--state", "x"], ["end", "1"], ["task-done", "T-1", "--state", "x"],
+    ["terminal", "done", "--state", "x", "--engine", "solo"],
+    ["terminal", "merged", "--state", "x"], ["end", "1", "--state", "x", "--bogus", "1"],
+    ["start", "1", "--state", "x", "--engine", "workflow"],
+    ["end", "2", "--state", "x", "--usage", "-"],
+])
+def test_usage_errors_exit_2(argv):
+    assert phase_cmd.main(argv) == 2
+
+
+def test_empty_value_means_absent(tmp_path):
+    wt, pp = make_run(tmp_path)
+    assert phase_cmd.main(["end", "0", "--state", wt, "--run", "", "--validate-attempts", "",
+                           "--engine", ""]) == 0
+    assert load(wt)["currentPhase"] == 1
+
+
+# --- BR-8: the workflow engine -------------------------------------------------------
+
+def test_workflow_end_writes_usage_then_history_without_gate(tmp_path):
+    wt, pp = make_run(tmp_path)
+    data = load(pp)  # the engine passes the primary-path copy, which has no gate fields
+    before_keys = set(data)
+    usage = tmp_path / "usage.json"
+    usage.write_text(json.dumps([{"phase": 2, "agent": "architect", "tokens": None}]))
+    assert phase_cmd.main(["end", "2", "--state", pp, "--engine", "workflow",
+                           "--usage", str(usage)]) == 0
+    after = load(pp)
+    assert set(after) == before_keys | {"agentUsage", "phaseHistory"}
+    assert after["agentUsage"][0]["agent"] == "architect"
+    assert after["phaseHistory"][-1]["phase"] == 2
+    assert after["phaseHistory"][-1]["name"] == "Architect"
+
+
+def test_workflow_task_done_appends_without_gate(tmp_path):
+    wt, pp = make_run(tmp_path)
+    data = load(pp)
+    data["phase4"] = {"failedTasks": ["TASK-901"]}
+    run_outcome.write_state(pp, data)
+    assert phase_cmd.main(["task-done", "TASK-901", "--state", pp, "--engine", "workflow"]) == 0
+    assert load(pp)["phase4"]["completedTasks"] == ["TASK-901"]
+    assert load(pp)["phase4"]["failedTasks"] == []
+
+
+# --- AC-4: one call per transition and per task --------------------------------------
+
+def test_eight_task_run_call_count(tmp_path, monkeypatch, runlog):
+    wt, pp = make_run(tmp_path)
+    tasks = [f"TASK-9{n:02d}" for n in range(1, 9)]
+    calls = phase_run(wt, pp, Clock(), monkeypatch, tasks=tasks)
+    # The Phase-8 close-out, after the merge, before and after /wrapup.
+    monkeypatch.setattr(phase_cmd, "_iso_now", Clock(50))
+    for argv in (("carry", "--state", wt), ("end", "8", "--state", wt, "--merge-commit", "abcdef1"),
+                 ("terminal", "merged", "--state", wt, "--engine", "solo")):
+        calls.append(argv)
+        assert phase_cmd.main(list(argv)) == 0
+    ends = [c for c in calls if c[0] == "end"]
+    assert [int(c[1]) for c in ends] == list(range(9))  # one call per transition
+    assert sum(1 for c in calls if c[0] == "task-start") == 8
+    assert sum(1 for c in calls if c[0] == "task-done") == 8
+    assert sum(1 for c in calls if c[0] in ("carry", "terminal")) == 3
+    assert len(calls) == 9 + 16 + 3
+    final = load(pp)
+    assert final["completed"] is True and final["completedPhases"] == list(range(9))
+    assert final["phase4"]["completedTasks"] == tasks
+    assert len(log_lines(runlog)) == 2  # pr-ready from phase_run's fixture, then merged

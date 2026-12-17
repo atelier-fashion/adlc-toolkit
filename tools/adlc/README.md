@@ -43,6 +43,7 @@ adlc --version
 | `harness check-name <name>...` | Read-only: exit 0 when every name given ships an adapter (an argument may be a comma-separated list; empty entries are skipped), else print the first bad name's refusal and exit 2. `/init` runs it on every name of its `--harness` list before it writes anything (REQ-739, below). |
 | `regression-check mode \| check` | Read-only: the project's `bugfix.regression_test` setting, and whether every resolved bug still has its regression test or a waiver (REQ-691, `regression_check.py` below). |
 | `tests select \| diff \| gate` | The test baseline and targeted selection (REQ-743, `test_baseline.py` below): what a change's tests are, and which failures are new against the merge-base. `diff` and `gate` run tests; `gate` appends to `--state`. |
+| `phase start \| end \| task-start \| task-done \| carry \| terminal` | Every record due at a phase or task boundary of a `/proceed` run, in one call (REQ-748, `phase_cmd.py` below): the Gate Protocol check and update, `phaseHistory`, the `phase4` task writes, R1, R4, R5 and the lessons log-line, each through the writer its own fence called. |
 
 Each is one entry in the data-driven `SUBCOMMANDS` table (REQ-519 BR-11).
 
@@ -2138,3 +2139,33 @@ than pushing) and covers the first and second run on a healthy install, an
 overridden `ADLC_HOME`, the skills view tracking an added and a removed skill, a
 pre-existing `~/.agents/skills` of the user's own, `--dry-run`, and `--repair`
 after a clone move.
+
+## `phase_cmd.py` (REQ-748)
+
+`adlc phase <verb> --state <the run's pipeline-state.json>` performs, in one process and
+in a fixed order, every record the `/proceed` text makes at one boundary. It changes no
+record: the run-outcome records go through `tools/delegate/emit-run-outcome.sh` and the
+lessons log-line through `lessons.py log-line`, both run from this CLI's own toolkit root
+(REQ-669, LESSON-718); only the Gate Protocol and `phase4` fields, which had no code writer,
+are written here, atomically.
+
+| Verb | Records, in order |
+|------|-------------------|
+| `start N` | the Gate Protocol check only (a resume) |
+| `end 0 --run fresh\|resume` | gate update, then R1 |
+| `end N` (1–7) `[--validate-attempts n]` | gate update, then R2's attempt count re-recorded at 1 and 3, and at 5 the `phase5` lessons log-line |
+| `task-start TASK` | `phase4.currentTask` |
+| `task-done TASK [--failed yes]` | `phase4.completedTasks` (or `failedTasks`), then the task's lessons log-line |
+| `carry` | R4 |
+| `end 8 [--merge-commit SHA]` | the terminal record, in the primary-path copy |
+| `terminal T --engine solo\|legacy [--reason R]` | R5 |
+
+A boundary the state already records is a no-op that reprints its lines and exits 0; it is
+checked before the gate, so a replayed `end 3` never meets the STOP. A gate check that
+fails prints the Gate Protocol's STOP message, writes nothing and exits 1. A run-outcome
+record that fails prints its `run-outcome:` line and the call goes on. Each option takes a
+value and an empty value is absent, so a routed fence binds it through a quoted placeholder
+(LESSON-972). `--engine workflow` is the workflow engine, which keeps no Gate Protocol: `end N`
+writes the leaves' `agentUsage` (`--usage`) and the `phaseHistory` entry, and `task-done` the
+`phase4` append, with no gate check. Exit codes: 0, 1 (gate refused or state unreadable), 2
+(usage).

@@ -1,7 +1,7 @@
 ---
 id: TASK-446
 title: "`adlc phase`: one CLI call performs every record due at a boundary"
-status: draft
+status: complete
 parent: REQ-748
 created: 2026-12-17
 updated: 2026-12-17
