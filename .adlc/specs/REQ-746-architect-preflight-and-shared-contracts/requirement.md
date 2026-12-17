@@ -98,6 +98,10 @@ This REQ does three things:
 - Changing the judgement items of `/validate`.
 - The REQ-740 adversary spec attack in Phase 1.
 
+## Deferred
+
+- **Quote pairing in the tier check (Phase 5 observation, deferred).** `tier-check` pairs quotes per line, so on a shell or regex line a pair can span two arguments and yield a padded literal that reads as a `VARIANT`. During this run it fired on `workflows/tests/helpers.test.js` assertions, which were rewritten. Measure how often it fires on real branches before narrowing BR-8's literal rule.
+
 ## Retrieved Context
 
 - REQ-740 (spec, score 8): /proceed attacks every validated spec with the adversary before architecture, and every engine that runs the p
