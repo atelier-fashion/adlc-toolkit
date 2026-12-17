@@ -1,7 +1,7 @@
 ---
 id: REQ-750
 title: "/innovate ranks benchmark criteria in code from the recorded values, so a benchmark's place on the scorecard can't differ from what the gate measured"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-16
 updated: 2026-12-16
@@ -42,7 +42,7 @@ and leaves the comparator to rank only `review:` criteria, where judgement is th
 | Entity | Field | Type | Constraints |
 |--------|-------|------|-------------|
 | Scorecard criterion | source | enum | `measured` for a `benchmark:` or `test:` criterion, ranked by code; `judged` for a `review:` criterion, ranked by the comparator |
-| Scorecard value (measured) | value | number | copied from the entry's `gateResults.benchmarks[<name>]`; never from the comparator's reply |
+| Scorecard value (measured) | value | number or text | for a `benchmark:` criterion, the number copied from the entry's `gateResults.benchmarks[<name>]`; for a `test:` criterion, the entry's recorded acceptance result (`<passed> of <total> passed`); never from the comparator's reply |
 | Scorecard value (measured) | checked | boolean | always `true`: the value is the gate's own record |
 | Scorecard order (measured) | groups | list of list of stance | the surviving stances ordered by value and the benchmark's direction; entries with equal values share a group |
 
@@ -59,12 +59,16 @@ and leaves the comparator to rank only `review:` criteria, where judgement is th
   or `test:` criterion, as it refuses any key outside the contract, so a reply can't set
   a measured criterion.
 - [ ] BR-4: A `test:` criterion is ranked by code too: every surviving entry passed every
-  acceptance test (REQ-741 BR-14), so all survivors share one group.
+  acceptance test (REQ-741 BR-14), so all survivors share one group. Its value is each
+  entry's recorded acceptance result, `<passed> of <total> passed`, copied from the
+  entry's `gateResults.acceptance`.
 - [ ] BR-5: A surviving entry with no recorded value for a benchmark the brief names is a
   defect in the record. Code refuses to build the scorecard and names the entry and the
   benchmark, rather than ranking the entry last. A survivor always has every value,
   because a benchmark that does not run to completion eliminates the entry (REQ-741
-  BR-14).
+  BR-14). Nothing is recorded, the stage stays `compare`, and the refusal says the way
+  forward: stop the bake-off. The gate check records an entry's values once per head, so
+  it cannot fill the gap.
 - [ ] BR-6: The totals and the recommendation are computed exactly as REQ-741 BR-17
   describes, over the measured and judged orders together.
 - [ ] BR-7: The scorecard and the pick show each benchmark criterion's raw values beside
@@ -76,7 +80,8 @@ and leaves the comparator to rank only `review:` criteria, where judgement is th
   needed judgement. The cost estimate counts no comparator run for such a brief.
 - [ ] BR-9: A bake-off whose scorecard was recorded before this REQ (no `source` on its
   criteria) is still read and shown as it was recorded. Nothing re-ranks a recorded
-  scorecard.
+  scorecard. Where BR-7 or BR-8 would mark a criterion, a criterion with no recorded
+  `source` is marked `not recorded`: no source is inferred for it.
 
 ## Acceptance Criteria
 

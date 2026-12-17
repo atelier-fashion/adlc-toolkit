@@ -810,3 +810,23 @@ def test_a_resume_dispatches_only_the_unfinished_teams():
     section = _flat(_section(_text(TEAMS), "### The `unfinished-teams` halt"))
     assert "teams-todo" in section
     assert "for the teams to send again, and only those: a finished entry is never rebuilt (BR-23)" in section
+
+
+def test_compare_skips_the_comparator_without_a_review_criterion():
+    """REQ-750 BR-10: with no review: criterion, the compare step dispatches no
+    comparator and runs scorecard without --input; the prompt carries only the review
+    criteria; the cost step says the estimate counts no comparator then."""
+    compare = _section(TEXTS[TEAMS], "## The compare (step 11)")
+    flat = _flat(compare)
+    assert "When the brief has no `review:` criterion**, dispatch no comparator." in flat
+    assert "the brief's `review:` criteria, each with its name, weight and measure" in flat
+    # Two fences, each run as written: no prose asks the model to edit one.
+    without = "innovate.py\" scorecard --state '<state>' --print"
+    with_reply = "innovate.py\" scorecard --state '<state>' --input '<the reply file>' --print"
+    assert compare.count(without) == 1 and compare.count(with_reply) == 1
+    assert compare.index(without) < compare.index("Otherwise dispatch one `comparator` agent")
+    assert "drop `--input" not in compare
+    cost = _flat(_section(TEXTS[SETUP], "## The cost (step 6)"))
+    assert "counts the comparator only when the brief has a `review:` criterion" in cost
+    resume = [ln for ln in TEXTS[SKILL].splitlines() if ln.startswith("| stage `compare`")]
+    assert resume and "the brief has a `review:` criterion" in resume[0]
