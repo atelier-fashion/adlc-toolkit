@@ -3145,6 +3145,73 @@ function tierBoundaries(ordered) {
   return ends;
 }
 
+// ---------------------------------------------------------------------------
+// REQ-746 — the Phase-4 tier check (proceed/phase-4-implementation.md). After each tier
+// group of the serial Phase 4, one leaf runs tools/adlc/task_lint.py tier-check (spelling
+// variants of the Shared Contracts values) and targeted mode (test_baseline.py diff); the
+// script only maps the two exit codes and verdict lines to what happens next (BR-8, BR-9).
+// ---------------------------------------------------------------------------
+
+// TIER_CHECK — one tier-check leaf's report: each fence's exit code and FIRST line
+// verbatim, and the VARIANT / NEW / VACUOUS / UNJUDGED lines they printed.
+const TIER_CHECK = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['contractExit', 'contractVerdict', 'testsExit', 'testsVerdict'],
+  properties: {
+    contractExit: { type: 'integer' },
+    contractVerdict: { type: 'string', maxLength: 400 },
+    testsExit: { type: 'integer' },
+    testsVerdict: { type: 'string', maxLength: 400 },
+    failures: { type: 'array', maxItems: 200, items: { type: 'string', maxLength: 600 } },
+  },
+};
+
+// The most check leaves one tier runs: a check, a fix, a check, a fix, a last check. The
+// cap holds even if a leaf never reaches the engines, so the loop cannot spin.
+const TIER_CHECK_MAX_LEAVES = 3;
+
+// tierGroups(ordered) — pure: split a tier-ordered task list (orderByTier's output) at
+// each change of tier, keeping order. A task with no numeric `tier` is tier 0, so an
+// untiered plan is one group; an empty list has none.
+function tierGroups(ordered) {
+  const groups = [];
+  let current = null;
+  let last;
+  for (const t of Array.isArray(ordered) ? ordered : []) {
+    const tier = t && typeof t.tier === 'number' ? t.tier : 0;
+    if (!current || tier !== last) {
+      current = [];
+      groups.push(current);
+      last = tier;
+    }
+    current.push(t);
+  }
+  return groups;
+}
+
+// tierCheckNext(report) — pure, REQ-746 BR-8/BR-9: 'pass' | 'fix' | 'blocked'. A pass
+// needs BOTH fences' exit 0 with their passing verdict lines (`tier-check: pass`,
+// `tests-diff: pass`). A fix needs every non-zero exit to be 1 with its own failing line
+// (`tier-check: blocked`, `tests-diff: fail`) and the other fence passing or failing the
+// same way. Anything else (exit 2 or 3, a missing or thrown leaf, a line that disagrees
+// with its code) is blocked: a report is never a pass by default (LESSON-581).
+function tierCheckNext(report) {
+  if (!report || typeof report !== 'object') return 'blocked';
+  const read = (code, line, ok, bad) => {
+    if (!Number.isInteger(code)) return 'blocked';
+    const head = typeof line === 'string' ? line.trim() : '';
+    if (code === 0 && head.startsWith(ok)) return 'pass';
+    if (code === 1 && head.startsWith(bad)) return 'fix';
+    return 'blocked';
+  };
+  const contract = read(report.contractExit, report.contractVerdict, 'tier-check: pass', 'tier-check: blocked');
+  const tests = read(report.testsExit, report.testsVerdict, 'tests-diff: pass', 'tests-diff: fail');
+  if (contract === 'blocked' || tests === 'blocked') return 'blocked';
+  if (contract === 'fix' || tests === 'fix') return 'fix';
+  return 'pass';
+}
+
 // Guarded export — load-bearing (see the BEGIN PURE banner): in the Workflow
 // runtime `module` is undefined so this line is SKIPPED (a bare module.exports
 // would throw); under the test loader `module` is defined so the pure logic is
@@ -3273,6 +3340,8 @@ if (typeof module !== 'undefined') module.exports = {
   TESTS_GATE, TESTS_GATE_MAX_LEAVES, testsGateNext, testsGateCombine,
   // REQ-747 — the rolling base check.
   BASE_CHECK, baseCheckNext, baseMerged, tierBoundaries,
+  // REQ-746 — the Phase-4 tier check.
+  TIER_CHECK, TIER_CHECK_MAX_LEAVES, tierGroups, tierCheckNext,
   // REQ-745 — the routed Phase-5 panel.
   PANEL_ROUTE, PANEL_REROUTE, PANEL_ROUTE_AGENTS, PANEL_ROUTABLE, PANEL_ROUTE_RULES,
   panelDimensionOf, routeCandidateDims, routeOutcome, routedMembers, rerouteOutcome, reroutedDims, withRerouted,
@@ -3789,9 +3858,10 @@ async function runReq(id) {
   const TASK_LESSON_SETS = taskSetsById(
     await retrieveLessons(id, P, taskLessonsPrompt(id, worktree, repos, tasks), 'tasks', TASK_LESSONS));
   for (const t of orderByTier(tasks)) log(`${id} ${lessonsLogLine(`task ${t.id}`, TASK_LESSON_SETS[t.id])}`);
-  const implResult = await implement(id, P, worktree, tasks, TASK_LESSON_SETS,
+  const implResult = await implement(id, P, worktree, tasks, TASK_LESSON_SETS, repos,
     (tier) => baseCheck(id, P, worktree, repos, 4, tier)); // Phase 4 — serial writer
-  if (implResult && implResult.state) return implResult; // a base-check `blocked` (REQ-747)
+  // A `blocked` from a tier check (REQ-746) or a base check (REQ-747).
+  if (implResult && implResult.state) return implResult;
   await markPhase(id, P, worktree, repos, 4);
   // REQ-747 BR-1: Phase 5 never reviews against a base older than this fetch.
   const phase5Base = await baseCheck(id, P, worktree, repos, 5);
@@ -4676,6 +4746,13 @@ function architectPrompt(id, worktree, exploreReports, step0Lessons) {
     'dependency tiers; tasks within a tier MUST touch disjoint files (this is',
     'what makes serial-in-shared-worktree Phase 4 safe). Write the task files',
     'under the spec\'s tasks/ directory and return the TASKS schema object.',
+    'Write architecture.md with its `## Shared Contracts` table (REQ-746): every value two or',
+    'more tasks produce or consume, spelled exactly, and each task names the ones it uses in an',
+    'inline `contracts:` frontmatter list (architect/SKILL.md Step 3 and Step 4). Before you',
+    'return, run the task lint from ToolkitRoot, never a copy in the worktree (LESSON-718):',
+    '  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/task_lint.py" lint --spec "<the REQ\'s requirement.md>"',
+    'Fix every BLOCKER line and run it again, at most three runs; decide by its exit code',
+    '(0 pass, 1 blocked, 2 could not run), never by your reading of the lines.',
     '',
     'Exploration reports (JSON):',
     JSON.stringify(exploreReports),
@@ -4691,7 +4768,10 @@ function phase3ValidatePrompt(id, worktree) {
     `Phase 3 for ${id}: validate the ARCHITECTURE + TASKS in worktree`,
     `${worktree}. Run the equivalent of /validate on architecture.md and the`,
     'task breakdown: ADRs sound, tasks complete and correctly tiered, disjoint',
-    'files within each tier, acceptance criteria testable.',
+    'files within each tier, acceptance criteria testable. The mechanical items are the',
+    'task lint\'s, run from ToolkitRoot (validate/SKILL.md "Validating Tasks", REQ-746):',
+    '  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/task_lint.py" lint --spec "<the REQ\'s requirement.md>"',
+    'Every BLOCKER line, and an exit 2, fails validation.',
     '',
     'Return the VERDICT schema object: pass=true if ready for implementation;',
     'else pass=false with reason + detail.',
@@ -5361,6 +5441,81 @@ async function baseCheck(id, P, worktree, repos, phase, tier) {
   return true;
 }
 
+// --- REQ-746: the Phase-4 tier check (proceed/phase-4-implementation.md) ------
+
+function tierCheckPrompt(id, worktree, repos, group) {
+  const repo = (repos || []).find((r) => r && r.primary) || (repos || [])[0] || {};
+  const base = repo.integrationBranch || '<resolve: the integration branch recorded for this repo>';
+  const ids = group.map((t) => t.id).join(', ');
+  return [
+    `Phase 4 tier check for ${id} in worktree ${worktree}, after the tier holding ${ids}`,
+    '(REQ-746, proceed/phase-4-implementation.md "Tier check"). Run TWO shell fences from the',
+    'worktree, each with the ToolkitRoot root line and the installed engine from ToolkitRoot',
+    'ONLY (never a copy in the worktree or under .adlc/partials/, LESSON-718):',
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/task_lint.py" tier-check --root "${worktree}" --spec "<the REQ's requirement.md under ${worktree}/.adlc/specs/>" --integration-branch "${base}"`,
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/test_baseline.py" diff --root "${worktree}" --integration-branch "${base}"`,
+    'Do not edit, commit or fix anything. Report `contractExit` and `contractVerdict` (the',
+    'first fence\'s exit code and FIRST stdout line, verbatim), `testsExit` and `testsVerdict`',
+    '(the same for the second), and `failures` (every VARIANT, NEW, VACUOUS and UNJUDGED line,',
+    'verbatim, at most 200). Never re-run a fence to get a different answer.',
+  ].join('\n');
+}
+
+function tierCheckFixPrompt(id, worktree, failures) {
+  return [
+    `Phase 4 tier-check fix for ${id} in worktree ${worktree} (REQ-746): the tier just built`,
+    'spells a Shared Contracts value differently from architecture.md, or broke a test that',
+    'passes at the base. You are the SOLE writer (serial). Write each VARIANT literal exactly as',
+    'the contract lists it. When the code needs a value Shared Contracts does not list, add',
+    'the entry to the table, make the tasks that use it cite it in `contracts:`, and commit',
+    `that as \`docs(${id}): shared contract <name>\` — never invent a spelling. Fix each NEW`,
+    'failure in the code (never by skipping or weakening a test), run TARGETED MODE',
+    '(test_baseline.py diff) and commit only on `tests-diff: pass`. Then stop — the engine',
+    'checks the tier again.',
+    '',
+    'Lines (verbatim from the check):',
+    JSON.stringify(failures || []),
+  ].join('\n');
+}
+
+// tierCheck — REQ-746 BR-8, BR-9. Returns true when the tier passes; otherwise a `blocked`
+// terminal ('tier-check'). At most TIER_CHECK_MAX_LEAVES check leaves; a fix leaf between.
+async function tierCheck(id, P, worktree, repos, group, tier) {
+  let lastFailures = [];
+  for (let round = 1; round <= TIER_CHECK_MAX_LEAVES; round++) {
+    let report = null;
+    try {
+      report = await reqLeaf(tierCheckPrompt(id, worktree, repos, group), {
+        ...P,
+        label: `${id} phase4-tier-check`,
+        schema: TIER_CHECK,
+        // Default workflow subagent: a generic shell I/O worker, not a specialist.
+      });
+    } catch (e) {
+      log(`${id} Phase 4: tier-check leaf threw — ${e && e.message ? e.message : String(e)}`);
+    }
+    lastFailures = report && Array.isArray(report.failures) ? report.failures : [];
+    const next = tierCheckNext(report);
+    log(`${id} Phase 4: tier ${tier} check round ${round} — ${next}`);
+    if (next === 'pass') return true;
+    if (next !== 'fix' || round === TIER_CHECK_MAX_LEAVES) break;
+    try {
+      await reqLeaf(tierCheckFixPrompt(id, worktree, lastFailures), {
+        ...P,
+        label: `${id} phase4-tier-check-fix`,
+        agentType: agentTypeFor('task-implementer', AGENT_NS),
+      });
+    } catch (e) {
+      log(`${id} Phase 4: tier-check fix leaf threw — ${e && e.message ? e.message : String(e)}`);
+    }
+  }
+  return blocked(id, 'tier-check', {
+    reason: 'the Phase-4 tier check found a Shared Contracts spelling variant or a new test '
+      + 'failure it could not clear, or could not run, so the next tier did not start (REQ-746 BR-8)',
+    detail: lastFailures.slice(0, 50).join('\n') || 'the check reported no lines',
+  });
+}
+
 // --- Phase 6 prompt builder (open PR(s)) ------------------------------------
 
 // openPRsPrompt — instruct ONE IO agent to push each touched repo's branch and
@@ -5602,7 +5757,7 @@ function verifyMergedPrompt(id, prs) {
 // intra-tier parallelism are explicitly out of scope for v1 (OQ-5). After each
 // task an IO agent records progress into pipeline-state.json.phase4 (the script
 // has no fs — every state write is an agent leaf, ADR-3).
-async function implement(id, P, worktree, tasks, taskLessonSets, onTierEnd) {
+async function implement(id, P, worktree, tasks, taskLessonSets, repos, onTierEnd) {
   // Sort into ascending dependency tiers. A missing `tier` sorts as tier 0 so a
   // flat (untiered) plan still runs in array order. Sorting is pure JS — the
   // script owns ordering; the agents own the writes. (ADR-3, ADR-5)
@@ -5625,51 +5780,62 @@ async function implement(id, P, worktree, tasks, taskLessonSets, onTierEnd) {
   });
   const completed = new Set((done && done.completedTasks) || []);
 
-  for (const task of ordered) {
-    // Skip a task already recorded complete on a prior run — never re-commit it.
-    if (completed.has(task.id)) {
-      log(`${id} Phase 4: skipping ${task.id} (already in phase4.completedTasks).`);
-      continue;
-    }
+  // REQ-746 BR-9: the tier check runs after the last task of each tier group, before the
+  // next group starts, as the solo engine runs it after each tier. A resumed run checks a
+  // finished tier again: the check reads the branch, so it is cheap and changes nothing.
+  const groups = tierGroups(ordered);
+  for (let g = 0; g < groups.length; g++) {
+    for (const task of groups[g]) {
+      // Skip a task already recorded complete on a prior run — never re-commit it.
+      if (completed.has(task.id)) {
+        log(`${id} Phase 4: skipping ${task.id} (already in phase4.completedTasks).`);
+        continue;
+      }
 
-    // ONE writer: await each task-implementer before dispatching the next. Using
-    // a serial for-loop (NOT parallel()) is what prevents git-index contention
-    // in the shared worktree. task-implementer is the unchanged specialist.
-    const report = await reqLeaf(implementPrompt(id, worktree, task, (taskLessonSets || {})[task.id]), {
-      ...P,
-      label: `${id} phase4-${task.id}`,
-      agentType: agentTypeFor('task-implementer', AGENT_NS),
-    });
-    // Keep the implementer's report as close-out evidence (BUG-249). Same
-    // prompt bytes as before — capturing the return changes nothing the journal
-    // keys on. Unschema'd leaves return text; anything else is stringified.
-    if (EVIDENCE.has(id)) {
-      EVIDENCE.get(id).reports.push({
-        taskId: task.id,
-        text: typeof report === 'string' ? report : JSON.stringify(report ?? ''),
-      });
-    }
-
-    // Record this task as completed in pipeline-state.json.phase4 via an IO
-    // agent (the script cannot touch the filesystem). Done per-task so a resume
-    // after a mid-tier interruption replays only the unfinished tasks.
-    // REQ-748: the id reaches a shell line only when it is a TASK-nnn id; one that is not
-    // (model output) is logged, and the task's record is left to the resume read.
-    if (BOUNDARY_TASK_ID_RE.test(String(task.id))) {
-      await reqLeaf(phase4StatePrompt(id, worktree, task), {
+      // ONE writer: await each task-implementer before dispatching the next. Using
+      // a serial for-loop (NOT parallel()) is what prevents git-index contention
+      // in the shared worktree. task-implementer is the unchanged specialist.
+      const report = await reqLeaf(implementPrompt(id, worktree, task, (taskLessonSets || {})[task.id]), {
         ...P,
-        label: `${id} phase4-state-${task.id}`,
-        effort: 'low',
-        model: BOUNDARY_MODEL, // REQ-748 BR-8: an I/O leaf, on the Haiku tier
-        // Default subagent (no agentType) — a generic state-write IO worker.
+        label: `${id} phase4-${task.id}`,
+        agentType: agentTypeFor('task-implementer', AGENT_NS),
       });
-    } else {
-      log(`${id} Phase 4: ${task.id} is not a TASK-nnn id, so its completion is not recorded.`);
-    }
+      // Keep the implementer's report as close-out evidence (BUG-249). Same
+      // prompt bytes as before — capturing the return changes nothing the journal
+      // keys on. Unschema'd leaves return text; anything else is stringified.
+      if (EVIDENCE.has(id)) {
+        EVIDENCE.get(id).reports.push({
+          taskId: task.id,
+          text: typeof report === 'string' ? report : JSON.stringify(report ?? ''),
+        });
+      }
 
-    // REQ-747 BR-1/BR-6: the tier is done and no implementer runs, so the base check runs.
-    if (onTierEnd && tierEnds.has(task.id)) {
-      const tierResult = await onTierEnd(typeof task.tier === 'number' ? task.tier : 0);
+      // Record this task as completed in pipeline-state.json.phase4 via an IO
+      // agent (the script cannot touch the filesystem). Done per-task so a resume
+      // after a mid-tier interruption replays only the unfinished tasks.
+      // REQ-748: the id reaches a shell line only when it is a TASK-nnn id; one that is not
+      // (model output) is logged, and the task's record is left to the resume read.
+      if (BOUNDARY_TASK_ID_RE.test(String(task.id))) {
+        await reqLeaf(phase4StatePrompt(id, worktree, task), {
+          ...P,
+          label: `${id} phase4-state-${task.id}`,
+          effort: 'low',
+          model: BOUNDARY_MODEL, // REQ-748 BR-8: an I/O leaf, on the Haiku tier
+          // Default subagent (no agentType) — a generic state-write IO worker.
+        });
+      } else {
+        log(`${id} Phase 4: ${task.id} is not a TASK-nnn id, so its completion is not recorded.`);
+      }
+    }
+    const tierNo = typeof groups[g][0].tier === 'number' ? groups[g][0].tier : 0;
+    const tierOk = await tierCheck(id, P, worktree, repos, groups[g], tierNo);
+    if (tierOk !== true) return tierOk; // a `blocked` terminal: the next tier never starts
+    // REQ-747 BR-1/BR-6: the tier is done and no implementer runs, so the base check runs
+    // after it (never after the last tier: Phase-5 entry checks then). A tier a resumed run
+    // finished earlier is not checked again.
+    const lastId = groups[g][groups[g].length - 1].id;
+    if (onTierEnd && tierEnds.has(lastId) && !completed.has(lastId)) {
+      const tierResult = await onTierEnd(tierNo);
       if (tierResult !== true) return tierResult; // a `blocked` terminal
     }
   }

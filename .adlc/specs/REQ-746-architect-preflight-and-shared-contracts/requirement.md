@@ -1,10 +1,10 @@
 ---
 id: REQ-746
 title: "/architect runs the mechanical task checks as code before it returns, writes the shared contracts every task must spell exactly, and Phase 4 checks each tier against them"
-status: draft
+status: complete
 deployable: false
 created: 2026-12-15
-updated: 2026-12-15
+updated: 2026-12-17
 component: "adlc/architect"
 domain: "adlc"
 stack: ["python", "markdown"]
@@ -50,15 +50,18 @@ This REQ does three things:
 
 ## Business Rules
 
-- [ ] BR-1: `task_lint.py` implements every mechanical check now in `validate/SKILL.md` "Validating Tasks" and the cross-repo task checks, plus the benign-path stem check (REQ-595 BR-4). Each keeps its current severity: the blocker stays a blocker and the advisory checks stay advisory (informed by REQ-595).
-- [ ] BR-2: `/architect` runs `task_lint.py` before Step 6 and does not return while it reports a blocker. The check is the exit code, not the model's reading of the output (informed by LESSON-616).
+- [ ] BR-1: `task_lint.py` implements the mechanical task checks below, each with the severity given. Every item `validate/SKILL.md` "Validating Tasks" lists without a stated severity fails validation today, so it is a blocker; the REQ-595 coverage and benign-path checks stay advisory; and the checks only `/architect`'s Quality Checklist holds are advisory (informed by REQ-595).
+  - Blockers: a task file whose frontmatter lacks `id`, `title`, `status`, `parent`, `created`, `updated` or `dependencies`, whose `id` is not the file's `TASK-` id, or whose `parent` is not the REQ; a dependency id that names no task in the REQ's task set; a dependency cycle; a task with no path under `## Files to Create/Modify`; in cross-repo mode, a task with no `repo:` or a `repo:` the primary's `.adlc/config.yml` does not declare; a task that names a contract missing from Shared Contracts (BR-6).
+  - Warnings: a numbered BR or AC no task's `## Verification` block cites (REQ-595); a rule whose text matches a detector stem (`detect`, `refus`, `halt`, `reject`, `block`, `flag`, case-insensitive, no word anchors) with no `benign_path: yes` row (REQ-595 BR-4); a task with more than 3 dependencies; in cross-repo mode, no task targeting the primary; a path listed under `architecture.md`'s `## Files` section that no task lists (skipped, with a notice, when the section is absent); an `architecture.md` with no `## Shared Contracts` section (BR-5).
+  - Not moved: the vacuous-run check needs a runner's output, not task files, and stays in `/validate`; "no task modifies files outside its `repo:`" and "cross-repo dependencies make sense" are judgement items and stay in `/validate`'s prose.
+- [ ] BR-2: `/architect` runs `task_lint.py` before Step 6. Exit 0 means no blocker; exit 1 means at least one blocker; exit 2 means the lint could not run (a usage error or an unreadable path) and is never a pass. On exit 1 or 2 `/architect` fixes the task set (or the path) and runs it again, at most three runs in all. It returns after a run that exits 0, or after the third run with the remaining blockers listed in its Step 7 report, which under `/proceed` Phase 3's `/validate` then reports again through its own three-attempt loop (halt #1). The check is the exit code, not the model's reading of the output (informed by LESSON-616).
 - [ ] BR-3: `/validate` calls the same `task_lint.py` for those items and keeps its judgement items (pattern fit, scope, ADR rationale) in prose. One implementation decides every mechanical item, and nothing re-implements it (informed by LESSON-945).
-- [ ] BR-4: The validator parses task frontmatter the way the pipeline's readers do, and fails closed on a line it cannot parse (informed by LESSON-716).
-- [ ] BR-5: `/architect` writes `## Shared Contracts` in `architecture.md` whenever two or more tasks produce or consume the same value. A REQ with no such value writes the heading with `None — no value crosses a task boundary.`
-- [ ] BR-6: Each task lists the contracts it uses, and `task_lint.py` blocks a task that names a contract missing from the section.
-- [ ] BR-7: `task-implementer` uses contract values exactly as written in Shared Contracts. A needed value that is not listed is reported back, never invented.
+- [ ] BR-4: The validator parses task frontmatter the way the pipeline's readers do, and fails closed on a line it cannot parse, as a blocker naming the file and line (informed by LESSON-716).
+- [ ] BR-5: `/architect` always writes `architecture.md`, creating a short one when the REQ needs no other design text, and it always holds `## Shared Contracts`. Every value two or more tasks produce or consume gets an entry there. A REQ with no such value writes the heading with `None — no value crosses a task boundary.` An `architecture.md` without the section, from a REQ architected before this change, is a warning, never a blocker.
+- [ ] BR-6: Each task lists the contracts it uses in a `contracts:` frontmatter list. An absent list means the task uses none. `task_lint.py` blocks a task that names a contract missing from the section, including when the section or `architecture.md` is absent.
+- [ ] BR-7: `task-implementer` uses contract values exactly as written in Shared Contracts. A needed value that is not listed is reported back, never invented. The orchestrator then adds the entry to Shared Contracts, commits it as `docs(REQ-xxx): shared contract <name>`, and sets the tasks that use it to cite it, before the next tier starts; the tier check reads the amended section, and Phase 5 reviews the amendment with the rest of the diff. This is not a halt point.
 - [ ] BR-8: After each Phase-4 tier, the orchestrator runs the tier check:
-  - a language-agnostic scan of the string literals in the tier's diff for spelling variants of a listed contract value (a case, separator or plural difference, such as `major` for `Major` or `blocked_reason` for `blocked-reason`), which blocks, plus a list of other suspect literals near a contract's producers and consumers, which is advisory;
+  - a language-agnostic scan of the string literals on the lines the tier's commits added, outside `.adlc/specs/`. A literal is the text between a matching pair of `"`, `'` or backticks on one line. It is a spelling variant of a listed value when the two are not equal but are equal after lowercasing, removing `-`, `_` and spaces, and dropping one trailing `s`, such as `major` for `Major` or `blocked_reason` for `blocked-reason`. A variant blocks, unless the literal is exactly a listed value of any contract. A literal in a file a contract's producer or consumer tasks list, that is no listed value but within an edit distance of 2 of one after the same normalisation, is listed as advisory;
   - the tier's targeted tests together (REQ-743 when present, else the repo's suite).
   A violation is fixed before the next tier starts.
 - [ ] BR-9: The workflow engine runs the same tier check after each serial task group, so the engines stay in parity.
@@ -66,12 +69,14 @@ This REQ does three things:
 
 ## Acceptance Criteria
 
-- [ ] A task set with a dependency cycle, an unknown dependency ID, an uncovered BR and a task missing `repo:` in cross-repo mode makes `task_lint.py` exit 1, naming all four.
+- [ ] A task set with a dependency cycle, an unknown dependency ID, an uncovered BR and a task missing `repo:` in cross-repo mode makes `task_lint.py` exit 1, naming all four (the uncovered BR as a warning).
 - [ ] A clean task set exits 0, and `/validate` on it reports the same mechanical results as `task_lint.py`.
-- [ ] `/architect` on a fixture that initially fails lint fixes the task set and returns only after a clean run, which its transcript shows.
+- [ ] `/architect`'s preflight runs `task_lint.py` before Step 6 and gates on its exit code with at most three runs, which a structural check in `tools/lint-skills` holds; on a fixture that fails lint, `task_lint.py` exits 1 before the fix and 0 after it.
 - [ ] `architecture.md` for a fixture REQ with a shared severity scale contains a Shared Contracts entry with exact values, and both tasks cite it.
 - [ ] A tier whose code writes `"major"` where the contract says `"Major"` fails the tier check before the next tier starts.
-- [ ] A fixture REQ whose task set has only the mechanical defects `task_lint.py` covers passes Phase 3 on its first `/validate` attempt once `/architect` has run the preflight.
+- [ ] A fixture task set whose only defects are ones `task_lint.py` covers exits 0 once the defects it names are fixed, and leaves no mechanical item for `/validate` to fail.
+- [ ] The tier check does not block a literal that is exactly a listed value of another contract (`"major"` when one contract lists `major` and another `Major`), nor any line under `.adlc/specs/`.
+- [ ] `task_lint.py` exits 2 on an unreadable task directory, and exits 1 naming the file and line on an unparseable frontmatter line; on a legacy task set with no `## Shared Contracts` section and no `contracts:` lists, it warns and does not block.
 
 **Success measure (after release, not a merge gate):** across 5 or more REQs measured with REQ-742, the median `validateAttempts.phase3` is 1.
 

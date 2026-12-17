@@ -96,6 +96,13 @@ def _cmd_tests(argv):
     return test_baseline.main(argv)
 
 
+def _cmd_task_lint(argv):
+    """Lazy-import the task lint and delegate to its main() (REQ-746)."""
+    import task_lint  # noqa: E402  (lazy so --version works even if it breaks)
+
+    return task_lint.main(argv)
+
+
 def _cmd_phase(argv):
     """Lazy-import the boundary records and delegate to its main() (REQ-748)."""
     import phase_cmd  # noqa: E402  (lazy so --version works even if it breaks)
@@ -139,6 +146,11 @@ SUBCOMMANDS = {
         "handler": _cmd_tests,
         "help": "test baseline and targeted selection: select | diff | gate --base REF "
                 "[--full] [--state FILE] (REQ-743)",
+    },
+    "task-lint": {
+        "handler": _cmd_task_lint,
+        "help": "mechanical task checks and the Phase-4 tier check: lint --spec FILE | "
+                "tier-check --root DIR --spec FILE --integration-branch BRANCH (REQ-746)",
     },
     "phase": {
         "handler": _cmd_phase,

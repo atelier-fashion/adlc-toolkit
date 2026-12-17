@@ -6,6 +6,9 @@ parent: REQ-xxx
 created: YYYY-MM-DD
 updated: YYYY-MM-DD
 dependencies: []
+contracts: []       # Shared Contracts this task produces or consumes (REQ-746): names from
+                    # the REQ's architecture.md `## Shared Contracts`, as an inline list.
+                    # Empty when the task shares no value with another task.
 # repo: <repo-id>   # REQUIRED in cross-repo projects (see .adlc/config.yml).
                     # One of the ids under `repos:` in .adlc/config.yml.
                     # In single-repo projects, omit or set to the primary repo id.

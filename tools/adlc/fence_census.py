@@ -146,7 +146,7 @@ EXCISED = {
         "before launch, as Step 0 item 4 says for a sprint run; an absent verdict never blocks"),
     "agents/test-auditor.md#1": (
         "an example search, not a step: run `find` yourself with the scope and name filled in"),
-    "validate/SKILL.md#2": (
+    "validate/SKILL.md#3": (
         "the standalone acknowledgement check: inside a pipeline, Phase 5 Step B runs it"),
     "wrapup/SKILL.md#5": _TRANSCRIPT,
     "wrapup/SKILL.md#6": _TRANSCRIPT,
@@ -1363,6 +1363,8 @@ TOOLKIT_SCRIPTS_BY_PATH = {
     "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
     # REQ-747: the rolling base check runs git and the toolkit's own trial-merge partial.
     "tools/adlc/base_check.py": ("tools/adlc/base_check.py", "partials/trial-merge.sh"),
+    # REQ-746: the task lint and the Phase-4 tier check (`git merge-base`, `git diff`).
+    "tools/adlc/task_lint.py": ("tools/adlc/task_lint.py",),
     # REQ-745: the panel router runs git, and reads its YAML subset and the lane check's
     # blocked paths from beside itself.
     "tools/adlc/panel_route.py": ("tools/adlc/panel_route.py", "tools/adlc/harness_yaml.py",

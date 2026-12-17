@@ -327,6 +327,19 @@
       ]
     },
     {
+      "id": "proceed/phase-4-implementation.md#2:d835876a",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "spec",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
       "id": "proceed/phases-6-8-ship.md#1:b05df002",
       "route": "runner",
       "placeholders": [
@@ -1274,7 +1287,18 @@
       ]
     },
     {
-      "id": "architect/SKILL.md#2:614b1b28",
+      "id": "architect/SKILL.md#2:aa965ca4",
+      "route": "runner",
+      "placeholders": [
+        "spec"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "architect/SKILL.md#3:614b1b28",
       "route": "runner",
       "placeholders": [
         "MAPPER_PATHS",
@@ -1443,7 +1467,18 @@
       ]
     },
     {
-      "id": "validate/SKILL.md#2:3c5c4ddc",
+      "id": "validate/SKILL.md#2:09eb8fa4",
+      "route": "runner",
+      "placeholders": [
+        "spec"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "validate/SKILL.md#3:3c5c4ddc",
       "route": "excised",
       "reason": "the standalone acknowledgement check: inside a pipeline, Phase 5 Step B runs it"
     },
