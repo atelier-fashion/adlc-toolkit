@@ -355,8 +355,9 @@ GH_ALLOWED = {
     "record_demo.py": {("api", "user")},
     # pr-merged: the throwaway repo's merged pull requests.
     "quickstart_check.py": {("pr", "list")},
-    # The sandbox's git credential helper.
-    "quickstart_e2e.py": {("auth", "git-credential")},
+    # The sandbox's git credential helper; the operator's merge of a run that stopped at
+    # pr-ready, in the throwaway repo only, whose name must contain e2e (BUG-323).
+    "quickstart_e2e.py": {("auth", "git-credential"), ("pr", "merge")},
 }
 #: Text that spells a gh call without making one, allowed only as this exact string in
 #: this module. The refusal that says no throwaway repo was given advises creating one by

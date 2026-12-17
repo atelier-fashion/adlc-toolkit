@@ -35,11 +35,11 @@ def stream(*events):
 class Forge(object):
     """The ``run(argv, cwd)`` the checks get: canned ``claude``, ``gh`` and ``git`` answers."""
 
-    def __init__(self, plugins=None, prs=None, lessons_on_main=None, specs_on_main=None):
+    def __init__(self, plugins=None, prs=None, lessons_on_origin=None, specs_on_main=None):
         self.plugins = [{"id": PLUGIN, "version": "1.2.3", "enabled": True}] \
             if plugins is None else plugins
         self.prs = [{"number": 7, "headRefName": "feat/" + REQ_DIR}] if prs is None else prs
-        self.lessons_on_main = lessons_on_main
+        self.lessons_on_origin = lessons_on_origin
         self.specs_on_main = specs_on_main or {}
         self.calls = []
 
@@ -51,10 +51,12 @@ class Forge(object):
             assert argv[3:] == ["--repo", REPO, "--state", "merged", "--json",
                                 "number,headRefName"]
             return 0, json.dumps(self.prs), ""
-        if argv[:2] == ["git", "ls-tree"]:
-            if self.lessons_on_main is None:
+        if argv[:2] == ["git", "log"]:
+            assert argv[2:] == ["--remotes=origin", "--name-only", "--format=", "--",
+                                ".adlc/knowledge/lessons"], argv
+            if self.lessons_on_origin is None:
                 return 128, "", "fatal: not a git repository"
-            return 0, "\n".join(self.lessons_on_main), ""
+            return 0, "\n".join(self.lessons_on_origin), ""
         if argv[:2] == ["git", "show"]:
             ref, _, path = argv[2].partition(":")
             assert len(argv) == 3 and ref == "origin/main", argv
@@ -287,14 +289,47 @@ def test_no_entry_counts_anywhere_in_the_last_step_transcript(tmp_path, event):
     assert qc.lesson_or_no_entry(str(tmp_path), mid_line).ok is False
 
 
-def test_a_lesson_merged_to_origin_main_counts(tmp_path):
-    run = Forge(lessons_on_main=[".adlc/knowledge/lessons/LESSON-004-greet.md"])
+def test_a_lesson_on_any_origin_ref_counts(tmp_path):
+    """On origin/main, or on an open close-out branch, whose merge is a person's (BUG-323)."""
+    run = Forge(lessons_on_origin=[".adlc/knowledge/lessons/LESSON-004-greet.md"])
     result = qc.lesson_or_no_entry(str(tmp_path), "merged", run, fetched=True)
-    assert result.ok is True and "origin/main" in result.reason
-    assert run.calls == [["git", "ls-tree", "-r", "--name-only", "origin/main", "--",
+    assert result == qc.Result(qc.LESSON_OR_NO_ENTRY, True, "lesson LESSON-004-greet.md on origin")
+    assert run.calls == [["git", "log", "--remotes=origin", "--name-only", "--format=", "--",
                           ".adlc/knowledge/lessons"]]
-    run = Forge(lessons_on_main=[".adlc/knowledge/lessons/README.md"])
+    run = Forge(lessons_on_origin=[".adlc/knowledge/lessons/README.md"])
     assert qc.lesson_or_no_entry(str(tmp_path), "merged", run, fetched=True).ok is False
+
+
+def test_terminal_tag_reads_the_last_tagged_line_of_the_result_events():
+    """BUG-323: the tag /adlc:proceed's final report leads with, bold or not; across
+    result events the last tagged line wins, and prose that only mentions a tag does not
+    count."""
+    report = "The run is done.\n\n**pr-ready** - PR #1 is open; the merge is yours."
+    assert qc.terminal_tag(stream({"type": "result", "result": report})) == qc.PR_READY
+    assert qc.terminal_tag(stream({"type": "result", "result": "__merged__ PR #1"})) == "merged"
+    assert qc.terminal_tag(stream({"type": "result", "result": report},
+                                  {"type": "result", "result": "blocked: a gate"})) == "blocked"
+    for text in ("it is pr-ready now", "pr-readyish", "merged-ish"):
+        assert qc.terminal_tag(stream({"type": "result", "result": text})) is None, text
+    said = {"type": "assistant", "message": {"content": [{"type": "text", "text": report}]}}
+    assert qc.terminal_tag(stream(said)) is None, "only the final report counts"
+    assert qc.terminal_tag("") is None and qc.terminal_tag(report) is None
+
+
+def test_open_pr_finds_the_open_pr_from_a_branch_naming_the_req(tmp_path):
+    prs = [{"number": 4, "headRefName": "feat/REQ-0010-other"},
+           {"number": 5, "headRefName": "feat/" + REQ_DIR}]
+    calls = []
+
+    def run(argv, cwd):
+        calls.append(list(argv))
+        return 0, json.dumps(prs), ""
+    assert qc.open_pr(run, str(tmp_path), REPO, "REQ-001") == (5, None)
+    assert calls == [["gh", "pr", "list", "--repo", REPO, "--state", "open", "--json",
+                      "number,headRefName"]]
+    assert qc.open_pr(run, str(tmp_path), REPO, "REQ-002")[0] is None
+    assert qc.open_pr(run, str(tmp_path), REPO, None)[0] is None
+    assert qc.open_pr(lambda a, c: (1, "", "boom"), str(tmp_path), REPO, "REQ-001")[0] is None
 
 
 #: The reason every check that reads origin/main gives when the driver's fetch failed.
@@ -315,7 +350,7 @@ def test_a_failed_fetch_fails_each_read_of_origin_main_and_reads_no_stale_ref(tm
 
     # lesson-or-no-entry: with no lesson on disk, one only on origin/main cannot be seen.
     os.remove(os.path.join(project, ".adlc", "knowledge", "lessons", "LESSON-001-greet.md"))
-    forge = Forge(lessons_on_main=[".adlc/knowledge/lessons/LESSON-004-greet.md"])
+    forge = Forge(lessons_on_origin=[".adlc/knowledge/lessons/LESSON-004-greet.md"])
     for fetched in (False, None):
         kwargs = {} if fetched is None else {"fetched": fetched}
         result = qc.lesson_or_no_entry(project, "merged", forge, **kwargs)

@@ -39,7 +39,9 @@ Do these in order. `X.Y.Z` is the new version throughout.
    this gate. An offline run cannot exit 0, because its model and GitHub checks skip.
    Exit 1 is a failure. Those checks need network, `gh` auth and model calls, so the
    script is not part of the default test run. Run it with model access and a throwaway
-   repo whose name contains `e2e`, then delete the repo:
+   repo whose name contains `e2e`, then delete the repo. A throwaway repo serves one run:
+   the gate refuses one that already holds an earlier run's `.adlc/` scaffold, so a re-run
+   needs a new repo:
 
    ```bash
    sh tools/adlc/tests/e2e/plugin-sandbox.sh --with-model --throwaway-repo OWNER/adlc-e2e-YYYYMMDD --keep

@@ -114,9 +114,13 @@ It prints one `PASS`, `FAIL` or `SKIPPED` line per check, then a summary line:
   after a fetch, says `lane: "lite"` and has no `lane_escalated`. A REQ that
   `/adlc:proceed` escalated to the full lane fails it;
 - `pr-merged`: `gh pr list --state merged` on the throwaway repo shows a pull request
-  from a branch that names the run's REQ id;
-- `lesson-or-no-entry`: a `LESSON-*.md` under `.adlc/knowledge/lessons/`, or the
-  `NO_ENTRY:` line `/adlc:wrapup` gives when it writes no lesson.
+  from a branch that names the run's REQ id. The pipeline's merge is a person's
+  decision (BUG-313), so `/adlc:proceed` may stop at `pr-ready` with the PR open. The
+  driver then acts as the operator: it merges that PR and runs `/adlc:wrapup <REQ>`
+  (BUG-323). A PR left open by any other stop fails, naming the run's terminal tag;
+- `lesson-or-no-entry`: a `LESSON-*.md` under `.adlc/knowledge/lessons/` or on any ref
+  of `origin` (a close-out PR whose merge waits on a person keeps its lesson on its
+  branch), or the `NO_ENTRY:` line `/adlc:wrapup` gives when it writes no lesson.
 
 The last five are the outcomes REQ-672 BR-9 names. Each reads the disk or the forge,
 never the model's wording, and a check that cannot establish its outcome fails.

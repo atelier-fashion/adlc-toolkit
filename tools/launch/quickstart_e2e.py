@@ -407,10 +407,13 @@ class Driver(object):
     def __init__(self, opts, steps, sandbox, children, scrub, show):
         self.opts, self.steps, self.children, self.scrub, self.show = (
             opts, steps, children, scrub, show)
-        self.cwd = os.path.join(sandbox, "work")
+        self.cwd = self.work = os.path.join(sandbox, "work")
         self.session = None
-        self.transcript = ""  # the last step's stream-json output, which lesson-or-no-entry reads
+        # The last step's stream-json output, then the operator's wrapup's when one ran:
+        # what lesson-or-no-entry reads.
+        self.transcript = ""
         self.precondition = None
+        self.operator = None  # how the run's PR was merged, when the driver merged it
 
     def run(self, progress):
         total = len(self.steps)
@@ -460,6 +463,38 @@ class Driver(object):
         self.show("> " + prompt)
         return self.turn(number, prompt, None, budget)
 
+    def close_out(self, progress):
+        """BUG-323: act as the operator after a ``pr-ready`` stop.
+
+        The pipeline's own merge is in the deny tier (BUG-313), Claude Code's ask list,
+        which an unattended session cannot confirm. A run that stops at ``pr-ready`` with
+        its PR open has done its part, so the driver merges the PR as the operator would,
+        then runs the close-out the merge owner owes, ``/adlc:wrapup <REQ>``. Any other
+        stop, or no open PR, is left for the checks to judge. Returns a reason when the
+        operator's own step failed, else None.
+        """
+        if qc.terminal_tag(self.transcript) != qc.PR_READY:
+            return None
+        names = qc.req_dirs(self.cwd)
+        if len(names) != 1:
+            return None
+        req = qc.req_id(names[0])
+        number, _why = qc.open_pr(self.children.run, self.cwd, self.opts.throwaway_repo, req)
+        if number is None:
+            return None
+        progress("pr-ready: merging PR #%s as the operator, then /adlc:wrapup %s" % (number, req))
+        argv = ["gh", "pr", "merge", str(number), "--repo", self.opts.throwaway_repo,
+                "--squash", "--delete-branch"]
+        code, out, err = self.children.run(argv, self.work, tag="operator-merge")
+        if code != 0:
+            return "the operator's merge of PR #%s failed: %s" % (number, self.scrub(
+                qc._failed(argv, code, err or out)))
+        self.operator = "pr-ready, then merged by the driver as the operator"
+        self.show("> /adlc:wrapup %s" % req)
+        why = self.turn(len(self.steps) + 1, "/adlc:wrapup %s" % req, None,
+                        self.opts.pipeline_budget_usd)
+        return ("the operator's /adlc:wrapup %s %s" % (req, why)) if why else None
+
     def change_dir(self, target):
         folder = os.path.normpath(os.path.join(self.cwd, target))
         if not os.path.isdir(folder):
@@ -494,6 +529,8 @@ class Driver(object):
         self.session = session
         if number == len(self.steps):
             self.transcript = stream
+        elif number > len(self.steps):     # the operator's wrapup (BUG-323)
+            self.transcript += stream
         result = qc.result_event(stream)
         text = result.get("result") if result else None
         if isinstance(text, str) and text.strip():
@@ -541,6 +578,10 @@ def run_checks(opts, steps, root, sandbox, environ, stdout, stderr):
 
     driver = Driver(opts, steps, sandbox, children, scrub, show if opts.demo else lambda _: None)
     ran = driver.run((lambda _: None) if opts.demo else progress)
+    if ran.ok:
+        why = driver.close_out((lambda _: None) if opts.demo else progress)
+        if why:
+            ran = qc.Result(STEPS, False, why)
     precondition = driver.precondition or qc.Result(
         qc.SETUP_PUSHED, None, "the run stopped before the last step")
     # What /adlc:proceed merged is on origin/main: a lesson, which lesson-or-no-entry
@@ -552,6 +593,12 @@ def run_checks(opts, steps, root, sandbox, environ, stdout, stderr):
     if plugin_id is None:
         outcomes[0] = qc.Result(qc.PLUGIN_INSTALLED, False, "the page has no plugin install "
                                 "step naming the plugin to look for")
+    merged = outcomes[3]
+    if merged.ok and driver.operator:
+        outcomes[3] = qc.Result(merged.name, True, "%s (%s)" % (merged.reason, driver.operator))
+    elif not merged.ok:
+        outcomes[3] = qc.Result(merged.name, False, "%s (terminal: %s)" % (
+            merged.reason, qc.terminal_tag(driver.transcript) or "none"))
     return [qc.Result(r.name, r.ok, scrub(r.reason)) for r in [ran, precondition] + outcomes]
 
 
