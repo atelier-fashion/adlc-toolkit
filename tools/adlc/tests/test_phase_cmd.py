@@ -624,3 +624,18 @@ def test_runs_installed_lessons_engine(tmp_path, monkeypatch, capsys):
 def test_misplaced_options_refused_before_any_read(argv):
     """The checks read argv alone, so a replay and a first call refuse alike."""
     assert phase_cmd.main(argv) == 2
+
+
+def test_a_missing_state_writer_is_exit_1(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(phase_cmd, "_RUN_OUTCOME", None)
+    monkeypatch.setattr(phase_cmd, "_state_writer_root", lambda: str(tmp_path / "no-toolkit"))
+    assert phase_cmd.main(["start", "1", "--state", str(tmp_path / "s.json")]) == 1
+    assert "cannot load the state writer" in capsys.readouterr().err
+    monkeypatch.setattr(phase_cmd, "_RUN_OUTCOME", None)
+
+
+def test_end_8_names_a_missing_outcome_copy(tmp_path, capsys):
+    wt, pp = make_run(tmp_path)
+    _at(wt, 8)
+    assert phase_cmd.main(["end", "8", "--state", wt, "--outcome-state", str(tmp_path / "none.json")]) == 1
+    assert "the primary-path copy" in capsys.readouterr().err

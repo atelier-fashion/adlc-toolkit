@@ -111,6 +111,13 @@ def _toolkit_root():
     return toolkit_root.toolkit_root()
 
 
+def _state_writer_root():
+    """The root ``run_outcome.py`` is loaded from: this CLI's own, as ``_toolkit_root``."""
+    import toolkit_root  # noqa: E402
+
+    return toolkit_root.toolkit_root()
+
+
 _RUN_OUTCOME = None
 
 
@@ -119,11 +126,14 @@ def _run_outcome_module():
     the one writer of a ``pipeline-state.json`` layout (ADR-1)."""
     global _RUN_OUTCOME
     if _RUN_OUTCOME is None:
-        path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-            os.path.realpath(__file__)))), "tools", "delegate", "run_outcome.py")
-        spec = importlib.util.spec_from_file_location("adlc_phase_run_outcome", path)
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        try:
+            path = os.path.join(_state_writer_root(), "tools", "delegate", "run_outcome.py")
+            spec = importlib.util.spec_from_file_location("adlc_phase_run_outcome", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception as exc:  # noqa: BLE001 — any load failure is the documented exit 1
+            raise StateError(f"adlc phase: cannot load the state writer run_outcome.py from "
+                             f"the installed toolkit: {exc}") from exc
         _RUN_OUTCOME = module
     return _RUN_OUTCOME
 
@@ -135,12 +145,17 @@ def not_found_line(path):
             "`.adlc/specs/REQ-xxx-<slug>/pipeline-state.json` in the primary worktree)")
 
 
-def read_state(path, missing_ok=False):
+def read_state(path, missing_ok=False, outcome=False):
     ro = _run_outcome_module()
     try:
         return ro.read_state(path, missing_ok=missing_ok)
     except ro.RunOutcomeError as exc:
         if not os.path.exists(path):
+            if outcome:
+                raise StateError(
+                    f"adlc phase: state file not found: {path} (the primary-path copy, which "
+                    "Step 0 item 7's lessons fence creates and R4 fills; run `carry` first, and "
+                    "check --outcome-state)") from exc
             raise StateError(not_found_line(path)) from exc
         raise StateError(f"adlc phase: {exc}") from exc
 
@@ -366,7 +381,7 @@ def _end_terminal_record(opts, run_state, outcome):
     it; this call writes each of its five fields only where it is missing, so a partial
     record is completed and a whole one is left byte for byte (BUG-193, LESSON-719). The
     gate is the run file's, the copy the Gate Protocol keeps."""
-    state = read_state(outcome)
+    state = read_state(outcome, outcome=True)
     gate_state = run_state if "currentPhase" in run_state else state
     repos = state.get("repos")
     if not isinstance(repos, dict):
