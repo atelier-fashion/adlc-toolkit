@@ -1,7 +1,7 @@
 ---
 id: REQ-748
 title: "One `adlc phase` call per phase boundary writes the gate, the history entry, that phase's run-outcome record and its lessons line, instead of a separate fence for each"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
 updated: 2026-12-17
