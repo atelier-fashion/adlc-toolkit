@@ -143,6 +143,25 @@ correctness always kept). After the pass-1 fix, a `reroute` leaf per repo adds i
 dispatched members to the Step D fan-out for that repo, whether or not `fixedPairs` names
 them. The PR-body leaf gets the `pr-section` text.
 
+Added at Phase 5 (Step C and Step D of this REQ's own review):
+
+- **Every fix pass re-routes.** After the pass-1 fix, the pass-2 fix and a full-suite-gate fix,
+  `runPanelReroute` runs per repo with a skip left, `dispatchRerouted` runs each reviewer it
+  flips over the whole diff, and one `panel-ran` leaf per repo runs `ran` for the reviewers
+  that returned. An untrusted re-route records with `record-all --rerouted`, which keeps the
+  Step A skips on record as re-routed dispatches.
+- **Late findings hold (ADR-6).** A blocking finding from a reviewer dispatched after the
+  pass-2 fix or the gate fix holds the REQ as `blocked` / `panel-route`, its detail lines
+  prefixed `late: `; the gate's late findings are recorded with `recordVerify` first.
+- **Phase 6.** The PR leaf runs `check` per repo beside the other binding checks and puts
+  `pr-section` under `## Verify`; `panelHold` holds a refused or unreported check as
+  `blocked` / `panel-route`. Repo records (id, branch, worktree) are validated before any
+  panel fence is built; an invalid one records the whole panel.
+
+The engine verbs grew with them: `ran --state S --repo-id ID --agent A...` records that a
+re-routed reviewer ran, and `check` also refuses a re-routed reviewer with no `ran`, a dirty
+work tree, an ambiguous base and a failed base router.
+
 ## Key decisions
 
 - **ADR-1: one engine owns routing and the record.** The rules, the record and the replay
@@ -155,7 +174,32 @@ them. The PR-body leaf gets the `pr-section` text.
   copy. A consumer project, whose tree holds no router, is never affected.
 - **ADR-4: fail toward dispatch.** Every error path (no base router, unparseable config,
   unreadable diff, an untrusted leaf result) dispatches the whole panel. A skip happens only
-  on a successful, recorded route.
+  on a successful, recorded route. *Amended at Phase 5:* two more inputs fail toward
+  dispatch. A work tree with uncommitted or untracked changes routes everyone and the check
+  refuses it, because the router reads the committed tree and a fix left uncommitted would
+  otherwise never be routed; the toolkit's own run files under `.adlc/specs/*/`
+  (`pipeline-state.json`, `arbiter-*`, `adversary-*`, `innovate-*` json) and `.adlc/.session/`
+  do not count, because the pipeline rewrites them during the run. A `--base` that does not
+  resolve to one ref (a local branch or tag shadowing `origin/<branch>`) routes everyone, so a
+  look-alike ref cannot stand in for the base the rules are read from. The re-entry guard for
+  the base hop is a namespace global, not an inherited environment variable.
+- **ADR-5: a re-routed reviewer counts once it has run.** `reroute` records the flip, but the
+  router cannot see a dispatch, so the caller attests it with `ran` after the reviewer
+  returns, and `check` refuses a re-routed entry without it. In the workflow engine the
+  attestation is the engine's own (it passes only reviewers whose leaf returned a result); in
+  `/proceed` it is the model's, which `check` holds to the claim but cannot verify. No rewrite
+  of a repo's entries (`route`, `record-all`) erases a re-route or its `ran` state, and a
+  re-route is never undone.
+- **ADR-6: a blocking finding after the last fix pass holds the workflow engine; `/proceed`
+  fixes it.** BR-10 dispatches a re-routed reviewer after every fix pass, including the pass-2
+  fix and a full-suite-gate fix. In `/proceed` its blocking finding is fixed in one more fix
+  pass, re-routed like any other, because a person is present to stop a loop. The workflow
+  engine runs unattended and its fix loop is bounded at pass 2, so it holds the REQ as
+  `blocked` / `panel-route` (detail lines prefixed `late: `) instead of starting a third pass.
+  The hold has no answer site, like the other Phase-6 holds: fix what the detail names in the
+  worktree and run the REQ again. The two engines therefore differ on purpose here, and both
+  fail closed. The same reason token covers the Phase-6 check's hold; its detail lines
+  (`panel check: …` versus `late: …`) tell them apart.
 
 ## Lessons applied
 

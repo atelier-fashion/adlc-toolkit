@@ -5,49 +5,55 @@ Decides, from the diff alone, which Phase-5 reviewers run, and is the one writer
 ``verify.panel`` in the primary-path ``pipeline-state.json``. The model never decides a
 skip (BR-1): the pipeline text runs a fence and dispatches what this prints::
 
-    python3 -E tools/adlc/panel_route.py route    --root W --base REV --state S --repo-id ID
-                                                  [--touched-repos N] [--candidate-dim DIM]...
-                                                  [--inline] [--json]
-    python3 -E tools/adlc/panel_route.py record-all --state S --repo-id ID --reason TEXT [--inline]
-                                                  [--rerouted]
-    python3 -E tools/adlc/panel_route.py reroute  --root W --base REV --state S --repo-id ID
-                                                  [--touched-repos N] [--inline] [--json]
-    python3 -E tools/adlc/panel_route.py check    --root W --base REV --state S --repo-id ID
-                                                  [--touched-repos N]
-    python3 -E tools/adlc/panel_route.py ran      --state S --repo-id ID --agent A [--agent A]...
-    python3 -E tools/adlc/panel_route.py pr-section --state S
-    python3 -E tools/adlc/panel_route.py replay   --panel F --root R --base REV --head REV
+    panel_route.py route      --root WT --base REV --state FILE --repo-id ID
+                              [--touched-repos N] [--candidate-dim DIM]...
+                              [--inline] [--json]
+    panel_route.py record-all --state FILE --repo-id ID --reason TEXT
+                              [--inline] [--rerouted]
+    panel_route.py reroute    --root WT --base REV --state FILE --repo-id ID
+                              [--touched-repos N] [--candidate-dim DIM]...
+                              [--inline] [--json]
+    panel_route.py check      --root WT --base REV --state FILE --repo-id ID
+                              [--touched-repos N] [--candidate-dim DIM]...
+    panel_route.py ran        --state FILE --repo-id ID --agent AGENT [--agent AGENT]...
+    panel_route.py pr-section --state FILE
+    panel_route.py replay     --panel FILE... --root R --base REV --head REV
 
-``route`` routes ``merge-base(REV, HEAD)..HEAD`` of ``W``, replaces the repo's six
+(each run as ``python3 -E tools/adlc/panel_route.py``).
+
+``route`` routes ``merge-base(REV, HEAD)..HEAD`` of ``WT``, replaces the repo's six
 ``verify.panel`` entries in one atomic write, then prints one line per member in panel
 order: ``dispatch <agent> <model>`` or ``skip <agent> <rule>: <reason>`` (``--json``: one
 object line instead). Exit 0 on a route, 2 on a usage or I/O error, with nothing written:
 the caller then runs ``record-all``, which writes the whole panel dispatched.
 
 ``reroute`` turns every recorded skip the current diff now routes to into a dispatch
-(``rerouted: true``), never the reverse; ``ran`` records that a rerouted reviewer was
-dispatched (``ran: true``). ``check`` writes nothing and exits 1 with one line per problem:
-uncommitted changes in the work tree, an ambiguous base, a stale skip
+(``rerouted: true``), never the reverse; with nothing recorded for the repo it routes
+afresh and marks each routable reviewer it dispatches ``rerouted: true``. A rewrite
+(``route``, ``record-all``) never erases a ``rerouted`` mark or its ``ran``. ``ran``
+records that a re-routed reviewer ran (``ran: true``), an attestation the caller makes.
+``check`` writes nothing and exits 1 with one line per problem: uncommitted changes in the
+work tree (files the pipeline writes do not count), an ambiguous base, a stale skip
 (``panel check: <repo> <agent> skipped by <rule> no longer holds``) or a rerouted reviewer
-not recorded as run.
-``replay`` routes a recorded panel run's diff and lists each upheld finding raised only
-by skipped reviewers (``lost …``, exit 1), then each rule's fire count (BR-13).
+not recorded as run. ``replay`` routes a recorded panel run's diff and lists each upheld
+finding raised only by skipped reviewers (``lost …``, exit 1), then each rule's fire count
+(BR-13).
 
 Fail toward dispatch (ADR-4): an unclassified path, a change to ``.adlc/config.yml`` or a
 ``.gitattributes``, an empty diff, uncommitted changes in the work tree, an ambiguous base,
 a config that does not parse, a git read that fails or anything nobody planned for
-dispatches every reviewer. reflector and
-correctness-reviewer are never routable (BR-2).
+dispatches every reviewer. reflector and correctness-reviewer are never routable (BR-2).
 
 Where the code and inputs come from (BR-9, LESSON-718): the fence runs the installed
 toolkit's copy. When the tree under review is itself a toolkit (``HEAD`` holds this file),
 the installed copy executes the router as committed at ``--base`` instead (one hop: the
 ``_ADLC_BASE_LOADED`` global it is handed stops a second; ``ADLC_PANEL_ROUTE_BASE_LOADED=1``
 is set only while it runs, for a base copy that knows only that), and a base without a
-router, or one that fails, prints nothing or returns no exit code, dispatches everyone. ``harness_yaml`` and ``lane_check`` are loaded by path from the
-installed copy's directory, never from ``sys.path``; ``.adlc/config.yml`` and
-``.gitattributes`` are read at the base revision, never from the worktree. Standard
-library only; every git call is a list argv with ``-C <root>``, never a shell.
+router, or one that fails, prints nothing or returns no exit code, dispatches everyone.
+``harness_yaml`` and ``lane_check`` are loaded by path from the installed copy's
+directory, never from ``sys.path``; ``.adlc/config.yml`` and ``.gitattributes`` are read
+at the base revision, never from the worktree. Standard library only; every git call is a
+list argv with ``-C <root>``, never a shell.
 """
 
 import argparse
@@ -112,9 +118,10 @@ BUILD_FILES = ("cmakelists.txt",)
 EXTRA_DEPENDENCY_FILES = ("*requirements*.txt", "*constraints*.txt")
 #: Directories whose files a package tool installs from (``pip -r requirements/dev.txt``).
 DEPENDENCY_DIRS = ("requirements", "constraints")
-INSTRUCTION_FILES = ("agents.md", "claude.md", "gemini.md")
-#: Markdown under these directories is read by a harness as instructions, never prose.
-HARNESS_DIRS = (".claude", ".codex", ".gemini", ".github", ".cursor", ".agents")
+INSTRUCTION_FILES = ("agents.md", "agents.override.md", "claude.md", "gemini.md")
+#: Markdown under these directories, at any depth, is read by a harness as instructions
+#: (``commands/`` holds slash-command prompts), never prose.
+HARNESS_DIRS = (".claude", ".codex", ".gemini", ".github", ".cursor", ".agents", "commands")
 #: Markdown an agent reads as project context (matched lower-cased): never prose.
 CONTEXT_FILES = (".adlc/ethos.md",)
 CONTEXT_PREFIXES = (".adlc/context/", ".adlc/knowledge/", "partials/")
@@ -150,7 +157,9 @@ GENERATED_ATTRS = ("linguist-generated", "linguist-vendored")
 _QUOTE_RE = re.compile(r"^[ \t]*>[ ]?")
 _LIST_MARK_RE = re.compile(r"^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+")
 _FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
-_CTRL_RE = re.compile(r"[\x00-\x1f\x7f]")
+#: A control character (C0, DEL, C1) or a Unicode line/paragraph separator: anything that
+#: could break or fake a printed line (P10, D2).
+_CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
 _ZERO_RE = re.compile(r"^0+$")
@@ -170,9 +179,10 @@ def _now():
 
 
 def _esc(text):
-    """``text`` with every control character written as ``\\xNN``: a path or reason never
-    breaks a printed line (P10)."""
-    return _CTRL_RE.sub(lambda m: "\\x%02x" % ord(m.group()), str(text))
+    """``text`` with every :data:`_CTRL_RE` character written as ``\\xNN`` (``\\uNNNN``
+    above U+00FF): a path or reason never breaks a printed line (P10)."""
+    return _CTRL_RE.sub(lambda m: ("\\x%02x" if ord(m.group()) <= 0xff else "\\u%04x")
+                        % ord(m.group()), str(text))
 
 
 def _say(line):
@@ -317,14 +327,62 @@ def resolve_base(root, ref):
 DIRTY_REASON = "uncommitted changes in the work tree (commit before routing)"
 
 
-def work_tree_problem(root):
-    """``None`` when ``git status`` sees nothing to commit (ignored files do not count),
-    else the ``panel check`` problem text."""
-    rc, out, err = _git(root, "status", "--porcelain", "-z", "--untracked-files=all")
+#: Files the pipeline itself writes while a REQ runs (D1): never "uncommitted changes".
+#: Matched case-sensitively against the repo-relative path (the toolkit writes these
+#: names); ``*`` is one path segment.
+PIPELINE_OWNED = (".adlc/specs/*/pipeline-state.json", ".adlc/specs/*/arbiter-*.json",
+                  ".adlc/specs/*/adversary-*.json", ".adlc/specs/*/innovate-*.json")
+PIPELINE_OWNED_DIRS = (".adlc/.session/",)
+
+
+def _state_relpath(root, state):
+    """``state``'s path relative to ``root`` when it lies under it, else ``None``."""
+    if not state:
+        return None
+    rel = os.path.relpath(os.path.realpath(os.path.abspath(state)), root)
+    if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep) \
+            or os.path.isabs(rel):
+        return None
+    return rel.replace(os.sep, "/")
+
+
+def pipeline_owned(path, state_rel=None):
+    """True for a path the pipeline writes (:data:`PIPELINE_OWNED`, ``.adlc/.session/**``
+    and the ``--state`` file itself), which the dirty-tree test ignores (D1)."""
+    if path == state_rel or path.startswith(PIPELINE_OWNED_DIRS):
+        return True
+    segs = path.split("/")
+    for pattern in PIPELINE_OWNED:
+        want = pattern.split("/")
+        if len(segs) == len(want) and all(fnmatch.fnmatchcase(s, w) and (w != "*" or s)
+                                          for s, w in zip(segs, want)):
+            return True
+    return False
+
+
+def work_tree_problem(root, state=None):
+    """``None`` when ``git status`` sees nothing to commit (ignored files and the files
+    :func:`pipeline_owned` names do not count), else the ``panel check`` problem text."""
+    rc, out, err = _git(root, "status", "--porcelain", "-z", "--no-renames",
+                        "--untracked-files=all")
     if rc != 0:
         return "the work tree status could not be read (%s)" % (err.strip().splitlines() or
                                                                    ["git exit %d" % rc])[-1]
-    return "the work tree has uncommitted changes" if out.strip(b"\0") else None
+    state_rel = _state_relpath(root, state)
+    toks = [t for t in out.split(b"\0")]
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        i += 1
+        if not tok:
+            continue
+        paths = [tok[3:]]
+        if tok[:1] in (b"R", b"C") or tok[1:2] in (b"R", b"C"):
+            paths.append(toks[i] if i < len(toks) else b"")  # the record's source path
+            i += 1
+        if len(tok) < 4 or not all(p and pipeline_owned(_text(p), state_rel) for p in paths):
+            return "the work tree has uncommitted changes"
+    return None
 
 
 def merge_base(root, a, b):
@@ -905,7 +963,39 @@ def panel_of(state):
     return list(((state.get("verify") or {}).get("panel")) or [])
 
 
-def set_repo_entries(state, repo, entries):
+def mine_of(state, repo):
+    """``repo``'s entries whose ``agent`` is a panel member; any other entry is ignored by
+    every reader (D6)."""
+    return [e for e in panel_of(state)
+            if e.get("repo") == repo and isinstance(e.get("agent"), str) and e["agent"] in PANEL]
+
+
+def carry_reroutes(old, entries, inline=False):
+    """D3: a rewrite never erases a re-route obligation. Each new entry whose agent was
+    ``rerouted: true`` in ``old`` keeps ``rerouted`` and ``ran`` as they were, and stays
+    dispatched even when the new route would skip it (a reroute is never undone)."""
+    was = {e["agent"]: e for e in old if e.get("rerouted") is True}
+    for e in entries:
+        prior = was.get(e["agent"])
+        if prior is None:
+            continue
+        if e["status"] == "skipped":
+            e["status"] = "dispatched"
+            e.pop("rule", None)
+            e.pop("reason", None)
+            e["model"] = agent_model(e["agent"], inline)
+        e["rerouted"] = True
+        if "ran" in prior:
+            e["ran"] = prior["ran"]
+        else:
+            e.pop("ran", None)
+    return entries
+
+
+def set_repo_entries(state, repo, entries, inline=False):
+    """Replace ``repo``'s entries with ``entries``, carrying every re-route obligation
+    (:func:`carry_reroutes`)."""
+    carry_reroutes(mine_of(state, repo), entries, inline)
     verify = state.get("verify")
     if not isinstance(verify, dict):
         verify = {}
@@ -921,6 +1011,8 @@ def agent_model(agent, inline=False):
     it has none, ``inline`` for a checklist run inline (BR-8)."""
     if inline:
         return "inline"
+    if agent not in PANEL:
+        return "inherit"  # D6: never a path built from a name the panel does not hold
     if agent not in _MODEL_CACHE:
         model = "inherit"
         try:
@@ -979,7 +1071,7 @@ def preflight(args):
     base_sha, ambiguous = resolve_base(root, args.base)
     resolve(root, "HEAD", "HEAD")
     problems, reasons = [], []
-    dirty = work_tree_problem(root)
+    dirty = work_tree_problem(root, getattr(args, "state", None))
     if dirty:
         problems.append(dirty)
         reasons.append(DIRTY_REASON if dirty.endswith("uncommitted changes") else dirty)
@@ -1010,10 +1102,15 @@ def _write(path, state):
         raise UsageError("the state file could not be written: %s" % exc)
 
 
-def _record_route(args, route, state):
-    """Replace the repo's entries with ``route`` and write the state; the entries."""
+def _record_route(args, route, state, rerouted=False):
+    """Replace the repo's entries with ``route`` and write the state; the entries. With
+    ``rerouted``, every routable reviewer it dispatches is marked ``rerouted: true`` (D4)."""
     entries = entries_for(route, args.repo_id, args.inline)
-    set_repo_entries(state, args.repo_id, entries)
+    if rerouted:
+        for e in entries:
+            if e["status"] == "dispatched" and e["agent"] in ROUTABLE:
+                e["rerouted"] = True
+    set_repo_entries(state, args.repo_id, entries, args.inline)
     _write(args.state, state)
     _warn(route.notes)
     if route.everyone:
@@ -1035,7 +1132,7 @@ def cmd_route(args, forced=None):
 
 def cmd_record_all(args):
     state = read_state(args.state)
-    mine = [e for e in panel_of(state) if e.get("repo") == args.repo_id]
+    mine = mine_of(state, args.repo_id)
     if getattr(args, "rerouted", False) and mine:
         # Contract item 4: a reroute that failed. Every recorded skip is dispatched and
         # marked rerouted (its rule and reason kept); every other entry stays as it is.
@@ -1049,7 +1146,8 @@ def cmd_record_all(args):
         state["verify"]["panel"] = panel_of(state)
     else:
         set_repo_entries(state, args.repo_id,
-                         entries_for(Route.all(args.reason), args.repo_id, args.inline))
+                         entries_for(Route.all(args.reason), args.repo_id, args.inline),
+                         args.inline)
     _write(args.state, state)
     _say("panel route: %s whole panel dispatched (%s)" % (args.repo_id, args.reason))
     return EXIT_OK
@@ -1059,20 +1157,33 @@ def cmd_reroute(args, forced=None):
     _, route = _routing(args, forced)
     state = read_state(args.state)
     entries = panel_of(state)
-    mine = [e for e in entries if e.get("repo") == args.repo_id]
+    mine = mine_of(state, args.repo_id)
     if not mine:
-        # P20: nothing was recorded for this repo, so route it afresh and record that.
+        # P20/D4: nothing was recorded for this repo, so route it afresh and record that;
+        # each routable reviewer it dispatches is a re-route (rerouted: true), which `ran`
+        # and `check` then cover. Only those are printed, as for any reroute.
         _warn(["panel route: no verify.panel entries for %s: routed afresh" % args.repo_id])
-        fresh = _record_route(args, route, state)
-        if args.json:
-            print(json.dumps({"repo": args.repo_id,
-                              "dispatch": [e["agent"] for e in fresh
-                                           if e["status"] == "dispatched"
-                                           and e["agent"] in ROUTABLE]}))
-        else:
-            for e in fresh:
-                _say(_line(e))
-        return EXIT_OK
+        fresh = _record_route(args, route, state, rerouted=True)
+        flipped = [e for e in fresh if e.get("rerouted") is True]
+    else:
+        flipped = _flip(args, route, state, entries, mine)
+        _warn(route.notes)
+        if route.everyone:
+            _warn(["panel route: %s whole panel dispatched (%s)"
+                   % (args.repo_id, route.everyone)])
+    if args.json:
+        print(json.dumps({"repo": args.repo_id, "dispatch": [e["agent"] for e in flipped]}))
+    elif flipped:
+        for e in flipped:
+            _say("dispatch %s %s" % (e["agent"], e["model"]))
+    else:
+        print("reroute: none")
+    return EXIT_OK
+
+
+def _flip(args, route, state, entries, mine):
+    """Dispatch (``rerouted: true``) each of ``mine``'s skips ``route`` no longer allows;
+    write the state when one flips. The flipped entries."""
     flipped = []
     at = _now()
     for e in mine:
@@ -1088,24 +1199,13 @@ def cmd_reroute(args, forced=None):
     if flipped:
         state["verify"]["panel"] = entries
         _write(args.state, state)
-    _warn(route.notes)
-    if route.everyone:
-        _warn(["panel route: %s whole panel dispatched (%s)" % (args.repo_id, route.everyone)])
-    if args.json:
-        print(json.dumps({"repo": args.repo_id, "dispatch": [e["agent"] for e in flipped]}))
-    elif flipped:
-        for e in flipped:
-            _say("dispatch %s %s" % (e["agent"], e["model"]))
-    else:
-        print("reroute: none")
-    return EXIT_OK
+    return flipped
 
 
 def not_run_lines(state, repo):
     """Contract item 2: a rerouted entry nobody recorded as run (``ran``)."""
-    return ["panel check: %s %s rerouted but not recorded as run" % (repo, e.get("agent"))
-            for e in panel_of(state) if e.get("repo") == repo and e.get("rerouted")
-            and e.get("ran") is not True]
+    return ["panel check: %s %s rerouted but not recorded as run" % (repo, e["agent"])
+            for e in mine_of(state, repo) if e.get("rerouted") and e.get("ran") is not True]
 
 
 def cmd_check(args, forced=None):
@@ -1113,9 +1213,9 @@ def cmd_check(args, forced=None):
     state = read_state(args.state)
     lines = ["panel check: %s %s" % (args.repo_id, p) for p in route.problems]
     lines += ["panel check: %s %s skipped by %s no longer holds"
-              % (args.repo_id, e.get("agent"), e.get("rule"))
-              for e in panel_of(state) if e.get("repo") == args.repo_id
-              and e.get("status") == "skipped" and e.get("agent") not in route.skips]
+              % (args.repo_id, e["agent"], e.get("rule"))
+              for e in mine_of(state, args.repo_id)
+              if e.get("status") == "skipped" and e["agent"] not in route.skips]
     if not globals().get(BASE_LOADED_GLOBAL):
         # A base-loaded copy leaves this to the installed copy that ran it (base_hop).
         lines += not_run_lines(state, args.repo_id)
@@ -1131,7 +1231,7 @@ def cmd_ran(args):
     """Contract item 1: record that each named rerouted reviewer was dispatched."""
     state = read_state(args.state)
     agents = list(dict.fromkeys(args.agent))
-    mine = [e for e in panel_of(state) if e.get("repo") == args.repo_id and e.get("rerouted")]
+    mine = [e for e in mine_of(state, args.repo_id) if e.get("rerouted")]
     missing = [a for a in agents if not any(e.get("agent") == a for e in mine)]
     if missing:
         _warn(["panel route: %s %s was not rerouted" % (args.repo_id, a) for a in missing])
@@ -1147,7 +1247,8 @@ def cmd_ran(args):
 
 def cmd_pr_section(args):
     state = read_state(args.state)
-    entries = panel_of(state)
+    entries = [e for e in panel_of(state)
+               if isinstance(e.get("agent"), str) and e["agent"] in PANEL]
     print("### Panel route")
     print("")
     if not entries:
@@ -1323,14 +1424,25 @@ def _routable(value):
     return value
 
 
-def _repo_id(value):
-    if not value or not value.strip() or "\n" in value:
-        raise argparse.ArgumentTypeError("--repo-id must be a non-empty single line")
-    return value
+def _one_line(flag):
+    """D5: a non-empty single line with no control character (:data:`_CTRL_RE`) and no
+    leading or trailing whitespace; anything else is a usage error (exit 2)."""
+
+    def check(value):
+        if not value or value != value.strip() or _CTRL_RE.search(value):
+            raise argparse.ArgumentTypeError(
+                "%s must be a non-empty single line with no control character and no "
+                "leading or trailing space, got %s" % (flag, _esc(repr(value))))
+        return value
+    return check
+
+
+_repo_id = _one_line("--repo-id")
+_reason = _one_line("--reason")
 
 
 def _parser(verb):
-    p = _Parser(prog="panel_route.py %s" % verb, add_help=False)
+    p = _Parser(prog="panel_route.py %s" % verb, add_help=False, allow_abbrev=False)
     if verb in ("route", "reroute", "check"):
         p.add_argument("--root", required=True)
         p.add_argument("--base", required=True)
@@ -1348,7 +1460,7 @@ def _parser(verb):
         # so a caller that passes the same options to every routed verb is not refused.
         p.add_argument("--candidate-dim", action="append", type=_dim)
     if verb == "record-all":
-        p.add_argument("--reason", required=True)
+        p.add_argument("--reason", required=True, type=_reason)
         p.add_argument("--rerouted", action="store_true")
     if verb == "ran":
         p.add_argument("--agent", action="append", required=True, type=_routable)

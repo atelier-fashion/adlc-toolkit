@@ -121,8 +121,9 @@ REJECTED_ENGINE = "exec"
 # `adversary-findings` is the workflow engine's hold when the spec-attack record
 # does not bind: a step that could not complete, or `spec_attack.py check` refusing
 # at Phase 6 (REQ-740, TASK-365).
-# `panel-route` is the workflow engine's Phase-6 hold when `panel_route.py check` finds a
-# skipped reviewer whose rule no longer holds (REQ-745 BR-10).
+# `panel-route` is the workflow engine's hold for the panel route (REQ-745 BR-10, ADR-6): at
+# Phase 6 when `panel_route.py check` refuses the final diff, and at Phase 5 when a reviewer
+# re-routed after the last fix pass raises a blocking finding (detail lines `late: …`).
 BLOCKED_REASONS = (
     "validation-exhausted", "reflector-questions", "merge-conflict",
     "merge-unverified", "close-out-failed", "setup-error", "no-worktree",

@@ -2132,7 +2132,9 @@ A path is prose only when it is Markdown or plain text that nothing executes or 
 instructions: a dependency manifest (lane_check's list, `*requirements*.txt`,
 `*constraints*.txt`, anything under a `requirements/` or `constraints/` directory) is data
 that grants access, `CMakeLists.txt` is code, and Markdown under a harness directory at any
-depth (`.claude`, `.codex`, `.gemini`, `.github`, `.cursor`, `.agents`), `.adlc/ETHOS.md`,
+depth (`.claude`, `.codex`, `.gemini`, `.github`, `.cursor`, `.agents`, `commands`), an
+instruction file in any case (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `GEMINI.md`,
+`*.instructions.md`, `.github/copilot-instructions.md`), `.adlc/ETHOS.md`,
 `.adlc/context/**`, `.adlc/knowledge/**` and `partials/**` is harness Markdown. A fence is
 found behind list-item and blockquote markers (`1. ```sh`, `> ```sh`), a backtick fence's
 info string holds no backtick, and only a closer at the opener's column and quote depth
@@ -2145,8 +2147,13 @@ stderr note. Diffs run with `--no-textconv` and `--no-ext-diff`.
 
 An unclassified path (a control character in its name included), a change to
 `.adlc/config.yml` or `.gitattributes` (in any case), uncommitted or untracked changes in
-the work tree (`git status --untracked-files=all`; ignored files do not count), or an
-ambiguous `--base` dispatches everyone. `--base` resolves `<remote>/<branch>` to
+the work tree (`git status --untracked-files=all`), or an ambiguous `--base` dispatches
+everyone. Ignored files do not count as uncommitted, and neither do the files the pipeline
+writes, matched case-sensitively whether or not they are ignored or tracked:
+`.adlc/specs/*/pipeline-state.json`, `.adlc/specs/*/arbiter-*.json`,
+`.adlc/specs/*/adversary-*.json`, `.adlc/specs/*/innovate-*.json` (`*` is one path
+segment), anything under `.adlc/.session/`, and the `--state` file when it lies under
+`--root`. A control character here is C0, DEL, C1 (U+0080–U+009F), U+2028 or U+2029. `--base` resolves `<remote>/<branch>` to
 `refs/remotes/<remote>/<branch>` when that remote exists, never to a local branch of the
 same name; a short name that is more than one of a branch, a remote-tracking ref and a tag
 is ambiguous. `proceed.panel.dispatch` in `.adlc/config.yml` (read at the base) and each
@@ -2156,14 +2163,20 @@ rule would skip; a config entry that would widen a rule is refused with a line n
 **Record.** `route` replaces the repo's six `verify.panel` entries in the state file in one
 atomic write: `{agent, repo, status, at}`, plus `rule` and `reason` on a skip or `model` on a
 dispatch (`inline` with `--inline`). `reroute` turns each recorded skip the current diff no
-longer allows into a dispatch marked `rerouted: true`, never the other way; with no entries
-for the repo it routes afresh and records that (its `--json` lists the routable reviewers
-it dispatches). `ran` marks the named rerouted reviewers `ran: true` once they have been
-dispatched; `check` fails on a rerouted entry without it. `record-all --rerouted`, the
-fallback when `reroute` fails, dispatches each recorded skip as `rerouted: true` (rule and
-reason kept) and keeps the other entries; with no entries it is plain `record-all`.
-`check` writes nothing. Every printed path or reason has its control characters written
-as `\xNN`.
+longer allows into a dispatch marked `rerouted: true`, never the other way. With no entries
+for the repo it routes afresh, records the whole route, and marks each routable reviewer it
+dispatches `rerouted: true`; it prints (and its `--json` `dispatch` lists) only those,
+or `reroute: none`. `ran` records that the named re-routed reviewers ran (`ran: true`), an
+attestation the caller makes; `check` fails on a rerouted entry without it.
+`record-all --rerouted`, the fallback when `reroute` fails, dispatches each recorded skip
+as `rerouted: true` (rule and reason kept) and keeps the other entries; with no entries it
+is plain `record-all`. A rewrite (`route`, plain `record-all`) never erases a re-route
+obligation: an agent that was `rerouted: true` keeps it and its `ran`, and stays dispatched
+even when the new route would skip it. Every reader ignores an entry whose `agent` is not
+a panel member. `check` writes nothing. Every printed path or reason has its control
+characters written as `\xNN` (`\uNNNN` above U+00FF). `--reason` and `--repo-id` must be
+a non-empty single line with no control character and no leading or trailing space, and
+no option may be abbreviated (exit 2).
 
 **Base loading (BR-9, LESSON-718).** When the tree holds `tools/adlc/panel_route.py` (the
 toolkit routing its own review), the router runs the copy at `--base` instead. The copy
@@ -2180,7 +2193,7 @@ installed copy adds the `rerouted but not recorded as run` lines to a base route
 |------|--------|------|
 | `route` | `dispatch <agent> <model>` / `skip <agent> <rule>: <reason>` per member, or one JSON line with `--json` | 0 |
 | `record-all` | `panel route: <ID> whole panel dispatched (<reason>)` | 0 |
-| `reroute` | `dispatch <agent> <model>` per flipped skip, or `reroute: none`; with no entries, `route`'s lines | 0 |
+| `reroute` | `dispatch <agent> <model>` per flipped skip (with no entries, per routable reviewer the fresh route dispatches), or `reroute: none` | 0 |
 | `record-all --rerouted` | `panel route: <ID> whole panel dispatched (<reason>)` | 0 |
 | `ran` | `panel ran: <ID> <agent>...` | 0 |
 | `ran` | stderr `panel route: <ID> <agent> was not rerouted`, nothing written | 2 |

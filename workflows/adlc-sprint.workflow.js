@@ -1141,10 +1141,11 @@ function panelRepoValid(r, repoWt) {
   return panelWorktreeValid(repoWt);
 }
 
-// panelStateArg(statePath) — the `--state` placeholder of every panel fence, in
-// double quotes as openPRsPrompt spells its own, and with no apostrophe in it, so a
-// leaf that copies it into a single-quoted shell word cannot end that word early.
-function panelStateArg(statePath) {
+// statePlaceholder(statePath) — the `--state` placeholder of every panel fence and of
+// openPRsPrompt's four Phase-6 checks: one wording, in double quotes, with no
+// apostrophe in it, so a leaf that copies it into a single-quoted shell word cannot
+// end that word early. Pure.
+function statePlaceholder(statePath) {
   return `"<${statePath} resolved; the worktree copy when that spec directory does not exist>"`;
 }
 
@@ -1172,6 +1173,25 @@ function panelLateHold(consolidated, lateByRepo) {
   }
   const lines = holdLines(raw);
   return lines.length > 0 ? lines : null;
+}
+
+// lateVerifyEntries(recorded, ranked) — pure JS, REQ-745 BR-10: the `verify` record the
+// full-suite gate's re-route writes. record-verify replaces `verify.findings`, so it is
+// `recorded` (the entries verify() last recorded, kept as they were) followed by each
+// of `ranked.findings` (the late reviewers' consolidation) not already there by repo and
+// dedupe key, unfixed: no fix pass follows them. Pure.
+function lateVerifyEntries(recorded, ranked) {
+  const kept = (Array.isArray(recorded) ? recorded : []).filter((e) => e && typeof e === 'object');
+  const seen = new Set(kept.map((e) => `${e.repo || ''}\u0000${dedupeKey(e)}`));
+  const out = [...kept];
+  for (const f of (ranked && Array.isArray(ranked.findings) ? ranked.findings : [])) {
+    if (!f || typeof f !== 'object') continue;
+    const key = `${f.repo || ''}\u0000${dedupeKey(f)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(verifyEntry(f, false));
+  }
+  return out;
 }
 
 // ===========================================================================
@@ -3249,7 +3269,7 @@ if (typeof module !== 'undefined') module.exports = {
   // REQ-745 — the routed Phase-5 panel.
   PANEL_ROUTE, PANEL_REROUTE, PANEL_ROUTE_AGENTS, PANEL_ROUTABLE, PANEL_ROUTE_RULES,
   panelDimensionOf, routeCandidateDims, routeOutcome, routedMembers, rerouteOutcome, reroutedDims, withRerouted,
-  PANEL_RAN, PANEL_BRANCH_RE, panelWorktreeValid, panelRepoValid, panelStateArg, panelAgentOf, panelLateHold,
+  PANEL_RAN, PANEL_BRANCH_RE, panelWorktreeValid, panelRepoValid, statePlaceholder, panelAgentOf, panelLateHold, lateVerifyEntries,
 };
 // ==== END PURE ====
 
@@ -3818,14 +3838,16 @@ async function runReq(id) {
       detail: adversaryLines.join('\n'),
     });
   }
-  // REQ-745 BR-10: a reviewer the route skipped whose rule no longer holds on the
-  // final diff stops the REQ here; the leaf opened nothing. The repair re-routes and
-  // dispatches that reviewer (like the other Phase-6 holds, a hold with no answer site).
+  // REQ-745 BR-10: a refused or unreported panel route check stops the REQ here; the
+  // leaf opened nothing. The check refuses for more than one cause (a skip whose rule
+  // no longer holds, a rerouted reviewer not recorded as run, a dirty tree), so the
+  // reason names none of them and the detail carries the lines it printed (like the
+  // other Phase-6 holds, a hold with no answer site).
   const panelLines = panelHold(PR_STATE);
   if (panelLines) {
-    log(`${id} Phase 6: panel route skip no longer holds — ${panelLines.join('; ')}`);
+    log(`${id} Phase 6: the panel route check refused the final diff — ${panelLines.join('; ')}`);
     return blocked(id, 'panel-route', {
-      reason: 'a reviewer the panel route skipped is needed by the final diff, so Phase 6 is held (REQ-745 BR-10)',
+      reason: 'the panel route check refused the final diff (REQ-745 BR-10)',
       detail: panelLines.join('\n'),
     });
   }
@@ -5357,7 +5379,7 @@ function openPRsPrompt(id, repos, worktree) {
     .map((r) => `${r.repo} @ ${r.worktree} (base origin/${r.integrationBranch || '<resolve>'})`)
     .join('; ');
   const state = lessonsStatePath(id, worktree, repos);
-  const stateArg = `"<${state} resolved; the worktree's copy when that spec directory does not exist>"`;
+  const stateArg = statePlaceholder(state);
   const py = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/cross_family.py"';
   const arb = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/arbiter.py"';
   const adv = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py"';
@@ -5835,8 +5857,11 @@ async function verify(id, P, worktree, repos, ans, lessonSet, panelCarry) {
   consolidated = recomputeBlocking(firstConsolidation, [pass1]);
   // REQ-648 BR-4: the consolidation again, now with what pass 1 decided (a stood
   // refutation is `declined`), before any fix. Never a halt.
-  await recordVerify(id, P, worktree, repos,
-    markWorkflowFixed(firstConsolidation, null, { passes: [pass1] }), 0, 'consolidated');
+  const consolidatedEntries = markWorkflowFixed(firstConsolidation, null, { passes: [pass1] });
+  await recordVerify(id, P, worktree, repos, consolidatedEntries, 0, 'consolidated');
+  // REQ-745 BR-10: record-verify replaces `verify.findings`, so the gate's re-route
+  // re-records what was last recorded plus its own (panelRerouteAfterGate).
+  if (panelCarry && typeof panelCarry === 'object') panelCarry.recorded = consolidatedEntries;
 
   // Did the resumed user actually answer a reflector question this pass? If so the
   // answer MUST change the artifact even when consolidation does not block (the
@@ -5987,16 +6012,12 @@ async function verify(id, P, worktree, repos, ans, lessonSet, panelCarry) {
     }
     // REQ-648 BR-4: the re-verify point — `fixed` per the workflow rule, with each
     // finding's fate from the verdicts (declined, fixed in pass 2, unresolved), loops 1.
-    await recordVerify(id, P, worktree, repos,
-      markWorkflowFixed(firstConsolidation, after, { passes: [pass1, pass2], fixedRefs }), 1, 'reverified');
+    const reverifiedEntries = markWorkflowFixed(firstConsolidation, after, { passes: [pass1, pass2], fixedRefs });
+    await recordVerify(id, P, worktree, repos, reverifiedEntries, 1, 'reverified');
+    if (panelCarry && typeof panelCarry === 'object') panelCarry.recorded = reverifiedEntries;
     if (lateHold) {
       if (EVIDENCE.has(id)) EVIDENCE.get(id).findings = consolidated.findings;
-      log(`${id} Phase 5: a reviewer rerouted after the pass-2 fix raised a blocking finding — ${lateHold.join('; ')}`);
-      return blocked(id, 'panel-route', {
-        reason: 'a reviewer the panel re-route dispatched after the pass-2 fix raised a blocking finding, '
-          + 'and no fix pass follows, so the REQ is held (REQ-745 BR-10)',
-        detail: lateHold.join('\n'),
-      });
+      return panelLateBlocked(id, lateHold, 'the pass-2 fix');
     }
   }
 
@@ -6233,7 +6254,7 @@ function panelRoutePrompt(id, verb, r, repoWt, statePath, touched, candidateDims
     'Run ONE shell fence from the worktree: the ToolkitRoot root line, then, in the SAME',
     'fence, the installed router from ToolkitRoot ONLY (never a copy in the worktree,',
     'LESSON-718):',
-    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ${verb} --root '${repoWt}' --base '${base}' --state ${panelStateArg(statePath)} --repo-id '${r.repo}' --touched-repos '${touched}'${dims} --json`,
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ${verb} --root '${repoWt}' --base '${base}' --state ${statePlaceholder(statePath)} --repo-id '${r.repo}' --touched-repos '${touched}'${dims} --json`,
     '',
     `It prints ONE JSON line on stdout. Return ONLY that line, as the ${schema} schema object.`,
     'You are a pass-through: do not route, judge, add, drop, reword or reorder an entry,',
@@ -6253,7 +6274,7 @@ function panelRecordAllPrompt(id, r, statePath, why, rerouted) {
     'dispatched, so record it. You are READ-ONLY apart from the one state write the',
     'command below makes itself. Run ONE shell fence: the ToolkitRoot root line, then, in',
     'the SAME fence, the installed router from ToolkitRoot ONLY:',
-    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" record-all --state ${panelStateArg(statePath)} --repo-id '${r.repo}' --reason '${why}'${rerouted ? ' --rerouted' : ''}`,
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" record-all --state ${statePlaceholder(statePath)} --repo-id '${r.repo}' --reason '${why}'${rerouted ? ' --rerouted' : ''}`,
     '',
     'Relay the one line it prints.',
   ].join('\n');
@@ -6270,7 +6291,7 @@ function panelRanPrompt(id, r, statePath, agents) {
     'named below ran over the diff, so record that. You are READ-ONLY apart from the one',
     'state write the command below makes itself. Run ONE shell fence:',
     'the ToolkitRoot root line, then, in the SAME fence, the installed router from ToolkitRoot ONLY:',
-    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ran --state ${panelStateArg(statePath)} --repo-id '${r.repo}'${named}`,
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ran --state ${statePlaceholder(statePath)} --repo-id '${r.repo}'${named}`,
     '',
     'Return the PANEL_RAN schema object: `exit` (the fence\'s exit code) and `line` (the',
     'one line it printed, stdout or stderr, verbatim). Never re-run it with other arguments.',
@@ -6461,13 +6482,26 @@ async function panelRerouteAfterGate(id, P, worktree, repos, carry) {
     const ev = EVIDENCE.get(id);
     ev.findings = [...(Array.isArray(ev.findings) ? ev.findings : []), ...ranked.findings];
   }
+  // Recorded like pass 2's late findings: the re-verify point, loops 1, what verify()
+  // last recorded plus each late finding, unfixed (nothing fixes them), before the hold.
+  await recordVerify(id, P, worktree, repos, lateVerifyEntries(carry.recorded, ranked), 1, 'reverified-gate');
   const lines = panelLateHold(ranked, late);
   if (!lines) return true;
-  log(`${id} Phase 5: a reviewer rerouted after the full-suite gate fix raised a blocking finding — ${lines.join('; ')}`);
+  return panelLateBlocked(id, lines, 'the full-suite gate fix');
+}
+
+// panelLateBlocked(id, lines, after) — REQ-745 BR-10: the one `panel-route` hold for a
+// blocking finding of a reviewer a re-route dispatched after the last fix pass (`after`
+// names it: "the pass-2 fix" or "the full-suite gate fix"). `lines` is panelLateHold's;
+// each is prefixed `late: ` in the log and the detail, so an operator or the telemetry
+// tells this hold from Phase 6's refused route check, which shares the reason code.
+function panelLateBlocked(id, lines, after) {
+  const late = lines.map((l) => `late: ${l}`);
+  log(`${id} Phase 5: a reviewer rerouted after ${after} raised a blocking finding — ${late.join('; ')}`);
   return blocked(id, 'panel-route', {
-    reason: 'a reviewer the panel re-route dispatched after the full-suite gate fix raised a blocking finding, '
+    reason: `a reviewer the panel re-route dispatched after ${after} raised a blocking finding, `
       + 'and no fix pass follows, so the REQ is held (REQ-745 BR-10)',
-    detail: lines.join('\n'),
+    detail: late.join('\n'),
   });
 }
 

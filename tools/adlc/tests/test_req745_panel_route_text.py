@@ -35,8 +35,8 @@ def _fences(text):
 def test_companion_fences_run_the_installed_engine():
     fences = _fences(_read(REL))
     verbs = [re.search(r"panel_route\.py\" ([a-z-]+)", f).group(1) for f in fences]
-    assert verbs == ["route", "record-all", "route", "record-all", "reroute", "reroute", "ran",
-                     "check", "pr-section"]
+    assert verbs == ["route", "record-all", "route", "record-all", "reroute", "reroute",
+                     "record-all", "record-all", "ran", "check", "pr-section"]
     for body in fences:
         assert fc.ROOT_LINE in body
         assert "command python3 -E " + ENGINE in body
@@ -44,10 +44,13 @@ def test_companion_fences_run_the_installed_engine():
         assert ".adlc/" not in body and "./tools" not in body
     # Subagent mode has its own literal fences: no prose adds a bare flag (LESSON-972).
     assert [("--inline" in f) for f in fences] == [False, False, True, True, False, True,
-                                                   False, False, False]
+                                                   False, True, False, False, False]
+    # A failed re-route keeps the skips on record as re-routed dispatches (D3, SN3).
+    assert all("--rerouted" in fences[n] for n in (6, 7))
+    assert not any("--rerouted" in fences[n] for n in (1, 3))
     assert "--candidate-dim '<candidate-dim>'" in fences[0]
     assert "--reason 'route-failed'" in fences[1] and "--reason 'route-failed'" in fences[3]
-    assert "--agent '<rerouted-agent>'" in fences[6]
+    assert "--agent '<rerouted-agent>'" in fences[8]
     text = _read(REL)
     assert "add `--inline`" not in text and "leave the flag out" not in text
 
@@ -114,9 +117,9 @@ def test_companion_delivered_to_exec():
     assert REL in fc.PIPELINE_FILES
     routes = {r["id"].split(":")[0]: r["route"] for r in fc.census(TOOLKIT)
               if r["id"].startswith(REL)}
-    assert routes == {REL + "#%d" % n: "runner" for n in range(1, 10)}
+    assert routes == {REL + "#%d" % n: "runner" for n in range(1, 12)}
     text = dict(ep.pipeline_parts(TOOLKIT, ea.load("claude", TOOLKIT)))[REL]
-    for n in range(1, 10):
+    for n in range(1, 12):
         assert REL + "#%d" % n in text, n
 
 
@@ -139,3 +142,20 @@ def test_replay_record_names_every_rule_and_what_it_did_not_exercise():
         if fired == "0":
             assert "rule %s not exercised" % rule in text, rule
     assert re.search(r"Lost findings: none", text)
+
+
+def test_init_ignores_pipeline_state():
+    """D1: the router's dirty-tree rule skips the pipeline's own run files, and /init ignores
+    the state file a consumer's worktree holds, so neither trips the route check."""
+    init = _read("init/SKILL.md")
+    step5 = init[init.index("### Step 5: Update .gitignore"):init.index("### Step 6:")]
+    assert ".adlc/specs/*/pipeline-state.json" in step5.splitlines()
+    assert ".adlc/specs/*/pipeline-state.json" in _read(".gitignore").splitlines()
+
+
+def test_adrs_record_the_phase5_decisions():
+    arch = _read(".adlc/specs/REQ-745-phase-5-deterministic-panel-routing/architecture.md")
+    for adr in ("**ADR-5: a re-routed reviewer counts once it has run.**",
+                "**ADR-6: a blocking finding after the last fix pass holds the workflow engine;",
+                "*Amended at Phase 5:*"):
+        assert adr in arch, adr

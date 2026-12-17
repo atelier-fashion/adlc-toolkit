@@ -108,8 +108,26 @@ ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d
 command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" reroute --root '<worktree>' --base '<base-ref>' --state '<state>' --repo-id '<repo-id>' --touched-repos '<touched-repos>' --inline
 ```
 
+**Exit 2** (any other exit is the same): relay its stderr line, run this fence, then dispatch
+every reviewer this repo's route had skipped. It turns those skips into re-routed dispatches
+and keeps them on record, so the `ran` fence below still applies to them:
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" record-all --state '<state>' --repo-id '<repo-id>' --reason 'route-failed' --rerouted
+```
+
+In subagent mode, the same with `--inline`:
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" record-all --state '<state>' --repo-id '<repo-id>' --reason 'route-failed' --rerouted --inline
+```
+
 `reroute: none` changes nothing. Each `dispatch <agent> <model>` line is a reviewer the
-original route skipped and the fixed diff now routes to. Dispatch it over this repo's whole
+original route skipped and the fixed diff now routes to. A repo the fix touched for the first
+time has no route yet: the re-route routes it, and its reflector and correctness-reviewer run
+too, with every reviewer it prints. Dispatch it over this repo's whole
 diff (not only the fix), with the prompt Phase 5 gives it. After Step C it runs in Step D
 beside the reviewers Step D re-runs, even when nothing Critical or must-fix was fixed and
 Step D would otherwise not run; after the arbiter's pass-2 fix, or a later return from the
@@ -118,7 +136,8 @@ do, and a blocking one is fixed in one more fix pass, which is re-routed like an
 reroute never skips a reviewer that was dispatched.
 
 Once those reviewers have returned (or their checklists have run), record that they ran, one
-`--agent` per reviewer the re-route printed:
+`--agent` per reviewer the re-route printed. `ran` is your attestation: the router cannot see a
+dispatch, so run it only for a reviewer whose findings you have:
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
