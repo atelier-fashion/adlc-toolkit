@@ -272,6 +272,19 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    `blocked(id, 'merge-conflict', …)`. A merged base runs one `task-implementer` leaf in
    targeted mode. The engine writes every `baseChecks` record.
 
+11. **The panel route (REQ-745).** After the pre-pass, `runPanelRoute()` runs one
+   `panel-route` leaf per touched repo (`panel_route.py route --json`, with a
+   `--candidate-dim` per dimension the pre-pass has a validated candidate in) and
+   `routeOutcome` checks its `PANEL_ROUTE` line. Step A dispatches `routedMembers`: the
+   reflector and correctness-reviewer always, each other reviewer unless a trusted route
+   skipped it. A result `routeOutcome` cannot trust dispatches all six and is recorded by
+   a `record-all` leaf. After the pass-1 and pass-2 fixes, `runPanelReroute()` runs
+   `reroute` for each repo with a skip left, and every reviewer it flips runs over the
+   diff. At Phase 6 the PR leaf runs `panel_route.py check` per repo beside the other
+   checks and puts `pr-section` (`### Panel route`) under `## Verify` in the body;
+   `panelHold` turns a refused or unreported check into `blocked` / `panel-route`, which
+   covers the full-suite gate's fix loop.
+
 The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
 the sentinel-delimited section with the runtime globals absent.

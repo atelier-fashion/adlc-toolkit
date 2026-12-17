@@ -37,6 +37,27 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ### Added
 
+- **`/proceed` Phase 5 dispatches only the reviewers whose domain the diff touches, chosen by
+  code, with every skip recorded and shown (REQ-745).** A new engine,
+  `tools/adlc/panel_route.py`, classifies the changed paths and hunks and applies four closed
+  rules: security-auditor is skipped only on prose with no fence, front-matter or access
+  change; test-auditor only when nothing a test could cover changed (Markdown a test names
+  counts); architecture-reviewer only on one component with no public surface in a
+  single-repo REQ; quality-reviewer only on files `.gitattributes` marks generated or
+  vendored. The reflector and correctness-reviewer always run, an unclassified path routes to
+  everyone, and every error dispatches the whole panel. Each run writes `verify.panel` (one
+  entry per member per repo, with rule and reason on a skip), the PR body's Verify section
+  lists the skips, the run-outcome line carries `panelSkips`, and `check-run-outcomes.sh
+  --skips` counts them per reviewer. Every fix pass is re-routed, and Phase 6's route check
+  sends the run back when the final diff no longer supports a skip (the workflow engine holds
+  the REQ as `blocked` / `panel-route`). The router and the
+  project inputs it reads come from the base revision when the tree under review is the
+  toolkit itself (LESSON-718), and `.adlc/config.yml` `proceed.panel.dispatch` may only add
+  reviewers. `replay` re-runs the router over a recorded panel and lists any upheld finding
+  only a skipped reviewer raised; its result over the REQ-744 pilot is in the REQ's
+  `replay.md`. The fences live in a new companion, `proceed/phases-panel-route.md`; the
+  workflow engine routes the same way and the exec engine delivers them. The lite lane, the
+  cross-family reviewer and the arbiter are unchanged.
 - **`/proceed` re-checks its base after each Phase-4 tier, at Phase 5 entry and at Phase 7
   entry, and merges in work that already landed before review (REQ-747).** A new engine,
   `tools/adlc/base_check.py`, fetches the integration branch, trial-merges it with

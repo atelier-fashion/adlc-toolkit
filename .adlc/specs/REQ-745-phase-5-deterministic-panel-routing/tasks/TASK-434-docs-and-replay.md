@@ -1,7 +1,7 @@
 ---
 id: TASK-434
 title: "Docs, CHANGELOG, and the BR-13 replay over the REQ-744 pilot"
-status: draft
+status: complete
 parent: REQ-745
 created: 2026-12-17
 updated: 2026-12-17

@@ -112,3 +112,19 @@ def test_companion_delivered_to_exec():
 def test_reach_declares_the_engine():
     assert fc.TOOLKIT_SCRIPTS_BY_PATH["tools/adlc/panel_route.py"] == (
         "tools/adlc/panel_route.py", "tools/adlc/harness_yaml.py", "tools/adlc/lane_check.py")
+
+
+def test_replay_record_names_every_rule_and_what_it_did_not_exercise():
+    """BR-13 (TASK-434): the replay's result sits beside the spec for the PR body, names each
+    rule's fire count, and says which rule no recorded run exercised."""
+    sys.path.insert(0, os.path.dirname(HERE))
+    import panel_route as pr  # noqa: E402
+
+    text = _read(".adlc/specs/REQ-745-phase-5-deterministic-panel-routing/replay.md")
+    assert "old-panel.json" in text and "f626aac^1" in text
+    for rule, _agent in pr.RULES:
+        assert "rule %s fired " % rule in text, rule
+        fired = re.search(r"rule %s fired (\d+)" % re.escape(rule), text).group(1)
+        if fired == "0":
+            assert "rule %s not exercised" % rule in text, rule
+    assert re.search(r"Lost findings: none", text)
