@@ -4,7 +4,7 @@ title: "The pick and the report show measured values and sources; the cost count
 status: complete
 parent: REQ-750
 created: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-17
 dependencies: [TASK-425]
 repo: adlc-toolkit
 ---

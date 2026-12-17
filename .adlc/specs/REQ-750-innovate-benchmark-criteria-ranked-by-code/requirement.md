@@ -4,7 +4,7 @@ title: "/innovate ranks benchmark criteria in code from the recorded values, so 
 status: complete
 deployable: false
 created: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-17
 component: "adlc/innovate"
 domain: "adlc"
 stack: ["python", "markdown", "claude-skills"]
