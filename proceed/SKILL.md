@@ -105,7 +105,7 @@ Execute these phases in order. Each phase has a validation gate — if validatio
 
 ## Pipeline State Tracking
 
-Read `proceed/phases-state.md` and follow it before you continue. It holds the state file's location and schema, what each key means, and the Gate Protocol every phase below applies at its **Gate** line. Nothing in this file replaces it.
+Read `proceed/phases-state.md` and follow it before you continue. It holds the state file's location and schema, what each key means, and the Gate Protocol every phase below applies at its **Gate** line. Nothing in this file replaces it. Each **Gate** line's check and update are one call, `adlc phase`, at the phase's end (its "The boundary call", REQ-748).
 
 ## Run-outcome telemetry (REQ-648)
 
@@ -407,7 +407,7 @@ When Step D re-verified, arbiter pass 2 runs before the fixes are recorded: one 
 
 **Full-suite gate (REQ-743)**, full lane, after Step C and Step D and before Phase 6: every suite runs once, whole, on the committed tree, compared by test ID with the baseline at the merge-base. Read `proceed/phases-tests.md` and follow it before you continue. Run its "The full-suite gate" fence. `pass` continues; a new failure sends the run back to Step C, at most twice; the third failure, or a run with no baseline to judge it, is the "test failures" error handling below. It is not a halt point.
 
-**End-of-phase log**: Emit the combined verify summary across repos — per-repo findings, dedupe count, how many fixed, any deferred, and the `Lessons loaded (phase5): …` line (BR-10; `adlc_lessons log-line --state "<state>" --key phase5 --root "<worktree>"` recomputes it, with a `(stale: N lessons newer than this set)` suffix when lessons landed since). If reflector surfaced user-facing questions, halt here (legitimate halt #2). Otherwise continue to Phase 6.
+**End-of-phase log**: Emit the combined verify summary across repos — per-repo findings, dedupe count, how many fixed, any deferred, and the `Lessons loaded (phase5): …` line (BR-10; Phase 5's boundary call, `adlc phase end 5`, prints it, recomputed with a `(stale: N lessons newer than this set)` suffix when lessons landed since). If reflector surfaced user-facing questions, halt here (legitimate halt #2). Otherwise continue to Phase 6.
 
 ---
 

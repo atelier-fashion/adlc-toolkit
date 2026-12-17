@@ -366,8 +366,9 @@ def test_brief_drafted_confirmed_committed_before_phase1():
     refused before anything is written (BR-5)."""
     brief = _section(TEXTS[SETUP], "## The brief (step 2)")
     verbs = [v for _t, v, _f in calls(brief)]
-    assert verbs == ["roster", "begin", "halt", "answer", "start"], verbs
-    assert "--key brief" in brief and "'<confirm|edited>'" in brief
+    assert verbs == ["roster", "begin", "halt", "answer", "size", "size-prompt", "size-record", "halt",
+                     "answer", "apply-sizing", "start"], verbs
+    assert "--key brief" in brief and "'<confirm|apply|edited|proceed-instead>'" in brief
     drafting = _flat(_section(TEXTS[SETUP], "### Drafting it"))
     assert "Check it again" in drafting and drafting.index("Begin the record") < drafting.index("The `brief` halt")
     br5 = drafting[drafting.index("The fixed interface."):drafting.index("The rest.")]
@@ -379,6 +380,64 @@ def test_brief_drafted_confirmed_committed_before_phase1():
     lines = TEXTS[SETUP].splitlines()
     assert (lines.index("## Phase 0 (step 3)") < lines.index("## The brief commit (step 4)")
             < lines.index("## Phase 1 (step 5)"))
+
+
+def sizing_problems(skill_text: str, setup_text: str) -> list[str]:
+    """REQ-749 BR-1, AC-14: the sizing is in the brief step, after the brief is drafted or
+    found complete and before `start`; the drafting path sizes before the `brief` halt;
+    `proceed-instead` ends the run before Phase 0; the cost halt shows the sizing."""
+    problems = []
+    order = _flat(_section(skill_text, "## The order (BR-2)"))
+    step2 = re.search(r"2\. \*\*Brief\.\*\*(.*?)3\. \*\*", order)
+    if not step2 or "sized before `start`" not in step2.group(1) or "`sizer`" not in step2.group(1):
+        problems.append("step 2 of the order does not size the brief before start")
+    brief = _section(setup_text, "## The brief (step 2)")
+    lines = brief.splitlines()
+    if "### Sizing" not in lines or "### Start" not in lines or lines.index("### Sizing") > lines.index("### Start"):
+        problems.append("the brief step has no Sizing section before Start")
+        return problems
+    complete = _flat(_section(setup_text, "### A complete brief"))
+    if not ("`begin`" in complete and complete.index("`begin`") < complete.index("**Sizing**")
+            < complete.index("`start`")):
+        problems.append("the complete-brief path does not run begin, Sizing, then start")
+    drafting = _flat(_section(setup_text, "### Drafting it"))
+    if not drafting.index("**Size it.**") < drafting.index("The `brief` halt."):
+        problems.append("the drafting path does not size before the brief halt")
+    sizing = _flat(_section(setup_text, "### Sizing"))
+    for phrase in ("before `start`", "Nothing is applied without them", "no worktree, branch, PR or in-progress mark",
+                   "nothing refuses it", "never sent back", "Never dispatch the sizer again"):
+        if phrase not in sizing:
+            problems.append("the Sizing section does not say: %s" % phrase)
+    # The sizer's text reaches the halt through a file, never a shell literal (LESSON-972).
+    if "--key sizing --question-file '<sizing-question>'" not in sizing or "--key sizing --question '" in sizing:
+        problems.append("the sizing halt does not take its question from a file")
+    # An apply at the brief halt runs apply-sizing before the brief is checked again.
+    lo, hi = drafting.find("The `brief` halt."), drafting.find("**Check it again**")
+    step7 = drafting[lo:hi] if 0 <= lo < hi else ""
+    at, then = step7.find("`apply-sizing`"), step7.find("only then to step 8")
+    if at < 0 or then < 0 or at > then:
+        problems.append("the brief halt's apply does not run apply-sizing before the re-check")
+    cost = _flat(_section(setup_text, "## The cost (step 6)"))
+    if "`sizing:` line" not in cost or "sizing and sizer lines" not in cost:
+        problems.append("the cost halt does not show the sizing")
+    return problems
+
+
+def test_sizing_runs_before_start():
+    assert sizing_problems(TEXTS[SKILL], TEXTS[SETUP]) == []
+    # Must fire: the Sizing section moved after Start, and the cost halt without the sizing.
+    setup = TEXTS[SETUP]
+    sizing = "### Sizing\n" + setup.split("### Sizing\n", 1)[1].split("\n### Start\n", 1)[0]
+    moved = setup.replace(sizing + "\n", "", 1).replace("\n## Phase 0 (step 3)", "\n" + sizing + "\n## Phase 0 (step 3)", 1)
+    assert any("Sizing section before Start" in p for p in sizing_problems(TEXTS[SKILL], moved))
+    literal = setup.replace("--key sizing --question-file '<sizing-question>'", "--key sizing --question '<lines>'", 1)
+    assert any("from a file" in p for p in sizing_problems(TEXTS[SKILL], literal))
+    skipped = setup.replace("whose `apply-sizing` fence writes the proposed", "which writes the proposed", 1)
+    assert any("apply-sizing" in p for p in sizing_problems(TEXTS[SKILL], skipped))
+    late = setup.replace("and only then to step 8; `edited`", "and step 8; `edited`", 1)
+    assert any("apply-sizing" in p for p in sizing_problems(TEXTS[SKILL], late))
+    no_cost = setup.replace("sizing and sizer lines", "lines", 1)
+    assert any("cost halt" in p for p in sizing_problems(TEXTS[SKILL], no_cost))
 
 
 def test_cost_halt_before_gate():
@@ -751,3 +810,23 @@ def test_a_resume_dispatches_only_the_unfinished_teams():
     section = _flat(_section(_text(TEAMS), "### The `unfinished-teams` halt"))
     assert "teams-todo" in section
     assert "for the teams to send again, and only those: a finished entry is never rebuilt (BR-23)" in section
+
+
+def test_compare_skips_the_comparator_without_a_review_criterion():
+    """REQ-750 BR-10: with no review: criterion, the compare step dispatches no
+    comparator and runs scorecard without --input; the prompt carries only the review
+    criteria; the cost step says the estimate counts no comparator then."""
+    compare = _section(TEXTS[TEAMS], "## The compare (step 11)")
+    flat = _flat(compare)
+    assert "When the brief has no `review:` criterion**, dispatch no comparator." in flat
+    assert "the brief's `review:` criteria, each with its name, weight and measure" in flat
+    # Two fences, each run as written: no prose asks the model to edit one.
+    without = "innovate.py\" scorecard --state '<state>' --print"
+    with_reply = "innovate.py\" scorecard --state '<state>' --input '<the reply file>' --print"
+    assert compare.count(without) == 1 and compare.count(with_reply) == 1
+    assert compare.index(without) < compare.index("Otherwise dispatch one `comparator` agent")
+    assert "drop `--input" not in compare
+    cost = _flat(_section(TEXTS[SETUP], "## The cost (step 6)"))
+    assert "counts the comparator only when the brief has a `review:` criterion" in cost
+    resume = [ln for ln in TEXTS[SKILL].splitlines() if ln.startswith("| stage `compare`")]
+    assert resume and "the brief has a `review:` criterion" in resume[0]

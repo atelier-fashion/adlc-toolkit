@@ -19,6 +19,7 @@
   "quality-reviewer.toml": "restraint",
   "reflector.toml": "restraint",
   "security-auditor.toml": "restraint",
+  "sizer.toml": "restraint",
   "task-implementer.toml": null,
   "test-auditor.toml": "restraint",
   "tester.toml": null

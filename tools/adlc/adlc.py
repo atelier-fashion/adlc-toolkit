@@ -103,6 +103,13 @@ def _cmd_task_lint(argv):
     return task_lint.main(argv)
 
 
+def _cmd_phase(argv):
+    """Lazy-import the boundary records and delegate to its main() (REQ-748)."""
+    import phase_cmd  # noqa: E402  (lazy so --version works even if it breaks)
+
+    return phase_cmd.main(argv)
+
+
 # Data-driven subcommand registry. Adding a command = appending one entry;
 # dispatch below never changes. Each handler takes the remaining argv (the
 # args AFTER the subcommand name) and returns an int exit code.
@@ -144,6 +151,11 @@ SUBCOMMANDS = {
         "handler": _cmd_task_lint,
         "help": "mechanical task checks and the Phase-4 tier check: lint --spec FILE | "
                 "tier-check --root DIR --spec FILE --integration-branch BRANCH (REQ-746)",
+    },
+    "phase": {
+        "handler": _cmd_phase,
+        "help": "every record due at a phase or task boundary, in one call: start | end | "
+                "task-start | task-done | carry | terminal --state FILE (REQ-748)",
     },
 }
 

@@ -46,7 +46,7 @@ PIPELINE_ALLOW = {
         r"flag; `lessonsWritten` the `/wrapup` lesson outcome \(recorded at the end of its Step 4\).*",
         r"4\. \*\*Determine the integration branch of each touched repo, then fetch it there\.\*\*.*"
         r"`/wrapup`, `/template-drift`.*",
-        r"   \*\*Then stamp the harness \(REQ-648 BR-10\)\*\*: .*even when `/wrapup` or `/sprint`.*",
+        r"   \*\*The harness stamp \(REQ-648 BR-10\)\*\* is .*even when `/wrapup` or `/sprint`.*",
         r"   were: they are the record of what triage decided, and `/wrapup`'s escalation",
     ),
     "worktree remove": (
@@ -194,6 +194,11 @@ _SKILL_PAIRS = (
 )
 
 _STATE_PAIRS = (
+    # REQ-748: Phase 8 is the orchestrator's under exec, so its two boundary calls are too.
+    ("| Phase 8, after the merge and before the close-out skill | `carry`, which is R4 (Step 8b) |\n"
+     "| Phase 8, after the close-out skill and before teardown | `end 8` (Step 8b, "
+     "`proceed/phases-6-8-ship.md`) |\n",
+     "| Phase 8 | none: the merge, R4 and the terminal record are the orchestrator's |\n"),
     ("`mergeOrder` is the list of touched repo ids in the order Phase 8 will merge them",
      "`mergeOrder` is the list of touched repo ids in the order the orchestrator will merge them"),
     ("7. **Per-repo writes during Phases 6–8**: when a PR is created, write its URL to "
@@ -217,8 +222,8 @@ _TELEMETRY_PAIRS = (
      "**R5 — the line itself.** Run it at each legitimate halt before you stop\n"
      "(`blocked`, with the halt's token below) and on a `failed` terminal. The merge\n"
      "gate is not a terminal, so it writes no line."),
-    ("--terminal <merged|pr-ready|blocked|failed> --engine <solo|legacy> --reason",
-     "--terminal <blocked|failed> --engine exec --reason"),
+    ("--terminal \"<merged|pr-ready|blocked|failed>\" --engine \"<solo|legacy>\" --reason",
+     "--terminal \"<blocked|failed>\" --engine exec --reason"),
 )
 
 _PHASE0_PAIRS = (
@@ -544,7 +549,10 @@ _STATE_NOTE = ("Wherever a fence takes `<state>`, pass `{state}`: the parent rep
                "`pipeline-state.json`, which the fence runner writes for you and which is the one "
                "path outside your working copy this run names. Your own reads and writes of "
                "`pipeline-state.json` use the copy inside your working copy; the orchestrator "
-               "merges the two when the session ends.\n")
+               "merges the two when the session ends. Wherever a fence takes `<run-state>` "
+               "(REQ-748's boundary call), pass that copy inside your working copy: the call "
+               "checks and writes the gate there, and writes its run-outcome record to "
+               "`{state}`.\n")
 
 
 def unattended_block(toolkit, req, branch, repo_path, worktree, forge_repo=None, state=None,

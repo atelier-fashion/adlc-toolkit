@@ -279,14 +279,16 @@ def _preflight(ctx, *args, env=None, req=REQ, repo=None, now="later"):
 # --- the module itself --------------------------------------------------------
 
 def test_vocabularies_are_closed():
-    assert I.STATUSES == ("drafting", "in-progress", "stopped", "released", "shipped")
+    assert I.STATUSES == ("drafting", "in-progress", "stopped", "released", "shipped", "proceed-instead")
     assert I.MARK_STATUSES == ("in-progress", "stopped")
     assert I.STAGES == ("brief", "setup", "phase1", "cost", "gate", "teams", "mechanical", "attack",
                         "compare", "pick", "ship", "report", "done")
-    assert I.HALT_KEYS == ("brief", "cost", "phase1-questions", "gate-refused", "unfinished-teams",
+    assert I.HALT_KEYS == ("brief", "sizing", "cost", "phase1-questions", "gate-refused", "unfinished-teams",
                            "req-branch-moved", "pick")
     assert set(I.ANSWERS) == set(I.HALT_KEYS)
-    assert I.ANSWERS["brief"] == ("confirm", "edited") and I.ANSWERS["cost"] == ("go", "stop")
+    assert I.ANSWERS["brief"] == ("confirm", "apply", "edited", "proceed-instead")
+    assert I.ANSWERS["sizing"] == ("keep", "apply", "edited", "proceed-instead")
+    assert I.ANSWERS["cost"] == ("go", "stop")
     assert I.ANSWERS["gate-refused"] == ("retry", "edited", "stop")
     assert I.ANSWERS["req-branch-moved"] == ("retry", "stop")
     assert I.ENTRY_STATES == ("building", "eliminated", "surviving", "winner", "runner-up")
@@ -298,7 +300,8 @@ def test_vocabularies_are_closed():
     assert I.BRIEF_FIELDS == ("fixedInterface", "openAxes", "criteria", "benchmarks", "stances")
     assert set(I.SEED_OPTIONAL) < set(I.SEED_KEYS)
     assert I.IN_FLIGHT_SECONDS == 7200
-    assert I.SUMMARY_KEYS == ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
+    assert I.SUMMARY_KEYS == ("run", "stances", "entries", "recommendation", "pick", "match", "outcome",
+                              "sizing", "proposedTeams", "confirmedTeams", "sizingAnswer")
 
 
 def test_exec_terminal_matches_sprint_exec():
@@ -1011,6 +1014,47 @@ def test_cost_estimate(capsys, ctx):
     assert I.cost_estimate(2) == (4, 8) and I.cost_estimate(4) == (6, 12)
 
 
+def test_cost_counts_no_comparator_without_a_review_criterion(capsys, ctx):
+    """REQ-750 BR-10 / AC-6: a brief whose criteria are all test: or benchmark: needs no
+    comparator, so the estimate counts none. The command-level case with a review:
+    criterion is test_cost_estimate; here only cost_estimate itself is checked both ways."""
+    assert I.cost_estimate(3, comparator=False) == (4, 9)
+    assert I.cost_estimate(3, comparator=True) == I.cost_estimate(3) == (5, 10)
+    brief = BRIEF.replace("| clarity | 1 | review: the code reads plainly |\n", "")
+    assert "review:" not in brief
+    _commit(ctx["wt"], {SPEC_REL: _spec(brief)}, "no review criterion")
+    _to_cost(capsys, ctx)
+    out = _ok(_do(capsys, ctx, "cost"))
+    assert "teams: 3\ncost: 4 to 9 agent runs" in out
+    assert "no comparator: no criterion needs judgement" in out and "one comparator" not in out
+    assert _record_of(ctx)["cost"] == {"teams": 3, "low": 4, "high": 9}
+
+
+def test_cost_counts_the_comparator_when_the_brief_cannot_be_read(ctx):
+    """REQ-750 BR-10: the estimate errs high. No phase1.head, a head that is not a
+    SHA, a SHA of no commit, a commit with no spec, and a spec whose brief does not
+    parse each count the comparator; the readable brief with a review: criterion
+    counts it too."""
+    repo = str(ctx["root"])
+    rel = SPEC_DIR
+    head = _git(ctx["wt"], "rev-parse", "HEAD").strip()
+    assert I.needs_comparator(None) is True
+    for phase1 in ({}, {"head": "nope"}, {"head": "0" * 40}):
+        assert I.phase1_criteria(repo, {"phase1": phase1}, rel) is None
+    criteria = I.phase1_criteria(repo, {"phase1": {"head": head}}, rel)
+    assert [c["source"] for c in criteria] == ["measured", "measured", "judged"]
+    assert I.needs_comparator(criteria) is True
+    assert I.needs_comparator([c for c in criteria if c["source"] == "measured"]) is False
+    _commit(ctx["wt"], {"other.txt": "x\n"}, "unrelated")
+    _git(ctx["wt"], "rm", "-q", SPEC_REL)
+    _git(ctx["wt"], "commit", "-q", "-m", "no spec")
+    nospec = _git(ctx["wt"], "rev-parse", "HEAD").strip()
+    assert I.phase1_criteria(repo, {"phase1": {"head": nospec}}, rel) is None
+    _commit(ctx["wt"], {SPEC_REL: _spec("## Innovation Brief\n\nnothing here\n")}, "broken brief")
+    broken = _git(ctx["wt"], "rev-parse", "HEAD").strip()
+    assert I.phase1_criteria(repo, {"phase1": {"head": broken}}, rel) is None
+
+
 # --- the gate and the teams -----------------------------------------------------
 
 def test_prepare_gate_cuts_from_the_req_head(capsys, ctx):
@@ -1349,7 +1393,8 @@ def test_summary_strings_only(capsys, ctx):
     out = I.summary(_read_json(ctx["P"]))
     assert out == {"run": "r1", "stances": "minimal,ideal,invert",
                    "entries": "minimal:building;ideal:eliminated:build-failed;invert:building",
-                   "recommendation": "-", "pick": "-", "match": "-", "outcome": "in-progress"}
+                   "recommendation": "-", "pick": "-", "match": "-", "outcome": "in-progress",
+                   "sizing": "-", "proposedTeams": "-", "confirmedTeams": "3", "sizingAnswer": "-"}
     record = _record_of(ctx)
     record["entries"]["minimal"]["state"] = "winner"
     record["entries"]["invert"]["state"] = "runner-up"

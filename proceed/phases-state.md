@@ -189,13 +189,16 @@ entry that ships. It lives only in the primary-path copy, as `verify` does; the 
 worktree's copy and a team's seeded state (rule 3c) never hold it. Its writers are
 `tools/delegate/innovate.py`, and `tools/delegate/innovate_gate.py` for the gate's and
 each entry's check results. Absent means no bake-off. Its `status` is one of `drafting`,
-`in-progress`, `stopped`, `released` and `shipped`. The bake-off's mark is a `status` of
+`in-progress`, `stopped`, `released`, `shipped` and `proceed-instead`. The bake-off's mark is a `status` of
 `in-progress` or `stopped`: while it is there, Step 0 item 1 refuses the REQ and every
 `/sprint` engine excludes it, whatever the REQ's status and however long its phase has not
 moved, and only the innovate skill resumes the run or clears the mark. `--release` turns
 `stopped` into `released`, and the ship's last step turns `in-progress` into `shipped`,
-after rule 3c's record and before Phase 5. The rest of the object (`stage`, `run`,
-`pending`, `halts`, `entries` and the others) is the skill's own: `/status` prints it
+after rule 3c's record and before Phase 5. `proceed-instead` (REQ-749) is the end of a
+brief step whose operator chose no bake-off: it is neither the mark nor a draft, so
+nothing refuses `/proceed REQ-xxx`, and the run-outcome object's `outcome` reads
+`proceed-instead`. The rest of the object (`stage`, `run`,
+`pending`, `halts`, `entries`, `sizing` and the others) is the skill's own: `/status` prints it
 through the tool's `status` verb, and no phase reads it for control flow. It is not a run-outcome key, so
 `record-harness --fresh` never clears it and the run number is never reset.
 
@@ -216,12 +219,12 @@ The `snapshotBranch` and `snapshotPR` fields on each `repos.<id>` entry are **de
 **Gate Protocol — follow exactly**:
 
 1. **Initialize** the state file at the start of Step 0 with `currentPhase: 0, completedPhases: [], completed: false, repos: {...resolved from config...}, mergeOrder: [...], phase4: { currentTask: null, completedTasks: [], failedTasks: [] }`
-2. **Before starting any phase**: read `pipeline-state.json`. Verify `currentPhase` equals the phase you're about to start AND the previous phase is in `completedPhases`. If either check fails, **STOP** — you skipped a phase. Go back and complete it.
-3. **After completing any phase**: append the phase number to `completedPhases`, append an entry to `phaseHistory` with the completion timestamp, set `currentPhase` to the next phase number.
+2. **Before starting any phase**: read `pipeline-state.json` (the boundary call below does this check). Verify `currentPhase` equals the phase you're about to start AND the previous phase is in `completedPhases`. If either check fails, **STOP** — you skipped a phase. Go back and complete it.
+3. **After completing any phase**: append the phase number to `completedPhases`, append an entry to `phaseHistory` with the completion timestamp, set `currentPhase` to the next phase number. The boundary call below makes this write; never edit the three keys by hand.
 3a. **Skipped phases still pass through the gate (REQ-652 ADR-5)**: a lite run appends `1`, `2` and `3` to `completedPhases` at Step 0, each with a `phaseHistory` entry carrying `"skipped": "lite"`, so rule 2 holds unchanged at Phase 4. An escalation appends an `{ "event": "escalated" }` history entry, trims `completedPhases` to `[0]` and sets `currentPhase` to `1`; `phaseHistory` stays append-only.
 3b. **A bake-off's Phase-1 rewind (REQ-741 ADR-3)**: when the innovate skill runs Phase 1 again (a new run after a stop whose spec or brief changed, or an edit at its `gate-refused` halt), the `rewind` verb of `tools/delegate/innovate.py` appends an `{ "event": "innovate-rewind", "run": <n>, "reason": <why>, "at": <now> }` entry to `phaseHistory`, trims `completedPhases` to `[0]` and sets `currentPhase` to `1`, so rule 2 holds at Phase 1; `phaseHistory` stays append-only. It moves `specAttack` and `validateAttempts.phase1` out of the primary-path copy into that run's `innovate.rewinds` entry (as `specAttack` and `validatePhase1`), so rule 9's attack runs again from an empty record and `/validate` numbers its attempts from 1. Only that verb writes a rewind, and only while `innovate.status` is `in-progress`.
 3c. **A bake-off's seeded team state and its ship (REQ-741 ADR-4)**: before a team is dispatched, the `prepare-teams` verb of `tools/delegate/innovate.py` writes the team's own `pipeline-state.json`, under the spec directory in the team's worktree, from the REQ's state after Phase 1. It holds `completedPhases` `[0, 1]`, `currentPhase` `2`, `completed` `false` and a fresh `startedAt`; the REQ's `phaseHistory` plus an `{ "event": "innovate-seeded", "run": <n>, "stance": <name>, "gateCommit": <sha>, "at": <now> }` entry; `branch` set to the entry branch; `repos` with the primary alone, its `path` and `worktree` set to the team's worktree and its `branch` to the entry branch; `mergeOrder` `[<primary>]` and a fresh `phase4`; and `req`, `integrationBranch`, `harness`, `lane`, `specAttack`, `validateAttempts` and `lessons.step0` copied as they are. It holds no `prNumber`, `prUrl` or other PR key, and no `innovate`. So rule 2 holds at Phase 2, rule 5 holds because seeding is the team's Step 0, rule 9 holds because the attack is done, and every state write of the team's Phases 2 to 4 resolves to that file, never to the REQ's. At the ship, its `ship` verb fast-forwards the REQ branch to the winning entry's head, appends `2`, `3` and `4` to the REQ's `completedPhases`, each with a `phaseHistory` entry carrying `phase`, `name`, `completedAt` and `innovate: { run, stance, head }` (`head` is the winning entry's head as judged, never the report commit after it), and sets `currentPhase` to `5`, so rule 2 holds at Phase 5 as rule 3a's skipped entries make it hold at Phase 4.
-4. **Phase 4 task-level writes**: When starting a task, set `phase4.currentTask` to its TASK-xxx ID. When its commit lands (in the task's target-repo worktree), append the ID to `phase4.completedTasks` and clear `currentTask`. On unrecoverable failure surfaced to the user, append to `phase4.failedTasks` instead.
+4. **Phase 4 task-level writes**: When starting a task, set `phase4.currentTask` to its TASK-xxx ID. When its commit lands (in the task's target-repo worktree), append the ID to `phase4.completedTasks` and clear `currentTask`. On unrecoverable failure surfaced to the user, append to `phase4.failedTasks` instead. The `task-start` and `task-done` calls below make these writes.
 5. **Worktree paths are immutable post-Step-0**: once Step 0 records `repos[<id>].worktree`, every subsequent phase (1–8) MUST read the path from state and MUST NOT re-derive it from cwd, the REQ id, or any naming convention. This applies on the happy path, not just on resume. (Step 0 itself reads cwd exactly once — at item 2 of Step 0 — to initialize the registry, then freezes the path into state; the prohibition starts from the moment Step 0 completes.)
 5b. **Resume from interruption**: If the state file already exists when you start, read it and resume from `currentPhase`. Step 0's lane read still runs first (it is resume-safe): it reads `lane.current` from state rather than the spec, and it handles a `--full` passed on this invocation before the next phase starts. Trust `repos` as the source of truth for worktree paths. If `currentPhase` is 4 and `phase4.currentTask` is non-null, resume that specific task (re-read its file, use `repos[<task.repo>].worktree` for every git/file operation, re-check whether its commit already landed, continue or restart as appropriate) before moving to the next task in the dependency graph. Never replay tasks already in `completedTasks`.
 6. **If context has been compressed**: re-read `pipeline-state.json` before doing anything and treat it as the source of truth for `currentPhase`, `repos`, and `phase4`. Do not rely on memory of which phase, task, or repo you're in.
@@ -230,3 +233,75 @@ The `snapshotBranch` and `snapshotPR` fields on each `repos.<id>` entry are **de
 9. **Phase 1 ends on the spec attack's record (REQ-740)**: on the full lane, do not append `1` to `completedPhases` until `specAttack` is `skipped` or at stage `done` and the attack's binding check exits 0 (`proceed/phases-adversary.md` "Step 8"). A run resumed with `currentPhase` at `1` after `/validate` approved resumes the attack from `specAttack.stage`, by that file's resume table, and never dispatches the adversary a second time.
 
 Each phase in `proceed/SKILL.md` has a one-line **Gate** reminder. The full protocol above applies to every gate.
+
+## The boundary call (REQ-748)
+
+Every record due at a phase or task boundary is one call, `adlc phase`, the installed
+toolkit's CLI (`tools/adlc/phase_cmd.py`). It makes the boundary's records in one process
+and in a fixed order: the already-recorded check (a boundary already recorded is a
+no-op that reprints its lines and exits 0, never a STOP), item 2's gate check (item 9's
+spec-attack condition stays yours to check before Phase 1's call), the gate or `phase4` write stamped at the moment of the call, that boundary's
+run-outcome record (R1, R4 or R5 in `proceed/phases-telemetry.md`), then its lessons
+line. A run-outcome record that fails prints its `run-outcome:` line and the call goes
+on; a gate check that fails prints the STOP message above, writes nothing and exits 1.
+Relay every line it prints. The last lines are `currentPhase=`, `completedPhases=` and
+`currentTask=`, the values the next step reads.
+
+`<run-state>` is the run's own state file, `.adlc/specs/REQ-xxx-<slug>/pipeline-state.json`
+in the primary worktree, where the gate and `phase4` fields live. `<state>` is the
+primary-path copy (above), where the run-outcome and lessons records go. Each fence names
+both copies it touches, and the call writes each record to the copy its step names.
+
+| Boundary | Call |
+|----------|------|
+| the end of Step 0 | `end 0`, which is R1 (`proceed/phases-telemetry.md`) |
+| the end of Phases 1 to 7 | `end <N>` (the fence below); it holds the next phase's check, so a straight run makes no `start` call |
+| a resume, before the phase in `currentPhase` | `start <N>` |
+| before and after each Phase-4 task | `task-start` and `task-done` |
+| Phase 8, after the merge and before the close-out skill | `carry`, which is R4 (Step 8b) |
+| Phase 8, after the close-out skill and before teardown | `end 8` (Step 8b, `proceed/phases-6-8-ship.md`) |
+| every terminal | `terminal`, which is R5 |
+
+The end of a phase. This fence does not run on reading this file: it runs once a phase's
+last step is done, and never before. `<phase-number>` is the phase just completed, 1 to 7.
+`<attempts>` is the last `/validate` attempt number at Phases 1 and 3, which the call
+records again (R2 already did, and the count only grows), and empty at every other phase.
+At Phase 5 it also prints the `Lessons loaded (phase5): …` line.
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end "<phase-number>" --state "<run-state>" --outcome-state "<state>" --validate-attempts "<attempts>"
+```
+
+A resume. This fence does not run on reading this file: it runs once, when a resumed run
+is about to start the phase in `currentPhase`. Exit 1 is the STOP above.
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase start "<phase-number>" --state "<run-state>"
+```
+
+A Phase-4 task. These fences do not run on reading this file: `task-start` runs before the
+task's work begins, `task-done` once its commit has landed. `task-done` also prints the
+task's `Lessons loaded (task TASK-xxx): …` line, recomputed from the state record.
+`<failed>` is empty, or `yes` for a task whose unrecoverable failure was surfaced to the
+user, which records it in `phase4.failedTasks` instead.
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-start "<TASK-xxx>" --state "<run-state>"
+```
+
+This fence does not run on reading this file either: it runs once the task's commit has
+landed, or once its failure has been surfaced to the user.
+
+```sh
+ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-done "<TASK-xxx>" --state "<run-state>" --outcome-state "<state>" --failed "<failed>"
+```
+
+Records written at the moment of an event are not boundary records and keep their own
+fences: R2 before each `/validate` attempt, R3 at Phase 5, the delegate pre-pass marks, the
+arbiter's, the cross-family and the spec attack's records, the lessons `select` calls, and
+the rolling base check (`proceed/phases-base-check.md`), which merges code and can halt. No
+`adlc phase` call runs a base check.

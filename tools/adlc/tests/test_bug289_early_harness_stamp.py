@@ -28,7 +28,7 @@ TELEMETRY = "proceed/phases-telemetry.md"
 #: line breaks are folded.
 SENTENCES = (
     "No fence here runs on reading this file: each waits for the step that names it, and the "
-    "first, R1, waits for Step 0 item 8.",
+    "first, R1, waits for the end of Step 0.",
     "On a fresh run `<state>` does not exist until item 7's lessons fence "
     "(`proceed/phase-0-setup.md`) has created it.",
     "A `run-outcome: state file not found` line therefore means only that the file is not "
@@ -87,8 +87,10 @@ def test_bug289_an_early_stamp_costs_the_run_nothing(tmp_path):
     runner = os.path.join(os.path.realpath(str(box.toolkit)), "tools", "adlc", "fence-run")
     spec_dir = box.spec_dirs[REQ]
     state = os.path.join(os.path.realpath(str(box.repo)), spec_dir, "pipeline-state.json")
-    stamp = "%s run '%s' --arg state='%s' --arg mode='--fresh'; echo \"rc=$?\"" % (
-        runner, stamp_id, state)
+    # REQ-748: R1 is Step 0's boundary call, which also names the run's own state file; the
+    # fake session has written none, as a session calling R1 this early has not.
+    stamp = ("%s run '%s' --arg run_state=\"$PWD/%s/pipeline-state.json\" --arg state='%s' "
+             "--arg run='fresh'; echo \"rc=$?\"" % (runner, stamp_id, spec_dir, state))
     lessons = ("%s run '%s' --arg worktree=\"$PWD\" --arg spec=\"$PWD/%s/requirement.md\" "
                "--arg state='%s' --arg mode='--fresh'; echo \"rc=$?\""
                % (runner, lessons_id, spec_dir, state))

@@ -28,7 +28,7 @@ acceptance criteria, after a fresh retrieval: `proceed/phases-lite.md`
 2. Identify independent tasks (no unmet dependencies) — these can run in parallel, regardless of which repo they target.
 3. On resume: read `pipeline-state.json`. Skip any task in `phase4.completedTasks`. If `phase4.currentTask` is non-null, start there (not at the dependency root).
 4. For each task (or batch of independent tasks):
-   - Write `phase4.currentTask` to the TASK-xxx ID before starting work
+   - Run `task-start` for the TASK-xxx ID before starting work (`proceed/phases-state.md` "The boundary call"): it checks the gate and writes `phase4.currentTask`
    - Read the task file for requirements, files to modify, ACs, technical notes, and `repo:` field
    - Resolve the target worktree: `repos[<task.repo>].worktree` from `pipeline-state.json`. All file reads/writes, tests, and git operations for this task happen inside that worktree.
    - **Compute the task's LessonSet (REQ-647 BR-1a) — the LESSON-604 mechanism.** The spec's `## Retrieved Context` and the Step-0 set are REQ-vintage; this set is chosen by the surface the task touches, so a lesson captured after the spec was written still reaches it. Infer the components of the task's `## Files to Create/Modify` paths as `/review` Step 1 item 7a does, passing the **most specific** component of each path (`partials/forge.sh` → `adlc/partials/forge`, `tools/lint-skills/check.py` → `adlc/tools/lint-skills`); the engine adds the ancestors, scores with the `/spec` Step 1.6 rule, takes the top 5, adds up to 3 lessons whose `created` is later than the spec's (most specific component first, each flagged `newerThanSpec`), then the Step-0 set's `kind: process` lessons, never past 15:
@@ -47,8 +47,8 @@ acceptance criteria, after a fresh retrieval: `proceed/phases-lite.md`
    - Run **targeted mode** in the target repo's worktree (not the primary's, unless they're the same repo): read `proceed/phases-tests.md` "Targeted mode" and run its fence. It runs only the tests the task's changes can affect and reports only failures that are new against the baseline at the merge-base (REQ-743). Commit only on `tests-diff: pass`; fix every `NEW` and `VACUOUS` line first. The whole suite runs once, at Phase 5's full-suite gate
    - Mark the task status as `complete` in its frontmatter (task files live in the primary's `.adlc/specs/REQ-xxx-*/tasks/`)
    - Commit inside the target worktree with message format: `feat(scope): description [TASK-xxx]`
-   - After the commit lands, append the TASK-xxx ID to `phase4.completedTasks` and clear `phase4.currentTask`
-5. If a task hits an unrecoverable failure surfaced to the user: append its ID to `phase4.failedTasks`, clear `phase4.currentTask`, and stop the phase.
+   - After the commit lands, run `task-done` for the TASK-xxx ID (`proceed/phases-state.md` "The boundary call"): it appends the ID to `phase4.completedTasks`, clears `phase4.currentTask` and prints the task's lessons line, in one call
+5. If a task hits an unrecoverable failure surfaced to the user: run `task-done` with `--failed "yes"`, which appends its ID to `phase4.failedTasks` and clears `phase4.currentTask`, and stop the phase.
 6. **Tier check (REQ-746).** After each tier's tasks have committed, and before the next tier starts, in both modes, check that the tier spelled every Shared Contracts value exactly and that its tests pass together. Implementers each see only their own task, so a value two tasks share can drift between them (REQ-740). Run the contract scan first, from ToolkitRoot, never a copy in the tree under check (LESSON-718). It reads `architecture.md`'s `## Shared Contracts` and the string literals on the lines the branch added since its merge-base, outside `.adlc/specs/`. `<worktree>` is the tier's worktree, `<spec>` the primary worktree's `requirement.md`, `<integrationBranch>` that repo's `repos[<id>].integrationBranch`; in cross-repo mode run it once per repo the tier touched:
 
    ```sh
@@ -81,12 +81,6 @@ If this harness can run subagents, dispatch these agents in parallel; if it cann
 
 **Rolling base check (REQ-747).** After each tier completes, once every agent of the tier has returned and before the next tier starts (subagent mode: after each task's commit), run the check in `proceed/phases-base-check.md` with `--phase 4` and that tier. Read that file and follow it. It merges base work that touches this REQ's paths between tiers only, never while an implementer runs (BR-6), and a conflict there is resolved or halts as that file says.
 
-**End-of-phase log**: After each tier completes, emit one line listing finished tasks with their target repos (e.g., `TASK-003 [api] ✓`) and any task-level failures (failed tasks are also written to `phase4.failedTasks`), then each finished task's lessons line (REQ-647 BR-10), recomputed from the state record so it says whether lessons landed while the task ran:
-
-```sh
-ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-if [ -f .adlc/partials/lessons.sh ]; then . .adlc/partials/lessons.sh; else . "$ADLC_TOOLKIT_ROOT/partials/lessons.sh"; fi
-adlc_lessons log-line --state "<state>" --key "tasks.<TASK-xxx>" --root "<worktree>"
-```
+**End-of-phase log**: After each tier completes, emit one line listing finished tasks with their target repos (e.g., `TASK-003 [api] ✓`) and any task-level failures (failed tasks are also written to `phase4.failedTasks`), then each finished task's lessons line (REQ-647 BR-10), the line its `task-done` call printed, recomputed from the state record so it says whether lessons landed while the task ran (REQ-748: no separate log-line call).
 
 It prints, for example, `Lessons loaded (task TASK-012): LESSON-013, LESSON-335 [newer-than-spec: LESSON-582]`, with `(stale: N lessons newer than this set)` appended when N lesson files changed after the set was computed. Do not pause between tiers; advance to the next tier as soon as its dependencies are met.

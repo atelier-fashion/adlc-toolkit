@@ -2597,7 +2597,7 @@ const ENGINE_BODY = ENGINE_SRC.replace(/^export const meta/m, 'const meta');
 async function runEngine(args, answer) {
   const calls = [];
   const agent = async (prompt, opts) => {
-    calls.push({ prompt, label: opts.label });
+    calls.push({ prompt, label: opts.label, model: opts.model });
     return answer(opts.label, prompt);
   };
   const parallel = async (thunks) => Promise.all(thunks.map((t) => t().catch(() => null)));
@@ -2627,6 +2627,7 @@ function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = fa
     if (/ phase2-architect$| phase5-manifest$/.test(label)) return { tasks: [] };
     if (/ phase5-tests-gate$/.test(label)) return { exit: 0, verdict: 'tests-gate: pass' }; // REQ-743
     if (/ phase[457]-base-check(-tier\d+)?$/.test(label)) return { exit: 0, verdict: 'base-check: none' }; // REQ-747
+    if (/ phase4-tier-check$/.test(label)) return { contractExit: 0, contractVerdict: 'tier-check: pass', testsExit: 0, testsVerdict: 'tests-diff: pass' }; // REQ-746
     const panel = label.match(/ phase5-api-([a-z-]+)$/);
     if (panel) {
       const asks = panel[1] === 'reflector' && reflectorAsks;
@@ -3595,7 +3596,7 @@ test('BUG-335: the ATTACK schema and attackReply bound every string the adversar
 // ===========================================================================
 // REQ-742 — per-phase leaves: phase marks, the leaf tally and agentUsage.
 // ===========================================================================
-const { USAGE_AGENT_NAME_RE, PHASE_NAMES, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally,
+const { USAGE_AGENT_NAME_RE, PHASE_NAMES, BOUNDARY_MODEL, BOUNDARY_TASK_ID_RE, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally,
   usageEntries } = helpers;
 
 test('REQ-742 agentNameOf always gives a name run_outcome.py accepts, and the patterns are equal', () => {
@@ -3661,7 +3662,8 @@ test('REQ-742 runReq marks phases 0 to 7, and Phase 5 records one entry per leaf
   assert.ok(at(/ phase5-mark$/) < at(/ phase6-open-prs$/) && at(/ phase7-mark$/) < at(/ phase8-merge$/));
   for (let n = 0; n <= 7; n++) {
     const prompt = run.prompt(new RegExp(` phase${n}-mark$`));
-    assert.match(prompt, new RegExp(`record-phase --phase ${n} --name '${PHASE_NAMES[n]}'`));
+    assert.match(prompt, new RegExp(`phase end ${n} --engine workflow`)); // REQ-748
+    assert.ok(prompt.includes(`phaseHistory entry ('${PHASE_NAMES[n]}')`), prompt);
   }
   // Phase 5: the entries name every leaf dispatched between the phase-4 and phase-5 marks,
   // the mark itself included, each with tokens null.
@@ -3671,8 +3673,8 @@ test('REQ-742 runReq marks phases 0 to 7, and Phase 5 records one entry per leaf
   assert.equal(json.length, between.length);
   assert.deepEqual(json.map((e) => e.agent), between.map((l) => agentNameOf('REQ-9', l)));
   assert.ok(json.every((e) => e.phase === 5 && e.tokens === null));
-  // record-agent-usage runs before record-phase in the one fence.
-  assert.ok(p5.indexOf('record-agent-usage') < p5.indexOf('record-phase'));
+  // REQ-748: the one call takes the entries and records them before the history entry.
+  assert.ok(p5.includes('--usage -') && p5.indexOf('--usage -') < p5.indexOf("<<'ADLC_USAGE_JSON'"));
   // The step-0 lessons leaf stamps the start, and the emit leaf flushes phase 8's leaves.
   const starts = run.calls.filter((c) => /record-phase --start --fresh/.test(c.prompt)).map((c) => c.label);
   assert.equal(starts.length, 1);
@@ -4190,4 +4192,69 @@ test('REQ-746 with REQ-747: between tiers the tier check runs, then the base che
   const order = labelsOf(rt).filter((l) => /^phase4-(TASK-|tier-check|base-check)/.test(l));
   assert.deepEqual(order.map((l) => l.replace(/-tier\d+$/, '')),
     ['phase4-TASK-1', 'phase4-tier-check', 'phase4-base-check', 'phase4-TASK-2', 'phase4-tier-check']);
+});
+
+// ---------------------------------------------------------------------------
+// REQ-748 — one `adlc phase` leaf per boundary, on the Haiku tier.
+// ---------------------------------------------------------------------------
+
+const PHASE_CALL = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase ';
+
+test('REQ-748 boundary leaves: one adlc phase leaf per phase and per task, each on haiku', async () => {
+  // BR-8, AC-5: every phase transition is one leaf, and so is every task completion; each
+  // runs one `adlc phase` call on the Haiku tier, and no other leaf writes those records.
+  const base = sprintLeaves({ merges: true });
+  const leaves = (label, prompt) => {
+    if (/ phase2-architect$/.test(label)) return { tasks: [{ id: 'TASK-101', title: 'one' }, { id: 'TASK-102', title: 'two' }] };
+    if (/ phase4-completed-read$/.test(label)) return { completedTasks: [] };
+    return base(label, prompt);
+  };
+  const run = await runEngine({ reqs: ['REQ-9'], answers: {} }, leaves);
+  assert.equal(run.results[0].state, 'merged');
+  const marks = run.calls.filter((c) => / phase\d-mark$/.test(c.label));
+  const tasks = run.calls.filter((c) => / phase4-state-TASK-\d+$/.test(c.label));
+  assert.equal(marks.length, 8);
+  assert.deepEqual(tasks.map((c) => c.label), ['REQ-9 phase4-state-TASK-101', 'REQ-9 phase4-state-TASK-102']);
+  for (const c of [...marks, ...tasks]) {
+    assert.equal(c.model, BOUNDARY_MODEL, c.label);
+    assert.equal(c.prompt.split(PHASE_CALL).length - 1, 1, `one adlc phase call in ${c.label}`);
+    assert.match(c.prompt, /--engine workflow/);
+    assert.ok(!/emit-run-outcome\.sh|record-phase|record-agent-usage/.test(c.prompt), c.label);
+  }
+  for (const c of tasks) assert.match(c.prompt, /phase task-done 'TASK-\d+' --engine workflow/);
+  // No other leaf runs a boundary call: the count is the boundaries.
+  const callers = run.calls.filter((c) => c.prompt.includes(PHASE_CALL));
+  assert.equal(callers.length, marks.length + tasks.length);
+  assert.equal(BOUNDARY_MODEL, 'haiku');
+});
+
+test('REQ-748 no base check in a boundary leaf', async () => {
+  // BR-3, AC-8: the base check stays its own leaf at each point it runs, and no boundary
+  // leaf runs it (must-not-fire: the base-check leaves are still dispatched).
+  const run = await runEngine({ reqs: ['REQ-9'], answers: {} }, sprintLeaves({ merges: true }));
+  const bounds = run.calls.filter((c) => / phase\d-mark$| phase4-state-/.test(c.label));
+  assert.ok(bounds.length > 0);
+  // The usage here-doc names the leaves the phase dispatched, the base check among them: that
+  // is data the call records, so only the command around it is read.
+  const command = (p) => p.replace(/<<'ADLC_USAGE_JSON'\n[^\n]*\nADLC_USAGE_JSON/, '');
+  for (const c of bounds) assert.ok(!/base_check|base-check/.test(command(c.prompt)), c.label);
+  const checks = run.calls.filter((c) => / phase[57]-base-check$/.test(c.label));
+  assert.equal(checks.length, 2);
+  for (const c of checks) assert.ok(!c.prompt.includes(PHASE_CALL), c.label);
+});
+
+test('REQ-748 a task id that is not TASK-nnn never reaches a boundary leaf\'s shell line', async () => {
+  // The id is the architect leaf's output. A hostile one dispatches no state leaf; a TASK-nnn
+  // id beside it still does (must-not-fire on the legitimate id).
+  const base = sprintLeaves({ merges: true });
+  const leaves = (label, prompt) => {
+    if (/ phase2-architect$/.test(label)) return { tasks: [{ id: "TASK-101;$(touch x)", title: 'bad' }, { id: 'TASK-102', title: 'ok' }] };
+    if (/ phase4-completed-read$/.test(label)) return { completedTasks: [] };
+    return base(label, prompt);
+  };
+  const run = await runEngine({ reqs: ['REQ-9'], answers: {} }, leaves);
+  const states = run.calls.filter((c) => / phase4-state-/.test(c.label));
+  assert.deepEqual(states.map((c) => c.label), ['REQ-9 phase4-state-TASK-102']);
+  assert.ok(!run.calls.some((c) => c.prompt.includes('touch x') && c.prompt.includes(PHASE_CALL)));
+  assert.ok(BOUNDARY_TASK_ID_RE.test('TASK-102') && !BOUNDARY_TASK_ID_RE.test('TASK-1'));
 });
