@@ -1,7 +1,7 @@
 ---
 id: TASK-431
 title: "panelSkips on the run-outcome line and check-run-outcomes.sh --skips"
-status: draft
+status: complete
 parent: REQ-745
 created: 2026-12-17
 updated: 2026-12-17
