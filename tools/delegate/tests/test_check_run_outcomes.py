@@ -822,3 +822,146 @@ def test_readers_unchanged_with_innovate_object(tmp_path):
     alone = run(tmp_path, [_inn_line("REQ-806", stopped, terminal="failed", reason="other")])
     assert "\n\n" not in alone.stdout and alone.stdout == run(
         tmp_path, [_inn_line("REQ-806", None, terminal="failed", reason="other")]).stdout
+
+
+# --- REQ-745 BR-8 / AC-7: --skips ------------------------------------------------------
+
+PANEL_ORDER = ("reflector", "correctness-reviewer", "quality-reviewer", "architecture-reviewer",
+               "test-auditor", "security-auditor")
+ROUTABLE = ("quality-reviewer", "architecture-reviewer", "test-auditor", "security-auditor")
+
+
+def _panel(repo, skipped):
+    """One repo's `verify.panel` entries as panel_route.py writes them."""
+    out = []
+    for agent in PANEL_ORDER:
+        entry = {"agent": agent, "repo": repo, "at": "2026-12-17T00:00:00Z"}
+        if agent in skipped:
+            entry.update(status="skipped", rule="security-prose-only", reason="prose only")
+        else:
+            entry.update(status="dispatched", model="inherit")
+        out.append(entry)
+    return out
+
+
+def _skips_line(req, panels, when=None, crossfamily=None, arbiter=None, attack=None, version="6.1.0"):
+    """A line built by the emitter from a state whose `verify.panel` holds ``panels``
+    (a list of (repo, skipped-set)), with REQ-742's objects and, optionally, the later ones."""
+    start = (when or NOW) - datetime.timedelta(hours=2)
+    state = {"req": req, "harness": {"version": version, "sha": "c013262"},
+             "startedAt": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+             "phaseHistory": [{"phase": 0, "name": "p0",
+                               "completedAt": (start + datetime.timedelta(seconds=30)).strftime(
+                                   "%Y-%m-%dT%H:%M:%SZ")}],
+             "agentUsage": [{"phase": 5, "agent": "a", "tokens": 7}],
+             "verify": {"findings": [{"severity": "Minor", "class": "x-y", "title": "x"}], "loops": 1}}
+    if panels is not None:
+        state["verify"]["panel"] = [e for repo, skipped in panels for e in _panel(repo, skipped)]
+    if crossfamily:
+        state["crossFamilyReview"] = crossfamily
+    if arbiter:
+        state["arbiter"] = arbiter
+    if attack:
+        state["specAttack"] = attack
+    return RO.encode(RO.build_record(state, "merged", "workflow", now=when or NOW))
+
+
+def _strip_skips(entry):
+    """The same line without `panelSkips`: what the emitter wrote before REQ-745."""
+    import json as _json
+    rec = _json.loads(entry)
+    rec.pop("panelSkips", None)
+    return RO.encode(rec)
+
+
+def test_skips_mode(tmp_path):
+    """AC-7, BR-8: `<agent>\\t<skips>\\t<runs>` per routable reviewer, in panel order, summed
+    over repos and over the latest line per REQ inside the window that carries
+    `panelSkips`. An older line of the same REQ, a line outside the window and a line
+    with no object add nothing; a line with no object is not a run here."""
+    log = [
+        _skips_line("REQ-001", [("a", {"security-auditor", "test-auditor", "quality-reviewer"})],
+                    when=NOW - datetime.timedelta(minutes=10)),  # superseded below
+        _skips_line("REQ-001", [("a", {"security-auditor", "test-auditor"}), ("b", {"security-auditor"})]),
+        _skips_line("REQ-002", [("a", {"architecture-reviewer", "security-auditor"})]),
+        _skips_line("REQ-003", [("a", set())]),
+        _skips_line("REQ-004", None),  # before REQ-745: no panelSkips
+        _skips_line("REQ-005", [("a", set(ROUTABLE))], when=NOW - datetime.timedelta(days=30)),
+    ]
+    assert '"panelSkips":{' not in log[4] and '"panelSkips":{' in log[3]
+    out = run(tmp_path, log, "--skips")
+    assert out.returncode == 0 and out.stderr == "", out.stderr
+    assert out.stdout.splitlines() == [
+        "quality-reviewer\t0\t3",
+        "architecture-reviewer\t1\t3",
+        "test-auditor\t1\t3",
+        "security-auditor\t3\t3",
+    ]
+    # a wider window takes REQ-005 in
+    wide = rows(run(tmp_path, log, "--skips", "--window", "60d"))
+    assert wide == [["quality-reviewer", "1", "4"], ["architecture-reviewer", "2", "4"],
+                    ["test-auditor", "2", "4"], ["security-auditor", "4", "4"]]
+
+
+class TestSkips:
+    def test_skips_exit_contract(self, tmp_path):
+        """--cost's contract (LESSON-571's distinct empties): no log -> rc 0, nothing; nothing
+        in the window -> `no runs in <N>d window`; a corrupt log -> rc 1; lines in the window
+        with no `panelSkips` -> every row `0\\t0`, which is not the empty window's message."""
+        missing = run(tmp_path, None, "--skips")
+        assert missing.returncode == 0 and missing.stdout == "" and missing.stderr == ""
+        old = _skips_line("REQ-001", [("a", {"security-auditor"})], when=NOW - datetime.timedelta(days=30))
+        empty = run(tmp_path, [old], "--skips", "--window", "7d")
+        assert empty.returncode == 0 and empty.stdout == "no runs in 7d window\n"
+        corrupt = run(tmp_path, ["not json", "{}"], "--skips")
+        assert corrupt.returncode == 1 and corrupt.stdout == "" and "no parseable" in corrupt.stderr
+        none = run(tmp_path, [line("REQ-001"), _skips_line("REQ-002", None)], "--skips")
+        assert none.returncode == 0
+        assert none.stdout.splitlines() == [f"{a}\t0\t0" for a in ROUTABLE]
+        assert run(tmp_path, [old], "--skips", "--window", "x").returncode == 2
+
+    def test_skips_never_reads_a_repo_named_panel_skips(self, tmp_path):
+        """Must-not-fire: a cross-family repo named `panelSkips` comes after the object, and on
+        a line without the object it does not open with `"quality-reviewer":"`, so it is never
+        counted."""
+        cf = {"panelSkips": {"status": "skipped", "reason": "no-delegate"}}
+        bare = _skips_line("REQ-001", None, crossfamily=cf)
+        assert '"panelSkips":{"status"' in bare
+        assert run(tmp_path, [bare], "--skips").stdout.splitlines() == [f"{a}\t0\t0" for a in ROUTABLE]
+        both = _skips_line("REQ-001", [("a", {"test-auditor"})], crossfamily=cf)
+        assert rows(run(tmp_path, [both], "--skips"))[2] == ["test-auditor", "1", "1"]
+
+    def test_other_modes_ignore_panel_skips(self, tmp_path):
+        """AC-7: summary (with its adversary, cross-family and arbiter blocks), --recurrence and
+        --cost print byte-identical output for a log whose lines carry `panelSkips` and for the
+        same log with it removed."""
+        cf = {"adlc-toolkit": {"status": "skipped", "reason": "no-delegate"}}
+        arb = {"passes": [{"pass": 1, "status": "skipped", "reason": "no-blocking-findings"}]}
+        attack = {"status": "skipped", "skipReason": "disabled-by-config", "at": "2026-12-15T00:00:00Z"}
+        new = [_skips_line(f"REQ-00{i}", [("a", set(ROUTABLE[:i])), ("b", {"security-auditor"})],
+                           crossfamily=cf, arbiter=arb, attack=attack) for i in (1, 2, 3)]
+        old = [_strip_skips(entry) for entry in new]
+        assert new != old and all('"panelSkips":{' in e for e in new)
+        assert not any("panelSkips" in e for e in old)
+        for args in ((), ("--window", "30d"), ("--cost",),
+                     ("--recurrence", "--reqs", "REQ-001,REQ-002,REQ-003,REQ-009")):
+            with_new = run(tmp_path, new, *args)
+            without = run(tmp_path, old, *args)
+            assert with_new.returncode == without.returncode == 0, args
+            assert with_new.stdout == without.stdout and with_new.stdout, args
+        summary = run(tmp_path, new).stdout
+        assert "Adversary:" in summary and "Cross-family:" in summary and "Arbiter:" in summary
+        cost = {r[0]: r[1:] for r in rows(run(tmp_path, new, "--cost"))[1:]}
+        assert cost["0"] == ["3", "30", "30", "-"] and cost["5"] == ["0", "-", "-", "7"]
+
+    @pytest.mark.parametrize("shell", ["sh", "bash", "dash"])
+    def test_skips_under_each_shell(self, tmp_path, shell):
+        """POSIX: the mode reads the same under each shell that is installed."""
+        if not shutil.which(shell):
+            pytest.skip(f"{shell} not installed")
+        log = [_skips_line("REQ-001", [("a", {"security-auditor"})]),
+               _skips_line("REQ-002", [("a", {"security-auditor", "test-auditor"})])]
+        out = run(tmp_path, log, "--skips", shell=shell)
+        assert out.returncode == 0, out.stderr
+        assert rows(out) == [["quality-reviewer", "0", "2"], ["architecture-reviewer", "0", "2"],
+                             ["test-auditor", "1", "2"], ["security-auditor", "2", "2"]]

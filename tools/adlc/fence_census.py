@@ -317,6 +317,17 @@ PLACEHOLDERS = dict([
     _ph("path", "file", _REL_OR_ABS, multi=True, path=True),
     _ph("runner|user", "resolved_by", r"runner|user"),
     _ph("strategy", "strategy", r"manual|both-sides-append"),
+    # REQ-745 (proceed/phases-panel-route.md): how many repos the REQ touches, each dimension
+    # the pre-pass forwarded a candidate in (empty when none: one quoted value, never a
+    # flag the prose drops, LESSON-972), the base the router reads its rules from (`origin/`
+    # and the integration branch, never an option), and each re-routed reviewer `ran`
+    # records. The engine validates each again; none reaches a shell.
+    _ph("touched-repos", "touched_repos", r"[1-9][0-9]{0,2}"),
+    _ph("base-ref", "base_ref", r"origin/" + _BRANCH, path=True),
+    _ph("candidate-dim", "candidate_dim", r"(?:quality|architecture|test-coverage|security)?",
+        multi=True),
+    _ph("rerouted-agent", "rerouted_agent",
+        r"quality-reviewer|architecture-reviewer|test-auditor|security-auditor", multi=True),
     # REQ-748 (proceed/phases-state.md "The boundary call"): the phase a boundary call closes
     # or starts, Step 0's run mode, the last /validate attempt (empty away from Phases 1
     # and 3) and a failed task's mark (empty, or yes). phase_cmd.py validates each again;
@@ -1352,6 +1363,10 @@ TOOLKIT_SCRIPTS_BY_PATH = {
     "tools/adlc/test_baseline.py": ("tools/adlc/test_baseline.py",),
     # REQ-747: the rolling base check runs git and the toolkit's own trial-merge partial.
     "tools/adlc/base_check.py": ("tools/adlc/base_check.py", "partials/trial-merge.sh"),
+    # REQ-745: the panel router runs git, and reads its YAML subset and the lane check's
+    # blocked paths from beside itself.
+    "tools/adlc/panel_route.py": ("tools/adlc/panel_route.py", "tools/adlc/harness_yaml.py",
+                                  "tools/adlc/lane_check.py"),
     # REQ-748: `adlc.py phase` runs the run-outcome wrapper and the lessons engine, so the
     # boundary fences' reach is theirs (LESSON-019: the guard follows the indirection). The
     # dispatcher itself is not scanned: its usage table names every subcommand's words,

@@ -155,6 +155,9 @@ Add the following entries to the project's `.gitignore` (create it if it doesn't
 # ADLC session sidecars (per-session transcript pointers written by a hook, per-worktree)
 .adlc/.session/
 
+# /proceed pipeline state (ephemeral, per-worktree; the primary-path copy is the record)
+.adlc/specs/*/pipeline-state.json
+
 # /proceed Phase-5 arbiter replies and proposed declines (REQ-723): raw model output, kept for a resume
 .adlc/specs/*/arbiter-*.json
 

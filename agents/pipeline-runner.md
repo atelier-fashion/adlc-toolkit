@@ -88,6 +88,8 @@ Since you cannot dispatch review agents, run these checklists yourself:
 
 **Then the arbiter record (REQ-723, full lane).** You cannot dispatch the arbiter, and you never judge your own findings in its place: an inline arbiter is the session judging its own work (BR-17). Before the checklists, run the record-only fence in `proceed/phases-arbiter.md` "Subagent mode" once, with `<state>` the primary-path `pipeline-state.json`: it records the arbiter `skipped` / `subagent-mode` for pass 1 and sends nothing. So you decline nothing: every Critical and must-fix Major is fixed, whatever you believe about it, and there is no dispute halt, because no operator is present (BUG-207). At Phase 6, run that file's "Phase 6" section too, beside the cross-family one.
 
+**Then the panel route (REQ-745, full lane).** Before the checklists, run the "Subagent mode" fence in `proceed/phases-panel-route.md` once per touched repo: code decides which reviewer checklists that repo's diff needs and records each skip with model `inline`. Run the reflector's and correctness-reviewer's checklists and each one the route prints as `dispatch`, and no checklist it prints as `skip`; never skip one it dispatched. After each fix pass, commit the fix, run that file's subagent-mode re-route fence (the one with `--inline`), run each checklist it now dispatches over the whole diff, then run its `ran` fence for those reviewers. At Phase 6, commit everything and run that file's "Phase 6" section too, beside the other binding checks.
+
 ### Reflection Checklist
 - Does the code do what the requirement specifies?
 - Are all acceptance criteria met?

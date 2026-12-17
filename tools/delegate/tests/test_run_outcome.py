@@ -69,7 +69,7 @@ def assert_structural(line):
     assert "\n" not in line.strip()
     record = json.loads(line)
     assert RO.KEYS[-len(RO.OPTIONAL_KEYS):] == RO.OPTIONAL_KEYS == (
-        "phaseSeconds", "phaseAgents", "innovate", "adversary", "crossFamily", "arbiter")
+        "phaseSeconds", "phaseAgents", "panelSkips", "innovate", "adversary", "crossFamily", "arbiter")
     required = [k for k in RO.KEYS if k not in RO.OPTIONAL_KEYS]
     assert list(record)[:len(required)] == required, "every required key, in order"
     assert list(record)[len(required):] in OPTIONAL_TAILS, \
@@ -80,6 +80,9 @@ def assert_structural(line):
             continue
         if key == "phaseAgents":
             assert_phase_agents_shape(value)
+            continue
+        if key == "panelSkips":
+            assert_panel_skips_shape(value)
             continue
         if key == "innovate":
             assert_innovate_shape(value)
@@ -129,6 +132,15 @@ def assert_phase_agents_shape(obj):
     for value in obj.values():
         assert list(value) == ["agents", "tokens"]
         assert value["agents"].isdigit() and (value["tokens"] == "-" or value["tokens"].isdigit())
+
+
+def assert_panel_skips_shape(obj):
+    """REQ-745's `panelSkips`: the four routable reviewers in panel order, decimal strings."""
+    assert list(obj) == list(RO.ROUTABLE_AGENTS) == [
+        "quality-reviewer", "architecture-reviewer", "test-auditor", "security-auditor"]
+    assert all(isinstance(v, str) and v.isdigit() for v in obj.values())
+
+
 #: The `adversary` object's keys, in emission order (REQ-740 BR-11).
 ADVERSARY_KEYS = ("attack", "verdict", "critical", "major", "minor", "fixed", "declined", "deferred",
                   "openQuestions", "revalidations")
@@ -435,6 +447,9 @@ def test_validate_retries_rule():
     ("adversary questions — which roles may delete?", "adversary-questions"),
     ("adversary-findings", "adversary-findings"),
     ("adversary findings: the record does not bind", "adversary-findings"),
+    ("panel-route", "panel-route"),  # REQ-745 BR-10: the Phase-6 panel check's hold
+    ("panel route: adlc-toolkit security-auditor skipped by security-prose-only no longer holds",
+     "panel-route"),
     ("lane-check", "other"),
     ("", ""),
 ])
@@ -1161,7 +1176,7 @@ def test_cross_family_counts_from_state(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate", "adversary", "arbiter")], \
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "panelSkips", "innovate", "adversary", "arbiter")], \
         "no arbiter or specAttack record, no arbiter or adversary key"
     assert rec["crossFamily"] == {
         "findings": "4", "cross_only": "3", "fixed": "2", "declined": "1",
@@ -1460,7 +1475,7 @@ def test_arbiter_counts_in_line(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate", "adversary")], \
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "panelSkips", "innovate", "adversary")], \
         "crossFamily, then arbiter, last"
     assert rec["arbiter"] == {"passes": "2", "upheld": "3", "downgraded": "1", "refuted": "2",
                               "cannotDecide": "1", "rejected": "1", "skipped": "2:no-blocking-findings", "refutedClasses": "-", "downgradedClasses": "-"}
@@ -1663,7 +1678,7 @@ def test_adversary_object_in_line(tmp_path):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "innovate")]
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "panelSkips", "innovate")]
     assert list(rec)[-3:] == ["adversary", "crossFamily", "arbiter"]
     assert rec["adversary"] == ATTACKED_OBJECT == RO._sibling("spec_attack").summary(state)
     assert re.search(r',"elapsed_s":"[0-9]+","adversary":\{', out.stdout)
@@ -1681,6 +1696,8 @@ def test_adversary_object_in_line(tmp_path):
     # every optional tail, each object present or not: REQ-741's `innovate` and REQ-742's objects among them
     parts = {"phaseSeconds": {"phaseHistory": [{"phase": 0, "completedAt": "2026-10-29T11:01:00Z"}]},
              "phaseAgents": {"agentUsage": [{"phase": 5, "agent": "x", "tokens": None}]},
+             "panelSkips": {"verify": {"panel": [{"agent": "test-auditor", "repo": "a",
+                                                  "status": "skipped"}]}},
              "innovate": {"innovate": SHIPPED_RUN},
              "adversary": {"specAttack": ATTACKED},
              "crossFamily": {"crossFamilyReview": {"adlc-toolkit": {"status": "ran"}}},
@@ -2103,8 +2120,8 @@ def test_innovate_object_on_line(tmp_path, monkeypatch):
     out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
     assert out.returncode == 0, out.stderr
     rec = assert_structural(out.stdout)
-    # No phaseHistory or agentUsage here, so REQ-742's two objects are absent.
-    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents")]
+    # No phaseHistory, agentUsage or verify.panel here, so those three objects are absent.
+    assert list(rec) == [k for k in RO.KEYS if k not in ("phaseSeconds", "phaseAgents", "panelSkips")]
     assert rec["innovate"] == SHIPPED_OBJECT == inn.summary(state)
     assert re.search(r',"elapsed_s":"[0-9]+","innovate":\{"run":"r2","stances":"minimal,ideal,invert",'
                      r'"entries":"minimal:runner-up;ideal:winner;invert:eliminated:gate-files-changed",'
@@ -2161,3 +2178,102 @@ def test_innovate_object_on_line(tmp_path, monkeypatch):
     assert RO.encode(RO.build_record(PRE_REQ723_STATE, "merged", "solo", now=NOW)) == PRE_REQ723_LINE
     for terminal in ("merged", "blocked", "failed"):
         assert "innovate" not in RO.build_record(_state(), terminal, "solo", now=NOW)
+
+
+# --- REQ-745 BR-8: verify.panel and panelSkips ---------------------------------------
+
+def _panel_entry(agent, repo, status, **extra):
+    entry = {"agent": agent, "repo": repo, "status": status, "at": "2026-12-17T00:00:00Z"}
+    if status == "skipped":
+        entry.update(rule=extra.pop("rule", "security-prose-only"), reason=extra.pop("reason", "prose only"))
+    else:
+        entry.update(model=extra.pop("model", "inherit"))
+    entry.update(extra)
+    return entry
+
+
+PANEL_ORDER = ("reflector", "correctness-reviewer", "quality-reviewer", "architecture-reviewer",
+               "test-auditor", "security-auditor")
+
+
+def _panel(repo, skipped):
+    return [_panel_entry(a, repo, "skipped" if a in skipped else "dispatched") for a in PANEL_ORDER]
+
+
+def test_panel_skips_on_line(tmp_path):
+    """REQ-745 BR-8: a state with `verify.panel` emits `panelSkips` right after `phaseAgents`
+    and before `innovate`, the four routable reviewers in panel order, each the count of its
+    `skipped` entries summed over repos, as strings. No `status` key, and no key any reader
+    or other object names. Benign path: a state without `verify.panel`, or with an empty
+    one, emits no key and the line is byte-identical to the line without it."""
+    panel = _panel("adlc-toolkit", {"test-auditor", "security-auditor"}) + \
+        _panel("sibling", {"security-auditor"})
+    panel.append(_panel_entry("security-auditor", "third", "dispatched", rerouted=True))
+    state = _state(verify={"findings": [], "loops": 0, "panel": panel},
+                   agentUsage=[{"phase": 5, "agent": "x", "tokens": 3}], innovate=SHIPPED_RUN)
+    out = _run("emit", "--state", str(_write(tmp_path, state)), "--terminal", "merged", "--engine", "solo")
+    assert out.returncode == 0, out.stderr
+    rec = assert_structural(out.stdout)
+    assert rec["panelSkips"] == {"quality-reviewer": "0", "architecture-reviewer": "0",
+                                 "test-auditor": "1", "security-auditor": "2"}
+    keys = list(rec)
+    assert keys.index("panelSkips") == keys.index("phaseAgents") + 1
+    assert keys.index("innovate") == keys.index("panelSkips") + 1
+    assert ',"panelSkips":{"quality-reviewer":"0","architecture-reviewer":"0","test-auditor":"1",' \
+        '"security-auditor":"2"},"innovate":{' in out.stdout
+    # the object's keys name nothing a reader or another object names, and carry no `status`
+    keys = set(RO.ROUTABLE_AGENTS)
+    assert "status" not in keys and not keys & set(RO.KEYS)
+    assert not keys & (set(ADVERSARY_KEYS) | set(INNOVATE_KEYS) | set(RO.CROSS_FAMILY_COUNTS)
+                       | set(RO.ARBITER_KEYS) | {"agents", "tokens", "reason"})
+    # entries that are not a skip record count nowhere; reflector/correctness are never keys
+    odd = [None, "x", {"agent": "security-auditor"}, {"agent": "reflector", "status": "skipped"},
+           {"agent": 7, "status": "skipped"}, {"agent": "quality-reviewer", "status": "SKIPPED"}]
+    got = RO.build_record(_state(verify={"panel": odd}), "merged", "solo", now=NOW)["panelSkips"]
+    assert got == dict.fromkeys(RO.ROUTABLE_AGENTS, "0")
+    # benign: no verify.panel (or an empty one, or not a list): no key, the line unchanged
+    base = RO.encode(RO.build_record(_state(verify={"findings": [], "loops": 0}), "merged", "solo", now=NOW))
+    assert "panelSkips" not in base
+    for panel_value in ([], None, {"a": 1}, "x"):
+        line = RO.encode(RO.build_record(_state(verify={"findings": [], "loops": 0, "panel": panel_value}),
+                                         "merged", "solo", now=NOW))
+        assert line == base, panel_value
+    assert "panelSkips" not in RO.build_record(_state(), "merged", "solo", now=NOW)
+
+
+def test_record_verify_keeps_panel(tmp_path):
+    """REQ-745: `record-verify` rebuilds `verify` from the findings but keeps the
+    `verify.panel` panel_route.py wrote, entry for entry; a state with no panel gains none."""
+    panel = _panel("adlc-toolkit", {"security-auditor"})
+    state = _write(tmp_path, _state(verify={"loops": 1, "findings": [], "panel": panel}))
+    findings = [{"severity": "Major", "file": "a.py", "title": "Race", "class": "race"}]
+    out = _run("record-verify", "--state", str(state), "--findings", "-", "--loops", "2",
+               stdin=json.dumps(findings))
+    assert out.returncode == 0, out.stderr
+    v = json.loads(state.read_text())["verify"]
+    assert v["panel"] == panel and v["loops"] == 2 and len(v["findings"]) == 1
+    # a second record keeps it again
+    assert _run("record-verify", "--state", str(state), "--findings", "-", stdin="[]").returncode == 0
+    assert json.loads(state.read_text())["verify"]["panel"] == panel
+    rec = assert_structural(_run("emit", "--state", str(state), "--terminal", "merged",
+                                 "--engine", "solo").stdout)
+    assert rec["panelSkips"]["security-auditor"] == "1"
+    # no panel before: none after
+    bare = _write(tmp_path, _state(verify={"loops": 0, "findings": []}), name="bare.json")
+    assert _run("record-verify", "--state", str(bare), "--findings", "-", stdin="[]").returncode == 0
+    assert "panel" not in json.loads(bare.read_text())["verify"]
+
+
+def test_panel_route_blocked_reason_is_accepted(tmp_path):
+    """REQ-745 BR-10: `panel-route`, the workflow engine's Phase-6 hold, is a closed
+    blocked_reason: a blocked line carries it, and the CLI accepts it on emit."""
+    assert "panel-route" in RO.BLOCKED_REASONS
+    assert RO.BLOCKED_REASONS.index("panel-route") == RO.BLOCKED_REASONS.index("other") - 1
+    rec = RO.build_record(_state(), "blocked", "workflow", reason="panel-route", now=NOW)
+    assert rec["blocked_reason"] == "panel-route"
+    out = _run("emit", "--state", str(_write(tmp_path, _state())), "--terminal", "blocked",
+               "--engine", "workflow", "--reason", "panel-route")
+    assert out.returncode == 0, out.stderr
+    assert assert_structural(out.stdout)["blocked_reason"] == "panel-route"
+    # must-not-fire: a reason that only mentions a panel is not this hold
+    assert RO.normalize_blocked_reason("the panel ran long") == "other"

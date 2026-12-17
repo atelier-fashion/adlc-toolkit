@@ -31,6 +31,19 @@
 #       `no runs in <N>d window`; a corrupt log -> rc 1. Every other mode ignores
 #       both objects, so its output is the same with or without them (BR-11).
 #
+#   --skips [--window <N>d]  (REQ-745 BR-8; default 7d)
+#       Per routable panel reviewer, in panel order (quality-reviewer,
+#       architecture-reviewer, test-auditor, security-auditor), over the latest
+#       line per REQ inside the window, from each line's `panelSkips` object:
+#           <agent>\t<skips>\t<runs>
+#       `skips` the reviewer's skips summed over those lines (each line's count is
+#       already summed over its repos); `runs` the lines that carry the object, the
+#       same in every row. When lines sit in the window but none carries the object,
+#       every row reads `0\t0`, which is not the empty window's message. The exit
+#       contract is --cost's: log absent -> rc 0, no output; nothing in the window
+#       -> rc 0, `no runs in <N>d window`; a corrupt log -> rc 1. Every other mode
+#       ignores the object, so its output is the same with or without it.
+#
 #   [--window <N>d]          (default 7d; the /analyze Step 1.10 summary)
 #       The latest line per REQ within the window, grouped by toolkit_version:
 #           toolkit_version runs merged pr_ready blocked failed
@@ -92,7 +105,7 @@ window_days=7
 reqs=""
 
 usage() {
-    echo "usage: check-run-outcomes.sh [--window <N>d] | --cost [--window <N>d] | --recurrence --reqs REQ-a,REQ-b,..." >&2
+    echo "usage: check-run-outcomes.sh [--window <N>d] | --cost [--window <N>d] | --skips [--window <N>d] | --recurrence --reqs REQ-a,REQ-b,..." >&2
     exit 2
 }
 
@@ -105,6 +118,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         --recurrence) mode=recurrence; shift ;;
         --cost) mode=cost; shift ;;
+        --skips) mode=skips; shift ;;
         --reqs)
             [ "$#" -ge 2 ] || usage
             reqs=$2
@@ -178,7 +192,7 @@ if [ "$mode" = recurrence ]; then
     exit 0
 fi
 
-# --- summary and cost modes ---------------------------------------------------
+# --- summary, cost and skips modes -------------------------------------------
 [ -f "$LOG" ] || exit 0
 
 now_epoch=$(date -u +%s)
@@ -270,6 +284,51 @@ if [ "$mode" = cost ]; then
         exit 0
     fi
     printf '%s\n' "$cost"
+    exit 0
+fi
+
+if [ "$mode" = skips ]; then
+    # REQ-745. panel() takes the FIRST `"panelSkips":{` and only when it opens with
+    # `"quality-reviewer":"`, up to its first `}`: the object is flat, every value a
+    # quoted decimal, and it comes before `adversary`, `crossFamily` and `arbiter`, so a
+    # cross-family repo named `panelSkips` is never read as one.
+    skips=$(LC_ALL=C awk -v cutoff="$cutoff" "$PARSE"'
+        function panel(line,    p, rest, e) {
+            p = index(line, "\"panelSkips\":{"); if (p == 0) return ""
+            rest = substr(line, p + 14)
+            if (index(rest, "\"quality-reviewer\":\"") != 1) return ""
+            e = index(rest, "}"); if (e == 0) return ""
+            return substr(rest, 1, e - 1)
+        }
+        BEGIN { n = split("quality-reviewer architecture-reviewer test-auditor security-auditor", ag, " ") }
+        { if ($0 ~ /^[ \t\r]*$/) next; nonempty++
+          if (!parsed($0)) next; ok++
+          ts = val($0, "timestamp"); if (cutoff != "" && ts < cutoff) next
+          line[val($0, "req")] = $0; any = 1 }
+        END {
+            if (nonempty > 0 && ok == 0) { print "CORRUPT"; exit }
+            if (!any) exit
+            for (r in line) {
+                P = panel(line[r]); if (P == "") continue
+                runs++
+                for (i = 1; i <= n; i++) sk[i] += num(val(P, ag[i]))
+            }
+            for (i = 1; i <= n; i++) printf "%s\t%d\t%d\n", ag[i], sk[i], runs
+        }' "$LOG")
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "check-run-outcomes: awk failed reading $LOG (rc $rc)" >&2
+        exit 1
+    fi
+    if [ "$skips" = CORRUPT ]; then
+        echo "check-run-outcomes: $LOG holds no parseable run-outcome line" >&2
+        exit 1
+    fi
+    if [ -z "$skips" ]; then
+        echo "no runs in ${window_days}d window"
+        exit 0
+    fi
+    printf '%s\n' "$skips"
     exit 0
 fi
 

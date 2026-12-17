@@ -35,6 +35,9 @@ exit 0 beside it, before any PR is readied; its exit 1 sends you back to Phase 5
 the same way, and is not a halt point either. So must the spec attack's binding check in
 `proceed/phases-adversary.md` "Phase 6" (REQ-740): its exit 1 sends you back to the step
 that file's resume table names, and is not a halt point of its own.
+So must the panel route's check in `proceed/phases-panel-route.md` "Phase 6" (REQ-745
+BR-10), once per touched repo: its exit 1 sends you back to Phase 5 to dispatch the reviewer
+whose skip no longer holds, and is not a halt point either.
 
 1. For each touched repo:
    - Inside that repo's worktree, ensure all changes are committed and push the feature branch: `git -C <worktree> push -u origin feat/REQ-xxx-short-description`
@@ -105,6 +108,13 @@ that file's resume table names, and is not a halt point of its own.
       "Phase 6"). Never written by hand: it gives the verdict counts per pass, every
       refuted finding with its evidence, rejected verdicts, unresolved findings and the
       skip reason when the arbiter did not run.]
+
+     ## Verify
+     [Per-repo findings, how many were fixed and any deferred. On the full lane, then
+      what the panel route's PR-section fence prints, verbatim; it starts with
+      `### Panel route` (fence: `proceed/phases-panel-route.md` "Phase 6"). Never
+      written by hand: it lists each skipped reviewer with its repo, rule and reason,
+      or says the whole panel was dispatched.]
 
      ## Reflection Notes
      [Key observations from the reflect phase — risks, assumptions, follow-ups]

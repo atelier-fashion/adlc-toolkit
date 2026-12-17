@@ -272,6 +272,41 @@ So the engine is **ONE self-contained file** — there are no sibling `schemas.j
    `blocked(id, 'merge-conflict', …)`. A merged base runs one `task-implementer` leaf in
    targeted mode. The engine writes every `baseChecks` record.
 
+11. **The panel route (REQ-745).** After the pre-pass, `runPanelRoute()` runs one
+   `panel-route` leaf per touched repo (`panel_route.py route --json`, with a
+   `--candidate-dim` per dimension the pre-pass has a validated candidate in) and
+   `routeOutcome` checks its `PANEL_ROUTE` line. Step A dispatches `routedMembers`: the
+   reflector and correctness-reviewer always, each other reviewer unless a trusted route
+   skipped it. A result `routeOutcome` cannot trust dispatches all six and is recorded by
+   a `record-all` leaf. A repo record `panelRepoValid` refuses (a repo id, branch or
+   worktree path that is not safe in a fence) is never routed: the whole panel runs and
+   is recorded with the reason `invalid repo record`. Every panel fence, and each of
+   the Phase-6 PR leaf's checks, passes `--state` as `statePlaceholder`'s double-quoted
+   placeholder, which has no apostrophe.
+   After each fix pass, `runPanelReroute()` runs `reroute` for each repo with a skip left,
+   and every reviewer it flips runs over the diff: after the pass-1 fix in Step D, after
+   the pass-2 fix once (`dispatchRerouted`), and, when the full-suite gate ran a fix leaf
+   and then passed, once more from `runReq` (`panelRerouteAfterGate`, from the route
+   state `verify()` leaves in its `panelCarry` argument). An untrusted re-route
+   dispatches every reviewer still skipped and records with `record-all --rerouted`,
+   which flips the recorded skips instead of erasing them. After each such dispatch a
+   `panel-ran` leaf per repo runs `panel_route.py ran --agent …` for the rerouted
+   reviewers whose leaf returned a result; its failure is only logged, because
+   Phase 6's check then holds. No fix follows the pass-2 or the gate re-route, so a
+   blocking finding of a reviewer either one dispatched holds the REQ as `blocked` /
+   `panel-route` (`panelLateBlocked`), its detail naming the reviewer and the finding
+   (`panelLateHold`), each line prefixed `late: ` so it reads apart from the Phase-6
+   hold. Both late re-routes record their findings with `record-verify` (loops 1)
+   before any hold: the pass-2 one in the `reverified` record, the gate one in a
+   `reverified-gate` record of what `verify()` last recorded plus each late finding,
+   unfixed (`lateVerifyEntries`), since `record-verify` replaces the findings.
+   At Phase 6 the PR leaf runs `panel_route.py check` per repo beside the other checks
+   (an invalid repo record is reported refused with `invalid repo record`) and puts
+   `pr-section` (`### Panel route`) under `## Verify` in the body; `panelHold` turns a
+   refused or unreported check into `blocked` / `panel-route`, with the generic reason
+   "the panel route check refused the final diff", since the check refuses for more
+   than one cause; the lines it printed are the detail.
+
 The toolkit forbids a build step, so the pure logic stays **inline** and is
 unit-tested via a shared `vm` loader (`tests/_load-pure.js`) that evaluates just
 the sentinel-delimited section with the runtime globals absent.
