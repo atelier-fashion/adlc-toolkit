@@ -198,7 +198,10 @@ def test_comparator_is_read_only_and_never_totals():
     assert sorted(reply["order"][0]) == ["criterion", "groups"]
 
 
-_CONTRACT = re.compile(r"<!-- comparator-reply-contract -->\n(.*?)\n<!-- /comparator-reply-contract -->", re.S)
+# LESSON-404: the markers are matched only as whole lines, so a mention of one in prose
+# or a code span is never read as the contract.
+_CONTRACT = re.compile(r"^<!-- comparator-reply-contract -->\n(.*?)\n<!-- /comparator-reply-contract -->$",
+                       re.S | re.M)
 
 
 def comparator_contract_problems(agent: str, prompt: str) -> list[str]:
@@ -212,7 +215,7 @@ def comparator_contract_problems(agent: str, prompt: str) -> list[str]:
     contract = found[0][0]
     if found[1][0] != contract:
         problems.append("the compare step's reply contract is not the agent's, word for word")
-    flat = " ".join(contract.split())
+    flat = _flat(contract)
     for needle in ("exactly `{\"values\", \"order\"}`", "covers the brief's `review:` criteria only",
                    "A `benchmark:` or `test:` criterion is never in the reply",
                    "refuses a reply that gives one a value or an order, naming the criterion",
@@ -235,6 +238,10 @@ def test_comparator_reply_contract_is_review_only_and_shared():
     unmarked = prompt.replace("<!-- comparator-reply-contract -->", "")
     assert comparator_contract_problems(agent, unmarked) == [
         "the reply contract is not marked exactly once in teams-and-pick.md"]
+    # Benign: a mention of the markers in prose or a code span is not a second contract.
+    mention = prompt + ("\nThe block between `<!-- comparator-reply-contract -->` and "
+                        "`<!-- /comparator-reply-contract -->` is shared.\n")
+    assert comparator_contract_problems(agent, mention) == []
     widened = agent.replace("covers the brief's `review:` criteria only", "covers every criterion")
     assert "the reply contract does not say covers the brief's `review:` criteria only" in \
         comparator_contract_problems(widened, prompt.replace("covers the brief's `review:` criteria only",

@@ -1027,6 +1027,25 @@ def test_cost_counts_no_comparator_without_a_review_criterion(capsys, ctx):
     assert _record_of(ctx)["cost"] == {"teams": 3, "low": 4, "high": 9}
 
 
+def test_cost_counts_the_comparator_when_the_brief_cannot_be_read(ctx):
+    """REQ-750 BR-10: the estimate errs high. No phase1.head, a head that is not a
+    SHA, a head with no spec, and a spec whose brief does not parse each count the
+    comparator; the readable brief with a review: criterion counts it too."""
+    repo = str(ctx["root"])
+    rel = SPEC_DIR
+    head = _git(ctx["wt"], "rev-parse", "HEAD").strip()
+    assert I.needs_comparator(None) is True
+    for phase1 in ({}, {"head": "nope"}, {"head": "0" * 40}):
+        assert I.phase1_criteria(repo, {"phase1": phase1}, rel) is None
+    criteria = I.phase1_criteria(repo, {"phase1": {"head": head}}, rel)
+    assert [c["source"] for c in criteria] == ["measured", "measured", "judged"]
+    assert I.needs_comparator(criteria) is True
+    assert I.needs_comparator([c for c in criteria if c["source"] == "measured"]) is False
+    _commit(ctx["wt"], {SPEC_REL: _spec("## Innovation Brief\n\nnothing here\n")}, "broken brief")
+    broken = _git(ctx["wt"], "rev-parse", "HEAD").strip()
+    assert I.phase1_criteria(repo, {"phase1": {"head": broken}}, rel) is None
+
+
 # --- the gate and the teams -----------------------------------------------------
 
 def test_prepare_gate_cuts_from_the_req_head(capsys, ctx):

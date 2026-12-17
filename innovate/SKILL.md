@@ -10,8 +10,8 @@ You run a bake-off for one requirement (REQ-741). Phase 0 and Phase 1 run as `/p
 runs them. Then a tester that belongs to no team writes a gate suite that fails on the
 gate commit, and two to four teams build the spec in parallel from that commit, each under
 its own stance. Code runs the gate on every entry and eliminates what fails; the adversary
-attacks each survivor's diff; a comparator builds a scorecard whose every value cites its
-evidence; and the operator picks the winner. The winner's branch becomes the REQ branch,
+attacks each survivor's diff; code ranks the measured criteria and a comparator judges the
+review criteria, every value citing its evidence; and the operator picks the winner. The winner's branch becomes the REQ branch,
 and the REQ continues at `/proceed` Phase 5 with the full review panel.
 
 You hold no logic the tools decide. `tools/delegate/innovate.py` and

@@ -111,6 +111,16 @@ state key outside the `scorecard` object.
 - **ADR-4: an absent `source` is never inferred.** A recorded scorecard is shown as
   recorded (BR-9), and inferring a source from the brief would re-label it.
 
+## Known limit
+
+A benchmark's value is the last line its command prints in the entry's worktree, so code an
+entry wrote decides it. REQ-741's comparator saw the same value and did not check it
+against the code either, so this REQ removes no check that existed; it does remove a
+reader who might have noticed. With no `review:` criterion no model reads the entries
+after the attack. The gate's command and harness are gate paths an entry cannot change
+(`gate-files-changed`), and the adversary's diff lens attacks each survivor. A pick-time
+warning when an entry changes what a benchmark exercises is left to a follow-up.
+
 ## Lessons applied
 
 - LESSON-716: the cost estimate and the scorecard read the brief with `parse_brief`, the

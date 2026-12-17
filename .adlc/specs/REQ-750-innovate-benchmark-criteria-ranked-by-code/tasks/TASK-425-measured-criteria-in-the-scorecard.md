@@ -43,7 +43,8 @@ no comparator reply.
 | BR-4 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_review_only_reply_records_measured_and_judged_orders` | no |
 | BR-5 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_missing_benchmark_value_refuses_the_build` | yes |
 | BR-6 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_review_only_reply_records_measured_and_judged_orders` | no |
-| BR-10 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_no_review_criterion_needs_no_comparator` | yes |
+| BR-10 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_no_review_criterion_needs_no_comparator` | no |
+| BR-10 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_review_criterion_still_needs_the_reply` | yes |
 | AC-1 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_benchmark_criterion_is_ordered_by_recorded_value` | no |
 | AC-2 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_equal_benchmark_values_share_a_group` | no |
 | AC-3 | test-case | `tools/delegate/tests/test_innovate_judge.py::test_reply_ranking_a_measured_criterion_is_refused` | yes |

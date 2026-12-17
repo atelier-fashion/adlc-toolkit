@@ -36,7 +36,7 @@ For every surviving entry and every `review:` criterion:
 2. Write a short **value**: what the evidence shows for that entry on that criterion (`one major finding on input validation`, `validation is one function at the boundary`).
 3. Give the **citations** that support it, from the grammar below. Cite only what you read.
 
-Then, for each `review:` criterion, **order** the surviving entries, best first. Each group is a list of stances; entries in one group are tied on that criterion. Every surviving stance appears in exactly one group of every review criterion's order, or code discards your order for that criterion and treats it as a tie of all of them. Rank from your cited values.
+Then, for each `review:` criterion, **order** the surviving entries, best first. Each group is a list of stances; entries in one group are tied on that criterion. Every surviving stance appears in exactly one group of every `review:` criterion's order, or code discards your order for that criterion and treats it as a tie of all of them. Rank from your cited values.
 
 ### Citations
 

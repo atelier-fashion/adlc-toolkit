@@ -706,6 +706,13 @@ def test_benchmark_criterion_is_ordered_by_recorded_value():
     assert low["values"] == {"a": 12, "b": 9, "c": 30.0} and low["citations"] == ["bench:b"]
     high = I.measured_orders([_bench_criterion("higher-is-better")], survivors, entries)["speed"]
     assert high["order"] == [["c"], ["a"], ["b"]]
+    # The direction comes from the brief's Benchmarks table, through the one parser.
+    brief, problems = I.parse_brief(SPEC.replace("| lower-is-better |", "| higher-is-better |"))
+    assert problems == []
+    speed = [c for c in I.brief_criteria(brief) if c["name"] == "speed"]
+    assert speed == [_bench_criterion("higher-is-better", bench="rank-10k")]
+    by_brief = I.measured_orders(speed, survivors, _entries({"a": 12, "b": 9, "c": 30.0}, bench="rank-10k"))
+    assert by_brief["speed"]["order"] == [["c"], ["a"], ["b"]]
     # The brief's own parse gives the criterion its source and direction.
     brief, problems = I.parse_brief(SPEC)
     assert problems == []
@@ -714,6 +721,14 @@ def test_benchmark_criterion_is_ordered_by_recorded_value():
         {"name": "speed", "weight": 2, "kind": "benchmark", "source": "measured", "benchmark": "rank-10k",
          "direction": "lower-is-better"},
         {"name": "clarity", "weight": 1, "kind": "review", "source": "judged"}]
+
+
+def test_build_scorecard_names_a_measured_criterion_with_no_order():
+    """A measured criterion with no measured order is a caller's error, named, never a
+    bare KeyError."""
+    criteria = [_bench_criterion("lower-is-better")]
+    with pytest.raises(I.UsageError, match="criterion speed is measured, and no measured order"):
+        I.build_scorecard(criteria, ["a"], {"values": {}, "order": {}}, None)
 
 
 def test_equal_benchmark_values_share_a_group():
@@ -786,20 +801,30 @@ def test_missing_benchmark_value_refuses_the_build(run):
     the complete record builds."""
     run.to_compare()
     raw = run.P.read_bytes()
-    for broken in (None, "fast", True, float("nan")):
+    for broken in (None, "fast", True, float("nan"), float("inf")):
         data = json.loads(raw)
         benches = data["innovate"]["entries"]["ideal"]["gateResults"]["benchmarks"]
         if broken is None:
             benches.pop("rank-10k")
         else:
             benches["rank-10k"] = broken
-        run.P.write_text(json.dumps(data), encoding="utf-8")
+        _write_json(run.P, data)
         before = run.P.read_bytes()
         rc, out, err = run.scorecard(COMPARATOR)
         assert rc == 2 and out == "", broken
         assert "entry ideal has no recorded value for benchmark rank-10k" in err and "stop the bake-off" in err
         assert "entry minimal" not in err
         assert run.P.read_bytes() == before and run.record()["stage"] == "compare"
+        # Refused before the reply is read: a reply that would be refused (exit 3) or is
+        # not even JSON still gets the record's exit 2, so no comparator is resent.
+        for reply in (LEGACY_COMPARATOR, "not json"):
+            rc, out, err = run.scorecard(reply)
+            assert rc == 2 and out == "" and "entry ideal has no recorded value" in err
+        # A number too large for a float is no recorded value either, never a traceback.
+        data["innovate"]["entries"]["ideal"]["gateResults"]["benchmarks"]["rank-10k"] = 10 ** 400
+        _write_json(run.P, data)
+        rc, _, err = run.scorecard(COMPARATOR)
+        assert rc == 2 and "entry ideal has no recorded value" in err
     run.P.write_bytes(raw)
     run.ok(run.scorecard(COMPARATOR))
 
@@ -825,10 +850,12 @@ def test_no_review_criterion_needs_no_comparator(tmp_path, capsys):
     assert "unverified" not in out and run.record()["stage"] == "pick"
     report = I.render_report(run.record(), REQ, None)
     assert "No criterion needed judgement: no comparator was dispatched" in report
-    assert "- correct (weight 3): measured\n- speed (weight 2): measured\n" in report
+    assert "- `correct` (weight 3): measured\n- `speed` (weight 2): measured\n" in report
 
 
 def test_review_criterion_still_needs_the_reply(run):
+    """REQ-750 BR-10, the benign side: a brief with a review: criterion still needs the
+    comparator's reply, so scorecard without --input is refused and records nothing."""
     run.to_compare()
     raw = run.P.read_bytes()
     rc, _, err = run.scorecard(None)
@@ -872,12 +899,22 @@ def test_recorded_scorecard_without_source_renders_as_recorded(run):
     raw = run.P.read_bytes()
     out = run.ok(run.i("scorecard", "--print"))
     assert run.P.read_bytes() == raw
-    assert "criterion speed (weight 2): minimal > ideal\n" in out
+    assert "criterion speed (weight 2, not recorded): minimal > ideal\n" in out
     assert "| speed (weight 2) | 10.0 (checked, rank 1) | 5.0 (checked, rank 2) |" in out
     assert "measured" not in out and "judged" not in out
     report = I.render_report(run.record(), REQ, None)
-    assert "- correct (weight 3): not recorded\n- speed (weight 2): not recorded\n- clarity (weight 1): not recorded" in report
+    assert ("- `correct` (weight 3): not recorded\n- `speed` (weight 2): not recorded\n"
+            "- `clarity` (weight 1): not recorded") in report
     assert "No criterion needed judgement" not in report and "measured" not in report
+    # A recorded judged value that is a number renders as it did before REQ-750: the
+    # table showed only text, so "(no value)", and nothing is re-ranked.
+    data = _read_json(run.P)
+    data["innovate"]["scorecard"]["values"]["ideal"]["speed"]["value"] = 5.0
+    _write_json(run.P, data)
+    out = run.ok(run.i("scorecard", "--print"))
+    assert "| speed (weight 2) | 10.0 (checked, rank 1) | (no value) (checked, rank 2) |" in out
+    assert "criterion speed (weight 2, not recorded): minimal > ideal\n" in out
+    assert "speed (no value) (checked)" in I.render_report(run.record(), REQ, None)
 
 
 def test_no_existing_suite_shows_why():
@@ -1139,7 +1176,7 @@ def test_report_after_ship_and_finish(run):
     assert ("- Scorecard: total 2; correct 1 of 1 passed (measured); speed 5.0 (measured); "
             "clarity one finding against it (checked)") in ideal
     # REQ-750 BR-8: the report marks each criterion's source.
-    assert "- correct (weight 3): measured\n- speed (weight 2): measured\n- clarity (weight 1): judged\n" in text
+    assert "- `correct` (weight 3): measured\n- `speed` (weight 2): measured\n- `clarity` (weight 1): judged\n" in text
     assert "No criterion needed judgement" not in text
     assert "- State: runner-up" in text.split("## Entry: minimal\n")[1]
     assert "- Elimination reason: acceptance-failed" in text.split("## Entry: invert\n")[1]
