@@ -385,20 +385,13 @@ adlc_record_own_reservation() {
 # --- atomic reservation push (REQ-546 BR-1/BR-2/BR-5/BR-6) ---------------------------
 # Reserve <num> for <kind> on <repo>'s origin by creating the ref
 # refs/adlc/ids/<kind>/<num> pointing at a DISTINCT commit object. Git ref-creation over
-# push is first-wins: the loser of a concurrent race is rejected (non-fast-forward),
-# because each allocator pushes an unrelated root commit. Returns:
+# push is first-wins: each allocator pushes an unrelated root commit, so only one create
+# of a given ref can land. Returns:
 #   0 = won (ref created) ; 1 = race lost (retry next number, BR-5) ;
 #   2 = degraded (offline / no auth / server policy forbids the namespace — BR-4).
 # Pure git transport, no gh/az (BR-6). Push output is captured (2>&1 into a var) so it
-# never leaks to the allocator's stdout (which carries the allocated number).
-#
-# Classification is EMPIRICALLY grounded (see architecture.md): a won push exits 0; a
-# race-lost push exits 1 with `! [rejected] ... (non-fast-forward)`; a server-policy
-# decline exits 1 with `! [remote rejected] ... (pre-receive hook declined)` (which does
-# NOT contain the literal `[rejected]`, so the two are distinguishable); transport/auth
-# failures exit 128. Order matters: match `[remote rejected]` FIRST (-> degrade), then a
-# plain `[rejected]` (-> race), else degrade. A pre-receive decline MUST degrade (BR-4),
-# never spin the retry loop.
+# never leaks to the allocator's stdout (which carries the allocated number);
+# adlc_reserve_classify, below, sorts the push's exit code and output into 0/1/2.
 adlc_reserve_id() {
   adlc_ri_repo=$1; adlc_ri_kind=$2; adlc_ri_num=$3
   # The empty tree is a well-known object present in every repo; commit-tree stamps the
@@ -420,19 +413,71 @@ adlc_reserve_id() {
   # missing credential degrades (non-blocking) per BR-4 — never block on push permission.
   adlc_ri_out=$(GIT_TERMINAL_PROMPT=0 git -C "$adlc_ri_repo" push origin "${adlc_ri_obj}:refs/adlc/ids/${adlc_ri_kind}/${adlc_ri_num}" 2>&1)
   adlc_ri_rc=$?
-  if [ "$adlc_ri_rc" -eq 0 ]; then
+  adlc_reserve_classify "refs/adlc/ids/${adlc_ri_kind}/${adlc_ri_num}" "$adlc_ri_rc" "$adlc_ri_out"
+  adlc_ri_class=$?
+  if [ "$adlc_ri_class" -eq 0 ]; then
     # Won: record the pushed object SHA so the recheck can self-identify this
     # reservation later (BUG-145) — without the ledger entry, the recheck would
     # report the allocator's own ref as a collision (the renumber treadmill). The
     # nonce goes with it, for the day the SHA no longer names the ref's commit (BUG-294).
     adlc_record_own_reservation "$adlc_ri_kind" "$adlc_ri_num" "$adlc_ri_obj" "$adlc_ri_nonce"
-    return 0
   fi
-  case "$adlc_ri_out" in
-    *"[remote rejected]"*|*"pre-receive hook declined"*|*"protected branch"*|*"denied"*) return 2 ;;
-  esac
-  case "$adlc_ri_out" in
-    *"[rejected]"*) return 1 ;;
+  return "$adlc_ri_class"
+}
+
+# --- reservation push result: won (0), race lost (1) or degraded (2) (BUG-339) ------
+# adlc_reserve_classify <ref> <push-exit-code> <push-output>. Exit code 0 is a won
+# reservation (0); only the exit code says so, never the output. A failed push returns 1
+# when another allocator already holds <ref> (retry the next number, BR-5), else 2
+# (degrade, BR-4).
+#
+# A lost race has two shapes, depending on when the loser's push looks at the ref
+# (BUG-339; observed against local bare remotes over file://, git:// and smart HTTP with
+# git 2.43, and read in git's builtin/receive-pack.c and refs/*-backend.c for 2.48–2.55):
+#   - The ref was already there when the push started: the CLIENT refuses it, as
+#     `! [rejected] <obj> -> <ref> (fetch first)` (or `(non-fast-forward)`).
+#   - Both pushes saw the ref absent and sent a create; the server took one and failed the
+#     other's ref lock. git <= 2.50 prints
+#       remote: error: cannot lock ref '<ref>': reference already exists
+#        ! [remote rejected] <obj> -> <ref> (failed to update ref)
+#     git 2.51–2.53 prints only `! [remote rejected] <obj> -> <ref> (reference already
+#     exists)`, and git >= 2.54 prints that status line with the `remote: error:` line.
+# `failed to update ref` is receive-pack's GENERIC reason: an unwritable or full ref store
+# gives it too (`cannot lock ref '<ref>': Unable to create '...lock': Permission denied`).
+# So it is a lost race only beside the `cannot lock ref '<ref>': reference already exists`
+# line for the same ref; `reference already exists` as the status reason is git's own
+# CREATE_EXISTS code and is enough alone. Every other `[remote rejected]` reason (`pre-receive
+# hook declined`, `hook declined`, `deny updating a hidden ref`, a forge's protected-ref
+# reasons) and every transport failure (exit 128) degrades: a decline must never spin the
+# retry loop (BR-4).
+#
+# The reason is read only from git's own status line for <ref>, never from a `remote:`
+# line: a hook's stderr reaches the client as `remote: ...` and may say anything, including
+# "cannot lock ref" and "(failed to update ref)", but the status line it gets is
+# `(pre-receive hook declined)`. Not yet observed: what GitHub's or Azure DevOps's
+# receive-pack prints for a lost create; an unrecognized shape degrades, and
+# adlc_recheck_id still catches a duplicate before push.
+adlc_reserve_classify() {
+  adlc_rc_ref=$1; adlc_rc_out=$3
+  [ "$2" = 0 ] && return 0
+  adlc_rc_reason=''; adlc_rc_exists=0
+  adlc_rc_cr=$(printf '\r')
+  while IFS= read -r adlc_rc_line; do
+    adlc_rc_line=${adlc_rc_line%"$adlc_rc_cr"}
+    case "$adlc_rc_line" in
+      ("remote: "*"cannot lock ref '$adlc_rc_ref': reference already exists"*) adlc_rc_exists=1 ;;
+      ("remote:"*) ;;
+      (*"[remote rejected]"*" -> $adlc_rc_ref ("*")"*)
+        adlc_rc_reason=${adlc_rc_line##*" -> $adlc_rc_ref ("}
+        adlc_rc_reason=${adlc_rc_reason%%")"*} ;;
+      (*"[rejected]"*" -> $adlc_rc_ref ("*) adlc_rc_reason=client-rejected ;;
+    esac
+  done <<ADLC_RC_EOF
+$adlc_rc_out
+ADLC_RC_EOF
+  case "$adlc_rc_reason" in
+    (client-rejected|"reference already exists") return 1 ;;
+    ("failed to update ref") [ "$adlc_rc_exists" -eq 1 ] && return 1 ;;
   esac
   return 2
 }

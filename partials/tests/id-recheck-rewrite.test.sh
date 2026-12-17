@@ -40,7 +40,9 @@ GIT_TERMINAL_PROMPT=0; export GIT_TERMINAL_PROMPT
 # dash names no sourced file, so id-recheck.sh finds id-alloc.sh, and id-alloc.sh finds
 # adlc-home.sh, through ToolkitRoot there (REQ-610). run.sh unsets it; this harness sets it.
 ADLC_TOOLKIT_ROOT=$(CDPATH= cd -- "$PARTIALS/.." && pwd); export ADLC_TOOLKIT_ROOT
-BARE="$SBX/shared.git"; git init -q --bare "$BARE"
+# BUG-338: `-b main` gives the remote a HEAD that names the branch A pushes, as a forge's
+# does, whatever init.defaultBranch is; the recheck's merged-artifact scan reads that HEAD.
+BARE="$SBX/shared.git"; git init -q --bare -b main "$BARE"
 HA="$SBX/homeA"; HB="$SBX/homeB"; AA="$SBX/stateA"; AB="$SBX/stateB"
 ROOTA="$SBX/reposA"; ROOTB="$SBX/reposB"; RA="$ROOTA/proj"; RB="$ROOTB/proj"
 mkdir -p "$HA" "$HB" "$AA" "$AB" "$ROOTA" "$ROOTB"

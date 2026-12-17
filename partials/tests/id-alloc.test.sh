@@ -43,13 +43,17 @@ new_sandbox() {
   # so it is not itself a participating repo. Cases that don't cd into a scenario repo run
   # HERE, so their reservation pushes land on a throwaway local bare — NEVER the
   # developer's real origin (which cwd would otherwise resolve to under run.sh).
-  CWDBARE="$SBX/cwd.git"; git init -q --bare "$CWDBARE"
+  # BUG-338: every bare remote in this harness is made with `-b main` (git 2.28), so its
+  # HEAD names the branch the cases push, as a forge remote's HEAD names its default
+  # branch. Without it HEAD follows init.defaultBranch (master when unset), dangles, and
+  # the git-transport scan's `ls-remote origin HEAD` finds no tip on such machines.
+  CWDBARE="$SBX/cwd.git"; git init -q --bare -b main "$CWDBARE"
   CWDREPO="$SBX/cwd"; git clone -q "$CWDBARE" "$CWDREPO" 2>/dev/null
   ( cd "$CWDREPO" && git config user.email t@t && git config user.name t \
       && git commit -q --allow-empty -m init && git push -q origin HEAD:main 2>/dev/null )
 }
 make_remote_with_branch() { # make_remote_with_branch <branch> [<branch>...]
-  BARE="$SBX/remote.git"; git init -q --bare "$BARE"
+  BARE="$SBX/remote.git"; git init -q --bare -b main "$BARE"
   CLONE="$ADLC_REPOS_ROOT/proj"; git clone -q "$BARE" "$CLONE" 2>/dev/null
   ( cd "$CLONE" && git config user.email t@t && git config user.name t \
       && git commit -q --allow-empty -m init && git push -q origin HEAD:main 2>/dev/null \
@@ -66,6 +70,21 @@ echo 500 > "$HOME/.claude/.global-next-req"
 N=$( cd "$CWDREPO"; . "$PARTIALS/id-alloc.sh"; adlc_alloc_id req 2>/dev/null )
 check "local-ahead allocates local value" "500" "$N"
 check "local-ahead fast-forwards counter" "501" "$(cat "$HOME/.claude/.global-next-req")"
+cleanup
+
+# --- case: BUG-338 — the harness's remotes do not depend on init.defaultBranch --------
+# Built with git's default branch pinned to master: the remote's HEAD still names main,
+# so `ls-remote origin HEAD` (the git-transport scan's tip) finds the seed commit.
+new_sandbox
+( GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=init.defaultBranch GIT_CONFIG_VALUE_0=master
+  export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+  make_remote_with_branch )
+# The subshell's BARE and CLONE are gone; the helper's paths are fixed.
+check "BUG-338: bare remote HEAD names main under init.defaultBranch=master" \
+  "refs/heads/main" "$(git -C "$SBX/remote.git" symbolic-ref HEAD 2>/dev/null)"
+check "BUG-338: ls-remote origin HEAD finds the remote tip" \
+  "$(git -C "$SBX/remote.git" rev-parse --verify -q refs/heads/main || echo no-main-branch)" \
+  "$(git -C "$ADLC_REPOS_ROOT/proj" ls-remote origin HEAD 2>/dev/null | awk '{print $1; exit}')"
 cleanup
 
 # --- case: empty-counter refusal — counter file empty => no allocation --------------
@@ -380,7 +399,7 @@ cleanup
 # NO gh. <kind-path> e.g. .adlc/specs; names are passed as the remaining args.
 make_remote_with_artifacts() { # make_remote_with_artifacts <artifact-path> <name> [<name>...]
   MRA_PATH=$1; shift
-  BARE="$SBX/remote.git"; git init -q --bare "$BARE"
+  BARE="$SBX/remote.git"; git init -q --bare -b main "$BARE"
   SEED="$SBX/seed"; git clone -q "$BARE" "$SEED" 2>/dev/null
   ( cd "$SEED" && git config user.email t@t && git config user.name t
     for MRA_N in "$@"; do mkdir -p "$MRA_PATH/$MRA_N"; echo x > "$MRA_PATH/$MRA_N/f.md"; done
@@ -527,7 +546,7 @@ cleanup
 # home's .claude, so the two race for real (a shared home would serialize them). Sets:
 # SHARED_BARE, RA/RB (repo A/B), HA/HB (home A/B), ROOTA/ROOTB (repos roots).
 two_machines() {
-  SHARED_BARE="$SBX/shared.git"; git init -q --bare "$SHARED_BARE"
+  SHARED_BARE="$SBX/shared.git"; git init -q --bare -b main "$SHARED_BARE"
   HA="$SBX/homeA"; HB="$SBX/homeB"; mkdir -p "$HA/.claude" "$HB/.claude"
   # Same canonical-sibling link as new_sandbox, per machine home (dash has no BASH_SOURCE — REQ-610).
   mkdir -p "$HA/.claude/skills/partials" "$HB/.claude/skills/partials"
@@ -556,14 +575,14 @@ echo 100 > "$HB/.claude/.global-next-req"
 wait
 RAV=$(cat "$SBX/ra"); RBV=$(cat "$SBX/rb")
 if { [ "$RAV" = 100 ] && [ "$RBV" = 101 ]; } || { [ "$RAV" = 101 ] && [ "$RBV" = 100 ]; }; then
-  pass "two-clone race: one wins 100, the other transparently gets 101 ($RAV, $RBV)"
+  pass "two-clone race: one wins 100, the other transparently gets 101 (got $RAV, $RBV)"
 else
-  fail "two-clone race distinct 100/101 (got '$RAV','$RBV')"
+  fail "two-clone race: one wins 100, the other transparently gets 101 (got '$RAV','$RBV')"
 fi
 RREFS=$(git ls-remote "$SHARED_BARE" 'refs/adlc/ids/req/*' | grep -oE 'req/[0-9]+' | sort | tr '\n' ' ')
 case "$RREFS" in
-  *req/100*) case "$RREFS" in *req/101*) pass "two-clone race: both reservation refs on remote ($RREFS)";; *) fail "missing req/101 ref (got: $RREFS)";; esac ;;
-  *) fail "missing req/100 ref (got: $RREFS)" ;;
+  *req/100*) case "$RREFS" in *req/101*) pass "two-clone race: both reservation refs on remote (got: $RREFS)";; *) fail "two-clone race: both reservation refs on remote (got: $RREFS)";; esac ;;
+  *) fail "two-clone race: both reservation refs on remote (got: $RREFS)" ;;
 esac
 cleanup
 
@@ -624,7 +643,7 @@ cleanup
 
 # --- namespace-rejecting remote (pre-receive) => degrades loudly, no fail-loop (BR-4) -
 new_sandbox
-git init -q --bare "$SBX/ro.git"
+git init -q --bare -b main "$SBX/ro.git"
 printf '#!/bin/sh\necho "reservation namespace forbidden by policy" >&2\nexit 1\n' > "$SBX/ro.git/hooks/pre-receive"
 chmod +x "$SBX/ro.git/hooks/pre-receive"
 RREPO="$ADLC_REPOS_ROOT/ro"; git clone -q "$SBX/ro.git" "$RREPO" 2>/dev/null
@@ -639,6 +658,86 @@ RREFS=$(git -C "$RREPO" ls-remote origin 'refs/adlc/ids/req/*' 2>/dev/null)
 check "policy-reject: no reservation ref created" "" "$RREFS"
 cleanup
 
+# --- BUG-339: the reservation push's result, one output shape at a time ---------------
+# adlc_reserve_classify sorts a push's exit code and output into won (0), race lost (1)
+# and degraded (2), with no real race needed. The lost-race shapes are copied from pushes
+# that lost a create race against a local bare remote (git 2.43; the same over file://,
+# git:// and smart HTTP) and from git's receive-pack for 2.51+. Before BUG-339 the
+# `[remote rejected] ... (failed to update ref)` loser degraded and kept the winner's id.
+BUG339_REF=refs/adlc/ids/req/100
+BUG339_OBJ=86f506f9197671b8aef98534f7f74da11c7a77a2
+bug339_class() { # bug339_class <exit-code> <output>  -> prints the return code
+  ( . "$PARTIALS/id-alloc.sh"; adlc_reserve_classify "$BUG339_REF" "$1" "$2"; echo $? )
+}
+BUG339_TO="To ../remote.git"
+BUG339_FAIL="error: failed to push some refs to '../remote.git'"
+# Sideband pads each `remote:` line with spaces; keep them, as the real output has them.
+BUG339_PAD='        '
+BUG339_LOCK="remote: error: cannot lock ref '$BUG339_REF': reference already exists$BUG339_PAD"
+check "BUG-339 classify: won (exit 0, [new reference])" "0" \
+  "$(bug339_class 0 "$BUG339_TO
+ * [new reference]   $BUG339_OBJ -> $BUG339_REF")"
+check "BUG-339 classify: lost create race, git <= 2.50 ((failed to update ref) + cannot lock ref) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_LOCK
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (failed to update ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: lost create race, git 2.51-2.53 ((reference already exists) alone) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (reference already exists)
+$BUG339_FAIL")"
+check "BUG-339 classify: lost create race, git >= 2.54 (both lines) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_LOCK
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (reference already exists)
+$BUG339_FAIL")"
+check "BUG-339 classify: lost create race with CRLF line ends is a race" "1" \
+  "$(bug339_class 1 "$(printf '%s\r\n%s\r\n ! [remote rejected] %s -> %s (failed to update ref)\r\n' "$BUG339_LOCK" "$BUG339_TO" "$BUG339_OBJ" "$BUG339_REF")")"
+check "BUG-339 classify: ref already there, client [rejected] (fetch first) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [rejected]        $BUG339_OBJ -> $BUG339_REF (fetch first)
+$BUG339_FAIL")"
+check "BUG-339 classify: ref already there, client [rejected] (non-fast-forward) is a race" "1" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [rejected]        $BUG339_OBJ -> $BUG339_REF (non-fast-forward)
+$BUG339_FAIL")"
+check "BUG-339 classify: a colored status line (color.push=always) still reads as a race" "1" \
+  "$(bug339_class 1 "$(printf '%s\n%s\n \033[31m! [remote rejected]\033[m %s -> %s (reference already exists)\n' "$BUG339_LOCK" "$BUG339_TO" "$BUG339_OBJ" "$BUG339_REF")")"
+check "BUG-339 classify: pre-receive hook declined degrades" "2" \
+  "$(bug339_class 1 "remote: reservation namespace forbidden by policy$BUG339_PAD
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (pre-receive hook declined)
+$BUG339_FAIL")"
+check "BUG-339 classify: a decline whose hook message mentions the lock and the race reason still degrades" "2" \
+  "$(bug339_class 1 "remote: cannot lock ref '$BUG339_REF': reference already exists (failed to update ref)$BUG339_PAD
+$BUG339_LOCK
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (pre-receive hook declined)
+$BUG339_FAIL")"
+check "BUG-339 classify: (failed to update ref) from an unwritable ref store degrades" "2" \
+  "$(bug339_class 1 "remote: error: cannot lock ref '$BUG339_REF': Unable to create '/srv/remote.git/$BUG339_REF.lock': Permission denied$BUG339_PAD
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (failed to update ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: (failed to update ref) with another ref's lock error degrades" "2" \
+  "$(bug339_class 1 "remote: error: cannot lock ref '${BUG339_REF}0': reference already exists$BUG339_PAD
+$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (failed to update ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: a hidden-ref decline degrades" "2" \
+  "$(bug339_class 1 "$BUG339_TO
+ ! [remote rejected] $BUG339_OBJ -> $BUG339_REF (deny updating a hidden ref)
+$BUG339_FAIL")"
+check "BUG-339 classify: transport failure (exit 128) degrades" "2" \
+  "$(bug339_class 128 "fatal: '../nope.git' does not appear to be a git repository
+fatal: Could not read from remote repository.
+
+Please make sure you have the correct access rights
+and the repository exists.")"
+check "BUG-339 classify: auth refusal (HTTP 403) degrades" "2" \
+  "$(bug339_class 128 "remote: Permission to o/r.git denied to someone.
+fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403")"
+
 # --- ASSUME two-clone race + per-repo scope (a sibling's assume ns is not consulted) --
 new_sandbox
 two_machines
@@ -647,7 +746,7 @@ mkdir -p "$RA/.adlc" "$RB/.adlc"
 # A sibling repo UNDER machine A's repos root, carrying a HIGHER assume reservation. If
 # assume derivation wrongly scanned the root (like the global kinds), A would jump to
 # 1000 — it must NOT (BR-12 per-repo scope).
-git init -q --bare "$SBX/sib.git"
+git init -q --bare -b main "$SBX/sib.git"
 SIB="$ROOTA/sibling"; git clone -q "$SBX/sib.git" "$SIB" 2>/dev/null
 ( cd "$SIB" && git config user.email s@s && git config user.name s \
     && git commit -q --allow-empty -m i && git push -q origin HEAD:main 2>/dev/null )
@@ -661,9 +760,9 @@ git -C "$SIB" push origin "${SOBJ}:refs/adlc/ids/assume/999" >/dev/null 2>&1
 wait
 AAV=$(cat "$SBX/aa"); ABV=$(cat "$SBX/ab")
 if { [ "$AAV" = 1 ] && [ "$ABV" = 2 ]; } || { [ "$AAV" = 2 ] && [ "$ABV" = 1 ]; }; then
-  pass "ASSUME two-clone race: one wins 1, the other gets 2 ($AAV, $ABV)"
+  pass "ASSUME two-clone race: one wins 1, the other gets 2 (got $AAV, $ABV)"
 else
-  fail "ASSUME two-clone race 1/2 (got '$AAV','$ABV')"
+  fail "ASSUME two-clone race: one wins 1, the other gets 2 (got '$AAV','$ABV')"
 fi
 if [ -n "$AAV" ] && [ -n "$ABV" ] && [ "$AAV" -lt 999 ] && [ "$ABV" -lt 999 ]; then
   pass "ASSUME per-repo scope: the sibling's assume/999 is never consulted (BR-12)"
@@ -679,7 +778,7 @@ cleanup
 new_sandbox
 two_machines
 mkdir -p "$RA/.adlc"
-git init -q --bare "$SBX/sibr.git"
+git init -q --bare -b main "$SBX/sibr.git"
 SIB="$ROOTA/sibling"; git clone -q "$SBX/sibr.git" "$SIB" 2>/dev/null
 ( cd "$SIB" && git config user.email s@s && git config user.name s \
     && git commit -q --allow-empty -m i && git push -q origin HEAD:main 2>/dev/null )
@@ -708,7 +807,7 @@ cleanup
 
 # --- ASSUME historical high-water: merged ASSUME-040 + stale counter=5 => >= 41 (BR-12)
 new_sandbox
-git init -q --bare "$SBX/ah.git"
+git init -q --bare -b main "$SBX/ah.git"
 AHSEED="$SBX/ahseed"; git clone -q "$SBX/ah.git" "$AHSEED" 2>/dev/null
 ( cd "$AHSEED" && git config user.email t@t && git config user.name t
   mkdir -p .adlc/knowledge/assumptions && echo x > .adlc/knowledge/assumptions/ASSUME-040-foo.md
@@ -756,7 +855,7 @@ cleanup
 # with a DIFFERENT slug (a colleague's duplicate) must still halt; omitting the arg
 # keeps the historical conservative halt.
 new_sandbox
-git init -q --bare "$SBX/art.git"
+git init -q --bare -b main "$SBX/art.git"
 ARTSEED="$SBX/artseed"; git clone -q "$SBX/art.git" "$ARTSEED" 2>/dev/null
 ( cd "$ARTSEED" && git config user.email t@t && git config user.name t
   mkdir -p .adlc/specs/REQ-777-own-slug && echo x > .adlc/specs/REQ-777-own-slug/requirement.md
