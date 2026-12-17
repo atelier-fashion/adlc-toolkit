@@ -158,7 +158,7 @@ _QUOTE_RE = re.compile(r"^[ \t]*>[ ]?")
 _LIST_MARK_RE = re.compile(r"^[ \t]*(?:[-*+]|[0-9]{1,9}[.)])[ \t]+")
 _FENCE_RE = re.compile(r"^(`{3,}|~{3,})(.*)$")
 #: A control character (C0, DEL, C1) or a Unicode line/paragraph separator: anything that
-#: could break or fake a printed line (P10, D2).
+#: could break or forge a printed line (P10, D2).
 _CTRL_RE = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _SHA_RE = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")

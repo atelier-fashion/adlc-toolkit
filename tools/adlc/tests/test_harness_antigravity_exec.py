@@ -1109,6 +1109,7 @@ HARNESS_PATH_EXEMPT = {
     "partials/session-transcript.sh",                            # REQ-660's transcript root
     "tools/adlc/README.md", "tools/lint-skills/README.md",       # prose
     "tools/lint-skills/check.py",                                # the other harnesses' homes
+    "tools/adlc/panel_route.py",                                 # REQ-745's diff classifier
 }
 HARNESS_PATH_RE = re.compile(r"\.gemini")
 

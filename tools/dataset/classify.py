@@ -33,6 +33,8 @@ EXCLUSIONS = (
      re.compile(r"^\.adlc/knowledge/proposals/")),
     ("verification notes", re.compile(_SPEC + r"verification\.md$")),
     ("adversary report", re.compile(_SPEC + r"adversary-report\.md$")),
+    ("router replay record (a BR-13 replay of recorded review panels, kept as evidence)",
+     re.compile(_SPEC + r"replay\.md$")),
     ("innovation report (an /innovate bake-off record, mostly entries that never shipped)",
      re.compile(_SPEC + r"innovation-report\.md$")),
     ("gate manifest (an /innovate gate's runner contract; its tests ship with the code)",
