@@ -1,7 +1,7 @@
 ---
 id: REQ-750
 title: "/innovate ranks benchmark criteria in code from the recorded values, so a benchmark's place on the scorecard can't differ from what the gate measured"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-16
 updated: 2026-12-16
