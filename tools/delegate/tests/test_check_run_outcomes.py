@@ -771,7 +771,7 @@ def test_readers_unchanged_with_innovate_object(tmp_path):
         "run": "r1", "stances": "status,adversary,arbiter",
         "entries": "status:runner-up;adversary:winner;arbiter:eliminated:no-output",
         "recommendation": "tie:status,adversary", "pick": "adversary", "match": "overridden",
-        "outcome": "shipped"}
+        "outcome": "shipped", "sizing": "-", "proposedTeams": "-", "confirmedTeams": "3", "sizingAnswer": "-"}
 
     def lines(with_innovate):
         i = (lambda value: value) if with_innovate else (lambda value: None)

@@ -78,6 +78,11 @@ Each fence takes its values as single-quoted literals, with every `'` in a value
   REQ's spec directory in `<req-worktree>`.
 - `<spec>` — the REQ's `requirement.md`: under the `spec:` directory `preflight` prints
   before Phase 0, and under the REQ's spec directory in `<req-worktree>` from Phase 0 on.
+- `<brief-path>` — `drafted` when this run drafted the brief, `complete` when the brief
+  check found it complete (REQ-749).
+- `<sizer-reply>` — `innovate-sizer.json` beside `<state>`, the sizer's reply as written.
+- `<sizing-question>` — `innovate-sizing-question.json` beside `<state>`, the `sizing`
+  halt's question as plain text (named to match the ignored `innovate-*.json` working files).
 
 Exit codes are the same for every verb of both tools: 0 done, 1 a refusal whose reasons it
 prints one per line (show them to the operator), 2 a usage or order error (stop and show
@@ -90,7 +95,11 @@ no worktree, branch or PR behind.
 
 1. **Refusals.** `preflight`, then the `brief` check (**Refusals** below).
 2. **Brief.** The brief drafted from the spec and confirmed at the `brief` halt, when the
-   spec does not already carry a complete one (BR-4, BR-5).
+   spec does not already carry a complete one (BR-4, BR-5). Then the brief is sized before
+   `start` (REQ-749): code counts the criteria that can separate the entries, a `sizer`
+   agent proposes the stances to keep, drop or add, or no bake-off, and the operator
+   decides at the `brief` or `sizing` halt. `proceed-instead` ends the run here, before
+   Phase 0, and the REQ goes through `/proceed`.
 3. **Phase 0.** `start` sets the in-progress mark, then Phase 0 runs as `/proceed` runs
    it, as `/proceed REQ-xxx --full` on a lite spec (BR-9).
 4. **Brief commit.** The confirmed brief committed on the REQ branch, before Phase 1 reads
@@ -113,8 +122,8 @@ no worktree, branch or PR behind.
 Steps 2 to 7 are in `innovate/references/setup-and-gate.md`, and steps 8 to 13 in
 `innovate/references/teams-and-pick.md`.
 
-Every step that dispatches an agent dispatches it as a subagent: the tester, the teams,
-the adversary and the comparator each need a context that has not seen another's work, so
+Every step that dispatches an agent dispatches it as a subagent: the sizer, the tester, the
+teams, the adversary and the comparator each need a context that has not seen another's work, so
 none of them is ever run inline in your own context (BR-22).
 
 This step requires a harness that can run subagents: if this harness cannot, or you are a subagent, stop here and say so, and run each REQ with `/proceed` instead. Agent names are bare on the symlink install and `adlc:`-prefixed on the plugin install (`adlc:<name>`): before dispatching, check which form the Agent tool lists and use that one, and do not wait for an error, because a name it does not list can silently run a generic agent without the checklist; if neither form is listed, say which agent is missing and stop.
@@ -182,7 +191,7 @@ It prints `run:`, `status:`, `stage:` and `pending:`, and for a pending halt its
 | Recorded | Where you resume |
 |---|---|
 | `pending` set | ask that halt again, with the question it printed; the answer goes only to `answer --key <pending>` (the `pick` halt's goes to `pick`) |
-| stage `brief` | **The brief** in the setup companion |
+| stage `brief` | **The brief** in the setup companion, then its **Sizing**: `size` reuses a sizing recorded for an unchanged brief and dispatches no sizer |
 | stage `setup` / `phase1` | Phase 0 or Phase 1 by `/proceed`'s own resume rules, then on from the brief commit or Phase 1 |
 | stage `cost` | **The cost** in the setup companion: run `cost`, then ask the `cost` halt |
 | stage `gate` | **The gate** in the setup companion, from its resume rule: `gate-check` reruns nothing on a commit it already passed |
