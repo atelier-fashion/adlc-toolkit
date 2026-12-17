@@ -1159,10 +1159,11 @@ def check_answer(record, key, value):
         word = value.strip().lower()
         if word not in grammar:
             return None, "the %s halt takes %s, not %s" % (key, " | ".join(grammar), _shown(value, 40))
-        if key in SIZING_HALTS and word == "proceed-instead" and record.get("status") == "stopped":
-            return None, ("a stopped run stands behind this brief step, and proceed-instead never clears its "
-                          "mark: answer keep, edited or apply here, or stop asking and clear the mark with "
-                          "/innovate REQ-xxx --release, after which /proceed continues from Phase 2")
+        if key in SIZING_HALTS and word == "proceed-instead" and record.get("status") != "drafting":
+            return None, ("proceed-instead ends only a brief step with no run behind it, and this record is %s: "
+                          "its mark is never cleared by a sizing answer. Answer keep, edited or apply here; a "
+                          "stopped run's mark is cleared with /innovate REQ-xxx --release, after which /proceed "
+                          "continues from Phase 2" % record.get("status"))
         if key in SIZING_HALTS and word == "apply":
             offered = sizing_offer(record.get("sizing"), key, record.get("status"))
             if "apply" not in offered:
@@ -1230,6 +1231,7 @@ def cmd_begin(args):
                 # brief step; the sizing is, and its halt is asked again on either path.
                 sizing.pop("answer", None)
                 sizing.pop("answeredAt", None)
+                sizing.pop("rounds", None)  # the ended step's advice is history, not this step's
                 sizing["reask"] = True
             result["what"] = "begun"
         else:
@@ -1274,6 +1276,9 @@ def cmd_halt(args):
 
     def mutate(data):
         record = _need(data, "drafting", "in-progress", "stopped")
+        if args.key == "sizing" and (record["status"] not in ("drafting", "stopped") or record["stage"] != "brief"):
+            raise UsageError("the sizing halt is asked only in the brief step, before start (%s, stage %s)"
+                             % (record["status"], record["stage"]))
         if args.key not in SIZING_HALTS and record["status"] != "in-progress":
             raise UsageError("the %s halt is asked only while the run is in-progress (it is %s)"
                              % (args.key, record["status"]))
@@ -1395,9 +1400,13 @@ MAX_SIZINGS = 2
 SIZER_REASON_LIMIT = 500
 SIZER_DIRECTIVE_LIMIT = 1500
 SEPARABLE_KINDS = ("benchmark", "review")
-#: Unicode categories a directive may not hold: control, format (bidi overrides,
-#: zero-width), and line or paragraph separators. A directive is one plain line.
-_DIRECTIVE_BAD_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
+#: The Unicode categories a directive may hold (an allowlist): letters, numbers,
+#: punctuation, symbols and the plain space. Everything else, control, format,
+#: separator, combining, private-use, unassigned and surrogate code points included, is
+#: refused, as are the letters that render blank, so the halt shows what is written.
+_DIRECTIVE_CATEGORIES = ("Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl", "No", "Pc", "Pd", "Ps", "Pe", "Pi",
+                         "Pf", "Po", "Sm", "Sc", "Sk", "So")
+_BLANK_LETTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
 BR3_LINE = ("no criterion of the brief can separate the entries: every surviving entry passes every "
             "acceptance test, so each test: criterion scores them all the same, every entry would tie "
             "on every criterion, and the scorecard could not recommend one (BR-3)")
@@ -1467,14 +1476,27 @@ def _directive_problem(directive):
         return "has a directive longer than %d characters" % SIZER_DIRECTIVE_LIMIT
     if "|" in directive:
         return "has a directive with a | character, which would split the stance table"
-    if any(unicodedata.category(ch) in _DIRECTIVE_BAD_CATEGORIES for ch in directive) or \
-            len(directive.splitlines()) != 1:
+    if any(not (ch == " " or unicodedata.category(ch) in _DIRECTIVE_CATEGORIES) or ch in _BLANK_LETTERS
+           for ch in directive):
         return "has a directive that is not one plain line (a control, invisible or separator character)"
+    if "  " in directive:
+        return "has a directive with a run of spaces, which the halt would show collapsed"
     if "<!--" in directive or "-->" in directive:
         return "has a directive with an HTML comment marker, which would hide the spec around it"
     if RO.redact_reason(directive) != directive:
         return "has a directive holding text the redaction removes, so the halt would not show what is written"
     return None
+
+
+def _has_surrogate(value):
+    """True when any string in a parsed reply holds a lone surrogate (``\\ud800`` in JSON)."""
+    if isinstance(value, str):
+        return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+    if isinstance(value, dict):
+        return any(_has_surrogate(k) or _has_surrogate(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_surrogate(v) for v in value)
+    return False
 
 
 def check_sizer_reply(value, brief_stances):
@@ -1483,6 +1505,8 @@ def check_sizer_reply(value, brief_stances):
     reasons cut and redacted, directives stripped."""
     if not isinstance(value, dict):
         return None, "the reply is not a JSON object"
+    if _has_surrogate(value):
+        return None, "the reply holds a lone surrogate, which no file can store"
     recommendation = value.get("recommendation")
     if recommendation == "no-bake-off":
         extra = sorted(set(value) - {"recommendation", "reason"})
@@ -1577,7 +1601,7 @@ def sizing_offer(sizing, key, status=None):
             and (RO.as_int(sizing.get("round")) or 1) < MAX_SIZINGS):
         offer.append("apply")
     offer.append("edited")
-    if status != "stopped":
+    if status in (None, "drafting"):
         offer.append("proceed-instead")
     return offer
 
@@ -1613,7 +1637,9 @@ def advice(sizing):
     rounds = step_rounds(sizing)
     if not rounds:
         return {}, None
-    answer = next((r.get("answer") for r in rounds if r.get("answer") in SIZING_ANSWERS), None)
+    answers = [r.get("answer") for r in rounds if r.get("answer") in SIZING_ANSWERS]
+    # A step that ended proceed-instead reports that decision, whatever came before it.
+    answer = "proceed-instead" if answers and answers[-1] == "proceed-instead" else (answers[0] if answers else None)
     return rounds[0], answer
 
 
@@ -1664,10 +1690,10 @@ def sizing_report(record):
         return lines + ["No sizing was recorded.", ""]
     separable = [_cut(n, 80) for n in rounds[-1].get("separable") or [] if isinstance(n, str)]
     lines.append("- Separable criteria: %s" % (", ".join(separable) if separable else "none. " + BR3_LINE))
-    for sizing in rounds:
+    for number, sizing in enumerate(rounds, 1):
         recommendation = sizing.get("recommendation")
-        lines.append("- Round %s: %s" % (RO.as_int(sizing.get("round")) or 1,
-                                         recommendation if recommendation in SIZING_RECOMMENDATIONS else "-"))
+        lines.append("- %s: %s" % ("Round %d" % number if number <= MAX_SIZINGS else "After the limit",
+                                   recommendation if recommendation in SIZING_RECOMMENDATIONS else "-"))
         if recommendation == "bake-off":
             lines += ["  - " + _stance_line(e) for e in sizing.get("stances") or []]
         elif recommendation == "no-bake-off":
@@ -1681,7 +1707,8 @@ def sizing_report(record):
             lines.append("  - Answer: none asked (the benign path)")
         else:
             lines.append("  - Answer: none asked")
-    return lines + [""]
+    # Model text must not open or close an HTML comment that hides the report after it.
+    return [line.replace("<!--", "<! --").replace("-->", "-- >") for line in lines] + [""]
 
 
 def _sizing_brief(verb, spec_path):
@@ -1724,6 +1751,8 @@ def _new_sizing(record, digest, separable, brief, recommendation, for_run, round
         # Every earlier sizing of this brief step, kept for the report, the cost and telemetry.
         sizing["rounds"] = step_rounds(old)
         sizing["rounds"][-1] = {k: v for k, v in old.items() if k != "rounds"}
+        if old.get("reask") and not old.get("answer"):
+            sizing["reask"] = True  # still owed: a re-sized brief after proceed-instead asks too
     return sizing
 
 
@@ -1883,29 +1912,37 @@ def cmd_size_record(args):
 
 
 def _hidden_lines(lines):
-    """The raw line indices the brief parser does not read: inside an HTML comment or a
-    fenced block, by :func:`_visible_lines`' rules (LESSON-716), so the writer finds the
-    table the reader reads."""
-    hidden, fence, comment = set(), None, False
+    """The raw line indices the brief parser does not read, by :func:`_visible_lines`'
+    own rules (LESSON-716): the spans ``_COMMENT_RE`` removes (a closed comment only; an
+    unclosed ``<!--`` hides nothing), then fenced blocks, so the writer finds the table
+    the reader reads."""
+    text = "\n".join(lines)
+    starts, at = [], 0
+    for line in lines:
+        starts.append(at)
+        at += len(line) + 1
+    spans = [m.span() for m in _COMMENT_RE.finditer(text)]
+    hidden, fence = set(), None
     for i, line in enumerate(lines):
-        if comment:
-            hidden.add(i)
-            if "-->" in line:
-                comment = False
-            continue
+        lo, hi = starts[i], starts[i] + len(line)
+        rest = "".join(ch for k, ch in enumerate(line)
+                       if not any(a <= lo + k < b for a, b in spans))
+        covered = any(a < hi and lo < b for a, b in spans)
         if fence is not None:
             hidden.add(i)
-            match = _FENCE_RE.match(line)
+            match = _FENCE_RE.match(rest)
             if match and match.group(1) == fence:
                 fence = None
             continue
-        stripped = _COMMENT_RE.sub("", line)
-        if "<!--" in stripped:
-            comment = True
-            if not stripped.split("<!--", 1)[0].strip():
-                hidden.add(i)
+        if covered and not rest.strip():
+            hidden.add(i)
             continue
-        match = _FENCE_RE.match(stripped)
+        if covered:
+            # A line the parser reads joined with what a comment left: never a table row
+            # the writer may rewrite in place.
+            hidden.add(i)
+            continue
+        match = _FENCE_RE.match(rest)
         if match:
             fence = match.group(1)
             hidden.add(i)
@@ -1938,9 +1975,24 @@ def _stance_table_rows(lines):
 
 def _applied_stances(sizing, brief_directives):
     """The ``(name, directive)`` list ``apply`` writes: kept stances with their brief
-    directives, then added ones with the proposed directives."""
+    directives, then added ones with the proposed directives; None when a kept stance is
+    no longer in the brief (the brief changed after it was sized)."""
     added = {e["name"]: e["directive"] for e in sizing.get("stances") or [] if e.get("action") == "add"}
-    return [(n, brief_directives[n] if n in brief_directives else added[n]) for n in proposed_stances(sizing)]
+    out = []
+    for name in proposed_stances(sizing):
+        if name in brief_directives:
+            out.append((name, brief_directives[name]))
+        elif name in added:
+            out.append((name, added[name]))
+        else:
+            return None
+    return out
+
+
+def _mark_applied(fresh):
+    record = _sizing_record(fresh)
+    if isinstance(record.get("sizing"), dict):
+        record["sizing"]["appliedAt"] = _iso()
 
 
 def cmd_apply_sizing(args):
@@ -1957,18 +2009,16 @@ def cmd_apply_sizing(args):
         return EXIT_FAIL
     text, brief = found
     current = [(s["name"], s["directive"]) for s in brief["stances"]]
+    kept = set(sizing.get("briefStances") or [])
+    expected = _applied_stances(sizing, {n: d for n, d in current if n in kept})
     if sizing.get("appliedAt") or (brief_digest(text) != sizing.get("briefDigest")
-                                   and current == _applied_stances(sizing, dict(current))):
+                                   and expected is not None and current == expected):
         # Applied already, also when the spec was written and the record was not.
         if not sizing.get("appliedAt"):
-            def mark(fresh):
-                rec = _sizing_record(fresh)
-                if isinstance(rec.get("sizing"), dict):
-                    rec["sizing"]["appliedAt"] = _iso()
-            _update(args.state, mark)
+            _update(args.state, _mark_applied)
         _out("innovate: the sizing is applied already")
         return EXIT_OK
-    if brief_digest(text) != sizing.get("briefDigest"):
+    if brief_digest(text) != sizing.get("briefDigest") or expected is None:
         _out("innovate apply-sizing refused: the brief changed after it was sized, so the proposal is not "
              "for this brief: size it again (Sizing step 1)")
         return EXIT_FAIL
@@ -1983,7 +2033,6 @@ def cmd_apply_sizing(args):
         cells = _cells(line)
         if cells:
             raw.setdefault(cells[0], line)
-    expected = _applied_stances(sizing, dict(current))
     rows = [raw[n] if n in raw else "| %s | %s |" % (n, d) for n, d in expected]
     new_text = "\n".join(lines[:first] + rows + lines[end:])
     new_brief, problems = parse_brief(new_text)
@@ -1998,14 +2047,11 @@ def cmd_apply_sizing(args):
         mode = None
     _write_text(spec, new_text)
     if mode is not None:
-        os.chmod(spec, mode)  # the rewrite keeps the spec's permissions
-
-    def mutate(fresh):
-        rec = _sizing_record(fresh)
-        if isinstance(rec.get("sizing"), dict):
-            rec["sizing"]["appliedAt"] = _iso()
-
-    _update(args.state, mutate)
+        try:
+            os.chmod(spec, mode)  # the rewrite keeps the spec's permissions
+        except OSError as exc:
+            _err("innovate: the spec was written but its mode was not restored: %s" % exc)
+    _update(args.state, _mark_applied)
     _out("applied: %s" % ",".join(n for n, _ in expected))
     _out("teams: %d" % len(expected))
     return EXIT_OK
@@ -4127,14 +4173,16 @@ def summary(state):
             out["match"] = pick["match"]
     if record["status"] in ("in-progress", "shipped", "stopped", "released", "proceed-instead"):
         out["outcome"] = record["status"]
-    recommendation, proposed, answer = sizing_summary(record)
+    sizing = record.get("sizing") if isinstance(record.get("sizing"), dict) else None
+    this_step = sizing is not None and (sizing.get("forRun") == record["run"]
+                                        or record["status"] in ("drafting", "proceed-instead"))
+    recommendation, proposed, answer = sizing_summary(record) if this_step else (None, None, None)
     if recommendation:
         out["sizing"] = recommendation
     if proposed is not None:
         out["proposedTeams"] = str(proposed)
     if answer:
         out["sizingAnswer"] = answer
-    sizing = record.get("sizing") if isinstance(record.get("sizing"), dict) else None
     if record["status"] == "proceed-instead":
         out["confirmedTeams"] = "0"  # no team is built (BR-8)
     elif record.get("stances") and MIN_TEAMS <= len(record["stances"]) <= MAX_TEAMS and (

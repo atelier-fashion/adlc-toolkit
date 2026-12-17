@@ -83,12 +83,13 @@ When the brief check exited 1, draft the section from the spec.
 
    ```sh
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key brief --question 'Confirm the drafted Innovation Brief in the spec beside its sizing: answer confirm, apply (when offered) to take the proposed stances, edited after you change the section, or proceed-instead to run the spec with /proceed and no bake-off.'
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key brief --question 'Confirm the drafted Innovation Brief in the spec beside its sizing: answer confirm, apply (when offered) to take the proposed stances, edited after you change the section, or proceed-instead (when offered) to run the spec with /proceed and no bake-off.'
    ```
 
    Wait for the operator. Their answer is one of the `offer:` line's: `confirm`, `apply`
    (only when offered), `edited` after they change the section (or tell you what to
-   change, and you change it), or `proceed-instead`. Record it:
+   change, and you change it), or `proceed-instead` (only when offered: not while a
+   stopped run stands behind this brief step). Record it:
 
    ```sh
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
@@ -145,7 +146,8 @@ and which answers it takes, and prints both: the `halt:` line and the `offer:` l
    never through a heredoc or other shell text.
 3. **Record it.** This fence does not run on reading this file. It needs the reply
    written to `innovate-sizer.json`. When the dispatch itself failed, pass
-   `--skipped '<why>'` in place of `--input`, and the run goes on with the brief as it is.
+   `--skipped 'dispatch-failed'` in place of `--input` (that word, never the tool's error
+   text), and the run goes on with the brief as it is.
 
    ```sh
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
@@ -155,14 +157,16 @@ and which answers it takes, and prints both: the `halt:` line and the `offer:` l
    It prints the sizing and the `halt:` and `offer:` lines. Exit 3 is a reply that is not
    valid: it is recorded `skipped` with its problem and is never sent back, and the run
    goes on. Never dispatch the sizer again for it.
-4. **Ask, or not.** On the drafting path go back to **Drafting it** step 7: the `brief`
-   halt is always asked, with the sizing beside the brief. On the complete-brief path,
-   `halt: none` asks nothing (the sizer keeps every stance and adds none, or it was
-   skipped, and some criterion is separable): go on to **Start**. `halt: sizing` asks the
+4. **Ask, or not.** `halt: none` asks nothing: go on to **Start**. On the complete-brief
+   path that is the benign path (the sizer keeps every stance and adds none, or it was
+   skipped, and some criterion is separable); on either path it is also a `keep` already
+   recorded for this brief, which a resume reuses. `halt: brief` goes back to **Drafting
+   it** step 7, where the `brief` halt is asked with the sizing beside the brief. `halt: sizing` asks the
    `sizing` halt: show the brief's stances, the `separable:` and `note:` lines and the
-   sizing's lines. The sizing's lines hold the sizer's text, so write them, then the
-   sentence `Answer with one of the offer line's answers: keep, apply (when offered),
-   edited after you change the brief, or proceed-instead (when offered).`, as one text, to
+   sizing's lines. The sizing's lines hold the sizer's text, so write the sentence
+   `Answer with one of the offer line's answers: keep, apply (when offered), edited after
+   you change the brief, or proceed-instead (when offered).` first, then those lines, as
+   one text, to
    `<sizing-question>` with your file-writing tool, never through a heredoc or other shell
    text, then record the halt:
 
@@ -186,9 +190,10 @@ and which answers it takes, and prints both: the `halt:` line and the `offer:` l
 5. **Go on by the answer**, at either halt.
    - `keep` (or `confirm` at the `brief` halt): go on to **Start** with the brief as it is.
    - `apply`: the proposed stances replace the brief's stance table in `<spec>`. Show the
-     operator the new table, then run the brief check in `innovate/SKILL.md` and size
-     the brief again from step 1, which asks its halt again. This fence does not run on
-     reading this file. It needs the `apply` answer recorded.
+     operator the new table. Then, after the `sizing` halt, run the brief check in
+     `innovate/SKILL.md` and size the brief again from step 1, which asks its halt again;
+     after the `brief` halt, go on to **Drafting it** step 8, which does both. This fence
+     does not run on reading this file. It needs the `apply` answer recorded.
 
      ```sh
      ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"

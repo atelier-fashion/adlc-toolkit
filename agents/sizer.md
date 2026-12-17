@@ -33,7 +33,7 @@ The prompt gives you:
 
 ## Reply
 
-No prose before or after the object, and no code fence.
+Never wrap the reply in a code fence. The contract:
 
 Reply with one JSON object and nothing else, in one of two shapes.
 

@@ -407,8 +407,11 @@ def _to_cost(box, capsys):
     box.answer(capsys, "sizing", "apply")
     assert box.run(capsys, "apply-sizing", "--state", str(box.state), "--spec", str(box.spec))[0] == 0
     assert "sizer: dispatch" in box.size(capsys)[1]
-    rc, out, _ = box.record(capsys, _keep_all("minimal", "ideal"))
-    assert rc == 0 and "halt: none" in out
+    second = _keep_all("minimal", "ideal", add=[{"name": "cache", "action": "add", "reason": "a new axis",
+                                                  "directive": "Memoise the ranking."}])
+    rc, out, _ = box.record(capsys, second)
+    assert rc == 0 and "halt: sizing" in out and "apply" not in out.split("offer:")[1]
+    assert box.answer(capsys, "sizing", "keep")[0] == 0
     assert box.run(capsys, "start", "--state", str(box.state))[0] == 0
     brief, problems = I.parse_brief(box.spec.read_text())
     assert problems == []
@@ -422,6 +425,7 @@ def test_cost_names_the_sizing_and_counts_the_sizer(box, capsys):
     rc, out, _ = box.run(capsys, "cost", "--state", str(box.state))
     assert rc == 0, out
     assert "teams: 2" in out
+    # The advice is round 1's two stances, never round 2's three.
     assert "sizing: bake-off, proposed 2 teams, answer apply" in out
     assert "sizer: 2 agent run(s) already spent before Phase 0" in out  # both rounds ran
     assert "sizerRuns" not in box.record_obj()["cost"]  # derived, never stored: REQ-750 owns the cost record
@@ -459,10 +463,9 @@ def test_proceed_instead_outcome_on_the_proceed_line(box, capsys):
     assert out["proposedTeams"] == "0" and out["sizingAnswer"] == "proceed-instead" and out["confirmedTeams"] == "0"
     # The /proceed run's line carries it: record-harness --fresh keeps the innovate key.
     RO.write_state(str(box.state), dict(data, harness={"version": "x", "sha": "y"}, validateAttempts={"phase1": 2}))
-    assert box.run(capsys, "status", "--state", str(box.state))[0] == 0
-    RO.main(["record-harness", "--state", str(box.state), "--toolkit-root", str(REPO_ROOT), "--fresh"])
+    assert RO.main(["record-harness", "--state", str(box.state), "--toolkit-root", str(REPO_ROOT), "--fresh"]) == 0
     kept = json.loads(box.state.read_text())
-    assert "innovate" in kept
+    assert "validateAttempts" not in kept and "innovate" in kept  # the fresh reset ran, and kept innovate
     assert RO.build_record(kept, "merged", "solo")["innovate"]["outcome"] == "proceed-instead"
     # Benign neighbour: a draft with no answer reads outcome -.
     data["innovate"]["status"] = "drafting"
@@ -476,7 +479,7 @@ def test_report_has_a_sizing_section(box, capsys):
     assert "Separable criteria: speed, clarity" in section
     assert "keep minimal: the floor" in section and "drop invert: builds what minimal builds" in section
     assert "Round 1: bake-off" in section and "Round 2: bake-off" in section
-    assert "Answer: apply" in section and "Answer: none asked (the benign path)" in section
+    assert "Answer: apply" in section and "Answer: keep" in section and "add cache: a new axis" in section
     # The BR-3 line names the reason when nothing is separable.
     record = box.record_obj()
     record["sizing"]["separable"] = []
@@ -502,7 +505,11 @@ def _more_invalid():
             "a directive too long": add("x" * 1501), "a C0 control character": add("a\x01b"),
             "a C1 control character": add("a\x9bb"), "a bidi override": add("a\u202eb"),
             "a zero-width space": add("a\u200bb"), "a tab": add("a\tb"), "a line separator": add("a\u2028b"),
-            "an HTML comment": add("x <!-- hidden"), "a secret": add("token ghp_" + "A" * 36 + " end"),
+            "an HTML comment": add("x <!-- hidden"),
+            "a variation selector": add("plain" + "\U000E0100" * 3), "a Hangul filler": add("a\u3164b"),
+            "a private-use character": add("a\ue000b"), "a run of spaces": add("a  b"),
+            "a lone surrogate": add("do \ud800 x"),
+            "a lone surrogate in a reason": {"recommendation": "no-bake-off", "reason": "r \ud800"}, "a secret": add("token ghp_" + "A" * 36 + " end"),
             "a name not a slug": add("d", name="Cache"), "a brief name re-added": add("d", name="minimal"),
             "a directive on a keep": keep_directive,
             "no-bake-off with an extra key": {"recommendation": "no-bake-off", "reason": "r", "note": "x"},
@@ -686,3 +693,113 @@ def test_confirmed_teams_never_an_earlier_runs(box, capsys):
     data = json.loads(box.state.read_text())
     del data["innovate"]["sizing"]
     assert I.summary(data)["confirmedTeams"] == "3"
+
+
+def test_non_ascii_text_and_the_length_boundary_pass(box, capsys):
+    text = "Préfère — “une” approche → 中文 ✓; " 
+    reply = _keep_all("minimal", "ideal", add=[{"name": "cache", "action": "add", "reason": "r",
+                                                "directive": (text * 60)[:1500].strip()}])
+    reply["stances"].append({"name": "invert", "action": "drop", "reason": "r"})
+    assert box.record(capsys, reply)[0] == 0
+    assert len(box.record_obj()["sizing"]["stances"][2]["directive"]) <= 1500
+
+
+def test_a_kept_stance_removed_after_apply_is_refused_not_crashed(box, capsys):
+    box.record(capsys, DROP_INVERT)
+    box.answer(capsys, "sizing", "apply")
+    lines = [ln for ln in box.spec.read_text().split("\n") if not ln.startswith("| ideal |")]
+    box.spec.write_text("\n".join(lines), encoding="utf-8")
+    rc, out, _ = box.run(capsys, "apply-sizing", "--state", str(box.state), "--spec", str(box.spec))
+    assert rc == 1 and "size it again" in out
+
+
+def test_reasons_cannot_hide_the_report(box, capsys):
+    reply = _keep_all("minimal", "ideal", "invert")
+    reply["stances"][0]["reason"] = "r <!-- hidden"
+    box.record(capsys, reply)
+    section = I.render_report(box.record_obj(), REQ, None)
+    assert "<!--" not in section and "## Gate" in section
+
+
+def test_the_brief_halt_refuses_proceed_instead_behind_a_stopped_run(tmp_path, capsys):
+    b = Box(tmp_path / "repo", _brief())
+    b.run(capsys, "begin", "--state", str(b.state), "--req", REQ)
+    data = json.loads(b.state.read_text())
+    data["innovate"].update(status="stopped", run=1)
+    RO.write_state(str(b.state), data)
+    rc, out, _ = b.record(capsys, _keep_all("minimal", "ideal", "invert"), path="drafted")
+    assert "offer: confirm | edited\n" in out
+    rc, out, _ = b.answer(capsys, "brief", "proceed-instead")
+    assert rc == 1 and "--release" in out
+    assert b.answer(capsys, "brief", "confirm")[0] == 0  # benign neighbour
+
+
+def test_a_stopped_runs_outcome_never_carries_the_next_steps_sizing(box, capsys):
+    data = json.loads(box.state.read_text())
+    data["innovate"].update(run=1, status="stopped", stage="brief")
+    RO.write_state(str(box.state), data)
+    box.record(capsys, DROP_INVERT)  # the next step's advice, for run 2
+    out = I.summary(json.loads(box.state.read_text()))
+    assert out["outcome"] == "stopped" and out["sizing"] == "-" and out["sizingAnswer"] == "-"
+
+
+def test_proceed_instead_never_ends_a_run_in_progress(box, capsys):
+    data = json.loads(box.state.read_text())
+    data["innovate"].update(status="in-progress", stage="teams", run=1)
+    RO.write_state(str(box.state), data)
+    rc, _, err = box.run(capsys, "halt", "--state", str(box.state), "--key", "sizing", "--question", "q")
+    assert rc == 2 and "only in the brief step" in err
+    rc, _, _ = box.run(capsys, "halt", "--state", str(box.state), "--key", "brief", "--question", "q")
+    assert rc == 0
+    rc, out, _ = box.run(capsys, "answer", "--state", str(box.state), "--key", "brief", "--value", "proceed-instead")
+    assert rc == 1 and box.record_obj()["status"] == "in-progress"
+
+
+def test_a_step_ended_proceed_instead_reports_it_and_the_next_step_starts_clean(box, capsys):
+    box.record(capsys, DROP_INVERT)
+    box.answer(capsys, "sizing", "apply")
+    box.run(capsys, "apply-sizing", "--state", str(box.state), "--spec", str(box.spec))
+    box.size(capsys)
+    box.record(capsys, _keep_all("minimal", "ideal"))
+    box.answer(capsys, "sizing", "proceed-instead")
+    out = I.summary(json.loads(box.state.read_text()))
+    assert out["sizingAnswer"] == "proceed-instead" and out["outcome"] == "proceed-instead"
+    box.run(capsys, "begin", "--state", str(box.state), "--req", REQ)
+    sizing = box.record_obj()["sizing"]
+    assert "rounds" not in sizing and sizing["reask"] is True
+    assert "halt: sizing" in box.size(capsys)[1]
+    box.answer(capsys, "sizing", "keep")
+    assert I.summary(json.loads(box.state.read_text()))["sizingAnswer"] == "keep"
+
+
+def test_reask_survives_a_re_size_after_proceed_instead(tmp_path, capsys):
+    b = Box(tmp_path / "repo", _brief())
+    b.run(capsys, "begin", "--state", str(b.state), "--req", REQ)
+    b.record(capsys, _keep_all("minimal", "ideal", "invert"), path="drafted")
+    b.answer(capsys, "brief", "proceed-instead")
+    b.run(capsys, "begin", "--state", str(b.state), "--req", REQ)
+    b.spec.write_text(b.spec.read_text().replace("Remove the need", "Drop the need"), encoding="utf-8")
+    assert "sizer: dispatch" in b.size(capsys)[1]
+    rc, out, _ = b.record(capsys, _keep_all("minimal", "ideal", "invert"))
+    assert "halt: sizing" in out  # benign, and still owed
+
+
+def test_a_stray_unclosed_comment_marker_does_not_block_apply(tmp_path, capsys):
+    b = Box(tmp_path / "repo", "Text that mentions <!-- in prose.\n\n" + _brief())
+    b.run(capsys, "begin", "--state", str(b.state), "--req", REQ)
+    b.record(capsys, DROP_INVERT)
+    b.answer(capsys, "sizing", "apply")
+    rc, out, _ = b.run(capsys, "apply-sizing", "--state", str(b.state), "--spec", str(b.spec))
+    assert rc == 0, out
+
+
+def test_applied_already_compares_the_approved_directives(box, capsys):
+    reply = _keep_all("minimal", "ideal", add=[{"name": "cache", "action": "add", "reason": "r",
+                                                "directive": "Memoise the ranking."}])
+    reply["stances"].append({"name": "invert", "action": "drop", "reason": "r"})
+    box.record(capsys, reply)
+    box.answer(capsys, "sizing", "apply")
+    text = box.spec.read_text().replace("| invert | Remove the need for the work. |", "| cache | My own directive. |")
+    box.spec.write_text(text, encoding="utf-8")
+    rc, out, _ = box.run(capsys, "apply-sizing", "--state", str(box.state), "--spec", str(box.spec))
+    assert rc == 1 and "applied already" not in out and not box.record_obj()["sizing"].get("appliedAt")
