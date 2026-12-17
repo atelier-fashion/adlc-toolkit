@@ -1,7 +1,7 @@
 ---
 id: REQ-745
 title: "Phase 5 dispatches only the reviewers whose domain the diff touches, chosen by code and recorded with a reason for every skip"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
 updated: 2026-12-17
