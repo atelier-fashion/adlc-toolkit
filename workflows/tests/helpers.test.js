@@ -1806,7 +1806,7 @@ test('Phase 6 runs check-dispositions before any push and puts pr-section in the
   assert.ok(prompt.includes('cross_family.py" pr-section \\\n    --state "</root/.adlc/specs/REQ-9-*/pipeline-state.json'));
   assert.ok(prompt.indexOf('pr-section') < prompt.indexOf('adlc_forge_pr_create'));
   // REQ-740: three sections now, the adversary's first; "both" is gone.
-  assert.match(prompt, /--body-file <a file you write: a\n\s+concise summary of the REQ, then the pr-section output verbatim, all three\n\s+sections>/);
+  assert.match(prompt, /--body-file <a file you write: a\n\s+concise summary of the REQ, then the pr-section output verbatim, all four\n\s+sections>/);
   assert.doesNotMatch(prompt, /\bboth\b/i);
   assert.doesNotMatch(prompt, /--fill/, 'the body is no longer left to --fill');
   assert.doesNotMatch(engineFn('openPRsPrompt'), /\bargs\.|\bans\b|answers/);
@@ -2536,9 +2536,9 @@ test('Phase 6 runs arbiter.py check beside check-dispositions and its pr-section
   const at = (s) => prompt.indexOf(s);
   assert.ok(at('check-dispositions') < at('arbiter.py" check') && at('arbiter.py" check') < at('1. Push the feature branch'));
   assert.ok(at('cross_family.py" pr-section') < at('arbiter.py" pr-section') && at('arbiter.py" pr-section') < at('adlc_forge_pr_create'));
-  assert.match(prompt, /Continue below only when ALL THREE passed\./);
+  assert.match(prompt, /Continue below only when ALL FOUR passed\n\s+\(panelCheck too\)\./);
   assert.match(prompt, /"arbiterCheck": "refused", "arbiterOutstanding": \[every\n\s+line it printed\]/);
-  assert.match(prompt, /dispositionCheck "passed", arbiterCheck "passed" and\n\s*adversaryCheck "passed"/);
+  assert.match(prompt, /dispositionCheck "passed", arbiterCheck "passed",\n\s*adversaryCheck "passed" and panelCheck "passed"/);
 });
 
 
@@ -2621,7 +2621,7 @@ const REFLECTOR_Q = 'Should an expired link show the reset form or the sign-in p
 const SPRINT_PR = 'https://github.com/o/api/pull/7';
 function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = false, merges = false } = {}) {
   return (label, prompt) => {
-    if (merges && / phase6-open-prs$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, number: 7 }], dispositionCheck: 'passed', arbiterCheck: 'passed', adversaryCheck: 'passed' };
+    if (merges && / phase6-open-prs$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, number: 7 }], dispositionCheck: 'passed', arbiterCheck: 'passed', adversaryCheck: 'passed', panelCheck: 'passed' };
     if (merges && / phase8-merge$/.test(label)) return { merged: true };
     if (merges && / phase8-verify$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, state: 'MERGED' }] };
     if (merges && / phase8-close-out$/.test(label)) return { closeOut: 'ok' };
@@ -2770,6 +2770,7 @@ const {
   ATTACK_SKIP_REASONS, ATTACK_DISPOSITIONS, ATTACK_SEVERITIES, ATTACK_REF_PATTERN, ATTACK_VERDICTS,
   attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackSpecPath,
   adversaryHold,
+  panelHold,
 } = helpers;
 
 // --- a scripted run of the orchestration --------------------------------------
@@ -3363,7 +3364,7 @@ test('Phase 6 renders the ## Adversary section first and runs spec_attack.py che
   assert.ok(at('arbiter.py" check') < at('spec_attack.py" check') && at('spec_attack.py" check') < at('1. Push the feature branch'));
   assert.ok(at('spec_attack.py" pr-section') < at('cross_family.py" pr-section'), 'the adversary section first');
   assert.ok(at('cross_family.py" pr-section') < at('arbiter.py" pr-section'));
-  assert.match(prompt, /Put all three VERBATIM into EVERY PR body/);
+  assert.match(prompt, /Put all four VERBATIM into EVERY PR body/);
   assert.match(prompt, /"adversaryCheck": "refused",\n\s*"adversaryOutstanding": \[every line it printed\]/);
   // The hold: only a reported pass goes on.
   assert.equal(adversaryHold(null), null);
@@ -3399,6 +3400,33 @@ test('the attack leaves before the halt are built without the resume reply (REQ-
 });
 
 // --- REQ-740 Phase-5 review fixes --------------------------------------------
+
+test('REQ-745 BR-10: Phase 6 runs panel_route.py check per repo beside the others, holds on a refusal, and renders ### Panel route last', () => {
+  const two = [...RT_REPOS, { repo: 'web', worktree: '/root/web-wt', integrationBranch: 'staging' }];
+  const prompt = engineEval(['lessonsStatePath', 'openPRsPrompt'], 'openPRsPrompt')('REQ-9', two, RT_WT);
+  const state = '"</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree\'s copy when that spec directory does not exist>"';
+  const pr = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py"';
+  assert.ok(prompt.includes(`${pr} check --root '${RT_WT}' --base 'origin/main' --state ${state} --repo-id 'r' --touched-repos 2`), prompt);
+  assert.ok(prompt.includes(`${pr} check --root '/root/web-wt' --base 'origin/staging' --state ${state} --repo-id 'web' --touched-repos 2`), prompt);
+  const at = (s) => prompt.indexOf(s);
+  assert.ok(at('spec_attack.py" check') < at('panel_route.py" check') && at('panel_route.py" check') < at('1. Push the feature branch'));
+  assert.ok(at('arbiter.py" pr-section') < at('panel_route.py" pr-section') && at('panel_route.py" pr-section') < at('adlc_forge_pr_create'));
+  assert.match(prompt, /then a `## Verify` heading followed by the panel route's/);
+  assert.match(prompt, /"panelCheck": "refused", "panelOutstanding": \[every line it printed\]/);
+  // The hold: only a reported pass goes on; absent is never a pass (LESSON-906).
+  assert.equal(panelHold(null), null);
+  assert.equal(panelHold({ prs: [], panelCheck: 'passed' }), null);
+  assert.deepEqual(panelHold({ prs: [], panelCheck: 'refused', panelOutstanding: [
+    'panel check: r security-auditor skipped by security-prose-only no longer holds'] }),
+  ['panel check: r security-auditor skipped by security-prose-only no longer holds']);
+  assert.deepEqual(panelHold({ prs: [], panelCheck: 'refused' }), ['panel route check refused (the check printed no skip line)']);
+  assert.deepEqual(panelHold({ prs: [], adversaryCheck: 'passed' }), ['the Phase-6 leaf did not report the panel route check']);
+  assert.deepEqual(schemaErrors(PRS, { prs: [], panelCheck: 'refused', panelOutstanding: ['l'] }), []);
+  const pipe = ENGINE_SRC.slice(ENGINE_SRC.indexOf('const PR_STATE = await openPRs(id, P, repos, worktree);'));
+  assert.ok(pipe.indexOf('const adversaryLines = adversaryHold(PR_STATE);') < pipe.indexOf('const panelLines = panelHold(PR_STATE);'));
+  assert.ok(pipe.indexOf('const panelLines = panelHold(PR_STATE);') < pipe.indexOf('await markPhase(id, P, worktree, repos, 6);'));
+  assert.match(pipe, /if \(panelLines\) \{[\s\S]*?return blocked\(id, 'panel-route'/);
+});
 
 test('every attack step that does not complete holds the REQ as adversary-findings (BR-9, AC-10)', async () => {
   const withFinding = [[/phase1-adversary$/, attacked(af('major', 'BR-1', 'Who may delete is never said.'))],
