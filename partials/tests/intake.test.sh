@@ -269,11 +269,37 @@ check "cleanup: user source dir preserved" "0" "$( [ -d "$GUARD" ] && echo 0 || 
 
 # Right basename but outside any temp root — still refused.
 #
-# This dir must live under the REPO, not under $SANDBOX: mktemp -d already returns a
-# path under /var/folders on macOS, so a "non-temp" fixture built inside the sandbox
-# is in fact inside a temp root and the guard correctly deletes it. Testing the
-# temp-root guard requires a path that genuinely is not one.
-NONTMP="$ROOT/.intake-guard-fixture"
+# These fixtures must live outside every temp root, not under $SANDBOX: mktemp -d
+# returns a path under /var/folders on macOS, so a "non-temp" fixture built inside the
+# sandbox is in fact inside a temp root and the guard correctly deletes it. The repo
+# is not enough either (BUG-325): a checkout under /var/folders (plugin-sandbox.sh's
+# suite_partials) or /tmp sits in a temp root too. FIXBASE is a fresh directory under
+# the first of the repo, $HOME and /var/tmp that resolves outside /tmp, /var/folders
+# and $TMPDIR; with none, the guard cases are skipped with that reason.
+under_temp_root() { # under_temp_root <dir>: 0 when <dir> resolves to a temp root or under one
+  _utr=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || return 0
+  for _utr_t in /tmp /var/folders "${TMPDIR:-}"; do
+    [ -n "$_utr_t" ] && [ "$_utr_t" != / ] || continue
+    _utr_r=$(CDPATH= cd -P -- "$_utr_t" 2>/dev/null && pwd -P) || _utr_r=$_utr_t
+    for _utr_x in "${_utr_t%/}" "${_utr_r%/}"; do
+      [ -n "$_utr_x" ] || continue
+      case "$_utr/" in "$_utr_x"/*) return 0 ;; esac
+    done
+  done
+  return 1
+}
+FIXBASE=
+for _fb in "$ROOT" "${HOME:-}" /var/tmp; do
+  [ -n "$_fb" ] && [ -d "$_fb" ] && [ -w "$_fb" ] || continue
+  under_temp_root "$_fb" && continue
+  FIXBASE=$(mktemp -d "$_fb/.adlc-intake-guard.XXXXXX" 2>/dev/null) || FIXBASE=
+  [ -n "$FIXBASE" ] && break
+done
+trap 'rm -rf "$SANDBOX"; [ -n "$FIXBASE" ] && rm -rf "$FIXBASE"' EXIT
+if [ -z "$FIXBASE" ]; then
+  echo "SKIP: cleanup temp-root guard cases (BUG-325): none of the repo, \$HOME and /var/tmp is a writable directory outside /tmp, /var/folders and \$TMPDIR"
+else
+NONTMP="$FIXBASE/.intake-guard-fixture"
 mkdir -p "$NONTMP"
 printf 'x\n' > "$NONTMP/inline-request.txt"
 adlc_intake_cleanup "" "$NONTMP/inline-request.txt"
@@ -316,7 +342,7 @@ rm -rf "$NONTMP"
 
 # The TMPDIR arm must still work. This root is under the repo, outside /tmp and
 # /var/folders, so only the TMPDIR arm can admit a directory inside it.
-TROOT="$ROOT/.intake-guard-tmproot"
+TROOT="$FIXBASE/.intake-guard-tmproot"
 bug293_removed() { # bug293_removed <label> <TMPDIR>
   mkdir -p "$TROOT/adlc-intake.fixture"
   printf 'x\n' > "$TROOT/adlc-intake.fixture/inline-request.txt"
@@ -383,14 +409,14 @@ check "BUG-296 cleanup: '..' out of TMPDIR refused" "kept" "$(bug296_state "$NON
 
 bug296_fixture
 ( unset TMPDIR
-  adlc_intake_cleanup "" "/tmp$UP296$ROOT/.intake-guard-fixture/inline-request.txt" )
+  adlc_intake_cleanup "" "/tmp$UP296$FIXBASE/.intake-guard-fixture/inline-request.txt" )
 check "BUG-296 cleanup: '..' out of /tmp refused" "kept" "$(bug296_state "$NONTMP")"
 
 # Fails without the fix only where /var/folders exists (macOS). Elsewhere the path
 # names nothing, and the case passes either way.
 bug296_fixture
 ( unset TMPDIR
-  adlc_intake_cleanup "" "/var/folders$UP296$ROOT/.intake-guard-fixture/inline-request.txt" )
+  adlc_intake_cleanup "" "/var/folders$UP296$FIXBASE/.intake-guard-fixture/inline-request.txt" )
 check "BUG-296 cleanup: '..' out of /var/folders refused" "kept" "$(bug296_state "$NONTMP")"
 
 # The `"$HOME"` refusal compared text too: `<root>/x/../home` is not the string $HOME.
@@ -426,7 +452,7 @@ rm -f "$T296/link"
 bug296_fixture
 ln -s / "$SANDBOX/bug296-rootlink"
 ( TMPDIR=$SANDBOX/bug296-rootlink; export TMPDIR
-  adlc_intake_cleanup "" "$SANDBOX/bug296-rootlink$ROOT/.intake-guard-fixture/inline-request.txt" )
+  adlc_intake_cleanup "" "$SANDBOX/bug296-rootlink$FIXBASE/.intake-guard-fixture/inline-request.txt" )
 check "BUG-296 cleanup: TMPDIR that is a symlink to '/' refused" "kept" "$(bug296_state "$NONTMP")"
 rm -f "$SANDBOX/bug296-rootlink"
 
@@ -524,6 +550,7 @@ check "BUG-296 cleanup: the temp root survives a parent that is gone" "kept" "$(
 
 rm -rf "$NONTMP" "$TROOT"
 [ -n "$T296" ] && rm -rf "$T296"
+fi
 
 # The real case: a materialized inline source IS removed, corpus and all.
 adlc_intake_detect "$LONG"

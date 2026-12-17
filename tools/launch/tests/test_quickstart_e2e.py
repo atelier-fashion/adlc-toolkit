@@ -230,8 +230,43 @@ def test_a_no_entry_line_from_an_earlier_step_does_not_count(tmp_path):
     expected = {name: "PASS" for name in CHECKS}
     expected[qc.LESSON_OR_NO_ENTRY] = "FAIL"
     assert statuses(done.stdout) == expected
-    assert "FAIL lesson-or-no-entry: no LESSON-*.md under .adlc/knowledge/lessons/, and no " \
-           "line of the last step's transcript begins NO_ENTRY:" in done.stdout
+    assert "FAIL lesson-or-no-entry: no LESSON-*.md under .adlc/knowledge/lessons/ or on " \
+           "origin, and no line of the last step's transcript begins NO_ENTRY:" in done.stdout
+
+
+@pytest.mark.parametrize("wrapup", fakes.WRAPUPS)
+def test_a_pr_ready_stop_is_merged_by_the_driver_then_wrapped_up(tmp_path, wrapup):
+    """BUG-323: /adlc:proceed's merge is a person's (BUG-313), so it stops at pr-ready with
+    its PR open. The driver merges as the operator would, then runs /adlc:wrapup <REQ>,
+    whose lesson waits on an open close-out branch, or whose NO_ENTRY: line stands in."""
+    world = World(tmp_path, stop="pr-ready", wrapup=wrapup)
+    done = world.full()
+    assert done.returncode == 0, world.output
+    assert statuses(done.stdout) == {name: "PASS" for name in CHECKS}
+    assert "(pr-ready, then merged by the driver as the operator)" in done.stdout
+    gh_calls = [c["argv"] for c in world.gh()]
+    assert ["pr", "list", "--repo", REPO, "--state", "open", "--json",
+            "number,headRefName"] in gh_calls
+    assert ["pr", "merge", "1", "--repo", REPO, "--squash", "--delete-branch"] in gh_calls
+    *_, proceed, close_out = turns(world.claude())
+    assert proceed[1] == PAGE[7].text.replace(qs.REQ_ID_PLACEHOLDER, "REQ-001")
+    assert close_out[1] == "/adlc:wrapup REQ-001"
+    reason = "on origin" if wrapup == "branch-lesson" else "NO_ENTRY:"
+    assert re.search(r"^PASS lesson-or-no-entry: .*%s" % re.escape(reason), done.stdout,
+                     re.M), done.stdout
+    assert "pr-ready: merging PR #1 as the operator, then /adlc:wrapup REQ-001" in done.stderr
+
+
+def test_a_pr_left_open_by_another_stop_fails_naming_it_and_is_not_merged(tmp_path):
+    """BUG-323: only a pr-ready stop is the operator's to merge. A PR left open by any
+    other stop still fails pr-merged, and the reason names the run's terminal tag."""
+    world = World(tmp_path, stop="blocked")
+    done = world.full()
+    assert done.returncode == 1, world.output
+    assert statuses(done.stdout)[qc.PR_MERGED] == "FAIL"
+    assert "(terminal: blocked)" in done.stdout
+    assert not [c for c in world.gh() if c["argv"][:2] == ["pr", "merge"]]
+    assert not [a for a in turns(world.claude()) if a[1].startswith("/adlc:wrapup")]
 
 
 def test_an_escalation_merged_to_origin_main_fails_lite_req(tmp_path):

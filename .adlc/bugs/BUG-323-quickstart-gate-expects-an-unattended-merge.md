@@ -1,10 +1,10 @@
 ---
 id: BUG-323
 title: "quickstart_e2e.py expects an unattended /adlc:proceed to merge, which BUG-313's deny tier refuses"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-10
-updated: 2026-12-10
+updated: 2026-12-17
 component: "adlc/e2e"
 domain: "adlc"
 stack: ["python"]
@@ -30,8 +30,26 @@ As in BUG-322's fix: after a `pr-ready` stop with the PR open, the driver merges
 
 ## Resolution
 
-(open: 6.0.1)
+BUG-322's fix, ported to the Python driver.
+
+- `quickstart_check.terminal_tag()` reads the tag the run's final report leads with, from the stream's result events; the last tagged line wins.
+- `quickstart_check.open_pr()` finds the open PR from a branch naming the REQ.
+- After the last step, `Driver.close_out()` acts as the operator when the tag is `pr-ready` and that PR is open. It runs `gh pr merge <n> --squash --delete-branch` from the sandbox's work directory, then `/adlc:wrapup <REQ>`, whose transcript is appended to the one `lesson-or-no-entry` reads. If the operator's merge or wrapup fails, `steps` FAILs with the reason.
+- `lesson-or-no-entry` accepts a lesson on any ref of `origin` (`git log --remotes=origin`), not only `origin/main`, because the close-out PR's merge is a person's too.
+- `pr-merged` says when the driver merged as the operator. When it fails, it names the run's terminal tag, so a PR left open by any other stop is not merged and fails as before.
+- `tools/launch/README.md` describes it.
+
+The cause of the earlier run that merged by itself yet wrote no lesson or `NO_ENTRY:` line remains unknown: its transcript was not kept.
+
+Verified offline with the fake `claude` and `gh`:
+- a `pr-ready` stop passes every check, both with the wrapup's lesson on an open close-out branch and with its `NO_ENTRY:` line;
+- a `blocked` stop with its PR open fails `pr-merged` naming `blocked`, and nothing is merged or wrapped up.
+
+Not run live: the next release gate run is the confirmation.
 
 ## Files Changed
 
-(open)
+- `tools/launch/quickstart_check.py`: `terminal_tag`, `open_pr`; lessons on any ref of `origin`
+- `tools/launch/quickstart_e2e.py`: `Driver.close_out`, the operator's merge and wrapup
+- `tools/launch/tests/fakes.py`, `tests/test_quickstart_check.py`, `tests/test_quickstart_e2e.py`: the `pr-ready` and `blocked` stops, `gh pr merge`, and the new checks
+- `tools/launch/README.md`

@@ -17,8 +17,16 @@ model's wording. The one piece of model text any of them reads is a line that be
 ``pr-merged``               ``gh pr list --state merged`` on the throwaway repo shows
                             a PR from a branch that names the run's REQ id
 ``lesson-or-no-entry``      a ``LESSON-*.md`` under ``.adlc/knowledge/lessons/`` (on
-                            disk, or on ``origin/main``), or the ``NO_ENTRY:`` line
+                            disk, or on any ref of ``origin``), or the ``NO_ENTRY:``
+                            line
 ==========================  ====================================================
+
+A run's merge is a person's decision (BUG-313's deny tier, Claude Code's ask list), so an
+unattended ``/adlc:proceed`` may stop at ``pr-ready`` with its PR open. The driver then
+acts as the operator (BUG-323): :func:`terminal_tag` reads the stop, :func:`open_pr`
+finds the PR, the driver merges it and runs ``/adlc:wrapup <REQ>``, and the wrapup's
+transcript is read with the last step's. The close-out PR's merge is in the deny tier
+too, so its lesson may wait on an open branch: any ref of ``origin`` counts.
 
 :func:`setup_pushed` is a sixth check, a precondition rather than a BR-9 outcome: the
 driver runs it just before the last step, because ``/adlc:proceed`` branches from
@@ -58,6 +66,10 @@ LITE_LANE = '"lite"'
 LANE_ESCALATED = "lane_escalated"
 #: The prefix ``/adlc:wrapup`` gives its reason for writing no lesson.
 NO_ENTRY = "NO_ENTRY:"
+#: The tags a ``/adlc:proceed`` run's final report leads with (proceed/phases-6-8-ship.md).
+TERMINAL_TAGS = ("pr-ready", "merged", "blocked", "failed")
+#: The stop that leaves the merge, and the close-out it owes, to a person.
+PR_READY = "pr-ready"
 #: What :func:`setup_pushed` ignores: step 7 writes the spec, and nothing pushes it.
 SPECS_PREFIX = ".adlc/specs/"
 #: The branch every lesson lands on once the PR merges.
@@ -73,6 +85,7 @@ _REQ_DIR_RE = re.compile(r"^(REQ-[0-9]+)(?:-|$)")
 _LANE_RE = re.compile(r"^lane:[ \t]*(\"[^\"]*\"|'[^']*'|[^\s#]*)[ \t]*(?:#.*)?$")
 _ESCALATED_RE = re.compile(r"^%s[ \t]*:" % LANE_ESCALATED)
 _NO_ENTRY_RE = re.compile(r"^[ \t]*(?:[-*>][ \t]+)?`?" + re.escape(NO_ENTRY))
+_TERMINAL_RE = re.compile(r"^[*_]*(%s)(?![A-Za-z0-9-])" % "|".join(TERMINAL_TAGS))
 _EXCERPT = 160
 
 
@@ -265,6 +278,50 @@ def pr_merged(run, cwd, repo, req):
     return Result(PR_MERGED, False, "%s has no merged pull request" % repo)
 
 
+def open_pr(run, cwd, repo, req):
+    """``(number, None)`` for the open PR from a branch naming ``req`` in ``repo``, or
+    ``(None, why)`` when there is none or it cannot be read."""
+    if not req:
+        return None, "no REQ id in .adlc/specs/"
+    argv = ["gh", "pr", "list", "--repo", repo, "--state", "open", "--json",
+            "number,headRefName"]
+    code, out, err = run(argv, cwd)
+    if code != 0:
+        return None, _failed(argv, code, err)
+    prs = _json_list(out)
+    if prs is None:
+        return None, "`gh pr list` did not print a JSON list"
+    naming = re.compile(r"(?<![0-9])%s(?![0-9])" % re.escape(req))
+    for pr in prs:
+        branch = pr.get("headRefName")
+        if isinstance(branch, str) and naming.search(branch) and pr.get("number") is not None:
+            return pr["number"], None
+    return None, "%s has no open PR from a branch naming %s" % (repo, req)
+
+
+def terminal_tag(transcript):
+    """The tag a ``/adlc:proceed`` transcript's final report leads with, or None.
+
+    The report is the text of the stream's result events. A stream can hold more than
+    one, so the last line in them that opens with a tag (bold or not) wins, as
+    ``plugin-sandbox.sh`` reads it (BUG-322).
+    """
+    found = None
+    for raw in (transcript or "").splitlines():
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if not (isinstance(event, dict) and event.get("type") == "result"
+                and isinstance(event.get("result"), str)):
+            continue
+        for line in event["result"].splitlines():
+            match = _TERMINAL_RE.match(line.strip())
+            if match:
+                found = match.group(1)
+    return found
+
+
 def no_entry_line(text):
     """The first line of ``text`` that begins ``NO_ENTRY:`` (a list or quote mark aside)."""
     for line in (text or "").splitlines():
@@ -319,11 +376,12 @@ def lesson_or_no_entry(project, transcript, run=None, *, fetched=False):
     """``lesson-or-no-entry``: a lesson file, or the wrapup's ``NO_ENTRY:`` line.
 
     The lesson is looked for in the project's working tree, then, when ``run`` is
-    given, on ``origin/main``: ``/adlc:proceed`` writes it in its own worktree and
-    merges it there. ``origin/main`` is read only when ``fetched`` says the driver's
-    fetch succeeded; when it did not, and nothing else decides the check, it fails with
-    :data:`NOT_FETCHED`. ``transcript`` is the last step's whole stream-json output, and
-    only the last step's: the wrapup runs inside ``/adlc:proceed``.
+    given, on every ref of ``origin``: ``/adlc:proceed`` writes it in its own worktree,
+    and its close-out PR may still be open, its merge a person's (BUG-323). The refs are
+    read only when ``fetched`` says the driver's fetch succeeded; when it did not, and
+    nothing else decides the check, it fails with :data:`NOT_FETCHED`. ``transcript`` is
+    the last step's whole stream-json output, followed by the operator's
+    ``/adlc:wrapup`` when the driver ran one, and no earlier step's.
     """
     lessons = os.path.join(project, ".adlc", "knowledge", "lessons")
     found = sorted(os.path.basename(path) for path in glob.glob(os.path.join(lessons, "LESSON-*.md"))
@@ -331,18 +389,19 @@ def lesson_or_no_entry(project, transcript, run=None, *, fetched=False):
     if found:
         return Result(LESSON_OR_NO_ENTRY, True, "lesson %s" % found[0])
     if run is not None and fetched:
-        code, out, _err = run(["git", "ls-tree", "-r", "--name-only", MAIN_REF, "--",
-                               ".adlc/knowledge/lessons"], project)
-        merged = sorted(os.path.basename(path) for path in out.splitlines()
-                        if re.match(r"^LESSON-.*\.md$", os.path.basename(path))) if code == 0 else []
-        if merged:
-            return Result(LESSON_OR_NO_ENTRY, True, "lesson %s on %s" % (merged[0], MAIN_REF))
+        code, out, _err = run(["git", "log", "--remotes=origin", "--name-only", "--format=",
+                               "--", ".adlc/knowledge/lessons"], project)
+        pushed = sorted(set(os.path.basename(path) for path in out.splitlines()
+                            if re.match(r"^LESSON-.*\.md$", os.path.basename(path)))) \
+            if code == 0 else []
+        if pushed:
+            return Result(LESSON_OR_NO_ENTRY, True, "lesson %s on origin" % pushed[0])
     line = transcript_no_entry(transcript)
     if line:
         return Result(LESSON_OR_NO_ENTRY, True, "the last step's transcript has the line %s"
                       % _excerpt(line))
-    missing = ("no LESSON-*.md under .adlc/knowledge/lessons/, and no line of the last "
-               "step's transcript begins %s" % NO_ENTRY)
+    missing = ("no LESSON-*.md under .adlc/knowledge/lessons/ or on origin, and no line "
+               "of the last step's transcript begins %s" % NO_ENTRY)
     if run is not None and not fetched:
         return Result(LESSON_OR_NO_ENTRY, False, "%s; %s" % (NOT_FETCHED, missing))
     return Result(LESSON_OR_NO_ENTRY, False, missing)

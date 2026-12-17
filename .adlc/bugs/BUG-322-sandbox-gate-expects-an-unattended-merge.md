@@ -4,7 +4,7 @@ title: "plugin-sandbox.sh's lite_pipeline expects an unattended /adlc:proceed to
 status: open
 severity: medium
 created: 2026-12-10
-updated: 2026-12-10
+updated: 2026-12-17
 component: "adlc/e2e"
 domain: "adlc"
 stack: ["sh"]
@@ -56,4 +56,4 @@ Regression tests are off for this project. The gate needs model and GitHub acces
 
 ## Deployment
 
-Merged in #426 as `9cd8273`. Not yet confirmed live: the 6.0.0 release run FAILed `lite_pipeline` earlier, on a reused repo (BUG-324), before `/adlc:proceed` ran. It stays open until a gate run reaches the `pr-ready` path.
+Merged in #426 as `9cd8273`. Not yet confirmed live: the 6.0.0 release run FAILed `lite_pipeline` earlier, on a reused repo (BUG-324), before `/adlc:proceed` ran. It stays open until a gate run reaches the `pr-ready` path. BUG-324's fix (2026-12-17) now refuses a reused repo up front, so the next run on a fresh repo reaches that path.

@@ -42,6 +42,12 @@ NO_ENTRY_PLACES = ("result", "assistant", "earlier-step")
 #: What a hanging fake writes under its state directory: ``<pid> <process group> <child>``,
 #: the last a ``sleep`` it started, in its group.
 HANG_PID = "hang.pid"
+#: How ``/adlc:proceed`` may stop with its PR open, its merge left to a person (BUG-323):
+#: the tag its final report leads with.
+STOPS = ("pr-ready", "blocked")
+#: What the operator's ``/adlc:wrapup`` leaves: a lesson pushed on its open close-out
+#: branch, or the ``NO_ENTRY:`` line.
+WRAPUPS = ("branch-lesson", "no-entry")
 #: The turns after which ``lose_origin`` moves the throwaway repo's bare copy away: step 6's
 #: answer (after its push) or ``/adlc:proceed``.
 LOSE_ORIGIN_AFTER = ("answer", "proceed")
@@ -149,14 +155,28 @@ def options(args):
     return found
 
 
-def record_pr(branch):
+def record_pr(branch, state="MERGED"):
     url = git("config", "--get", "remote.origin.url")
     repo = url.replace("https://github.com/", "", 1)
     repo = repo[:-4] if repo.endswith(".git") else repo
     path = os.path.join(STATE, "gh-prs.json")
     prs = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else []
-    prs.append({"repo": repo, "number": len(prs) + 1, "headRefName": branch, "state": "MERGED"})
+    prs.append({"repo": repo, "number": len(prs) + 1, "headRefName": branch, "state": state})
     write(path, json.dumps(prs))
+    return len(prs)
+
+
+def push_close_out_lesson():
+    """Push a lesson on an open close-out branch, as /adlc:wrapup does when its own merge
+    is a person's: the lesson is on origin, but not on main."""
+    clone = os.path.join(STATE, "close-out")
+    git("clone", "-q", "-b", "main", git("config", "--get", "remote.origin.url"), clone)
+    git("-C", clone, "checkout", "-q", "-b", "chore/%s-close-out" % CONFIG["req_dir"])
+    write(os.path.join(clone, ".adlc", "knowledge", "lessons", "LESSON-002-close-out.md"),
+          "---\nid: LESSON-002\n---\n\n## Lesson\n\nA lesson.\n")
+    git("-C", clone, "add", "-A")
+    git("-C", clone, "commit", "-q", "-m", "chore: close-out")
+    git("-C", clone, "push", "-q", "origin", "HEAD")
 
 
 def escalate_on_main():
@@ -212,6 +232,11 @@ def act(prompt, first, resumed):
         if not os.path.isdir(specs) or not [n for n in os.listdir(specs) if n.startswith(req + "-")]:
             return "There is no requirement %s in .adlc/specs/." % req, False
         branch = "feat/" + CONFIG["req_dir"]
+        if CONFIG.get("stop"):
+            number = record_pr(branch, "OPEN")
+            lose_origin("proceed")
+            return ("The pipeline ran.\n\n**%s** - PR #%d from %s is open; the merge is "
+                    "yours, then /adlc:wrapup %s." % (CONFIG["stop"], number, branch, req)), True
         if not omitted("pr-merged"):
             record_pr(branch)
         if CONFIG.get("escalate"):
@@ -226,6 +251,11 @@ def act(prompt, first, resumed):
                   "---\nid: LESSON-001\n---\n\n## Lesson\n\nA lesson.\n")
         lose_origin("proceed")
         return "\n".join(lines), True
+    if prompt.startswith("/adlc:wrapup "):
+        if CONFIG.get("wrapup") == "no-entry":
+            return "Close-out done.\n\n" + NO_ENTRY_LINE, True
+        push_close_out_lesson()
+        return "Close-out PR #2 is open; its merge is yours.", True
     return "fake claude has no scripted reply to that prompt", True
 
 
@@ -304,6 +334,19 @@ if ARGS[:2] == ["pr", "list"] and len(ARGS) % 2 == 0:
         print(json.dumps([{f: pr[f] for f in fields if f in pr} for pr in prs
                           if pr["repo"] == opts["--repo"] and pr["state"] == state]))
         sys.exit(0)
+if ARGS[:2] == ["pr", "merge"] and len(ARGS) >= 3:
+    rest = ARGS[3:]
+    repo = rest[rest.index("--repo") + 1] if "--repo" in rest else None
+    path = os.path.join(STATE, "gh-prs.json")
+    prs = json.load(open(path, encoding="utf-8")) if os.path.exists(path) else []
+    for pr in prs:
+        if pr["repo"] == repo and str(pr["number"]) == ARGS[2] and pr["state"] == "OPEN":
+            pr["state"] = "MERGED"
+            with open(path, "w", encoding="utf-8") as handle:
+                json.dump(prs, handle)
+            sys.exit(0)
+    sys.stderr.write("fake gh: no open PR #%s in %s\n" % (ARGS[2], repo))
+    sys.exit(1)
 sys.stderr.write("fake gh: unexpected call: %s\n" % " ".join(ARGS))
 sys.exit(3)
 '''
@@ -320,7 +363,8 @@ def _install(path, source, config):
 
 
 def write_fake_claude(bin_dir, state_dir, examples, remote_base, omit=None, no_entry=None,
-                      escalate=False, hang=None, lose_origin=None):
+                      escalate=False, hang=None, lose_origin=None, stop=None,
+                      wrapup="branch-lesson"):
     """Write ``<bin_dir>/claude``. ``remote_base`` holds ``OWNER/NAME.git`` bare repos.
 
     ``omit`` leaves one of :data:`OMITTABLE` out. ``no_entry``, one of
@@ -329,12 +373,19 @@ def write_fake_claude(bin_dir, state_dir, examples, remote_base, omit=None, no_e
     ``lane: "full"`` and ``lane_escalated``. ``hang`` is the start of an argv (the words
     after ``claude``) the fake sleeps on, after writing :data:`HANG_PID`.
     ``lose_origin``, one of :data:`LOSE_ORIGIN_AFTER`, moves the bare repo origin names
-    away when that turn is done, so every later ``git fetch origin`` fails.
+    away when that turn is done, so every later ``git fetch origin`` fails. ``stop``,
+    one of :data:`STOPS`, has ``/adlc:proceed`` leave its PR open and lead its report with
+    that tag, writing no lesson; ``wrapup``, one of :data:`WRAPUPS`, says what
+    ``/adlc:wrapup`` then leaves (BUG-323).
     """
     if omit is not None and omit not in OMITTABLE:
         raise ValueError("omit must be one of %s" % ", ".join(OMITTABLE))
     if no_entry is not None and no_entry not in NO_ENTRY_PLACES:
         raise ValueError("no_entry must be one of %s" % ", ".join(NO_ENTRY_PLACES))
+    if stop is not None and stop not in STOPS:
+        raise ValueError("stop must be one of %s" % ", ".join(STOPS))
+    if wrapup not in WRAPUPS:
+        raise ValueError("wrapup must be one of %s" % ", ".join(WRAPUPS))
     if lose_origin is not None and lose_origin not in LOSE_ORIGIN_AFTER:
         raise ValueError("lose_origin must be one of %s" % ", ".join(LOSE_ORIGIN_AFTER))
     os.makedirs(os.path.join(str(state_dir), "sessions"), exist_ok=True)
@@ -342,11 +393,12 @@ def write_fake_claude(bin_dir, state_dir, examples, remote_base, omit=None, no_e
         "state": str(state_dir), "examples": str(examples), "remote_base": str(remote_base),
         "marketplace": MARKETPLACE, "req_dir": REQ_DIR, "omit": omit, "no_entry": no_entry,
         "escalate": escalate, "hang": hang, "hang_pid": HANG_PID,
-        "lose_origin": lose_origin})
+        "lose_origin": lose_origin, "stop": stop, "wrapup": wrapup})
 
 
 def write_fake_gh(bin_dir, state_dir):
-    """Write ``<bin_dir>/gh``: ``auth status``, ``auth git-credential`` and ``pr list``."""
+    """Write ``<bin_dir>/gh``: ``auth status``, ``auth git-credential``, ``pr list`` and
+    ``pr merge`` of an open PR."""
     os.makedirs(str(state_dir), exist_ok=True)
     return _install(os.path.join(str(bin_dir), "gh"), GH, {"state": str(state_dir)})
 

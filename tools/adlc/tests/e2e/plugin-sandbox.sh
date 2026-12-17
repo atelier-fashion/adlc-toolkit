@@ -1022,7 +1022,18 @@ lite_pipeline() {
       && E2E_PASS_GH=1 && export E2E_PASS_GH && e2e_git "$E2E_PH" push -q origin main) > "$E2E_LOGS/$c-seed.log" 2>&1 \
       || { e2e_check "$c" lite_pipeline FAIL 'seeding the empty throwaway repo failed'; e2e_excerpt "$E2E_LOGS/$c-seed.log"; return; }
   fi
+  # A throwaway repo serves one run (BUG-324). An earlier run's scaffold leaves /adlc:init
+  # nothing to write, and its specs, branches and PRs would be read as this run's.
+  if [ -e "$r/.adlc" ]; then
+    e2e_check "$c" lite_pipeline FAIL "$OPT_REPO already holds an .adlc/ scaffold from an earlier run: a throwaway repo serves one run, so create a new one (gh repo create OWNER/adlc-e2e-YYYYMMDD --private)"
+    return
+  fi
   e2e_claude "$E2E_PH" "$r" "$c-init" "$OPT_BUDGET" 1800 '/adlc:init' --permission-mode acceptEdits --allowedTools "$E2E_TOOLS_WORK"
+  if [ -z "$(git -C "$r" status --porcelain 2>/dev/null)" ]; then
+    e2e_check "$c" lite_pipeline FAIL '/adlc:init wrote nothing to commit in the fresh repo'
+    e2e_excerpt "$E2E_LOGS/$c-init.err"
+    return
+  fi
   (cd "$r" && e2e_git "$E2E_PH" add -A && e2e_git "$E2E_PH" commit -q -m 'chore: adlc init' \
     && E2E_PASS_GH=1 && export E2E_PASS_GH && e2e_git "$E2E_PH" push -q origin HEAD) > "$E2E_LOGS/$c-init-push.log" 2>&1 \
     || { e2e_check "$c" lite_pipeline FAIL 'committing and pushing the /adlc:init scaffold failed'; e2e_excerpt "$E2E_LOGS/$c-init-push.log"; return; }
