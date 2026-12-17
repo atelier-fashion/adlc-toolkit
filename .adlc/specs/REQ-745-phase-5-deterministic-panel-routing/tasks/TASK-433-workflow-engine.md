@@ -1,7 +1,7 @@
 ---
 id: TASK-433
 title: "The workflow engine dispatches the routed panel and re-routes after the fix"
-status: draft
+status: complete
 parent: REQ-745
 created: 2026-12-17
 updated: 2026-12-17
