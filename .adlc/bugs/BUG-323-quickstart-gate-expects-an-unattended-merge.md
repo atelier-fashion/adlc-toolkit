@@ -52,4 +52,5 @@ Not run live: the next release gate run is the confirmation.
 - `tools/launch/quickstart_check.py`: `terminal_tag`, `open_pr`; lessons on any ref of `origin`
 - `tools/launch/quickstart_e2e.py`: `Driver.close_out`, the operator's merge and wrapup
 - `tools/launch/tests/fakes.py`, `tests/test_quickstart_check.py`, `tests/test_quickstart_e2e.py`: the `pr-ready` and `blocked` stops, `gh pr merge`, and the new checks
+- `tools/launch/tests/test_installed_surface.py`: `gh pr merge` joins `quickstart_e2e.py`'s allowed `gh` calls, for the throwaway repo only
 - `tools/launch/README.md`
