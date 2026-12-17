@@ -104,7 +104,9 @@ no worktree, branch or PR behind.
 8. **Teams.** One team per stance, in parallel, each in its own worktree (BR-11).
 9. **Mechanical gate.** `entry-check` on every built entry (BR-13, BR-14).
 10. **Attack.** The adversary's diff lens on each surviving entry (BR-16).
-11. **Compare.** The comparator's scorecard, checked and totalled by code (BR-17).
+11. **Compare.** Code ranks the `benchmark:` and `test:` criteria from the gate's values;
+    the comparator judges the `review:` criteria, and runs only when the brief has one;
+    code checks and totals the scorecard (BR-17, REQ-750).
 12. **Pick.** The operator's pick at the `pick` halt (BR-18).
 13. **Ship or stop.** The ship to `/proceed` Phase 5 (BR-19, BR-20), or the stop.
 
@@ -187,7 +189,7 @@ It prints `run:`, `status:`, `stage:` and `pending:`, and for a pending halt its
 | stage `teams` | **The teams** in the teams companion: `teams-todo`, the `unfinished-teams` halt for any it lists, then dispatch only those |
 | stage `mechanical` | **The mechanical gate**: `entry-check` for each built entry; one already checked at its head is reprinted, not rerun |
 | stage `attack` | **The attack**: only the survivors with no recorded attack |
-| stage `compare` | **The compare**: the comparator runs only when no scorecard is recorded |
+| stage `compare` | **The compare**: the comparator runs only when no scorecard is recorded and the brief has a `review:` criterion |
 | stage `pick` | **The pick**: ask the `pick` halt with the recorded scorecard |
 | stage `ship` / `report` | **The ship**, from the first of its steps whose effect is not on disk or on the remote |
 | stage `done` | nothing: the REQ continues under `/proceed REQ-xxx` at Phase 5, whose Step B reads the winner's attack findings from the record |

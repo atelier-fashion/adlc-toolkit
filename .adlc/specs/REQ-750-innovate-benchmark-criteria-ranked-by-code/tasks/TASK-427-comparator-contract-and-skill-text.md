@@ -1,7 +1,7 @@
 ---
 id: TASK-427
 title: "The comparator's reply contract covers review criteria only, word for word in its agent file and its prompt"
-status: draft
+status: complete
 parent: REQ-750
 created: 2026-12-16
 updated: 2026-12-16

@@ -230,7 +230,9 @@ ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d
 command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" cost --state '<state>'
 ```
 
-It prints `stances:`, `teams:` and the `cost:` line in agent runs. Show all three, then
+It prints `stances:`, `teams:` and the `cost:` line in agent runs. The estimate counts the
+comparator only when the brief has a `review:` criterion: code ranks every other criterion
+(REQ-750). Show all three, then
 ask the `cost` halt with them:
 
 ```sh
