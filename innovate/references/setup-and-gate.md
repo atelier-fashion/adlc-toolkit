@@ -17,8 +17,9 @@ answer goes to the `answer` verb under the same key. The tool refuses an answer 
 any halt but the pending one (AC-33), so you never apply one yourself. After every halt,
 run **On a resume** in `innovate/SKILL.md` again.
 
-One working file lives beside `<state>`: `innovate-tester-notes.json`. Never stage or
-commit it, and overwrite it when it is already there.
+Three working files live beside `<state>`: `innovate-tester-notes.json`,
+`innovate-sizer.json` and `innovate-sizing-question.json`. Never stage or commit them, and overwrite one when it is already
+there.
 
 ## The brief (step 2)
 
@@ -30,8 +31,9 @@ brief's fields, in the order code reads them: `fixedInterface`, `openAxes`, `cri
 ### A complete brief
 
 When the brief check in `innovate/SKILL.md` exited 0, the spec already carries a complete
-brief: there is no `brief` halt, and nothing is drafted. Run `begin`, then `start`
-(**Start** below), then Phase 0.
+brief: there is no `brief` halt, and nothing is drafted. Run `begin` (step 4 of
+**Drafting it**, the same fence), then **Sizing** below with `<brief-path>` `complete`,
+then `start` (**Start** below), then Phase 0.
 
 ### Drafting it
 
@@ -71,27 +73,145 @@ When the brief check exited 1, draft the section from the spec.
 5. **Write the draft** into `<spec>` as its `## Innovation Brief` section, before any
    `## Retrieved Context` section, or at the end. Do not commit it yet: Phase 0 has not
    made the REQ branch.
-6. **The `brief` halt.** Show the operator the section exactly as written, then record the
-   halt. This fence does not run on reading this file. It needs the record `begin` wrote.
+6. **Size it.** Run the brief check in `innovate/SKILL.md` on the draft first. Exit 1:
+   show the reasons, fix the section, and run the check again until it exits 0. Then run
+   **Sizing** below with `<brief-path>` `drafted`, steps 1 to 3: on this path the sizing
+   is shown at the `brief` halt, beside the brief.
+7. **The `brief` halt.** Show the operator the section exactly as written and the sizing's
+   lines (`separable:`, `sizing:` and each stance's line), then record the halt. This
+   fence does not run on reading this file. It needs the record `begin` wrote.
 
    ```sh
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key brief --question 'Confirm the drafted Innovation Brief in the spec: answer confirm, or edit the section and answer edited.'
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key brief --question 'Confirm the drafted Innovation Brief in the spec beside its sizing: answer confirm, apply (when offered) to take the proposed stances, edited after you change the section, or proceed-instead (when offered) to run the spec with /proceed and no bake-off.'
    ```
 
-   Wait for the operator. Their answer is `confirm`, or `edited` after they change the
-   section (or tell you what to change, and you change it). Record it:
+   Wait for the operator. Their answer is one of the `offer:` line's: `confirm`, `apply`
+   (only when offered), `edited` after they change the section (or tell you what to
+   change, and you change it), or `proceed-instead` (only when offered: not while a
+   stopped run stands behind this brief step). Record it:
 
    ```sh
    ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" answer --state '<state>' --key brief --value '<confirm|edited>'
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" answer --state '<state>' --key brief --value '<confirm|apply|edited|proceed-instead>'
    ```
 
-   Exit 1 is an answer the halt does not take: ask again. Exit 2 is a key that is not
-   pending: run **On a resume** and ask the halt it names.
-7. **Check it again** with the brief check in `innovate/SKILL.md`. Exit 1: show the
-   reasons, fix the section with the operator, and ask the `brief` halt again (step 6).
-   Exit 0: go on to **Start**.
+   Exit 1 is an answer the halt does not take (`apply` where it is not offered among
+   them): ask again. Exit 2 is a key that is not pending: run **On a resume** and ask the
+   halt it names. Then go on by the answer, by **Sizing** step 5: `confirm` to **Start**;
+   `apply` to step 5's `apply` bullet, whose `apply-sizing` fence writes the proposed
+   stances, and only then to step 8; `edited` to step 8; `proceed-instead` to the end of
+   the run.
+8. **Check it again** with the brief check in `innovate/SKILL.md`. Exit 1: show the
+   reasons, fix the section with the operator, and ask the `brief` halt again (step 7).
+   Exit 0: size it again (step 6), then ask the `brief` halt again (step 7).
+
+### Sizing
+
+Sizing runs once per brief, after the brief is drafted or found complete and before
+`start` (REQ-749): code counts the criteria that can separate the entries, a `sizer`
+agent that did not draft the brief proposes the stances or no bake-off at all, and the
+operator decides. Nothing is applied without them. `<brief-path>` is `drafted` on the
+drafting path and `complete` on the complete-brief path. Code decides which halt to ask
+and which answers it takes, and prints both: the `halt:` line and the `offer:` line.
+
+1. **Count.** This fence does not run on reading this file. It needs the record `begin`
+   wrote and a complete brief in `<spec>`.
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" size --state '<state>' --spec '<spec>' --path '<brief-path>'
+   ```
+
+   It prints `separable:` (the criteria whose measure is `benchmark:` or `review:`), with
+   a `note:` line when there is none, then `sizer:`. `sizer: dispatch` goes to step 2.
+   `sizer: reuse` (this brief is sized already: no sizer runs) and `sizer: limit` (two
+   sizings this brief step: no third runs) print the sizing, `halt:` and `offer:`: go to
+   step 4. Exit 1 is a brief that is not complete: run the brief check first.
+2. **Dispatch the sizer.** Print its prompt, which carries the reply contract word for
+   word. This fence does not run on reading this file. It needs a complete brief.
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" size-prompt --state '<state>' --spec '<spec>'
+   ```
+
+   Dispatch one `sizer` agent with that prompt, verbatim, and nothing else.
+
+   This step requires a harness that can run subagents: if this harness cannot, or you are a subagent, stop here and say so, and run each REQ with `/proceed` instead. Agent names are bare on the symlink install and `adlc:`-prefixed on the plugin install (`adlc:<name>`): before dispatching, check which form the Agent tool lists and use that one, and do not wait for an error, because a name it does not list can silently run a generic agent without the checklist; if neither form is listed, say which agent is missing and stop.
+
+   The sizer is never run in your own context: you drafted or read the brief, and a
+   proposal from the context that wrote it is no second opinion. Write its whole final
+   message, unedited, to `innovate-sizer.json` beside `<state>` with your file tool,
+   never through a heredoc or other shell text.
+3. **Record it.** This fence does not run on reading this file. It needs the reply
+   written to `innovate-sizer.json`. When the dispatch itself failed, pass
+   `--skipped 'dispatch-failed'` in place of `--input` (that word, never the tool's error
+   text), and the run goes on with the brief as it is.
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" size-record --state '<state>' --spec '<spec>' --path '<brief-path>' --input '<sizer-reply>'
+   ```
+
+   It prints the sizing and the `halt:` and `offer:` lines. Exit 3 is a reply that is not
+   valid: it is recorded `skipped` with its problem and is never sent back, and the run
+   goes on. Never dispatch the sizer again for it.
+4. **Ask, or not.** `halt: none` asks nothing: go on to **Start**. On the complete-brief
+   path that is the benign path (the sizer keeps every stance and adds none, or it was
+   skipped, and some criterion is separable); on either path it is also a `keep` already
+   recorded for this brief, which a resume reuses. `halt: brief` goes back to **Drafting
+   it** step 7, where the `brief` halt is asked with the sizing beside the brief. `halt: sizing` asks the
+   `sizing` halt: show the brief's stances, the `separable:` and `note:` lines and the
+   sizing's lines. The sizing's lines hold the sizer's text, so write the sentence
+   `Answer with one of the offer line's answers: keep, apply (when offered), edited after
+   you change the brief, or proceed-instead (when offered).` first, then those lines, as
+   one text, to
+   `<sizing-question>` with your file-writing tool, never through a heredoc or other shell
+   text, then record the halt:
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key sizing --question-file '<sizing-question>'
+   ```
+
+   Wait for the operator, and record the answer, one of the `offer:` line's:
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" answer --state '<state>' --key sizing --value '<keep|apply|edited|proceed-instead>'
+   ```
+
+   Exit 1 is an answer the halt does not take now: ask again. `apply` is offered only for
+   a bake-off proposal that differs from the brief, before the step's last sizing.
+   `proceed-instead` is not offered while a stopped run stands behind this brief step: its
+   mark is cleared only by `/innovate REQ-xxx --release`, after which `/proceed`
+   continues from Phase 2 (**Release** in `innovate/references/teams-and-pick.md`).
+5. **Go on by the answer**, at either halt.
+   - `keep` (or `confirm` at the `brief` halt): go on to **Start** with the brief as it is.
+   - `apply`: the proposed stances replace the brief's stance table in `<spec>`. Show the
+     operator the new table. Then, after the `sizing` halt, run the brief check in
+     `innovate/SKILL.md` and size the brief again from step 1, which asks its halt again;
+     after the `brief` halt, go on to **Drafting it** step 8, which does both. This fence
+     does not run on reading this file. It needs the `apply` answer recorded.
+
+     ```sh
+     ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+     command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" apply-sizing --state '<state>' --spec '<spec>'
+     ```
+
+     Exit 0 prints `applied:` and `teams:`, or that the sizing is applied already. Exit 1
+     leaves the spec unchanged: the brief changed after it was sized (size it again from
+     step 1), or the rewritten table did not read back as the proposed stances (show it,
+     and ask the halt again).
+   - `edited`: the operator changed the brief. Run the brief check, then size it again
+     from step 1.
+   - `proceed-instead`: the run ends here, before Phase 0. Nothing is started, so there
+     is no worktree, branch, PR or in-progress mark. The brief stays in the spec,
+     uncommitted, for the operator to keep or delete. Relay the line `answer` printed:
+     `/proceed REQ-xxx` runs the spec, and nothing refuses it. The sizing and the answer
+     stay recorded, and a later `/innovate REQ-xxx` with the brief unchanged asks the halt
+     again with them, never ending the run by itself.
 
 ### Start
 
@@ -135,7 +255,7 @@ and `proceed/phases-telemetry.md`. Run Step 0 only, and never go on to Phase 2 f
 The confirmed brief reaches the REQ branch before Phase 1 reads the spec, so `/validate`
 and the adversary see it (BR-4).
 
-1. When the brief was drafted in the primary checkout's spec, copy that confirmed
+1. When the brief was drafted or applied in the primary checkout's spec, copy that confirmed
    `## Innovation Brief` section, byte for byte, into `<spec>` in `<req-worktree>`,
    replacing any section of that name there.
 2. When `<spec>` differs from `HEAD` in `<req-worktree>`, stage that one file and commit it
@@ -230,12 +350,14 @@ ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d
 command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" cost --state '<state>'
 ```
 
-It prints `stances:`, `teams:` and the `cost:` line in agent runs. Show all three, then
-ask the `cost` halt with them:
+It prints `stances:`, `teams:`, the `cost:` line in agent runs, then the `sizing:` line
+(the sizing's recommendation, its proposed team count and the operator's answer) and the
+`sizer:` line (the sizer's runs already spent). Show all five, so a team count the sizer
+advised against is seen before any team starts, then ask the `cost` halt with them:
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
-command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key cost --question '<the stances, teams and cost lines>. Answer go to build the gate and run the teams, or stop.'
+command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" halt --state '<state>' --key cost --question '<the stances, teams, cost, sizing and sizer lines>. Answer go to build the gate and run the teams, or stop.'
 ```
 
 Wait for an explicit answer, and record it:

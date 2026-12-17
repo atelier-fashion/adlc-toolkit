@@ -33,8 +33,8 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "adlc"))
 import exec_prompt as ep  # noqa: E402
 import fence_census as fc  # noqa: E402
 
-#: Files ADR-7 keeps out of the exec set: the skill and the two agents only it dispatches.
-INNOVATE_ONLY = ("innovate/SKILL.md", "agents/tester.md", "agents/comparator.md")
+#: Files ADR-7 keeps out of the exec set: the skill and the three agents only it dispatches.
+INNOVATE_ONLY = ("innovate/SKILL.md", "agents/tester.md", "agents/comparator.md", "agents/sizer.md")
 #: Two backticked words joined by "or": how every site names the mark's two statuses.
 _PAIR_RE = re.compile(r"`([a-z][a-z-]*)` or `([a-z][a-z-]*)`")
 _EVENT_RE = re.compile(r'"event": "(innovate-[a-z-]+)"')

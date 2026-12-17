@@ -19,6 +19,7 @@
   "quality-reviewer.agent.md": "read, search, execute",
   "reflector.agent.md": "read, search, execute",
   "security-auditor.agent.md": "read, search, execute",
+  "sizer.agent.md": "read, search",
   "task-implementer.agent.md": null,
   "test-auditor.agent.md": "read, search, execute",
   "tester.agent.md": null

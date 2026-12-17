@@ -1,10 +1,10 @@
 ---
 id: REQ-749
 title: "/innovate sizes the bake-off before Phase 0: code checks whether the brief's criteria can separate entries, a sizer agent proposes the stances and the team count or no bake-off at all, and the operator decides"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-16
-updated: 2026-12-16
+updated: 2026-12-17
 component: "adlc/innovate"
 domain: "adlc"
 stack: ["markdown", "claude-skills", "python"]
@@ -112,6 +112,8 @@ the entries apart" are judgements it can support with a reason the operator can 
   - every `keep` or `drop` naming a stance in the brief, and every brief stance named
     once;
   - every `add` carrying a unique slug name other than `gate` and a directive;
+  - every directive one line of at most 1500 characters, with no `|` and no control
+    character, so the stance table `apply` writes reads back as the proposed stances;
   - 2 to 4 kept and added stances for `bake-off`.
 
   A reply that fails the check is recorded `skipped` with its first problem. It is never
@@ -122,7 +124,9 @@ the entries apart" are judgements it can support with a reason the operator can 
   only when the sizing differs from the brief. Each halt takes these answers:
   - `keep` (or `confirm` at the `brief` halt): go on with the brief as it is.
   - `apply`: the proposed stances replace the brief's stance table, written for the
-    operator to see, and the brief check runs again.
+    operator to see, and the brief check runs again. `apply` is offered only for a
+    `bake-off` proposal whose stances differ from the brief's; for a `no-bake-off`
+    proposal or a `skipped` sizing it is not offered, and code refuses it.
   - `edited`: the operator changed the brief by hand, and the brief check runs again.
   - `proceed-instead`: end the run as BR-8 describes.
 
@@ -130,7 +134,9 @@ the entries apart" are judgements it can support with a reason the operator can 
   adds none, with at least one separable criterion (informed by LESSON-440). A `skipped`
   sizing asks nothing either, unless BR-3 fired.
 - [ ] BR-7: An applied or edited brief must still pass every REQ-741 brief rule, with
-  2 to 4 stances. The team count stays the number of stances in the confirmed brief
+  2 to 4 stances. After `apply`, the brief parser reads back exactly the proposed kept
+  and added stances, each kept stance with its brief directive and each added one with
+  its proposed directive. The team count stays the number of stances in the confirmed brief
   (REQ-741 BR-8). `innovate.teams` keeps sizing only the first draft, and sizing never
   writes the config.
 - [ ] BR-8: **No bake-off.** `proceed-instead` ends the run before Phase 0:
@@ -139,13 +145,21 @@ the entries apart" are judgements it can support with a reason the operator can 
   - one line tells the operator that `/proceed REQ-xxx` runs the spec, and that nothing
     refuses it.
 
-  The sizing and the answer stay recorded in the REQ's state.
+  The sizing and the answer stay recorded in the REQ's state. The `innovate` record ends
+  in a state that is neither the bake-off's mark (REQ-741 BR-3) nor a draft of a run in
+  progress: `/proceed` and every `/sprint` engine do not refuse the REQ, and a later
+  `/innovate REQ-xxx` applies every preflight refusal to it as to a REQ with no draft,
+  the in-flight check of a `/proceed` run included. The record's outcome reads
+  `proceed-instead`.
 - [ ] BR-9: **Recorded once.** The sizing is recorded in the REQ's state under the
   `innovate` object with its brief digest. A resume, or a new run after a stop, whose brief
   is unchanged reuses the recorded sizing and its answer, and dispatches no sizer. An
-  edited or applied brief is sized again, at most twice per run, so an apply cannot loop.
-  After the second sizing, the halt offers `keep`, `edited` and `proceed-instead` but not
-  `apply`.
+  edited or applied brief is sized again, at most twice per brief step, so an apply cannot
+  loop. The count belongs to the record and resets only when `start` starts a run. After
+  the second sizing, the halt offers `keep`, `edited` and `proceed-instead` but not
+  `apply`. A recorded `proceed-instead` answer is never reused to end a later run: a later
+  `/innovate REQ-xxx` with the brief unchanged reuses the recorded sizing, dispatches no
+  sizer, and asks the halt again.
 - [ ] BR-10: **The cost halt** shows the sizing's recommendation and the operator's answer
   next to the team count, so a count the sizer advised against is visible before any team
   starts. The cost estimate counts the sizer's one agent run as spent.
@@ -153,7 +167,7 @@ the entries apart" are judgements it can support with a reason the operator can 
   recommendation, its proposed team count, the confirmed team count and the operator's
   answer, so later runs can show how often the advice was taken and how the advised runs
   scored. A `proceed-instead` run's REQ carries the same fields on its `/proceed` run-outcome
-  line.
+  line, with the object's `outcome` reading `proceed-instead`.
 - [ ] BR-12: The innovation report (REQ-741 BR-20) gains a `Sizing` section: the separable
   criteria, the recommendation with each stance's reason, and the answer.
 
@@ -180,11 +194,19 @@ the entries apart" are judgements it can support with a reason the operator can 
   - one with an empty reason;
   - one adding a stance named `gate`.
 - [ ] AC-7: `proceed-instead` at the `brief` halt leaves no worktree, no branch, no PR and
-  no in-progress mark. `/proceed REQ-xxx` started next is not refused.
+  no in-progress mark. `/proceed REQ-xxx` started next is not refused, its run-outcome
+  line's `innovate` object reads `outcome` `proceed-instead`, and `/innovate REQ-xxx`
+  started while that `/proceed` run is in flight is refused by preflight.
 - [ ] AC-8: A resume at the brief step, with the brief unchanged, dispatches no sizer and
   asks the halt recorded as pending.
 - [ ] AC-9: A brief applied once is sized again. A second proposal that differs is offered
   without `apply`, and no third sizing is dispatched.
+- [ ] AC-15: After `proceed-instead`, `/innovate REQ-xxx` run again with the brief
+  unchanged dispatches no sizer and asks the halt again rather than ending the run.
+- [ ] AC-16: An `add` whose directive holds a `|` or a newline is recorded `skipped`, and
+  `apply` of a two-stance proposal writes a stance table the brief check reads back as
+  exactly those two stances. `apply` is refused at a halt raised by a `no-bake-off`
+  proposal or a `skipped` sizing.
 - [ ] AC-10: The cost halt's text names the sizing recommendation and the answer, and its
   estimate counts the sizer's run.
 - [ ] AC-11: The run-outcome line of a bake-off that sized and applied carries the
