@@ -1,7 +1,7 @@
 ---
 id: TASK-448
 title: "The workflow engine runs one `adlc phase` leaf per boundary, on Haiku"
-status: draft
+status: complete
 parent: REQ-748
 created: 2026-12-17
 updated: 2026-12-17

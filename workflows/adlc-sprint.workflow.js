@@ -2939,6 +2939,10 @@ function usageEntries(phase, leaves) {
 
 // The phases runReq marks, with the names /proceed's Gate Protocol gives them.
 // Phase 8's entry is the close-out's own (REQ-648), so it is not marked here.
+// REQ-748 BR-8: the model a boundary leaf runs on. The leaf makes one `adlc phase` call and
+// relays its lines, so the cheapest tier does it.
+const BOUNDARY_MODEL = 'haiku';
+
 const PHASE_NAMES = Object.freeze(['Create Worktree', 'Validate Spec', 'Architect', 'Validate Architecture',
   'Implement', 'Verify', 'Create PR', 'PR Cleanup and CI']);
 
@@ -2983,7 +2987,7 @@ if (typeof module !== 'undefined') module.exports = {
   // BUG-333 — a re-run resumes the spec attack from its recorded stage.
   ATTACK_RECORD, attackResume,
   // REQ-742 — per-phase leaves.
-  USAGE_AGENT_NAME_RE, PHASE_NAMES, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally, usageEntries,
+  USAGE_AGENT_NAME_RE, PHASE_NAMES, BOUNDARY_MODEL, agentNameOf, leafTokens, startTally, tallyLeaf, takeTally, usageEntries,
   // REQ-743 — the full-suite gate.
   TESTS_GATE, TESTS_GATE_MAX_LEAVES, testsGateNext, testsGateCombine,
   // REQ-747 — the rolling base check.
@@ -4419,13 +4423,18 @@ function implementPrompt(id, worktree, task, lessonSet) {
   ].filter(Boolean).join('\n');
 }
 
+// phase4StatePrompt — the per-task boundary leaf (REQ-748 BR-8): one `adlc phase task-done`
+// call appends the task to phase4.completedTasks (and drops it from failedTasks), written by
+// code rather than by the leaf's own edit. The engine keeps no Gate Protocol, so the call
+// names it and checks no gate. A task already recorded is a no-op (BR-9).
 function phase4StatePrompt(id, worktree, task) {
   return [
-    `Phase 4 state update for ${id} in worktree ${worktree}: record that task`,
-    `${task.id} is complete. Append "${task.id}" to`,
-    'pipeline-state.json.phase4.completedTasks (create the phase4 object if',
-    'absent), remove it from failedTasks if present, and leave every other field',
-    'untouched. This is a pure state write — do not modify code or run tests.',
+    `Phase 4 state update for ${id}: record that task ${task.id} is complete. This is a`,
+    'pure state write: do not modify code or run tests.',
+    '',
+    ...phaseFenceLines(worktree),
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase task-done ${task.id} --engine workflow \\`,
+    `    --state "<${worktree}/.adlc/specs/${id}-*/pipeline-state.json resolved>"`,
   ].join('\n');
 }
 
@@ -5318,6 +5327,8 @@ async function implement(id, P, worktree, tasks, taskLessonSets, onTierEnd) {
     await reqLeaf(phase4StatePrompt(id, worktree, task), {
       ...P,
       label: `${id} phase4-state-${task.id}`,
+      effort: 'low',
+      model: BOUNDARY_MODEL, // REQ-748 BR-8: an I/O leaf, on the Haiku tier
       // Default subagent (no agentType) — a generic state-write IO worker.
     });
 
@@ -6487,36 +6498,49 @@ async function recordCrossFamilySkip(id, P, worktree, repos, repo, reason) {
   }
 }
 
-// markPhasePrompt — REQ-742 BR-4, BR-9: one leaf at each phase transition writes the
-// closing phase's leaves to `agentUsage`, then its `phaseHistory` completion entry,
-// both stamped by run_outcome.py, because the script has no clock and no filesystem.
-// The entries hold only phase numbers, constrained agent names and nulls, so the
-// quoted here-doc carries nothing the shell reads.
+// phaseFenceLines — the one fence of a boundary leaf (REQ-748): the root line, then the
+// installed toolkit's CLI, which resolves every writer it runs from its own root (BR-5).
+function phaseFenceLines(dir) {
+  return [
+    `Run ONE shell fence from ${dir}: the ToolkitRoot root line, then the one command below,`,
+    'in the SAME fence. It always prints what it recorded; relay its lines.',
+  ];
+}
+
+// markPhasePrompt — REQ-742 BR-4, BR-9 and REQ-748 BR-8: one leaf at each phase transition
+// makes one `adlc phase end` call, which writes the closing phase's leaves to `agentUsage`,
+// then its `phaseHistory` completion entry, both stamped by run_outcome.py, because the
+// script has no clock and no filesystem. `--engine workflow`: the engine keeps no Gate
+// Protocol, so the call checks no gate. The entries hold only phase numbers, constrained
+// agent names and nulls, so the quoted here-doc carries nothing the shell reads.
 function markPhasePrompt(id, worktree, repos, phase, entries) {
   const state = lessonsStatePath(id, worktree, repos);
   const name = PHASE_NAMES[phase];
   const lines = [
-    `Phase boundary for ${id} (REQ-742): Phase ${phase} (${name}) is complete. Record it in the`,
-    'primary-path pipeline-state.json. You are READ-ONLY apart from the state writes the',
-    'commands below make themselves; their outcome never changes anything else you do.',
+    `Phase boundary for ${id} (REQ-742, REQ-748): Phase ${phase} (${name}) is complete. Record it in`,
+    'the primary-path pipeline-state.json. You are READ-ONLY apart from the state writes the',
+    'command below makes itself; its outcome never changes anything else you do.',
     '',
-    ...runOutcomeFenceLines(worktree),
+    ...phaseFenceLines(worktree),
+    `  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end ${phase} --engine workflow \\`,
   ];
   if (entries.length) {
     lines.push(
-      '  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-agent-usage --entries - \\',
+      '    --usage - \\',
       `${runOutcomeStateLine(state)} <<'ADLC_USAGE_JSON'`,
       JSON.stringify(entries),
       'ADLC_USAGE_JSON',
+      '',
+      'Pass the JSON line VERBATIM: do not add, drop, reword or reorder an entry. The call',
+      `records the entries first, then Phase ${phase}'s phaseHistory entry ('${name}').`,
+    );
+  } else {
+    lines.push(
+      runOutcomeStateLine(state),
+      '',
+      `The call records Phase ${phase}'s phaseHistory entry ('${name}').`,
     );
   }
-  lines.push(
-    `  "$DELEGATE_TOOLS"/emit-run-outcome.sh record-phase --phase ${phase} --name '${name}' \\`,
-    runOutcomeStateLine(state),
-    '',
-    'Run both commands in that one fence, in that order. Pass the JSON line VERBATIM: do not',
-    'add, drop, reword or reorder an entry.',
-  );
   return lines.join('\n');
 }
 
@@ -6532,6 +6556,7 @@ async function markPhase(id, P, worktree, repos, phase) {
       ...P,
       label: `${id} phase${phase}-mark`,
       effort: 'low',
+      model: BOUNDARY_MODEL, // REQ-748 BR-8: an I/O leaf, on the Haiku tier
       // Default workflow subagent (no agentType) — a generic IO worker.
     });
   } catch (e) {
