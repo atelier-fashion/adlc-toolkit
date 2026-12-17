@@ -75,7 +75,7 @@ ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d
 python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" sprint-exec reject --channel skill '<REQ-id>' '<reason>'
 ```
 
-`abort` takes the same shape: `sprint-exec abort --channel skill '<REQ-id>'`. `answer` runs after the same first line, with the operator's token in place of `<token>`: `echo '<token>' | python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" sprint-exec answer --channel skill '<REQ-id>' '<reply>'`. The token goes in on standard input and never as an argument: `answer` given `--token` sends nothing and exits 2, because the process list has shown the token. Keep `--channel` before the REQ id: after it, the reason or reply is not read as one.
+`abort` takes the same shape: `sprint-exec abort --channel skill '<REQ-id>'`. `answer` runs after the same first line, with the operator's token in place of `<token>`: `echo '<token>' | python3 "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" sprint-exec answer --channel skill '<REQ-id>' '<reply>'`. The token goes in on standard input and never as an argument: `answer` given `--token` sends nothing and exits 2, because the process list has shown the token. The lines here put `--channel` first; `--channel` may also follow the REQ id, and the reason or reply is read either way, whichever Python runs the engine.
 
 ## A run is held to its own PR
 

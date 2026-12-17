@@ -5410,8 +5410,26 @@ def _parser():
     return parser
 
 
+def _parse(argv):
+    """Parse ``argv`` the same way on every interpreter (BUG-287).
+
+    Python 3.13's argparse reads a reason or reply that follows an option placed after the
+    REQ id; 3.11 and 3.12 leave it unrecognized and exit 2. It is read here as 3.13 reads it,
+    so ``reject REQ-a --channel skill 'why'`` means one thing whichever Python runs it. Any
+    other leftover is refused as argparse refuses it.
+    """
+    parser = _parser()
+    args, extra = parser.parse_known_args(argv)
+    if (len(extra) == 1 and not extra[0].startswith("-")
+            and getattr(args, "verb", None) in ("reject", "answer") and not args.text):
+        args.text, extra = extra[0], []
+    if extra:
+        parser.error("unrecognized arguments: %s" % " ".join(extra))
+    return args
+
+
 def main(argv=None):
-    args = _parser().parse_args(argv)
+    args = _parse(argv)
     if not args.verb:
         _parser().print_help()
         return 2

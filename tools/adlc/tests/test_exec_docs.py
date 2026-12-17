@@ -1549,14 +1549,22 @@ def test_bug287_the_reference_s_operator_lines_parse():
             assert args.text in ("<reason>", "<reply>"), argv
 
 
-def test_bug287_the_old_line_is_the_one_that_fails():
-    """The contrast: the shape the reference used to show still does not parse, which is why
-    the reference says to keep `--channel` first."""
+def test_bug287_the_old_line_reads_the_reason_on_every_python():
+    """The contrast: the shape the reference used to show, `--channel` after the REQ id, failed
+    on Python 3.11 and 3.12 (`unrecognized arguments`) and parsed on 3.13, whose argparse reads
+    a positional after an intermixed option. The engine now reads it as 3.13 does whichever
+    Python runs it, and the reference says either order works. A second leftover is still
+    refused."""
     import pytest
     import sprint_exec as se
+    for verb, text in (("reject", "not this sprint"), ("answer", "the second option")):
+        args = se._parse([verb, "REQ-901", "--channel", "skill", text])
+        assert (args.verb, args.req, args.channel, args.text) == (verb, "REQ-901", "skill", text)
     with pytest.raises(SystemExit):
-        se._parser().parse_args(["reject", "REQ-901", "--channel", "skill", "not this sprint"])
-    assert "Keep `--channel` before the REQ id" in read("sprint", "references", "exec-engine.md")
+        se._parse(["reject", "REQ-901", "--channel", "skill", "one", "two"])
+    with pytest.raises(SystemExit):
+        se._parse(["abort", "REQ-901", "--channel", "skill", "why"])
+    assert "`--channel` may also follow the REQ id" in read("sprint", "references", "exec-engine.md")
 
 
 # --------------------------------------------------------------------------- REQ-719
