@@ -29,7 +29,10 @@ Subcommands::
         early terminal carries them too), and ``phaseAgents``, the agent count
         and token total per phase from ``agentUsage``. Each is present only when
         non-empty; a timestamp that cannot be used drops one contribution with
-        one ``run-outcome:`` stderr line, and never fails the emit.
+        one ``run-outcome:`` stderr line, and never fails the emit. Right after
+        ``phaseAgents``, ``panelSkips`` (REQ-745 BR-8): the skips per routable
+        reviewer recorded in ``verify.panel``, summed over repos, present only
+        when ``verify.panel`` is a non-empty list.
     record-harness --state S --toolkit-root DIR [--fresh]
         Write ``harness: {version, sha}`` once; on a resume an existing one is
         kept (BR-10, never re-read). ``--fresh`` — a fresh Step 0, decided from
@@ -53,7 +56,8 @@ Subcommands::
         arbiter's ``verdict`` (REQ-723 BR-11) is kept the same way: one the
         input omits comes from the earlier entry, else from the latest
         ``arbiter.passes[].verdicts`` item with the same dedupe key (the
-        workflow engine records ``verify`` after the arbiter).
+        workflow engine records ``verify`` after the arbiter). An existing
+        ``verify.panel`` (REQ-745, written by ``panel_route.py``) is kept.
     record-cross-family --state S --repo ID --status ran|skipped [--reason R]
                         --implementer F --reviewer F [--findings N] [--dropped N]
         Write ``crossFamilyReview.<repo>`` at the moment the review runs or
@@ -117,11 +121,14 @@ REJECTED_ENGINE = "exec"
 # `adversary-findings` is the workflow engine's hold when the spec-attack record
 # does not bind: a step that could not complete, or `spec_attack.py check` refusing
 # at Phase 6 (REQ-740, TASK-365).
+# `panel-route` is the workflow engine's hold for the panel route (REQ-745 BR-10, ADR-6): at
+# Phase 6 when `panel_route.py check` refuses the final diff, and at Phase 5 when a reviewer
+# re-routed after the last fix pass raises a blocking finding (detail lines `late: …`).
 BLOCKED_REASONS = (
     "validation-exhausted", "reflector-questions", "merge-conflict",
     "merge-unverified", "close-out-failed", "setup-error", "no-worktree",
     "no-pr", "aborted", "cross-family-dispositions", "arbiter-dispute", "arbiter-verdicts",
-    "adversary-questions", "adversary-findings", "other",
+    "adversary-questions", "adversary-findings", "panel-route", "other",
 )
 # Reasons only the exec engine writes: its `abort` verb ended the run (REQ-719 BR-19).
 EXEC_ONLY_REASONS = ("aborted",)
@@ -141,21 +148,29 @@ SEVERITY_MAP = {
 # REQ-740 ADR-5): check-run-outcomes.sh reads the first `"adversary":{`, reads
 # `arbiter` as the last `"arbiter":{` with no `{` after it and the cross-family block
 # by scanning `"status":"` to the end of the line, and an object after either would
-# break both. REQ-742's `phaseSeconds` and `phaseAgents` come before all four (below).
+# break both. REQ-742's `phaseSeconds` and `phaseAgents`, then REQ-745's `panelSkips`,
+# come before all four (below).
 KEYS = (
     "timestamp", "skill", "step", "req", "repo", "engine", "toolkit_version",
     "toolkit_sha", "terminal", "blocked_reason", "validate_retries",
     "verify_loops", "findings_critical", "findings_major", "findings_minor",
     "findings_nit", "finding_classes", "lessons_cited", "lessons_written",
-    "elapsed_s", "phaseSeconds", "phaseAgents", "innovate", "adversary", "crossFamily", "arbiter",
+    "elapsed_s", "phaseSeconds", "phaseAgents", "panelSkips", "innovate", "adversary", "crossFamily",
+    "arbiter",
 )
 # `phaseSeconds` and `phaseAgents` (REQ-742) go first among the optional objects, before
 # `innovate`: the readers find a flat key by its first occurrence, the arbiter object as
 # the last `"arbiter":{`, and the cross-family block by scanning `"status":"` to the end
 # of the line, so an object placed before all of them, with no `status` key and no inner
 # key a flat reader or the innovate object names, changes nothing any of them reads
-# (REQ-742 BR-11, ADR-1).
-OPTIONAL_KEYS = ("phaseSeconds", "phaseAgents", "innovate", "adversary", "crossFamily", "arbiter")
+# (REQ-742 BR-11, ADR-1). REQ-745's `panelSkips` follows `phaseAgents` by the same rule:
+# its keys are the four routable reviewers' names, none of which a reader names, and it
+# has no `status` key.
+OPTIONAL_KEYS = ("phaseSeconds", "phaseAgents", "panelSkips", "innovate", "adversary", "crossFamily",
+                 "arbiter")
+#: The panel members REQ-745's router may skip, in panel order: `panelSkips`' keys, in
+#: emission order (the reflector and correctness-reviewer always run).
+ROUTABLE_AGENTS = ("quality-reviewer", "architecture-reviewer", "test-auditor", "security-auditor")
 #: The phases a `phaseHistory` completion entry or an `agentUsage` entry may name.
 PHASES = tuple(range(9))
 #: An `agentUsage` agent name: a constrained id, validated, never redacted (LESSON-744).
@@ -401,6 +416,8 @@ def normalize_blocked_reason(reason):
         return "adversary-questions"
     if text.startswith("adversary-findings") or text.startswith("adversary findings"):
         return "adversary-findings"
+    if text.startswith("panel-route") or text.startswith("panel route"):
+        return "panel-route"
     return "other"
 
 
@@ -996,6 +1013,26 @@ def phase_agents(usage):
     return out
 
 
+def panel_skips(state):
+    """The run-outcome line's ``panelSkips`` object (REQ-745 BR-8), or None when
+    ``verify.panel`` is absent or not a non-empty list (a state written before REQ-745,
+    read as a run that dispatched the whole panel). Per routable reviewer, in
+    ROUTABLE_AGENTS order, the count of its entries recorded ``skipped``, summed over
+    repos, as a decimal string; an entry that is not such a record counts nowhere."""
+    verify = state.get("verify") if isinstance(state.get("verify"), dict) else {}
+    panel = verify.get("panel")
+    if not isinstance(panel, list) or not panel:
+        return None
+    counts = dict.fromkeys(ROUTABLE_AGENTS, 0)
+    for entry in panel:
+        if not isinstance(entry, dict) or entry.get("status") != "skipped":
+            continue
+        agent = entry.get("agent")
+        if isinstance(agent, str) and agent in counts:
+            counts[agent] += 1
+    return {agent: str(counts[agent]) for agent in ROUTABLE_AGENTS}
+
+
 def build_record(state, terminal, engine, reason="", req=None, now=None, state_path=None,
                  warnings=None):
     """The RunOutcome dict for ``state`` — every value a string, keys in KEYS order.
@@ -1086,6 +1123,9 @@ def build_record(state, terminal, engine, reason="", req=None, now=None, state_p
             str(p): {"agents": str(agents[p][0]),
                      "tokens": "-" if agents[p][1] is None else str(agents[p][1])}
             for p in sorted(agents)}
+    skips = panel_skips(state)
+    if skips is not None:
+        record["panelSkips"] = skips
     innovate = innovate_summary(state)
     if innovate is not None:
         record["innovate"] = innovate
@@ -1294,6 +1334,9 @@ def cmd_record_verify(args):
             "loops": loops if loops is not None else (kept if kept is not None else 0),
             "consolidatedAt": _iso_now(),
         }
+        if "panel" in current:
+            # REQ-745: panel_route.py owns `verify.panel`; re-recording findings keeps it.
+            data["verify"]["panel"] = current["panel"]
         sync_declined(data)
 
     data = _update(args.state, mutate)

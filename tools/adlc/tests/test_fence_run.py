@@ -46,6 +46,9 @@ SAMPLES = {
     # REQ-747: the rolling base check.
     "base_phase": "4", "tier": "0", "context": "solo", "ahead_path": "docs/*.md", "file": "a.md",
     "resolved_by": "runner", "strategy": "manual",
+    # REQ-745: the panel route.
+    "touched_repos": "1", "candidate_dim": "security", "rerouted_agent": "security-auditor",
+    "base_ref": "origin/main",
     # REQ-748: the boundary call.
     "phase_number": "3", "run": "fresh", "run_state": "{cwd}/run-state.json", "attempts": "", "failed": "",
 }

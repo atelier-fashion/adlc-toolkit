@@ -2127,6 +2127,119 @@ The first line is the verdict (`task-lint: pass|blocked|error`, `tier-check:
 pass|blocked|error`); exit 0, 1, or 2, and 2 is never a pass. Tests:
 `tests/test_task_lint.py`, `tests/test_task_lint_tier.py`.
 
+## `panel_route.py` (REQ-745)
+
+The Phase-5 router: it decides from the diff which of the four routable reviewers
+(quality-reviewer, architecture-reviewer, test-auditor, security-auditor) Step A dispatches,
+and records every skip. The reflector and correctness-reviewer are always dispatched. Code
+decides each skip; a model never does. Stdlib only, plus `harness_yaml` for the project
+config.
+
+```bash
+python3 tools/adlc/panel_route.py route      --root WT --base REV --state FILE --repo-id ID [--touched-repos N] [--candidate-dim DIM]... [--inline] [--json]
+python3 tools/adlc/panel_route.py record-all --state FILE --repo-id ID --reason TEXT [--inline] [--rerouted]
+python3 tools/adlc/panel_route.py reroute    --root WT --base REV --state FILE --repo-id ID [--touched-repos N] [--candidate-dim DIM]... [--inline] [--json]
+python3 tools/adlc/panel_route.py check      --root WT --base REV --state FILE --repo-id ID [--touched-repos N] [--candidate-dim DIM]...
+python3 tools/adlc/panel_route.py ran        --state FILE --repo-id ID --agent AGENT [--agent AGENT]...
+python3 tools/adlc/panel_route.py pr-section --state FILE
+python3 tools/adlc/panel_route.py replay     --panel FILE... --root R --base REV --head REV
+```
+
+**Routing.** The diff is `merge-base(base, HEAD)..HEAD`. Each changed path gets a class
+(prose, code, data, harness Markdown, or unclassified) and facts read at the base: a fenced
+code edit, a frontmatter edit, a test file, named by a test (`git grep` at the base),
+generated (`git check-attr --source=<base>`), its component and whether it changes a public
+surface. A rule skips its reviewer only when every path allows it:
+
+| rule | skips | when |
+|------|-------|------|
+| `security-prose-only` | security-auditor | every path is prose, with no fence or frontmatter edit and no file that grants or configures access |
+| `tests-no-testable-source` | test-auditor | every path is prose, with no fence or frontmatter edit, no test file, and none named by a test at the base |
+| `architecture-single-component` | architecture-reviewer | one repo, one component, no public surface change |
+| `quality-generated-only` | quality-reviewer | every path is marked generated at the base |
+
+A path is prose only when it is Markdown or plain text that nothing executes or reads as
+instructions: a dependency manifest (lane_check's list, `*requirements*.txt`,
+`*constraints*.txt`, anything under a `requirements/` or `constraints/` directory) is data
+that grants access, `CMakeLists.txt` is code, and Markdown under a harness directory at any
+depth (`.claude`, `.codex`, `.gemini`, `.github`, `.cursor`, `.agents`, `commands`), an
+instruction file in any case (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `GEMINI.md`,
+`*.instructions.md`, `.github/copilot-instructions.md`), `.adlc/ETHOS.md`,
+`.adlc/context/**`, `.adlc/knowledge/**` and `partials/**` is harness Markdown. A fence is
+found behind list-item and blockquote markers (`1. ```sh`, `> ```sh`), a backtick fence's
+info string holds no backtick, and only a closer at the opener's column and quote depth
+closes it; an unclosed fence or front matter runs to the end of the file.
+
+Only the base's `.gitattributes` marks a path generated: `core.attributesFile` and the
+system attributes file are switched off, and a non-empty `$GIT_DIR/info/attributes`, or a
+`check-attr` that fails (`--source` needs git 2.40), makes nothing generated, with a
+stderr note. Diffs run with `--no-textconv` and `--no-ext-diff`.
+
+An unclassified path (a control character in its name included), a change to
+`.adlc/config.yml` or `.gitattributes` (in any case), uncommitted or untracked changes in
+the work tree (`git status --untracked-files=all`), or an ambiguous `--base` dispatches
+everyone. Ignored files do not count as uncommitted, and neither do the files the pipeline
+writes, matched case-sensitively whether or not they are ignored or tracked:
+`.adlc/specs/*/pipeline-state.json`, `.adlc/specs/*/arbiter-*.json`,
+`.adlc/specs/*/adversary-*.json`, `.adlc/specs/*/innovate-*.json` (`*` is one path
+segment), anything under `.adlc/.session/`, and the `--state` file when it lies under
+`--root`. A control character here is C0, DEL, C1 (U+0080–U+009F), U+2028 or U+2029. `--base` resolves `<remote>/<branch>` to
+`refs/remotes/<remote>/<branch>` when that remote exists, never to a local branch of the
+same name; a short name that is more than one of a branch, a remote-tracking ref and a tag
+is ambiguous. `proceed.panel.dispatch` in `.adlc/config.yml` (read at the base) and each
+`--candidate-dim` (a validated pre-pass candidate, BR-14) can only dispatch a reviewer a
+rule would skip; a config entry that would widen a rule is refused with a line naming it.
+
+**Record.** `route` replaces the repo's six `verify.panel` entries in the state file in one
+atomic write: `{agent, repo, status, at}`, plus `rule` and `reason` on a skip or `model` on a
+dispatch (`inline` with `--inline`). `reroute` turns each recorded skip the current diff no
+longer allows into a dispatch marked `rerouted: true`, never the other way. With no entries
+for the repo it routes afresh, records the whole route, and marks each routable reviewer it
+dispatches `rerouted: true`; it prints (and its `--json` `dispatch` lists) only those,
+or `reroute: none`. `ran` records that the named re-routed reviewers ran (`ran: true`), an
+attestation the caller makes; `check` fails on a rerouted entry without it.
+`record-all --rerouted`, the fallback when `reroute` fails, dispatches each recorded skip
+as `rerouted: true` (rule and reason kept) and keeps the other entries; with no entries it
+is plain `record-all`. A rewrite (`route`, plain `record-all`) never erases a re-route
+obligation: an agent that was `rerouted: true` keeps it and its `ran`, and stays dispatched
+even when the new route would skip it. Every reader ignores an entry whose `agent` is not
+a panel member. `check` writes nothing. Every printed path or reason has its control
+characters written as `\xNN` (`\uNNNN` above U+00FF). `--reason` and `--repo-id` must be
+a non-empty single line with no control character and no leading or trailing space, and
+no option may be abbreviated (exit 2).
+
+**Base loading (BR-9, LESSON-718).** When the tree holds `tools/adlc/panel_route.py` (the
+toolkit routing its own review), the router runs the copy at `--base` instead. The copy
+it runs is handed `_ADLC_BASE_LOADED` in its namespace, which stops a second hop; an
+inherited `ADLC_PANEL_ROUTE_BASE_LOADED` is ignored, and the variable is set only while the
+base copy runs, for an older copy that knows only it. The dirty-tree and ambiguous-base
+checks run in the installed copy before the hop. A base with no router dispatches
+everyone; a base router that raises, exits without an integer, or prints nothing
+dispatches everyone too (`check`: one `panel check` line naming the failure, exit 1). The
+installed copy adds the `rerouted but not recorded as run` lines to a base router's
+`check`. `replay` judges the current router and never hops.
+
+| verb | stdout | exit |
+|------|--------|------|
+| `route` | `dispatch <agent> <model>` / `skip <agent> <rule>: <reason>` per member, or one JSON line with `--json` | 0 |
+| `record-all` | `panel route: <ID> whole panel dispatched (<reason>)` | 0 |
+| `reroute` | `dispatch <agent> <model>` per flipped skip (with no entries, per routable reviewer the fresh route dispatches), or `reroute: none` | 0 |
+| `record-all --rerouted` | `panel route: <ID> whole panel dispatched (<reason>)` | 0 |
+| `ran` | `panel ran: <ID> <agent>...` | 0 |
+| `ran` | stderr `panel route: <ID> <agent> was not rerouted`, nothing written | 2 |
+| `check` | `panel check: ok` | 0 |
+| `check` | one line per problem, in this order: `panel check: <ID> the work tree has uncommitted changes`, `panel check: <ID> base <base> is ambiguous`, `panel check: <ID> the router at <base> failed …` (a hop), `panel check: <ID> <agent> skipped by <rule> no longer holds`, `panel check: <ID> <agent> rerouted but not recorded as run` | 1 |
+| `pr-section` | `### Panel route`, one line per skip | 0 |
+| `replay` | `lost <ref> ...` per lost upheld finding, then `rule <id> fired <n>` (and `not exercised`) | 0, or 1 when a finding is lost |
+| any | a usage or I/O error on stderr, nothing written | 2 |
+
+Every failure dispatches the whole panel (ADR-4).
+
+**Tests.** `tools/adlc/tests/test_panel_route.py` (git repos under `tmp_path`; the pilot
+replay runs only when REQ-740's commits are in the clone, and says so when they are not)
+and `tools/adlc/tests/test_req745_panel_route_text.py` (the pipeline text and the exec
+delivery).
+
 ## Running the tests
 
 ```bash

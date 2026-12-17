@@ -929,6 +929,154 @@
       ]
     },
     {
+      "id": "proceed/phases-panel-route.md#1:90f76c70",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "candidate_dim",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#2:0b7989f5",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#3:6086e8e0",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#4:09a18341",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#5:a25461a8",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#6:300f20bb",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#7:505d10dd",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#8:3b5dfd11",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#9:5c09dc33",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "rerouted_agent",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#10:fe4b3693",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#11:fef75b73",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
       "id": "wrapup/SKILL.md#1:7e155d18",
       "route": "runner",
       "reach": [

@@ -1139,8 +1139,10 @@ test('lessons retrieval prompts never read args.answers, so a resume replays the
   // every dispatch of the three prompts receives a LessonSet
   assert.match(src, /architectPrompt\(id, worktree, exploreReports, STEP0_LESSONS\)/);
   assert.match(src, /implementPrompt\(id, worktree, task, \(taskLessonSets \|\| \{\}\)\[task\.id\]\)/);
-  assert.equal((src.match(/^\s+lessonSet, \/\/ REQ-647 BR-3/gm) || []).length, 2, 'both reviewPrompt dispatch sites pass the set');
-  assert.equal((src.match(/dedupeAndRank\(escalateByLessons\(/g) || []).length, 2, 'both consolidations escalate first');
+  // REQ-745 adds the third site: the reviewers re-routed after a late fix (dispatchRerouted).
+  assert.equal((src.match(/^\s+lessonSet, \/\/ REQ-647 BR-3/gm) || []).length, 3, 'every reviewPrompt dispatch site passes the set');
+  // REQ-745 adds the fourth consolidation: the reviewers rerouted after the gate's fix.
+  assert.equal((src.match(/dedupeAndRank\(escalateByLessons\(/g) || []).length, 4, 'every consolidation escalates first');
 });
 
 // ===========================================================================
@@ -1252,7 +1254,7 @@ test('the run-outcome leaves are wired after the close-out pass and never read a
     const body = src.slice(at, src.indexOf('\n}\n', at));
     assert.doesNotMatch(body, /\bargs\.|\bans\b|answers/, `${name} must not depend on the resume answers`);
   }
-  assert.equal((src.match(/await recordVerify\(/g) || []).length, 2, 'consolidation and re-verify each record verify');
+  assert.equal((src.match(/await recordVerify\(/g) || []).length, 3, 'consolidation, re-verify and the gate re-route each record verify');
   assert.match(src, /phase: 1, \/\/ REQ-648 validateAttempts\.phase1/);
   assert.match(src, /phase: 3, \/\/ REQ-648 validateAttempts\.phase3/);
   assert.match(src, /'class \(REQUIRED, REQ-648/, 'reviewPrompt asks for the class');
@@ -1595,10 +1597,17 @@ test('the cross-family leaf runs once per run, before the panel, and its output 
   // The first-pass call passes seven arguments; the re-check passes the eighth.
   const calls = [...verifyBody.matchAll(/reqLeaf\(reviewPrompt\(([\s\S]*?)\), \{/g)].map((m) =>
     m[1].split('\n').map((l) => l.replace(/\/\/.*$/, '').trim()).filter(Boolean).join(' '));
-  assert.equal(calls.length, 2, 'one first-pass and one re-check dispatch');
+  assert.equal(calls.length, 2, 'one first-pass and one re-check dispatch in verify()');
   assert.ok(calls[0].endsWith('lessonSet,'), `first pass carries no confirm list: ${calls[0]}`);
   assert.doesNotMatch(calls[0], /confirm/i);
   assert.ok(calls[1].endsWith('lessonSet, toConfirm[m.dimension],'), `re-check carries its slice: ${calls[1]}`);
+  // REQ-745: the reviewers rerouted after the pass-2 fix (or the gate's) run in
+  // dispatchRerouted, after every consolidation, and confirm nothing.
+  const late = [...engineFn('dispatchRerouted').matchAll(/reqLeaf\(reviewPrompt\(([\s\S]*?)\), \{/g)].map((m) =>
+    m[1].split('\n').map((l) => l.replace(/\/\/.*$/, '').trim()).filter(Boolean).join(' '));
+  assert.equal(late.length, 1);
+  assert.ok(late[0].endsWith('lessonSet,') && !/confirm/i.test(late[0]), `a rerouted reviewer confirms nothing: ${late[0]}`);
+  assert.doesNotMatch(engineFn('dispatchRerouted'), /crossFamily/);
   assert.ok(verifyBody.indexOf('const confirm = confirmLists(consolidated.blocking);')
     > verifyBody.indexOf('const reviewedByRepo = joinCrossFamily(findingsByRepo, crossFamilyByRepo);'),
     'the confirm lists are built only after consolidation');
@@ -1796,7 +1805,7 @@ test('Phase 6 runs check-dispositions before any push and puts pr-section in the
   const repos = [{ repo: 'api', worktree: '/root/.worktrees/REQ-9', integrationBranch: 'main', primary: true }];
   const prompt = engineEval(['lessonsStatePath', 'openPRsPrompt'], 'openPRsPrompt')('REQ-9', repos, '/root/.worktrees/REQ-9');
   const check = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/cross_family.py" check-dispositions \\\n'
-    + '    --state "</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree\'s copy when that spec directory does not exist>" \\\n'
+    + '    --state "</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree copy when that spec directory does not exist>" \\\n'
     + '    --worktree "/root/.worktrees/REQ-9"';
   assert.ok(prompt.includes(check), prompt);
   assert.ok(prompt.indexOf('check-dispositions') < prompt.indexOf('1. Push the feature branch'), 'checked before any push');
@@ -1804,7 +1813,7 @@ test('Phase 6 runs check-dispositions before any push and puts pr-section in the
   assert.ok(prompt.includes('cross_family.py" pr-section \\\n    --state "</root/.adlc/specs/REQ-9-*/pipeline-state.json'));
   assert.ok(prompt.indexOf('pr-section') < prompt.indexOf('adlc_forge_pr_create'));
   // REQ-740: three sections now, the adversary's first; "both" is gone.
-  assert.match(prompt, /--body-file <a file you write: a\n\s+concise summary of the REQ, then the pr-section output verbatim, all three\n\s+sections>/);
+  assert.match(prompt, /--body-file <a file you write: a\n\s+concise summary of the REQ, then the pr-section output verbatim, all four\n\s+sections>/);
   assert.doesNotMatch(prompt, /\bboth\b/i);
   assert.doesNotMatch(prompt, /--fill/, 'the body is no longer left to --fill');
   assert.doesNotMatch(engineFn('openPRsPrompt'), /\bargs\.|\bans\b|answers/);
@@ -2493,19 +2502,25 @@ test('arbiter wiring: pass 1 after the first consolidation, pass 2 after the re-
     'let consolidated = dedupeAndRank(escalateByLessons(reviewedByRepo, lessonSet));',
     'const pass1 = await arbitrate(',
     'consolidated = recomputeBlocking(firstConsolidation, [pass1]);',
-    "markWorkflowFixed(firstConsolidation, null, { passes: [pass1] }), 0, 'consolidated');",
+    "await recordVerify(id, P, worktree, repos, consolidatedEntries, 0, 'consolidated');",
     'await reqLeaf(fixFindingsPrompt(id, worktree, consolidated.blocking)',
     'const second = dedupeAndRank(escalateByLessons(merged, lessonSet));',
     'const pass2 = await arbitrate(',
     'consolidated = recomputeBlocking(second, [pass1, pass2]);',
     'fixPassTwoPrompt(id, worktree, arbiterRefs(consolidated.blocking, pass2))',
-    "markWorkflowFixed(firstConsolidation, second, { passes: [pass1, pass2], fixedRefs }), 1, 'reverified');",
+    "await recordVerify(id, P, worktree, repos, reverifiedEntries, 1, 'reverified');",
   ].map((s) => v.indexOf(s));
   assert.ok(order.every((i) => i >= 0), JSON.stringify(order));
   assert.deepEqual([...order].sort((a, b) => a - b), order);
   // The pass-2 fix runs once and no re-verify follows it.
   assert.equal((v.match(/fixPassTwoPrompt\(/g) || []).length, 1);
-  assert.equal(v.slice(v.indexOf('const pass2 = await arbitrate(')).indexOf('reviewPrompt('), -1);
+  // After pass 2 the only review dispatch is REQ-745's: the reviewers the re-route after
+  // the pass-2 fix no longer skips, once each, with no loop, arbiter pass or fix after.
+  const tail = v.slice(v.indexOf('const pass2 = await arbitrate('));
+  assert.equal((tail.match(/reviewPrompt\(/g) || []).length, 0);
+  assert.equal((tail.match(/dispatchRerouted\(/g) || []).length, 1);
+  assert.ok(tail.indexOf('runPanelReroute(id, P, worktree, repos, skippedByRepo, 2)') < tail.indexOf('dispatchRerouted('));
+  assert.ok(tail.indexOf('fixPassTwoPrompt(') < tail.indexOf('runPanelReroute('), 'the re-route follows the pass-2 fix');
   assert.match(v, /schema: FIX_REPORT,\n\s+agentType: agentTypeFor\('task-implementer', AGENT_NS\),/);
   // The arbiter leaf: VERDICTS-validated, the arbiter agent, null-guarded.
   const a = engineFn('arbitrate');
@@ -2524,14 +2539,14 @@ test('arbiter wiring: pass 1 after the first consolidation, pass 2 after the re-
 
 test('Phase 6 runs arbiter.py check beside check-dispositions and its pr-section after the cross-family one (BR-7, BR-12)', () => {
   const prompt = engineEval(['lessonsStatePath', 'openPRsPrompt'], 'openPRsPrompt')('REQ-9', ARB_REPOS, ARB_WT);
-  const state = '"</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree\'s copy when that spec directory does not exist>"';
+  const state = '"</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree copy when that spec directory does not exist>"';
   assert.ok(prompt.includes(`command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/arbiter.py" check \\\n    --state ${state}\n`), prompt);
   const at = (s) => prompt.indexOf(s);
   assert.ok(at('check-dispositions') < at('arbiter.py" check') && at('arbiter.py" check') < at('1. Push the feature branch'));
   assert.ok(at('cross_family.py" pr-section') < at('arbiter.py" pr-section') && at('arbiter.py" pr-section') < at('adlc_forge_pr_create'));
-  assert.match(prompt, /Continue below only when ALL THREE passed\./);
+  assert.match(prompt, /Continue below only when ALL FOUR passed\n\s+\(panelCheck too\)\./);
   assert.match(prompt, /"arbiterCheck": "refused", "arbiterOutstanding": \[every\n\s+line it printed\]/);
-  assert.match(prompt, /dispositionCheck "passed", arbiterCheck "passed" and\n\s*adversaryCheck "passed"/);
+  assert.match(prompt, /dispositionCheck "passed", arbiterCheck "passed",\n\s*adversaryCheck "passed" and panelCheck "passed"/);
 });
 
 
@@ -2614,7 +2629,7 @@ const REFLECTOR_Q = 'Should an expired link show the reset form or the sign-in p
 const SPRINT_PR = 'https://github.com/o/api/pull/7';
 function sprintLeaves({ spec = () => true, arch = () => true, reflectorAsks = false, merges = false } = {}) {
   return (label, prompt) => {
-    if (merges && / phase6-open-prs$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, number: 7 }], dispositionCheck: 'passed', arbiterCheck: 'passed', adversaryCheck: 'passed' };
+    if (merges && / phase6-open-prs$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, number: 7 }], dispositionCheck: 'passed', arbiterCheck: 'passed', adversaryCheck: 'passed', panelCheck: 'passed' };
     if (merges && / phase8-merge$/.test(label)) return { merged: true };
     if (merges && / phase8-verify$/.test(label)) return { prs: [{ repo: 'api', url: SPRINT_PR, state: 'MERGED' }] };
     if (merges && / phase8-close-out$/.test(label)) return { closeOut: 'ok' };
@@ -2764,6 +2779,7 @@ const {
   ATTACK_SKIP_REASONS, ATTACK_DISPOSITIONS, ATTACK_SEVERITIES, ATTACK_REF_PATTERN, ATTACK_VERDICTS,
   attackReply, attackFindings, attackPlan, attackScope, attackDispositions, attackQuestions, attackSpecPath,
   adversaryHold,
+  panelHold,
 } = helpers;
 
 // --- a scripted run of the orchestration --------------------------------------
@@ -3334,7 +3350,7 @@ test('every read of the resume reply selects through answerFor with its own key 
     /^ans, \/\/ user guidance on resume \(BR-5\) — the gate reads only its `(spec|arch)-validation` part \(BUG-331\)$/,
     /^ans, \/\/ the gate reads only its `spec-revalidation` answer \(BUG-336\)$/,
     /^const attackHalt = await attackSpec\(id, P, worktree, repos, ans, specGate\.attempts\);$/,
-    /^const verifyResult = await verify\(id, P, worktree, repos, ans, PHASE5_LESSONS\);/,
+    /^const verifyResult = await verify\(id, P, worktree, repos, ans, PHASE5_LESSONS, panelCarry\);/,
     /^async function (gate|verify|attackSpec)\(.*\bans\b.*\{$/,
     /^const reply = answerFor\(ans, halt\);$/,
     /^const reflectorReply = answerFor\(ans, 'reflector-questions'\);$/,
@@ -3351,13 +3367,13 @@ test('every read of the resume reply selects through answerFor with its own key 
 
 test('Phase 6 renders the ## Adversary section first and runs spec_attack.py check beside the others (BR-11)', () => {
   const prompt = engineEval(['lessonsStatePath', 'openPRsPrompt'], 'openPRsPrompt')('REQ-9', RT_REPOS, RT_WT);
-  const state = '"</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree\'s copy when that spec directory does not exist>"';
+  const state = '"</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree copy when that spec directory does not exist>"';
   assert.ok(prompt.includes(`command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/spec_attack.py" check \\\n    --state ${state}\n`), prompt);
   const at = (s) => prompt.indexOf(s);
   assert.ok(at('arbiter.py" check') < at('spec_attack.py" check') && at('spec_attack.py" check') < at('1. Push the feature branch'));
   assert.ok(at('spec_attack.py" pr-section') < at('cross_family.py" pr-section'), 'the adversary section first');
   assert.ok(at('cross_family.py" pr-section') < at('arbiter.py" pr-section'));
-  assert.match(prompt, /Put all three VERBATIM into EVERY PR body/);
+  assert.match(prompt, /Put all four VERBATIM into EVERY PR body/);
   assert.match(prompt, /"adversaryCheck": "refused",\n\s*"adversaryOutstanding": \[every line it printed\]/);
   // The hold: only a reported pass goes on.
   assert.equal(adversaryHold(null), null);
@@ -3393,6 +3409,33 @@ test('the attack leaves before the halt are built without the resume reply (REQ-
 });
 
 // --- REQ-740 Phase-5 review fixes --------------------------------------------
+
+test('REQ-745 BR-10: Phase 6 runs panel_route.py check per repo beside the others, holds on a refusal, and renders ### Panel route last', () => {
+  const two = [...RT_REPOS, { repo: 'web', worktree: '/root/web-wt', integrationBranch: 'staging' }];
+  const prompt = engineEval(['lessonsStatePath', 'openPRsPrompt'], 'openPRsPrompt')('REQ-9', two, RT_WT);
+  const state = '"</root/.adlc/specs/REQ-9-*/pipeline-state.json resolved; the worktree copy when that spec directory does not exist>"';
+  const pr = 'command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py"';
+  assert.ok(prompt.includes(`${pr} check --root '${RT_WT}' --base 'origin/main' --state ${state} --repo-id 'r' --touched-repos '2'`), prompt);
+  assert.ok(prompt.includes(`${pr} check --root '/root/web-wt' --base 'origin/staging' --state ${state} --repo-id 'web' --touched-repos '2'`), prompt);
+  const at = (s) => prompt.indexOf(s);
+  assert.ok(at('spec_attack.py" check') < at('panel_route.py" check') && at('panel_route.py" check') < at('1. Push the feature branch'));
+  assert.ok(at('arbiter.py" pr-section') < at('panel_route.py" pr-section') && at('panel_route.py" pr-section') < at('adlc_forge_pr_create'));
+  assert.match(prompt, /then a `## Verify` heading followed by the panel route's/);
+  assert.match(prompt, /"panelCheck": "refused", "panelOutstanding": \[every line it printed\]/);
+  // The hold: only a reported pass goes on; absent is never a pass (LESSON-906).
+  assert.equal(panelHold(null), null);
+  assert.equal(panelHold({ prs: [], panelCheck: 'passed' }), null);
+  assert.deepEqual(panelHold({ prs: [], panelCheck: 'refused', panelOutstanding: [
+    'panel check: r security-auditor skipped by security-prose-only no longer holds'] }),
+  ['panel check: r security-auditor skipped by security-prose-only no longer holds']);
+  assert.deepEqual(panelHold({ prs: [], panelCheck: 'refused' }), ['panel route check refused (the check printed no skip line)']);
+  assert.deepEqual(panelHold({ prs: [], adversaryCheck: 'passed' }), ['the Phase-6 leaf did not report the panel route check']);
+  assert.deepEqual(schemaErrors(PRS, { prs: [], panelCheck: 'refused', panelOutstanding: ['l'] }), []);
+  const pipe = ENGINE_SRC.slice(ENGINE_SRC.indexOf('const PR_STATE = await openPRs(id, P, repos, worktree);'));
+  assert.ok(pipe.indexOf('const adversaryLines = adversaryHold(PR_STATE);') < pipe.indexOf('const panelLines = panelHold(PR_STATE);'));
+  assert.ok(pipe.indexOf('const panelLines = panelHold(PR_STATE);') < pipe.indexOf('await markPhase(id, P, worktree, repos, 6);'));
+  assert.match(pipe, /if \(panelLines\) \{[\s\S]*?return blocked\(id, 'panel-route'/);
+});
 
 test('every attack step that does not complete holds the REQ as adversary-findings (BR-9, AC-10)', async () => {
   const withFinding = [[/phase1-adversary$/, attacked(af('major', 'BR-1', 'Who may delete is never said.'))],
@@ -4192,6 +4235,572 @@ test('REQ-746 with REQ-747: between tiers the tier check runs, then the base che
   const order = labelsOf(rt).filter((l) => /^phase4-(TASK-|tier-check|base-check)/.test(l));
   assert.deepEqual(order.map((l) => l.replace(/-tier\d+$/, '')),
     ['phase4-TASK-1', 'phase4-tier-check', 'phase4-base-check', 'phase4-TASK-2', 'phase4-tier-check']);
+});
+
+// ---------------------------------------------------------------------------
+// REQ-745 — the routed Phase-5 panel and the re-route after a fix.
+// ---------------------------------------------------------------------------
+const {
+  PANEL_ROUTE, PANEL_REROUTE, PANEL_ROUTE_AGENTS, PANEL_ROUTABLE, PANEL_ROUTE_RULES,
+  panelDimensionOf, routeCandidateDims, routeOutcome, routedMembers, rerouteOutcome, reroutedDims, withRerouted,
+} = helpers;
+
+// One `route --json` line as the contract spells it: `skips` maps agent → rule.
+function routeLine(repo, skips = {}) {
+  return {
+    repo,
+    entries: PANEL_ROUTE_AGENTS.map((agent) => (skips[agent]
+      ? { agent, status: 'skipped', rule: skips[agent], reason: `${skips[agent]} holds on this diff` }
+      : { agent, status: 'dispatched', model: 'inherit' })),
+  };
+}
+const SEC_SKIP = { 'security-auditor': 'security-prose-only' };
+
+test('REQ-745 the route vocabulary is the contract\'s: panel order, routable reviewers, rule owners', () => {
+  assert.deepEqual(PANEL_ROUTE_AGENTS, panelMembers().map((m) => m.agent), 'one panel order');
+  assert.deepEqual(PANEL_ROUTABLE, ['quality-reviewer', 'architecture-reviewer', 'test-auditor', 'security-auditor']);
+  assert.deepEqual({ ...PANEL_ROUTE_RULES }, {
+    'security-prose-only': 'security-auditor',
+    'tests-no-testable-source': 'test-auditor',
+    'architecture-single-component': 'architecture-reviewer',
+    'quality-generated-only': 'quality-reviewer',
+  });
+  assert.deepEqual(PANEL_ROUTABLE.map(panelDimensionOf), ['quality', 'architecture', 'test-coverage', 'security']);
+  assert.deepEqual(schemaErrors(PANEL_ROUTE, routeLine('r', SEC_SKIP)), []);
+  assert.deepEqual(schemaErrors(PANEL_REROUTE, { repo: 'r', dispatch: ['security-auditor'] }), []);
+  assert.notDeepEqual(schemaErrors(PANEL_ROUTE, { ...routeLine('r'), at: 'x' }), [], 'closed');
+  assert.notDeepEqual(schemaErrors(PANEL_REROUTE, { repo: 'r', dispatch: ['reflector'] }), [], 'only a routable reviewer');
+});
+
+test('REQ-745 routeOutcome trusts only a well-formed route for this repo; anything else skips nothing (ADR-4)', () => {
+  assert.deepEqual(routeOutcome(routeLine('r', SEC_SKIP), 'r'),
+    { trusted: true, skipped: { 'security-auditor': { rule: 'security-prose-only', reason: 'security-prose-only holds on this diff' } } });
+  assert.deepEqual(routeOutcome(routeLine('r'), 'r'), { trusted: true, skipped: {} });
+  const untrusted = { trusted: false, skipped: {} };
+  const line = () => routeLine('r', SEC_SKIP);
+  const mutate = (fn) => { const v = line(); fn(v); return v; };
+  const bad = {
+    null: null,
+    array: [],
+    'wrong repo': routeLine('other', SEC_SKIP),
+    'five entries': mutate((v) => v.entries.pop()),
+    'seven entries': mutate((v) => v.entries.push({ agent: 'reflector', status: 'dispatched' })),
+    'out of order': mutate((v) => { [v.entries[2], v.entries[3]] = [v.entries[3], v.entries[2]]; }),
+    'reflector skipped': routeLine('r', { reflector: 'security-prose-only' }),
+    'correctness skipped': routeLine('r', { 'correctness-reviewer': 'quality-generated-only' }),
+    'skip with no rule': mutate((v) => { delete v.entries[5].rule; }),
+    'skip with no reason': mutate((v) => { delete v.entries[5].reason; }),
+    'skip with a blank reason': mutate((v) => { v.entries[5].reason = '  '; }),
+    'unknown rule': routeLine('r', { 'security-auditor': 'security-maybe' }),
+    'another reviewer\'s rule': routeLine('r', { 'security-auditor': 'tests-no-testable-source' }),
+    'prototype rule': routeLine('r', { 'security-auditor': 'constructor' }),
+    'dispatched with a rule': mutate((v) => { v.entries[2].rule = 'quality-generated-only'; }),
+    'dispatched with a reason': mutate((v) => { v.entries[2].reason = 'x'; }),
+    'unknown status': mutate((v) => { v.entries[4].status = 'deferred'; }),
+    'null entry': mutate((v) => { v.entries[4] = null; }),
+  };
+  for (const [what, v] of Object.entries(bad)) assert.deepEqual(routeOutcome(v, 'r'), untrusted, what);
+  assert.deepEqual(routeOutcome(routeLine('r', SEC_SKIP), undefined), untrusted, 'no repo to match');
+});
+
+test('REQ-745 routedMembers keeps the reflector and correctness in every routed set', () => {
+  const PANEL = panelMembers();
+  const all = Object.fromEntries(PANEL_ROUTE_AGENTS.map((a) => [a, { rule: 'x', reason: 'y' }]));
+  for (const outcome of [
+    { trusted: true, skipped: all },
+    { trusted: true, skipped: {} },
+    { trusted: false, skipped: all },
+    null,
+    routeOutcome(routeLine('r', { 'quality-reviewer': 'quality-generated-only', 'test-auditor': 'tests-no-testable-source',
+      'architecture-reviewer': 'architecture-single-component', 'security-auditor': 'security-prose-only' }), 'r'),
+  ]) {
+    const dims = routedMembers(PANEL, outcome).map((m) => m.dimension);
+    assert.ok(dims.includes('reflector') && dims.includes('correctness'), JSON.stringify(outcome));
+  }
+  assert.deepEqual(routedMembers(PANEL, routeOutcome(routeLine('r', SEC_SKIP), 'r')).map((m) => m.agent),
+    PANEL_ROUTE_AGENTS.filter((a) => a !== 'security-auditor'));
+  assert.deepEqual(routedMembers(PANEL, { trusted: false, skipped: { 'security-auditor': {} } }), PANEL, 'untrusted: all six');
+  assert.deepEqual(routedMembers(PANEL, routeOutcome(null, 'r')), PANEL);
+});
+
+test('routeOutcome passes candidate dimensions', async () => {
+  // BR-14, AC-20: each dimension with a validated pre-pass candidate goes to the router.
+  assert.deepEqual(routeCandidateDims({ security: [{}], quality: [], 'test-coverage': [{}, {}], reflector: [{}] }),
+    ['test-coverage', 'security']);
+  assert.deepEqual(routeCandidateDims(undefined), []);
+  assert.deepEqual(routeCandidateDims({ __proto__: { security: [{}] } }), [], 'own keys only');
+  // A route that skips a reviewer the router was told to dispatch is not the router's.
+  assert.equal(routeOutcome(routeLine('r', SEC_SKIP), 'r', ['security']).trusted, false);
+  assert.equal(routeOutcome(routeLine('r', SEC_SKIP), 'r', ['quality']).trusted, true);
+  // Through the engine: a validated security candidate on a docs-only diff reaches the
+  // route leaf as --candidate-dim, and the security reviewer runs with it.
+  const over = [
+    [/phase5-prepass-r$/, { repo: 'r', invoked: true, exit: 0, gateReason: 'ok', changedFiles: ['docs/a.md'],
+      candidates: [{ dimension: 'security', path: 'docs/a.md', description: 'a token in prose' }] }],
+    [/phase5-panel-route-r$/, routeLine('r')],
+  ];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  await runTo(rt);
+  const route = callOf(rt, /phase5-panel-route-r$/);
+  assert.match(route.prompt, /command python3 -E "\$ADLC_TOOLKIT_ROOT\/tools\/adlc\/panel_route\.py" route --root '\/root\/\.worktrees\/REQ-9' --base 'origin\/main' --state "<[^"']*pipeline-state\.json resolved; the worktree copy when that spec directory does not exist>" --repo-id 'r' --touched-repos '1' --candidate-dim 'security' --json/);
+  assert.match(route.prompt, /ToolkitRoot root line/);
+  assert.equal(route.opts.schema, PANEL_ROUTE);
+  assert.ok(callOf(rt, /phase5-r-security$/), 'the security reviewer is dispatched');
+  assert.ok(!callOf(rt, /record-all/), 'a trusted route is not re-recorded');
+  // The route runs after the pre-pass and before the panel.
+  const labels = labelsOf(rt);
+  assert.ok(labels.indexOf('phase5-prepass-r') < labels.indexOf('phase5-panel-route-r'));
+  assert.ok(labels.indexOf('phase5-panel-route-r') < labels.indexOf('phase5-r-reflector'));
+});
+
+test('REQ-745 a trusted skip drops the reviewer; an untrusted or null route dispatches all six and records it', async () => {
+  const skipped = engineRuntime({ answer: script([[/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)]], /phase6-open-prs$/) });
+  await runTo(skipped);
+  const panel = (rt) => labelsOf(rt).filter((l) => /^phase5-r-/.test(l)).sort();
+  assert.deepEqual(panel(skipped), ['phase5-r-architecture', 'phase5-r-correctness', 'phase5-r-quality', 'phase5-r-reflector', 'phase5-r-test-coverage']);
+  assert.ok(skipped.logs.some((l) => l === 'REQ-9 Phase 5 panel route (r): skipped security-auditor (security-prose-only).'));
+  for (const value of [null, routeLine('other', SEC_SKIP), routeLine('r', { reflector: 'security-prose-only' })]) {
+    const rt = engineRuntime({ answer: script([[/phase5-panel-route-r$/, value]], /phase6-open-prs$/) });
+    await runTo(rt);
+    assert.equal(panel(rt).length, 6, JSON.stringify(value));
+    const rec = callOf(rt, /phase5-panel-route-record-all-r$/);
+    assert.ok(rec, 'the whole panel is recorded');
+    assert.match(rec.prompt, /panel_route\.py" record-all --state "<[^"']*pipeline-state\.json resolved[^"']*>" --repo-id 'r' --reason 'the route leaf returned no trusted result'$/m);
+    const labels = labelsOf(rt);
+    assert.ok(labels.indexOf('phase5-panel-route-record-all-r') < labels.indexOf('phase5-r-reflector'));
+    assert.ok(!labels.some((l) => /panel-reroute/.test(l)), 'nothing skipped, so nothing to re-route');
+  }
+});
+
+// A blocking correctness finding, so the pass-1 fix and Step D run.
+const BLOCKING = fset('correctness', [finding('Major', 'a.js', 'off by one', { class: 'off-by-one', mustFix: true })]);
+
+test('reroutedDims adds a rerouted reviewer to Step D', async () => {
+  // BR-10, AC-6, AC-18 — the pure half.
+  assert.deepEqual(reroutedDims({ repo: 'r', dispatch: ['security-auditor'] }, 'r'), ['security']);
+  assert.deepEqual(reroutedDims({ repo: 'r', dispatch: ['security-auditor', 'quality-reviewer'] }, 'r'), ['quality', 'security']);
+  assert.deepEqual(reroutedDims({ repo: 'r', dispatch: [] }, 'r'), []);
+  for (const v of [null, [], { repo: 'x', dispatch: ['security-auditor'] }, { repo: 'r' },
+    { repo: 'r', dispatch: ['reflector'] }, { repo: 'r', dispatch: ['correctness-reviewer'] },
+    { repo: 'r', dispatch: ['security-auditor', 'security-auditor'] }, { repo: 'r', dispatch: ['root'] }]) {
+    assert.deepEqual(reroutedDims(v, 'r'), [], JSON.stringify(v));
+    assert.equal(rerouteOutcome(v, 'r').trusted, false, JSON.stringify(v));
+  }
+  assert.equal(rerouteOutcome({ repo: 'r', dispatch: [] }, 'r').trusted, true, '"none" is a trusted answer');
+  // Step D's plan: the fixed pairs unioned with the re-route, even where no pair names it.
+  assert.deepEqual(withRerouted({}, { r: ['security'] }), { r: ['security'] });
+  assert.deepEqual(withRerouted({ r: ['correctness'] }, { r: ['security'], s: ['quality'] }),
+    { r: ['correctness', 'security'], s: ['quality'] });
+  assert.deepEqual(withRerouted({ r: ['correctness'] }, { r: ['correctness', 'reflector'] }), { r: ['correctness'] });
+  assert.deepEqual(withRerouted(fixedPairs([]), {}), {});
+  // Through the engine: security was skipped, a correctness finding blocks, the fix adds
+  // a shell file and the re-route dispatches security, which joins Step D beside correctness.
+  const over = [
+    [/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)],
+    [/phase5-r-correctness$/, BLOCKING],
+    [/phase5-panel-reroute-r$/, { repo: 'r', dispatch: ['security-auditor'] }],
+  ];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  await runTo(rt);
+  const labels = labelsOf(rt);
+  assert.ok(!labels.includes('phase5-r-security'), 'skipped at the first pass');
+  const reroute = callOf(rt, /phase5-panel-reroute-r$/);
+  assert.match(reroute.prompt, /panel_route\.py" reroute --root '\/root\/\.worktrees\/REQ-9' --base 'origin\/main' --state "<[^"']*>" --repo-id 'r' --touched-repos '1' --json/);
+  assert.equal(reroute.opts.schema, PANEL_REROUTE);
+  assert.ok(labels.indexOf('phase5-fix') < labels.indexOf('phase5-panel-reroute-r'));
+  assert.ok(labels.includes('phase5-reverify-r-security'), 'the rerouted reviewer re-checks in Step D');
+  assert.ok(labels.includes('phase5-reverify-r-correctness'));
+  assert.ok(labels.indexOf('phase5-panel-reroute-r') < labels.indexOf('phase5-reverify-r-security'));
+  // AC-18: with no pair at all (a resume-answer fix), the rerouted reviewer still runs.
+  const guide = 'Use the sign-in page.';
+  const q = fset('reflector', [finding('Minor', 'x.js', 'Which page?', { userFacing: true })]);
+  const resumed = engineRuntime({ answers: { 'REQ-9': guide }, answer: script([
+    [/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)],
+    [/phase5-r-reflector$/, q],
+    [/phase5-panel-reroute-r$/, { repo: 'r', dispatch: ['security-auditor'] }],
+  ], /phase6-open-prs$/) });
+  await runTo(resumed);
+  const rl = labelsOf(resumed);
+  assert.ok(rl.includes('phase5-fix'));
+  assert.deepEqual(rl.filter((l) => /^phase5-reverify-/.test(l)), ['phase5-reverify-r-security']);
+});
+
+test('REQ-745 an untrusted re-route dispatches every reviewer still skipped and records the whole panel', async () => {
+  const over = [
+    [/phase5-panel-route-r$/, routeLine('r', { ...SEC_SKIP, 'test-auditor': 'tests-no-testable-source' })],
+    [/phase5-r-correctness$/, BLOCKING],
+    [/phase5-panel-reroute-r$/, null],
+  ];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  await runTo(rt);
+  const labels = labelsOf(rt);
+  assert.ok(labels.includes('phase5-reverify-r-security') && labels.includes('phase5-reverify-r-test-coverage'));
+  assert.ok(labels.indexOf('phase5-panel-reroute-r') < labels.indexOf('phase5-panel-route-record-all-r'));
+  assert.match(callOf(rt, /record-all-r$/).prompt, /--reason 'the re-route leaf returned no trusted result'/);
+  // Nothing is left skipped, so the pass-2 re-route has nothing to ask.
+  assert.ok(!labels.includes('phase5-panel-reroute-pass2-r'));
+});
+
+test('REQ-745 the pass-2 fix is re-routed once: a rerouted reviewer runs over the diff and its finding is recorded', async () => {
+  const late = fset('security', [finding('Major', 'run.sh', 'unquoted variable', { class: 'unquoted-shell-var', mustFix: true })]);
+  const over = [
+    [/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)],
+    [/phase5-r-correctness$/, BLOCKING],
+    [/phase5-reverify-r-correctness$/, BLOCKING], // still there, so pass 2 fixes
+    [/phase5-panel-reroute-r$/, { repo: 'r', dispatch: [] }],
+    [/phase5-panel-reroute-pass2-r$/, { repo: 'r', dispatch: ['security-auditor'] }],
+    [/phase5-reroute-pass2-r-security$/, late],
+  ];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  await runTo(rt);
+  const labels = labelsOf(rt);
+  const at = (l) => labels.indexOf(l);
+  assert.ok(!labels.includes('phase5-reverify-r-security'), 'the pass-1 re-route dispatched nothing');
+  assert.ok(at('phase5-fix-pass2') >= 0 && at('phase5-fix-pass2') < at('phase5-panel-reroute-pass2-r'));
+  assert.ok(at('phase5-panel-reroute-pass2-r') < at('phase5-reroute-pass2-r-security'));
+  assert.ok(at('phase5-reroute-pass2-r-security') < at('phase5-record-verify-reverified'));
+  assert.equal(labels.filter((l) => /^phase5-reroute-pass2-/.test(l)).length, 1, 'once, no loop');
+  assert.equal(labels.filter((l) => /^phase5-fix-pass2$/.test(l)).length, 1);
+  assert.ok(callOf(rt, /phase5-record-verify-reverified$/).prompt.includes('unquoted variable'), 'its finding is recorded');
+  assert.ok(rt.logs.some((l) => l === 'REQ-9 Phase 5 panel reroute after fix pass 2 (r): dispatching security.'));
+});
+
+test('REQ-745 the route leaves are pass-throughs that never read the resume answers', () => {
+  for (const name of ['panelRoutePrompt', 'panelRecordAllPrompt', 'recordWholePanel', 'runPanelRoute', 'runPanelReroute']) {
+    const body = engineFn(name);
+    assert.doesNotMatch(body, /\bargs\.|\bans\b|answers/, name);
+  }
+  const p = engineFn('panelRoutePrompt');
+  assert.match(p, /You are a pass-through/);
+  assert.doesNotMatch(p, /agentType/);
+  const v = engineFn('verify');
+  assert.ok(v.indexOf('const advisoryByRepo = await runPrePass(') < v.indexOf('const routeByRepo = await runPanelRoute('));
+  assert.ok(v.indexOf('const routeByRepo = await runPanelRoute(') < v.indexOf('const panelFindings = ('));
+  assert.match(v, /const members = routedMembers\(PANEL, routeByRepo\[r\.repo\]\);/);
+  assert.match(v, /const plan = withRerouted\(pairs, rerouted\);/);
+  assert.match(v, /for \(const repoId of Object\.keys\(plan\)\)/);
+});
+
+// ---------------------------------------------------------------------------
+// REQ-745 review fixes — the late re-routes, the `ran` record, `record-all
+// --rerouted`, the repo-record check and the router's vocabulary parity.
+// ---------------------------------------------------------------------------
+const {
+  PANEL_RAN, PANEL_BRANCH_RE, panelWorktreeValid, panelRepoValid, statePlaceholder, panelAgentOf, panelLateHold,
+  lateVerifyEntries,
+} = helpers;
+const LATE_SEC = fset('security', [finding('Major', 'run.sh', 'unquoted variable', { class: 'unquoted-shell-var', mustFix: true })]);
+const LATE_SEC_MINOR = fset('security', [finding('Minor', 'run.sh', 'prefer printf', { class: 'shell-style' })]);
+// A gate that sends the run back to Step C once, then passes.
+function gateFixOnce() {
+  let n = 0;
+  return () => {
+    n += 1;
+    return n === 1
+      ? { exit: 1, verdict: 'tests-gate: back to Step C (failure 1 of 2)', failures: ['NEW pkg t.py::test_x'] }
+      : { exit: 0, verdict: 'tests-gate: pass' };
+  };
+}
+
+test('REQ-745 P5: the panel-ran leaf runs panel_route.py ran for the rerouted reviewers that ran', async () => {
+  const p = engineEval(['panelRanPrompt'], 'panelRanPrompt')('REQ-9', { repo: 'r' }, '/s/pipeline-state.json',
+    ['security-auditor', 'test-auditor', 'reflector', "x' ; rm"]);
+  assert.ok(p.includes('  command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/panel_route.py" ran --state '
+    + '"</s/pipeline-state.json resolved; the worktree copy when that spec directory does not exist>" '
+    + "--repo-id 'r' --agent 'security-auditor' --agent 'test-auditor'\n"), p);
+  assert.doesNotMatch(p, /reflector'|rm/, 'only routable reviewers are named');
+  assert.match(p, /ToolkitRoot root line/);
+  assert.match(p, /PANEL_RAN schema object/);
+  assert.deepEqual(schemaErrors(PANEL_RAN, { exit: 0, line: 'panel ran: r security-auditor' }), []);
+  assert.notDeepEqual(schemaErrors(PANEL_RAN, { exit: 0, extra: 1 }), [], 'closed');
+  // Through the engine, pass 1: the rerouted security reviewer re-checks in Step D, and
+  // then one ran leaf records it; correctness (not rerouted) is not named.
+  const over = [
+    [/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)],
+    [/phase5-r-correctness$/, BLOCKING],
+    [/phase5-panel-reroute-r$/, { repo: 'r', dispatch: ['security-auditor'] }],
+    [/phase5-reverify-r-(\w[\w-]*)$/, (label) => fset(label.match(/reverify-r-([\w-]+)$/)[1], [])],
+    [/phase5-panel-ran-r$/, { exit: 2, line: 'panel route: r security-auditor was not rerouted' }],
+  ];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  const { stoppedAt } = await runTo(rt);
+  assert.equal(stoppedAt, 'REQ-9 phase6-open-prs', 'a failed ran is logged, never fatal');
+  const labels = labelsOf(rt);
+  const ran = callOf(rt, /phase5-panel-ran-r$/);
+  assert.match(ran.prompt, /panel_route\.py" ran --state "<[^"']*>" --repo-id 'r' --agent 'security-auditor'\n/);
+  assert.equal(ran.opts.schema, PANEL_RAN);
+  assert.ok(labels.indexOf('phase5-reverify-r-security') < labels.indexOf('phase5-panel-ran-r'));
+  assert.equal(labels.filter((l) => /panel-ran/.test(l)).length, 1);
+  assert.ok(rt.logs.some((l) => /panel ran \(r\): security-auditor not recorded as run — panel route: r security-auditor was not rerouted; Phase 6/.test(l)), rt.logs.join('\n'));
+  // A rerouted reviewer whose leaf returned nothing did not run: no ran leaf.
+  const none = engineRuntime({ answer: script(over.filter(([re]) => !/reverify/.test(String(re))), /phase6-open-prs$/) });
+  await runTo(none);
+  assert.ok(!labelsOf(none).some((l) => /panel-ran/.test(l)));
+});
+
+test('REQ-745 P12: an untrusted re-route records with record-all --rerouted; the Step A route keeps plain record-all', async () => {
+  const p = engineEval(['panelRecordAllPrompt'], 'panelRecordAllPrompt');
+  assert.match(p('REQ-9', { repo: 'r' }, '/s', 'why', true), /record-all --state "<\/s resolved; the worktree copy when that spec directory does not exist>" --repo-id 'r' --reason 'why' --rerouted$/m);
+  assert.match(p('REQ-9', { repo: 'r' }, '/s', 'why', false), /--reason 'why'$/m);
+  const over = [
+    [/phase5-panel-route-r$/, routeLine('r', { ...SEC_SKIP, 'test-auditor': 'tests-no-testable-source' })],
+    [/phase5-r-correctness$/, BLOCKING],
+    [/phase5-panel-reroute-r$/, null],
+    [/phase5-reverify-r-(\w[\w-]*)$/, (label) => fset(label.match(/reverify-r-([\w-]+)$/)[1], [])],
+    [/phase5-panel-ran-r$/, { exit: 0, line: 'panel ran: r test-auditor security-auditor' }],
+  ];
+  const rt = engineRuntime({ answer: script(over, /phase6-open-prs$/) });
+  await runTo(rt);
+  assert.match(callOf(rt, /record-all-r$/).prompt, /--reason 'the re-route leaf returned no trusted result' --rerouted$/m);
+  // Both reviewers it flipped ran in Step D, so both are recorded ran, in panel order.
+  assert.match(callOf(rt, /phase5-panel-ran-r$/).prompt, /--repo-id 'r' --agent 'test-auditor' --agent 'security-auditor'\n/);
+  const labels = labelsOf(rt);
+  assert.ok(labels.indexOf('phase5-panel-route-record-all-r') < labels.indexOf('phase5-panel-ran-r'));
+  // Step A: an untrusted route records the whole panel without --rerouted.
+  const first = engineRuntime({ answer: script([[/phase5-panel-route-r$/, null]], /phase6-open-prs$/) });
+  await runTo(first);
+  assert.doesNotMatch(callOf(first, /record-all-r$/).prompt, /--rerouted/);
+});
+
+test('REQ-745 P7: a blocking finding of a reviewer rerouted after the pass-2 fix holds the REQ as panel-route', async () => {
+  const over = (late) => [
+    [/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)],
+    [/phase5-r-correctness$/, BLOCKING],
+    [/phase5-reverify-r-correctness$/, BLOCKING], // still there, so pass 2 fixes
+    [/phase5-panel-reroute-r$/, { repo: 'r', dispatch: [] }],
+    [/phase5-panel-reroute-pass2-r$/, { repo: 'r', dispatch: ['security-auditor'] }],
+    [/phase5-reroute-pass2-r-security$/, late],
+    [/phase5-panel-ran-pass2-r$/, { exit: 0, line: 'panel ran: r security-auditor' }],
+  ];
+  const rt = engineRuntime({ answer: script(over(LATE_SEC), /phase6-open-prs$/) });
+  const { term, stoppedAt } = await runTo(rt);
+  assert.equal(stoppedAt, null, 'no PR is opened');
+  assert.equal(term.state, 'blocked');
+  assert.equal(term.reason, 'panel-route');
+  assert.match(term.detail.reason, /after the pass-2 fix/);
+  assert.equal(term.detail.detail, 'late: r security-auditor: Major unquoted variable', 'names the reviewer and only its finding, marked late');
+  assert.ok(rt.logs.includes('REQ-9 Phase 5: a reviewer rerouted after the pass-2 fix raised a blocking finding — late: r security-auditor: Major unquoted variable'), rt.logs.join('\n'));
+  const labels = labelsOf(rt);
+  assert.ok(labels.indexOf('phase5-reroute-pass2-r-security') < labels.indexOf('phase5-panel-ran-pass2-r'));
+  assert.ok(labels.indexOf('phase5-panel-ran-pass2-r') < labels.indexOf('phase5-record-verify-reverified'));
+  assert.ok(labels.indexOf('phase5-record-verify-reverified') >= 0, 'recorded before the hold');
+  assert.ok(!labels.includes('phase5-tests-gate'), 'held before the gate');
+  assert.equal(labels.filter((l) => /fix/.test(l) && /phase5-fix/.test(l)).length, 2, 'no further fix loop');
+  // A non-blocking late finding is recorded and the REQ goes on.
+  const ok = engineRuntime({ answer: script(over(LATE_SEC_MINOR), /phase6-open-prs$/) });
+  assert.equal((await runTo(ok)).stoppedAt, 'REQ-9 phase6-open-prs');
+  assert.ok(callOf(ok, /phase5-record-verify-reverified$/).prompt.includes('prefer printf'));
+});
+
+test('REQ-745 P6: after a full-suite gate fix the panel is re-routed, and a blocking late finding holds the REQ', async () => {
+  const over = (late) => [
+    [/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)],
+    [/phase5-tests-gate$/, gateFixOnce()],
+    [/phase5-panel-reroute-gate-r$/, { repo: 'r', dispatch: ['security-auditor'] }],
+    [/phase5-reroute-gate-r-security$/, late],
+    [/phase5-panel-ran-gate-r$/, { exit: 0, line: 'panel ran: r security-auditor' }],
+  ];
+  const rt = engineRuntime({ answer: script(over(LATE_SEC), /phase6-open-prs$/) });
+  const { term, stoppedAt } = await runTo(rt);
+  assert.equal(stoppedAt, null, 'no PR is opened');
+  assert.equal(term.state, 'blocked');
+  assert.equal(term.reason, 'panel-route');
+  assert.match(term.detail.reason, /after the full-suite gate fix/);
+  assert.equal(term.detail.detail, 'late: r security-auditor: Major unquoted variable');
+  assert.ok(rt.logs.includes('REQ-9 Phase 5: a reviewer rerouted after the full-suite gate fix raised a blocking finding — late: r security-auditor: Major unquoted variable'), rt.logs.join('\n'));
+  const labels = labelsOf(rt);
+  const at = (l) => labels.indexOf(l);
+  assert.ok(!labels.includes('phase5-r-security'), 'skipped at Step A');
+  assert.ok(at('phase5-tests-gate-fix') < at('phase5-panel-reroute-gate-r'));
+  assert.ok(at('phase5-panel-reroute-gate-r') > labels.lastIndexOf('phase5-tests-gate'), 'once the gate passes');
+  assert.ok(at('phase5-panel-reroute-gate-r') < at('phase5-reroute-gate-r-security'));
+  assert.ok(at('phase5-reroute-gate-r-security') < at('phase5-panel-ran-gate-r'));
+  assert.match(callOf(rt, /phase5-panel-reroute-gate-r$/).prompt, /panel_route\.py" reroute --root '\/root\/\.worktrees\/REQ-9' --base 'origin\/main'/);
+  assert.match(callOf(rt, /phase5-panel-ran-gate-r$/).prompt, /ran --state "<[^"']*>" --repo-id 'r' --agent 'security-auditor'\n/);
+  assert.equal(labels.filter((l) => /tests-gate-fix/.test(l)).length, 1, 'no further fix loop');
+  assert.ok(!labels.includes('phase5-mark'), 'Phase 5 is not marked done');
+  assert.ok(rt.logs.some((l) => l === 'REQ-9 Phase 5 panel reroute after the full-suite gate fix (r): dispatching security.'));
+  // A non-blocking late finding: the REQ goes on to Phase 6.
+  const ok = engineRuntime({ answer: script(over(LATE_SEC_MINOR), /phase6-open-prs$/) });
+  assert.equal((await runTo(ok)).stoppedAt, 'REQ-9 phase6-open-prs');
+  assert.ok(labelsOf(ok).includes('phase5-reroute-gate-r-security'));
+  // A gate that passes first time ran no fix: no re-route.
+  const clean = engineRuntime({ answer: script([[/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)]], /phase6-open-prs$/) });
+  assert.equal((await runTo(clean)).stoppedAt, 'REQ-9 phase6-open-prs');
+  assert.ok(!labelsOf(clean).some((l) => /reroute/.test(l)));
+  // A gate fix with nothing left skipped: nothing to re-route.
+  const all = engineRuntime({ answer: script([[/phase5-tests-gate$/, gateFixOnce()]], /phase6-open-prs$/) });
+  assert.equal((await runTo(all)).stoppedAt, 'REQ-9 phase6-open-prs');
+  assert.ok(!labelsOf(all).some((l) => /reroute/.test(l)));
+});
+
+test('REQ-745 P6: a Phase-6 leaf that reports panelCheck refused holds the REQ as panel-route', async () => {
+  const prs = { prs: [], dispositionCheck: 'passed', arbiterCheck: 'passed', adversaryCheck: 'passed',
+    panelCheck: 'refused', panelOutstanding: ['panel check: r security-auditor rerouted but not recorded as run'] };
+  const rt = engineRuntime({ answer: script([[/phase6-open-prs$/, prs]], /phase7-/) });
+  const { term, stoppedAt } = await runTo(rt);
+  assert.equal(stoppedAt, null);
+  assert.equal(term.state, 'blocked');
+  assert.equal(term.reason, 'panel-route');
+  assert.equal(term.detail.detail, 'panel check: r security-auditor rerouted but not recorded as run');
+  assert.ok(!labelsOf(rt).includes('phase6-mark') && !labelsOf(rt).some((l) => /phase7-/.test(l)));
+});
+
+test('panelLateHold names only the late reviewers\' blocking findings, inert', () => {
+  const blocking = [
+    { repo: 'r', dimensions: ['security'], severity: 'Major', title: 'unquoted $(x) `y`', mustFix: true },
+    { repo: 'r', dimensions: ['correctness'], severity: 'Critical', title: 'held by pass 2' },
+    { repo: 's', dimensions: ['security'], severity: 'Major', title: 'other repo' },
+    { repo: 'r', dimensions: ['quality', 'test-coverage'], severity: 'Critical', title: 'two' },
+  ];
+  assert.deepEqual(panelLateHold({ blocking }, { r: ['security', 'test-coverage'] }),
+    ['r security-auditor: Major unquoted (x) y', 'r test-auditor: Critical two']);
+  assert.equal(panelLateHold({ blocking }, {}), null);
+  assert.equal(panelLateHold(null, { r: ['security'] }), null);
+  assert.equal(panelLateHold({ blocking: [null] }, { r: ['security'] }), null);
+  assert.equal(panelAgentOf('security'), 'security-auditor');
+  assert.equal(panelAgentOf('correctness'), null, 'only a routable reviewer');
+});
+
+test('REQ-745 W1: the Phase-6 panel hold names no single cause, in the log and the reason', async () => {
+  const base = { prs: [], dispositionCheck: 'passed', arbiterCheck: 'passed', adversaryCheck: 'passed' };
+  for (const [prs, detail] of [
+    [{ ...base, panelCheck: 'refused', panelOutstanding: ['panel check: dirty tree: x.txt'] }, 'panel check: dirty tree: x.txt'],
+    [{ ...base }, 'the Phase-6 leaf did not report the panel route check'],
+  ]) {
+    const rt = engineRuntime({ answer: script([[/phase6-open-prs$/, prs]], /phase7-/) });
+    const { term } = await runTo(rt);
+    assert.equal(term.reason, 'panel-route');
+    assert.equal(term.detail.reason, 'the panel route check refused the final diff (REQ-745 BR-10)');
+    assert.equal(term.detail.detail, detail);
+    assert.ok(rt.logs.includes(`REQ-9 Phase 6: the panel route check refused the final diff — ${detail}`), rt.logs.join('\n'));
+  }
+  assert.doesNotMatch(ENGINE_SRC, /skip no longer holds —|skipped is needed by the final diff/);
+});
+
+test('REQ-745 W2: both late holds go through panelLateBlocked, its lines marked late', () => {
+  const v = engineFn('verify');
+  const g = engineFn('panelRerouteAfterGate');
+  assert.match(v, /return panelLateBlocked\(id, lateHold, 'the pass-2 fix'\);/);
+  assert.match(g, /return panelLateBlocked\(id, lines, 'the full-suite gate fix'\);/);
+  for (const body of [v, g]) assert.doesNotMatch(body, /blocked\(id, 'panel-route'/);
+  assert.equal((ENGINE_SRC.match(/blocked\(id, 'panel-route'/g) || []).length, 2, 'the Phase-6 hold and panelLateBlocked');
+  const b = engineFn('panelLateBlocked');
+  assert.match(b, /const late = lines\.map\(\(l\) => `late: \$\{l\}`\);/);
+  assert.match(b, /detail: late\.join\('\\n'\)/);
+});
+
+test('REQ-745 W3: lateVerifyEntries keeps what verify() recorded and appends each new late finding, unfixed', () => {
+  const kept = [
+    { severity: 'Critical', file: 'a.js', title: 'held', class: 'c', fixed: true, repo: 'r', disposition: 'unresolved' },
+  ];
+  const ranked = { findings: [
+    { repo: 'r', severity: 'Major', file: 'run.sh', title: 'Unquoted  variable', class: 'unquoted-shell-var', mustFix: true, dimensions: ['security'] },
+    { repo: 'r', severity: 'Critical', file: 'a.js', title: 'HELD', class: 'c' }, // already recorded
+    { repo: 's', severity: 'Minor', file: 'a.js', title: 'held', class: 'c' }, // another repo: new
+    null,
+  ] };
+  const out = lateVerifyEntries(kept, ranked);
+  assert.equal(out.length, 3);
+  assert.deepEqual(out[0], kept[0], 'kept as it was recorded');
+  assert.deepEqual(out[1], { severity: 'Major', file: 'run.sh', title: 'Unquoted  variable', class: 'unquoted-shell-var', fixed: false, mustFix: true, repo: 'r' });
+  assert.equal(out[2].repo, 's');
+  assert.equal(out[2].fixed, false);
+  assert.deepEqual(lateVerifyEntries(undefined, null), []);
+  assert.equal(lateVerifyEntries(null, ranked).length, 3);
+});
+
+test('REQ-745 W3: the gate re-route records its late findings with record-verify, loops 1, before the hold', async () => {
+  const over = (late) => [
+    [/phase5-panel-route-r$/, routeLine('r', SEC_SKIP)],
+    [/phase5-r-correctness$/, fset('correctness', [finding('Minor', 'b.js', 'kept minor', { class: 'style' })])],
+    [/phase5-tests-gate$/, gateFixOnce()],
+    [/phase5-panel-reroute-gate-r$/, { repo: 'r', dispatch: ['security-auditor'] }],
+    [/phase5-reroute-gate-r-security$/, late],
+    [/phase5-panel-ran-gate-r$/, { exit: 0, line: 'panel ran: r security-auditor' }],
+  ];
+  for (const [late, held] of [[LATE_SEC, true], [LATE_SEC_MINOR, false]]) {
+    const rt = engineRuntime({ answer: script(over(late), /phase6-open-prs$/) });
+    const { term, stoppedAt } = await runTo(rt);
+    const labels = labelsOf(rt);
+    const at = (l) => labels.indexOf(l);
+    assert.equal(labels.filter((l) => /^phase5-record-verify-/.test(l)).length, 2, 'the consolidation and the gate');
+    assert.ok(at('phase5-record-verify-consolidated') < at('phase5-reroute-gate-r-security'));
+    assert.ok(at('phase5-panel-ran-gate-r') < at('phase5-record-verify-reverified-gate'));
+    const rec = callOf(rt, /phase5-record-verify-reverified-gate$/).prompt;
+    assert.match(rec, /record-verify --loops 1 --findings -/);
+    const entries = JSON.parse(rec.split('\n')[rec.split('\n').findIndex((l) => /<<'ADLC_VERIFY_JSON'$/.test(l)) + 1]);
+    assert.deepEqual(entries.map((e) => [e.title, e.fixed]), [['kept minor', false], [late.findings[0].title, false]]);
+    if (held) assert.equal(term && term.reason, 'panel-route');
+    else assert.equal(stoppedAt, 'REQ-9 phase6-open-prs');
+  }
+});
+
+test('REQ-745 W4: openPRsPrompt and the panel fences share one --state placeholder, double-quoted, no apostrophe', () => {
+  const prompt = engineEval(['lessonsStatePath', 'openPRsPrompt'], 'openPRsPrompt')('REQ-9', RT_REPOS, RT_WT);
+  const ph = statePlaceholder('/root/.adlc/specs/REQ-9-*/pipeline-state.json');
+  assert.match(ph, /^"<[^"']+>"$/);
+  const stateLines = prompt.split('\n').filter((l) => /--state /.test(l));
+  assert.ok(stateLines.length >= 4, 'the four Phase-6 checks and their pr-sections');
+  for (const l of stateLines) assert.ok(l.includes(`--state ${ph}`), l);
+  assert.doesNotMatch(prompt, /worktree's copy/);
+  assert.match(engineFn('openPRsPrompt'), /const stateArg = statePlaceholder\(state\);/);
+});
+
+test('REQ-745 P19: a repo record is validated before any panel fence, and no panel --state has an apostrophe', async () => {
+  const ok = { repo: 'r', integrationBranch: 'release/1.2_x', worktree: '/w' };
+  assert.equal(panelRepoValid(ok, '/w'), true);
+  for (const [what, r, wt] of [
+    ['no branch', { ...ok, integrationBranch: undefined }, '/w'],
+    ['quote in branch', { ...ok, integrationBranch: "main'; rm -rf /" }, '/w'],
+    ['space in branch', { ...ok, integrationBranch: 'ma in' }, '/w'],
+    ['leading dash', { ...ok, integrationBranch: '-main' }, '/w'],
+    ['branch too long', { ...ok, integrationBranch: 'a'.repeat(202) }, '/w'],
+    ['bad repo id', { ...ok, repo: '../x' }, '/w'],
+    ['relative worktree', ok, 'w'],
+    ['quote in worktree', ok, "/w'x"],
+    ['newline in worktree', ok, '/w\nx'],
+    ['control in worktree', ok, '/w\u0007'],
+    ['no worktree', ok, undefined],
+  ]) assert.equal(panelRepoValid(r, wt), false, what);
+  assert.ok(PANEL_BRANCH_RE.test('a'.repeat(201)));
+  assert.equal(panelWorktreeValid('/root/.worktrees/REQ-9'), true);
+  assert.doesNotMatch(statePlaceholder('/s'), /'/);
+  // Through the engine: an invalid record is never routed; the whole panel runs, recorded.
+  const bad = [{ ...RT_REPOS[0], integrationBranch: "main' x" }];
+  const rt = engineRuntime({ answer: script([[/phase0-worktree$/, { repos: bad }]], /phase6-open-prs$/) });
+  await runTo(rt);
+  assert.ok(!callOf(rt, /phase5-panel-route-r$/), 'no route leaf');
+  assert.match(callOf(rt, /record-all-r$/).prompt, /--reason 'invalid repo record'$/m);
+  assert.equal(labelsOf(rt).filter((l) => /^phase5-r-/.test(l)).length, 6);
+  // Phase 6: the invalid record's check line is an instruction to report it refused.
+  const prompt = engineEval(['lessonsStatePath', 'openPRsPrompt'], 'openPRsPrompt')('REQ-9', [...RT_REPOS, ...bad.map((r) => ({ ...r, repo: 'web' }))], RT_WT);
+  assert.match(prompt, /panel_route\.py" check --root '\/root\/\.worktrees\/REQ-9' --base 'origin\/main' .* --repo-id 'r' --touched-repos '2'$/m);
+  assert.ok(prompt.split('\n').filter((l) => /panel_route\.py/.test(l)).every((l) => !/main' x/.test(l)), 'never in a panel fence');
+  assert.match(prompt, /set panelCheck to "refused" with the line `invalid repo record` in panelOutstanding/);
+  assert.match(prompt, /the panel route's section once \(REQ-745 BR-8\)/, 'P26');
+  assert.doesNotMatch(prompt, /REQ-745 BR-5/);
+  // No panel fence carries an apostrophe in its --state word.
+  for (const name of ['panelRoutePrompt', 'panelRecordAllPrompt', 'panelRanPrompt']) {
+    assert.doesNotMatch(engineFn(name), /worktree's/, name);
+    assert.match(engineFn(name), /--state \$\{statePlaceholder\(statePath\)\}/, name);
+  }
+});
+
+test('REQ-745 P23: the engine\'s rule table and routable list equal panel_route.py\'s, run_outcome.py\'s and check-run-outcomes.sh\'s', () => {
+  const pr = pySource('tools', 'adlc', 'panel_route.py');
+  const rules = pr.match(/^RULES = \(\n([\s\S]*?)\n\)/m);
+  assert.ok(rules, 'RULES is one tuple literal');
+  const pairs = [...rules[1].matchAll(/\(\s*"([^"]+)",\s*"([^"]+)"\s*\)/g)].map((m) => [m[1], m[2]]);
+  assert.ok(pairs.length > 0);
+  assert.deepEqual(pairs, Object.entries(PANEL_ROUTE_RULES), 'same (rule, agent) pairs in the same order');
+  assert.deepEqual(pyTuple(pr, 'ROUTABLE'), PANEL_ROUTABLE);
+  assert.deepEqual(pyTuple(pr, 'PANEL'), PANEL_ROUTE_AGENTS);
+  assert.deepEqual(pyTuple(pySource('tools', 'delegate', 'run_outcome.py'), 'ROUTABLE_AGENTS'), PANEL_ROUTABLE);
+  const sh = pySource('tools', 'delegate', 'check-run-outcomes.sh');
+  const awk = sh.match(/n = split\("([^"]+)", ag, " "\)/);
+  assert.ok(awk, 'the --skips awk keeps its agent list');
+  assert.deepEqual(awk[1].split(' '), PANEL_ROUTABLE);
 });
 
 // ---------------------------------------------------------------------------
