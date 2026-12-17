@@ -228,10 +228,13 @@ survives step 3's teardown.
    - Trigger deploys for each deployable touched repo
    - Emit a ship summary spanning all repos
 2. **Write the terminal state record — before any worktree is torn down.**
-   `/wrapup` writes it (see `wrapup/SKILL.md` Step 3.5); verify it landed and
-   write any missing field yourself. Target the **primary repo's** copy at
+   `/wrapup` writes it (see `wrapup/SKILL.md` Step 3.5); verify it landed, and
+   write what is missing, with Phase 8's boundary call, `adlc phase end 8`
+   (REQ-748, `proceed/phases-state.md` "The boundary call"). It targets the
+   **primary repo's** copy at
    `<repos[<primary>].path>/.adlc/specs/REQ-xxx-*/pipeline-state.json` — never
-   the worktree's, which step 3 is about to delete. All five must hold:
+   the worktree's, which step 3 is about to delete — and when `/wrapup` already
+   wrote the record it changes nothing. All five must hold:
    - `"completed": true`
    - `"currentPhase": 8`
    - `8` appended to `completedPhases`
@@ -239,8 +242,16 @@ survives step 3's teardown.
    - `repos[<id>].merged == true` for every touched repo
 
    A run that merged its PR but left `completed:false` has produced a state
-   file that contradicts the repo. Re-read the file after writing and confirm
-   the five fields rather than assuming the write landed.
+   file that contradicts the repo. The call prints the record's `currentPhase=` and
+   `completedPhases=` once written; confirm them rather than assuming the write
+   landed. This fence does not run on reading this file: it waits for `/wrapup`
+   to return, and runs before step 3. `<merge-sha>` is the squash-merge commit on
+   the integration branch.
+
+   ```sh
+   ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"
+   command python3 -E "$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py" phase end 8 --state "<pipeline-state.json>" --merge-commit "<merge-sha>"
+   ```
 3. Remove the worktree in each touched repo using the absolute path from state: `git -C <repo-path> worktree remove <repos[<id>].worktree>`. Do NOT use the relative `.worktrees/REQ-xxx` form here. Then delete the local feature branch the squash-merge left behind (`git -C <repo-path> branch -D <branch>`): the merge deleted only the remote one (BUG-252).
 4. Emit the run-outcome line (REQ-648 BR-2): `proceed/phases-telemetry.md`
    **Run-outcome telemetry** R5 with `--terminal merged`, engine `solo` (or

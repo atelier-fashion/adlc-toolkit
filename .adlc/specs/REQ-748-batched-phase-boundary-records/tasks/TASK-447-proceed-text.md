@@ -1,7 +1,7 @@
 ---
 id: TASK-447
 title: "The proceed companions call `adlc phase` once per boundary"
-status: draft
+status: complete
 parent: REQ-748
 created: 2026-12-17
 updated: 2026-12-17

@@ -37,14 +37,14 @@ carries (`$ADLC_TOOLKIT_ROOT/tools/adlc/adlc.py`, as `phases-arbiter.md` and
 
 | Verb | Moment | Records, in order |
 |------|--------|-------------------|
-| `end 0 --fresh\|--resume` | end of Step 0 | R1 (`record-harness`, `--fresh` on a fresh run); gate update (append 0, `phaseHistory`, `currentPhase=1`) |
+| `end 0 --run fresh\|resume` | end of Step 0 | gate update (append 0, `phaseHistory`, `currentPhase=1`); R1 (`record-harness`, `--fresh` on a fresh run), which runs even when Step 0 is already recorded (a lite run's lane read records it first) |
 | `start N` | a resume, or a phase entered without the previous `end` in this session | gate check only |
 | `end N` (1–7) | a phase's end | already-recorded check; gate check; `--validate-attempts n` re-record (phases 1 and 3, idempotent `max`); gate update; phase 5: the `phase5` lessons log-line |
 | `task-start TASK` | before a Phase-4 task | gate check (phase 4); `phase4.currentTask=TASK` |
 | `task-done TASK [--failed]` | after its commit | `phase4.completedTasks` (or `failedTasks`) append, `currentTask` cleared; the task's lessons log-line |
 | `carry` | Phase 8, after the merge, before `/wrapup` | R4 (`record-carry` from the worktree copy) |
 | `end 8 --merge-commit SHA` | Step 8b, after `/wrapup`, before teardown | already-recorded check; gate check (`currentPhase` 8 and 7 done); terminal record: `completed:true`, `currentPhase:8`, 8 appended, a phase-8 `phaseHistory` entry naming the merge commit, `repos[*].merged:true` for every touched repo |
-| `terminal T --engine E [--reason R]` | each terminal (halt, `failed`, `pr-ready`, `merged`) | R5 |
+| `terminal --terminal T --engine E [--reason R]` | each terminal (halt, `failed`, `pr-ready`, `merged`) | R5 |
 
 `end N`'s gate update makes `start N+1`'s check true by construction, so a
 straight run calls `end` once per transition and `start` only on a resume: one

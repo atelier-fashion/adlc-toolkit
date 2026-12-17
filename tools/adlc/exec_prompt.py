@@ -46,7 +46,7 @@ PIPELINE_ALLOW = {
         r"flag; `lessonsWritten` the `/wrapup` lesson outcome \(recorded at the end of its Step 4\).*",
         r"4\. \*\*Determine the integration branch of each touched repo, then fetch it there\.\*\*.*"
         r"`/wrapup`, `/template-drift`.*",
-        r"   \*\*Then stamp the harness \(REQ-648 BR-10\)\*\*: .*even when `/wrapup` or `/sprint`.*",
+        r"   \*\*The harness stamp \(REQ-648 BR-10\)\*\* is .*even when `/wrapup` or `/sprint`.*",
         r"   were: they are the record of what triage decided, and `/wrapup`'s escalation",
     ),
     "worktree remove": (
@@ -217,8 +217,8 @@ _TELEMETRY_PAIRS = (
      "**R5 — the line itself.** Run it at each legitimate halt before you stop\n"
      "(`blocked`, with the halt's token below) and on a `failed` terminal. The merge\n"
      "gate is not a terminal, so it writes no line."),
-    ("--terminal <merged|pr-ready|blocked|failed> --engine <solo|legacy> --reason",
-     "--terminal <blocked|failed> --engine exec --reason"),
+    ("--terminal \"<merged|pr-ready|blocked|failed>\" --engine \"<solo|legacy>\" --reason",
+     "--terminal \"<blocked|failed>\" --engine exec --reason"),
 )
 
 _PHASE0_PAIRS = (

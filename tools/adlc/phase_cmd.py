@@ -21,7 +21,7 @@ Verbs (``architecture.md`` holds the table)::
     task-start T   --state S
     task-done T    --state S [--failed yes|no] [--engine E]
     carry          --state S                       R4
-    terminal T     --state S --engine E [--reason R]   R5
+    terminal       --terminal T --state S --engine E [--reason R]   R5
 
 Every option takes a value, and an empty value means the option is absent, so a fence
 the exec runner routes binds each one through a quoted placeholder (LESSON-972).
@@ -63,7 +63,10 @@ PHASE_NAMES = ("Create Worktree", "Validate Spec", "Architect", "Validate Archit
 VERBS = ("start", "end", "task-start", "task-done", "carry", "terminal")
 TERMINALS = ("merged", "pr-ready", "blocked", "failed")
 #: ``solo`` and ``legacy`` keep the Gate Protocol; ``workflow`` does not.
-ENGINES = ("solo", "legacy", "workflow")
+ENGINES = ("solo", "legacy", "workflow", "exec")
+#: The engines whose run-outcome line a ``terminal`` call writes (the exec engine's model
+#: writes ``blocked`` and ``failed`` lines; its orchestrator writes the rest).
+TERMINAL_ENGINES = ("solo", "legacy", "exec")
 TASK_RE = re.compile(r"^TASK-[0-9]{3,6}\Z")
 SHA_RE = re.compile(r"^[0-9a-f]{4,40}\Z")
 REASON_RE = re.compile(r"^[a-z0-9-]{0,40}\Z")
@@ -263,8 +266,14 @@ def cmd_end(opts):
     primary = primary_path_copy(state_path, state)
     if phase == 8:
         return _end_terminal_record(opts, root, primary)
+    if opts["run"] is not None and phase != 0:
+        raise UsageError("--run goes with end 0 only")
     if phase in _completed(state):
-        print(f"phase {phase}: already recorded — nothing written")
+        print(f"phase {phase}: already recorded — no gate field written")
+        if phase == 0:
+            # R1 is the run's, not the gate's: a lite run's lane read recorded Step 0 before
+            # this call, and a resume passes `resume`, which keeps a recorded stamp.
+            _r1(opts, root, primary)
         print_values(state)
         return 0
     if opts["run"] is not None and phase != 0:
@@ -280,9 +289,7 @@ def cmd_end(opts):
     write_state(state_path, state)
     print(f"phase {phase} ({PHASE_NAMES[phase]}) completed at {now}")
     if phase == 0:
-        # R1 (REQ-648 BR-10): the harness stamp; --fresh on a fresh run (LESSON-719).
-        mode = ["--fresh"] if opts["run"] == "fresh" else []
-        run_outcome(root, "record-harness", "--state", primary, "--toolkit-root", root, *mode)
+        _r1(opts, root, primary)
     if opts["validate_attempts"] is not None:
         run_outcome(root, "record-validate", "--state", primary, "--phase", str(phase),
                     "--attempt", str(opts["validate_attempts"]))
@@ -290,6 +297,13 @@ def cmd_end(opts):
         lessons_log_line(root, primary, PHASE5_KEY, lessons_root(state_path, state))
     print_values(state)
     return 0
+
+
+def _r1(opts, root, primary):
+    """R1 (REQ-648 BR-10): the harness stamp; ``--fresh`` on a fresh run, read by the caller
+    from the progress record (LESSON-719)."""
+    mode = ["--fresh"] if opts["run"] == "fresh" else []
+    run_outcome(root, "record-harness", "--state", primary, "--toolkit-root", root, *mode)
 
 
 def _end_terminal_record(opts, root, primary):
@@ -434,7 +448,7 @@ COMMANDS = {
 }
 
 USAGE = ("usage: adlc phase start N | end N | task-start TASK | task-done TASK | carry | "
-         "terminal T  --state FILE [options]")
+         "terminal --terminal T  --state FILE [options]")
 
 #: Each option, the verbs that take it, and its value check. An empty value is absent.
 OPTIONS = {
@@ -446,6 +460,7 @@ OPTIONS = {
     "--usage": None,
     "--failed": ("yes", "no"),
     "--reason": "reason",
+    "--terminal": TERMINALS,
 }
 
 
@@ -488,7 +503,7 @@ def parse(argv):
         i += 1
     if not opts["state"]:
         raise UsageError("--state is required: the run's pipeline-state.json")
-    wanted = 1 if verb in ("start", "end", "task-start", "task-done", "terminal") else 0
+    wanted = 1 if verb in ("start", "end", "task-start", "task-done") else 0
     if len(positional) != wanted:
         raise UsageError(USAGE)
     if verb in ("start", "end"):
@@ -500,13 +515,16 @@ def parse(argv):
             raise UsageError("the task must be a TASK-nnn id")
         opts["task"] = positional[0]
     elif verb == "terminal":
-        if positional[0] not in TERMINALS:
-            raise UsageError(f"the terminal must be one of {', '.join(TERMINALS)}")
-        opts["terminal"] = positional[0]
-        if opts["engine"] not in ("solo", "legacy"):
-            raise UsageError("terminal needs --engine solo or legacy")
+        if opts["terminal"] is None:
+            raise UsageError(f"terminal needs --terminal, one of {', '.join(TERMINALS)}")
+        if opts["engine"] not in TERMINAL_ENGINES:
+            raise UsageError(f"terminal needs --engine, one of {', '.join(TERMINAL_ENGINES)}")
+    if opts["terminal"] is not None and verb != "terminal":
+        raise UsageError("--terminal goes with the terminal verb only")
     if opts["engine"] is None:
         opts["engine"] = "solo"
+    if opts["engine"] == "exec" and verb != "terminal":
+        raise UsageError("--engine exec goes with terminal only")
     if opts["engine"] == "workflow" and verb not in ("end", "task-done"):
         raise UsageError("--engine workflow goes with end and task-done only")
     if opts["usage"] is not None and opts["engine"] != "workflow":

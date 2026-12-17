@@ -317,6 +317,14 @@ PLACEHOLDERS = dict([
     _ph("path", "file", _REL_OR_ABS, multi=True, path=True),
     _ph("runner|user", "resolved_by", r"runner|user"),
     _ph("strategy", "strategy", r"manual|both-sides-append"),
+    # REQ-748 (proceed/phases-state.md "The boundary call"): the phase a boundary call closes
+    # or starts, Step 0's run mode, the last /validate attempt (empty away from Phases 1
+    # and 3) and a failed task's mark (empty, or yes). phase_cmd.py validates each again;
+    # an empty value is an absent option (LESSON-972).
+    _ph("phase-number", "phase_number", r"[0-8]"),
+    _ph("run", "run", r"fresh|resume"),
+    _ph("attempts", "attempts", r"(?:[1-9][0-9]{0,2})?"),
+    _ph("failed", "failed", r"(?:yes)?"),
 ])
 #: Literal tokens the text tells the model to replace, treated as placeholders.
 LITERAL_PLACEHOLDERS = dict([

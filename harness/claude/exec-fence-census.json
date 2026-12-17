@@ -113,21 +113,60 @@
       ]
     },
     {
-      "id": "proceed/phases-telemetry.md#1:65c98b85",
+      "id": "proceed/phases-state.md#1:fe141b66",
       "route": "runner",
       "placeholders": [
-        "mode",
+        "attempts",
+        "phase_number",
         "state"
       ],
-      "sources": [
-        "delegate-tools-path"
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#2:050bb9ea",
+      "route": "runner",
+      "placeholders": [
+        "phase_number",
+        "state"
       ],
       "reach": [
-        "$DELEGATE_TOOLS/emit-run-outcome.sh",
-        "chmod",
-        "dirname",
-        "git",
-        "mkdir"
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#3:227b686a",
+      "route": "runner",
+      "placeholders": [
+        "state",
+        "task"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#4:ce478109",
+      "route": "runner",
+      "placeholders": [
+        "failed",
+        "state",
+        "task"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-telemetry.md#1:d3f0a21d",
+      "route": "runner",
+      "placeholders": [
+        "run",
+        "state"
+      ],
+      "reach": [
+        "python3"
       ]
     },
     {
@@ -155,22 +194,15 @@
       "reason": "the findings record is your own JSON, and the runner binds no here-document: carry the Phase-5 findings in your final report instead"
     },
     {
-      "id": "proceed/phases-telemetry.md#4:d132a642",
+      "id": "proceed/phases-telemetry.md#4:cb1f3579",
       "route": "runner",
       "placeholders": [
         "reason",
         "state",
         "terminal"
       ],
-      "sources": [
-        "delegate-tools-path"
-      ],
       "reach": [
-        "$DELEGATE_TOOLS/emit-run-outcome.sh",
-        "chmod",
-        "dirname",
-        "git",
-        "mkdir"
+        "python3"
       ]
     },
     {
@@ -253,23 +285,6 @@
       "placeholders": [
         "component",
         "spec",
-        "state",
-        "task",
-        "worktree"
-      ],
-      "sources": [
-        "lessons"
-      ],
-      "reach": [
-        "$adlc_ls_py",
-        "find",
-        "git"
-      ]
-    },
-    {
-      "id": "proceed/phase-4-implementation.md#2:e4ee3cd8",
-      "route": "runner",
-      "placeholders": [
         "state",
         "task",
         "worktree"

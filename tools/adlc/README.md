@@ -2152,13 +2152,13 @@ are written here, atomically.
 | Verb | Records, in order |
 |------|-------------------|
 | `start N` | the Gate Protocol check only (a resume) |
-| `end 0 --run fresh\|resume` | gate update, then R1 |
+| `end 0 --run fresh\|resume` | gate update, then R1 (R1 runs even when Step 0 is already recorded, as on a lite run) |
 | `end N` (1–7) `[--validate-attempts n]` | gate update, then R2's attempt count re-recorded at 1 and 3, and at 5 the `phase5` lessons log-line |
 | `task-start TASK` | `phase4.currentTask` |
 | `task-done TASK [--failed yes]` | `phase4.completedTasks` (or `failedTasks`), then the task's lessons log-line |
 | `carry` | R4 |
 | `end 8 [--merge-commit SHA]` | the terminal record, in the primary-path copy |
-| `terminal T --engine solo\|legacy [--reason R]` | R5 |
+| `terminal --terminal T --engine solo\|legacy\|exec [--reason R]` | R5 |
 
 A boundary the state already records is a no-op that reprints its lines and exits 0; it is
 checked before the gate, so a replayed `end 3` never meets the STOP. A gate check that

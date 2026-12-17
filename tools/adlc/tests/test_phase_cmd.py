@@ -153,7 +153,7 @@ def phase_run(wt, pp, clock, monkeypatch, tasks=("TASK-901", "TASK-902")):
         go("task-done", task, "--state", wt)
     for phase in (4, 5, 6, 7):
         go("end", str(phase), "--state", wt)
-    go("terminal", "pr-ready", "--state", wt, "--engine", "solo", "--reason", "")
+    go("terminal", "--terminal", "pr-ready", "--state", wt, "--engine", "solo", "--reason", "")
     return calls
 
 
@@ -295,7 +295,7 @@ def test_phase_seconds_unchanged(tmp_path, monkeypatch, runlog):
     runlog.unlink()
     phase_run(wt_b, pp_b, Clock(), monkeypatch)
     assert phase_cmd.main(["carry", "--state", wt_b]) == 0
-    assert phase_cmd.main(["terminal", "blocked", "--state", wt_b, "--engine", "solo",
+    assert phase_cmd.main(["terminal", "--terminal", "blocked", "--state", wt_b, "--engine", "solo",
                            "--reason", "other"]) == 0
     b = log_lines(runlog)[-1]
     assert a["phaseSeconds"] == b["phaseSeconds"]
@@ -324,7 +324,7 @@ def test_runs_installed_writers(tmp_path, monkeypatch):
     monkeypatch.setattr(phase_cmd, "_toolkit_root", lambda: str(fake))
     wt, pp = make_run(tmp_path / "run")
     assert phase_cmd.main(["end", "0", "--state", wt, "--run", "fresh"]) == 0
-    assert phase_cmd.main(["terminal", "blocked", "--state", wt, "--engine", "solo",
+    assert phase_cmd.main(["terminal", "--terminal", "blocked", "--state", wt, "--engine", "solo",
                            "--reason", "other"]) == 0
     lines = seen.read_text().splitlines()
     assert lines[0] == f"record-harness --state {pp} --toolkit-root {fake} --fresh"
@@ -342,8 +342,8 @@ def test_adlc_dispatches_phase():
 
 @pytest.mark.parametrize("argv", [
     ["end", "9", "--state", "x"], ["end", "1"], ["task-done", "T-1", "--state", "x"],
-    ["terminal", "done", "--state", "x", "--engine", "solo"],
-    ["terminal", "merged", "--state", "x"], ["end", "1", "--state", "x", "--bogus", "1"],
+    ["terminal", "--terminal", "done", "--state", "x", "--engine", "solo"],
+    ["terminal", "--terminal", "merged", "--state", "x"], ["end", "1", "--state", "x", "--bogus", "1"],
     ["start", "1", "--state", "x", "--engine", "workflow"],
     ["end", "2", "--state", "x", "--usage", "-"],
 ])
@@ -394,7 +394,7 @@ def test_eight_task_run_call_count(tmp_path, monkeypatch, runlog):
     # The Phase-8 close-out, after the merge, before and after /wrapup.
     monkeypatch.setattr(phase_cmd, "_iso_now", Clock(50))
     for argv in (("carry", "--state", wt), ("end", "8", "--state", wt, "--merge-commit", "abcdef1"),
-                 ("terminal", "merged", "--state", wt, "--engine", "solo")):
+                 ("terminal", "--terminal", "merged", "--state", wt, "--engine", "solo")):
         calls.append(argv)
         assert phase_cmd.main(list(argv)) == 0
     ends = [c for c in calls if c[0] == "end"]
@@ -407,3 +407,30 @@ def test_eight_task_run_call_count(tmp_path, monkeypatch, runlog):
     assert final["completed"] is True and final["completedPhases"] == list(range(9))
     assert final["phase4"]["completedTasks"] == tasks
     assert len(log_lines(runlog)) == 2  # pr-ready from phase_run's fixture, then merged
+
+
+@pytest.mark.parametrize("argv", [
+    ["terminal", "--state", "x", "--engine", "solo"],
+    ["end", "1", "--state", "x", "--terminal", "merged"],
+    ["end", "1", "--state", "x", "--engine", "exec"],
+    ["terminal", "--terminal", "blocked", "--state", "x", "--engine", "workflow"],
+])
+def test_terminal_option_usage_errors(argv):
+    assert phase_cmd.main(argv) == 2
+
+
+def test_end_0_on_a_lite_run_still_stamps(tmp_path):
+    """A lite run's lane read records Step 0 before the call: no gate field is written
+    again, and R1 still stamps the harness, as it did at Step 0 item 8."""
+    wt, pp = make_run(tmp_path)
+    data = load(wt)
+    data.update(currentPhase=4, completedPhases=[0, 1, 2, 3])
+    run_outcome.write_state(wt, data)
+    before = open(wt, "rb").read()
+    assert phase_cmd.main(["end", "0", "--state", wt, "--run", "fresh"]) == 0
+    assert open(wt, "rb").read() == before
+    assert "harness" in load(pp)
+    # A resume keeps the recorded stamp.
+    stamp = load(pp)["harness"]
+    assert phase_cmd.main(["end", "0", "--state", wt, "--run", "resume"]) == 0
+    assert load(pp)["harness"] == stamp
