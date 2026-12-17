@@ -1,7 +1,7 @@
 ---
 id: TASK-429
 title: "The sizing in the cost halt, the run-outcome innovate object and the innovation report"
-status: draft
+status: complete
 parent: REQ-749
 created: 2026-12-17
 updated: 2026-12-17

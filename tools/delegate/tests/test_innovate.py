@@ -300,7 +300,8 @@ def test_vocabularies_are_closed():
     assert I.BRIEF_FIELDS == ("fixedInterface", "openAxes", "criteria", "benchmarks", "stances")
     assert set(I.SEED_OPTIONAL) < set(I.SEED_KEYS)
     assert I.IN_FLIGHT_SECONDS == 7200
-    assert I.SUMMARY_KEYS == ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
+    assert I.SUMMARY_KEYS == ("run", "stances", "entries", "recommendation", "pick", "match", "outcome",
+                              "sizing", "proposedTeams", "confirmedTeams", "sizingAnswer")
 
 
 def test_exec_terminal_matches_sprint_exec():
@@ -1351,7 +1352,8 @@ def test_summary_strings_only(capsys, ctx):
     out = I.summary(_read_json(ctx["P"]))
     assert out == {"run": "r1", "stances": "minimal,ideal,invert",
                    "entries": "minimal:building;ideal:eliminated:build-failed;invert:building",
-                   "recommendation": "-", "pick": "-", "match": "-", "outcome": "in-progress"}
+                   "recommendation": "-", "pick": "-", "match": "-", "outcome": "in-progress",
+                   "sizing": "-", "proposedTeams": "-", "confirmedTeams": "3", "sizingAnswer": "-"}
     record = _record_of(ctx)
     record["entries"]["minimal"]["state"] = "winner"
     record["entries"]["invert"]["state"] = "runner-up"

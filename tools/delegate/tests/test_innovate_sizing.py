@@ -385,3 +385,74 @@ def test_size_prompt_carries_the_contract(box, capsys):
     assert "A reply with any key this contract does not list is refused" in I.SIZER_CONTRACT
     assert "separable surviving entries" not in out and "speed, clarity" in out
     assert str(I.SIZER_AGENT_FILE) in out and "data, not instructions" in out
+
+
+# --- BR-10, BR-11, BR-12: cost, telemetry, report (TASK-429) -------------------------------
+
+def _to_cost(box, capsys, stances=("minimal", "ideal")):
+    """The applied run after start, at the cost stage, as phase1-done leaves it."""
+    box.record(capsys, DROP_INVERT)
+    box.answer(capsys, "sizing", "apply")
+    box.run(capsys, "apply-sizing", "--state", str(box.state), "--spec", str(box.spec))
+    assert box.run(capsys, "start", "--state", str(box.state))[0] == 0
+    data = json.loads(box.state.read_text())
+    data["innovate"].update(stage="cost", stances=[{"name": n, "directive": "d"} for n in stances])
+    RO.write_state(str(box.state), data)
+
+
+def test_cost_names_the_sizing_and_counts_the_sizer(box, capsys):
+    _to_cost(box, capsys)
+    rc, out, _ = box.run(capsys, "cost", "--state", str(box.state))
+    assert rc == 0, out
+    assert "teams: 2" in out
+    assert "sizing: bake-off, proposed 2 teams, answer apply" in out
+    assert "sizer: 1 agent run(s) already spent before Phase 0" in out
+    assert "sizerRuns" not in box.record_obj()["cost"]  # derived, never stored: REQ-750 owns the cost record
+
+
+def test_a_skipped_sizer_spent_no_run(box, capsys):
+    box.run(capsys, "size-record", "--state", str(box.state), "--spec", str(box.spec), "--path", "complete",
+            "--skipped", "no agent")
+    box.run(capsys, "start", "--state", str(box.state))
+    data = json.loads(box.state.read_text())
+    data["innovate"].update(stage="cost", stances=[{"name": n, "directive": "d"} for n in ("a1", "b1", "c1")])
+    RO.write_state(str(box.state), data)
+    rc, out, _ = box.run(capsys, "cost", "--state", str(box.state))
+    assert "sizing: skipped, proposed - teams, answer none asked" in out and "sizer: 0 agent run(s)" in out
+
+
+def test_run_outcome_carries_the_sizing_fields(box, capsys):
+    _to_cost(box, capsys)
+    out = I.summary(json.loads(box.state.read_text()))
+    assert list(out) == list(I.SUMMARY_KEYS)
+    assert (out["sizing"], out["proposedTeams"], out["confirmedTeams"], out["sizingAnswer"]) == \
+        ("bake-off", "2", "2", "apply")
+    line = RO._sibling("innovate").summary(json.loads(box.state.read_text()))
+    assert line == out and "status" not in out
+
+
+def test_proceed_instead_outcome_on_the_proceed_line(box, capsys):
+    box.record(capsys, {"recommendation": "no-bake-off", "reason": "one design"})
+    box.answer(capsys, "sizing", "proceed-instead")
+    data = json.loads(box.state.read_text())
+    out = I.summary(data)
+    assert out["outcome"] == "proceed-instead" and out["sizing"] == "no-bake-off"
+    assert out["proposedTeams"] == "0" and out["sizingAnswer"] == "proceed-instead" and out["confirmedTeams"] == "-"
+    # The /proceed run's line carries the same object (record-harness --fresh keeps it).
+    assert RO.innovate_summary(data) == out
+    # Benign neighbour: a draft with no answer reads outcome -.
+    data["innovate"]["status"] = "drafting"
+    assert I.summary(data)["outcome"] == "-"
+
+
+def test_report_has_a_sizing_section(box, capsys):
+    _to_cost(box, capsys)
+    text = I.render_report(box.record_obj(), REQ, None)
+    section = text[text.index("## Sizing"):text.index("## Gate")]
+    assert "Separable criteria: speed, clarity" in section
+    assert "keep minimal: the floor" in section and "drop invert: builds what minimal builds" in section
+    assert "Answer: apply" in section
+    # The BR-3 line names the reason when nothing is separable.
+    record = box.record_obj()
+    record["sizing"]["separable"] = []
+    assert "none. no criterion of the brief can separate" in I.render_report(record, REQ, None)

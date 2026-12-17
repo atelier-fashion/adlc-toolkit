@@ -128,7 +128,7 @@ run-outcome line carries it (BR-11); `record-harness --fresh` never clears `inno
   owns both) and adds two lines after it: `sizing: <recommendation>, proposed <n> teams,
   answer <answer>` and `sizer: <n> agent run(s) already spent before Phase 0`, `n` the
   sizings recorded for this run's brief step. The skill puts both in the `cost` halt's
-  question (AC-10). `cost` records `sizerRuns` on `innovate.cost`.
+  question (AC-10). The count is derived from the record each time, never stored on `innovate.cost`.
 - **Report** (BR-12): `render_report` gains a `## Sizing` section between the outcome line
   and `## Gate`: the separable criteria (or the BR-3 line), the recommendation, each
   proposed stance with its action and reason (or the no-bake-off reason, or the skip's

@@ -233,7 +233,8 @@ IN_FLIGHT_SECONDS = 7200
 #: object is present; a test holds the two equal.
 EXEC_TERMINAL = ("merged", "rejected", "failed")
 #: The run-outcome object's keys, in order (ADR-10).
-SUMMARY_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", "outcome")
+SUMMARY_KEYS = ("run", "stances", "entries", "recommendation", "pick", "match", "outcome",
+                "sizing", "proposedTeams", "confirmedTeams", "sizingAnswer")
 #: The architecture's "State" shape of ``innovate.gate`` and ``innovate.entries[<stance>]``,
 #: the two objects ``innovate_gate.py`` also writes. It never imports this module, so a
 #: test holds every key either module reads or writes there to these (TASK-371).
@@ -1581,6 +1582,43 @@ def sizing_lines(sizing):
     return lines
 
 
+def sizer_runs(record):
+    """The sizer runs spent on the brief step of the record's current run (BR-10)."""
+    sizing = record.get("sizing")
+    if not isinstance(sizing, dict) or sizing.get("forRun") != record.get("run"):
+        return 0
+    rounds = [r for r in sizing.get("rounds") or [] if isinstance(r, dict)]
+    return sum(1 for r in rounds + [sizing] if r.get("ran") is True)
+
+
+def sizing_report(record):
+    """The innovation report's ``## Sizing`` section (BR-12)."""
+    sizing = record.get("sizing")
+    lines = ["## Sizing", ""]
+    if not isinstance(sizing, dict):
+        return lines + ["No sizing was recorded.", ""]
+    separable = [_cut(n, 80) for n in sizing.get("separable") or [] if isinstance(n, str)]
+    lines.append("- Separable criteria: %s" % (", ".join(separable) if separable else "none. " + BR3_LINE))
+    lines.append("- Recommendation: %s (round %s)" % (
+        sizing.get("recommendation") if sizing.get("recommendation") in SIZING_RECOMMENDATIONS else "-",
+        RO.as_int(sizing.get("round")) or 1))
+    if sizing.get("recommendation") == "bake-off":
+        for entry in sizing.get("stances") or []:
+            line = "  - %s %s: %s" % (entry.get("action") if entry.get("action") in SIZING_ACTIONS else "-",
+                                      _cut(entry.get("name"), 40), _cut(entry.get("reason"), SIZER_REASON_LIMIT))
+            if entry.get("action") == "add":
+                line += " Directive: %s" % _cut(entry.get("directive"), SIZER_DIRECTIVE_LIMIT)
+            lines.append(line)
+    elif sizing.get("recommendation") == "no-bake-off":
+        lines.append("  - Reason: %s" % _cut(sizing.get("reason"), SIZER_REASON_LIMIT))
+    else:
+        lines.append("  - Skipped: %s" % (_cut(sizing.get("problem"), 300) or "-"))
+    answer = sizing.get("answer")
+    lines.append("- Answer: %s" % (answer if answer in SIZING_ANSWERS else "none asked (the benign path)"
+                                   if sizing.get("recommendation") != "no-bake-off" else "-"))
+    return lines + [""]
+
+
 def _sizing_brief(spec_path):
     """``(text, brief)`` of a spec whose brief is complete, else a refusal."""
     try:
@@ -1739,6 +1777,7 @@ def cmd_size_record(args):
                              "limit (BR-9)")
         sizing = _new_sizing(record, digest, separable, brief,
                              reply["recommendation"] if reply else "skipped", for_run, done + 1)
+        sizing["ran"] = bool(args.input)  # an agent run spent, whatever its reply (BR-10)
         if reply is None:
             sizing["problem"] = _cut(problem, 300)
         elif reply["recommendation"] == "bake-off":
@@ -2107,7 +2146,9 @@ def cmd_cost(args):
         if (cost.get("teams"), cost.get("low"), cost.get("high")) != (teams, low, high):
             cost = {"teams": teams, "low": low, "high": high}
         record["cost"] = cost
+        result["sizerRuns"] = sizer_runs(record)
         result["cost"] = cost
+        result["sizing"] = record.get("sizing")
         result["stances"] = [s["name"] for s in record["stances"]]
 
     _update(args.state, mutate)
@@ -2117,6 +2158,13 @@ def cmd_cost(args):
     _out("cost: %d to %d agent runs (%d teams, each running Phases 2 to 4; the tester 1 to 3 times "
          "a round; one attack per surviving entry, 0 to %d; one comparator)" % (
              cost["low"], cost["high"], cost["teams"], cost["teams"]))
+    # REQ-749 BR-10: the sizing beside the team count, and the sizer's spent run(s).
+    sizing = result.get("sizing") if isinstance(result.get("sizing"), dict) else {}
+    _out("sizing: %s, proposed %s teams, answer %s" % (
+        sizing.get("recommendation") if sizing.get("recommendation") in SIZING_RECOMMENDATIONS else "not recorded",
+        sizing.get("proposedTeams") if _is_int(sizing.get("proposedTeams")) else "-",
+        sizing.get("answer") if sizing.get("answer") in SIZING_ANSWERS else "none asked"))
+    _out("sizer: %d agent run(s) already spent before Phase 0, beside the estimate above" % result["sizerRuns"])
     return EXIT_OK
 
 
@@ -3580,6 +3628,7 @@ def render_report(record, req, manifest):
             record.get("stopReason") if record.get("stopReason") in STOP_REASONS else "-"))
     else:
         lines.append("Outcome: not decided.")
+    lines += [""] + sizing_report(record)[:-1]
     gate = record.get("gate") if isinstance(record.get("gate"), dict) else {}
     lines += ["", "## Gate", ""]
     if gate:
@@ -3946,8 +3995,17 @@ def summary(state):
             out["pick"] = pick["stance"]
         if pick.get("match") in PICK_MATCHES:
             out["match"] = pick["match"]
-    if record["status"] in ("in-progress", "shipped", "stopped", "released"):
+    if record["status"] in ("in-progress", "shipped", "stopped", "released", "proceed-instead"):
         out["outcome"] = record["status"]
+    sizing = record.get("sizing") if isinstance(record.get("sizing"), dict) else {}
+    if sizing.get("recommendation") in SIZING_RECOMMENDATIONS:
+        out["sizing"] = sizing["recommendation"]
+    if _is_int(sizing.get("proposedTeams")):
+        out["proposedTeams"] = str(sizing["proposedTeams"])
+    if record.get("stances") and MIN_TEAMS <= len(record["stances"]) <= MAX_TEAMS:
+        out["confirmedTeams"] = str(len(record["stances"]))
+    if sizing.get("answer") in SIZING_ANSWERS:
+        out["sizingAnswer"] = sizing["answer"]
     return out
 
 
