@@ -113,21 +113,83 @@
       ]
     },
     {
-      "id": "proceed/phases-telemetry.md#1:65c98b85",
+      "id": "proceed/phases-state.md#1:7f32606c",
       "route": "runner",
       "placeholders": [
-        "mode",
+        "attempts",
+        "phase_number",
+        "run_state",
         "state"
       ],
-      "sources": [
-        "delegate-tools-path"
-      ],
       "reach": [
-        "$DELEGATE_TOOLS/emit-run-outcome.sh",
         "chmod",
         "dirname",
         "git",
-        "mkdir"
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#2:695b990f",
+      "route": "runner",
+      "placeholders": [
+        "phase_number",
+        "run_state"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#3:ce3053f4",
+      "route": "runner",
+      "placeholders": [
+        "run_state",
+        "task"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#4:4d88bfdc",
+      "route": "runner",
+      "placeholders": [
+        "failed",
+        "run_state",
+        "state",
+        "task"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-telemetry.md#1:c37156a0",
+      "route": "runner",
+      "placeholders": [
+        "run",
+        "run_state",
+        "state"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
       ]
     },
     {
@@ -155,22 +217,20 @@
       "reason": "the findings record is your own JSON, and the runner binds no here-document: carry the Phase-5 findings in your final report instead"
     },
     {
-      "id": "proceed/phases-telemetry.md#4:d132a642",
+      "id": "proceed/phases-telemetry.md#4:5ffc9934",
       "route": "runner",
       "placeholders": [
         "reason",
+        "run_state",
         "state",
         "terminal"
       ],
-      "sources": [
-        "delegate-tools-path"
-      ],
       "reach": [
-        "$DELEGATE_TOOLS/emit-run-outcome.sh",
         "chmod",
         "dirname",
         "git",
-        "mkdir"
+        "mkdir",
+        "python3"
       ]
     },
     {
@@ -253,23 +313,6 @@
       "placeholders": [
         "component",
         "spec",
-        "state",
-        "task",
-        "worktree"
-      ],
-      "sources": [
-        "lessons"
-      ],
-      "reach": [
-        "$adlc_ls_py",
-        "find",
-        "git"
-      ]
-    },
-    {
-      "id": "proceed/phase-4-implementation.md#2:e4ee3cd8",
-      "route": "runner",
-      "placeholders": [
         "state",
         "task",
         "worktree"
@@ -559,6 +602,10 @@
         "worktree"
       ],
       "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
         "python3"
       ]
     },

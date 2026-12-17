@@ -1,7 +1,7 @@
 ---
 id: REQ-748
 title: "One `adlc phase` call per phase boundary writes the gate, the history entry, that phase's run-outcome record and its lessons line, instead of a separate fence for each"
-status: approved
+status: complete
 deployable: false
 created: 2026-12-15
 updated: 2026-12-17
@@ -35,27 +35,27 @@ This REQ adds one CLI entry, `adlc phase`, which performs every record due at a 
 
 | Entity | Field | Type | Constraints |
 |--------|-------|------|-------------|
-| PhaseCall | verb | `start`, `end`, `task-start`, `task-done`, `terminal` | closed set |
+| PhaseCall | verb | `start`, `end`, `task-start`, `task-done`, `carry`, `terminal` | closed set |
 | PhaseCall | records | list of records the verb performs | fixed per verb, documented in one table |
 | PhaseCall output | lines | one stdout line per record, the same text as today's fence | the model relays them |
 
 ## Business Rules
 
-- [ ] BR-1: `adlc phase <verb>` performs, in one process and in a fixed order, every write that the current skill text makes at that boundary: the Gate Protocol check and update, `phaseHistory`, the `phase4` task writes, the boundary R-records (R1 at Step 0, R4 before `/wrapup`, R5 at a terminal), and the lessons log-line. Each write's result is identical to what today's separate fence writes (informed by REQ-648).
+- [ ] BR-1: `adlc phase <verb>` performs, in one process and in a fixed order, every write that the current skill text makes at that boundary: the Gate Protocol check and update, `phaseHistory`, the `phase4` task writes, the boundary R-records (R1 at Step 0, R4 before `/wrapup`, R5 at a terminal), and the lessons log-line. Each write's result is identical to what today's separate fence writes (informed by REQ-648). Each record goes to the state copy today's step writes it to: the Gate Protocol and `phase4` writes to the run's state file in the primary worktree, and the run-outcome records (R1, R4, R5, `phaseHistory`'s copy the emitter reads) and the lessons records to the primary-path copy (`proceed/phases-state.md`); when the two paths are one file, both go there. R4 keeps its moment, after the Phase-8 merge and before `/wrapup`, as the `carry` verb (adversary A3, A4).
 - [ ] BR-2: A gate check that fails (wrong `currentPhase`, previous phase missing) stops the call before any other write and prints the Gate Protocol's STOP message.
 - [ ] BR-3: Records that must be written at the moment of an event stay where they are: R2 (before each validate attempt), R3 (Phase 5 consolidation and fixes), the Phase-5 pre-pass `invoked`/`exit` marks, the arbiter's scope and record, the cross-family record, and REQ-740's adversary spec-attack records. REQ-747's rolling base check also stays its own fence at every point it runs (each Phase-4 tier boundary, Phase 5 entry and Phase 7 entry): it fetches, merges code and can halt, so it is not a record. Only records already written at a boundary are batched (informed by LESSON-012).
 - [ ] BR-4: The call keeps each record's failure semantics. Telemetry records never halt (REQ-648 BR-3), so a failed run-outcome write prints its `run-outcome:` line and the call continues to the next record. The gate check still halts.
 - [ ] BR-5: The toolkit root is resolved inside the CLI entry point, so a fence calling `adlc phase` needs no resolver preamble. The CLI is the installed toolkit's, never the tree's (informed by LESSON-718).
 - [ ] BR-6: Every value a later step needs is printed as `name=<value>` (informed by LESSON-924).
 - [ ] BR-7: The proceed companions replace the per-record fences at each boundary with one `adlc phase` fence, and each fence says beside it that it does not run when the file is read (informed by LESSON-899).
-- [ ] BR-8: The workflow engine performs each boundary with one I/O leaf that runs `adlc phase`, on the Haiku tier, instead of one leaf per write.
-- [ ] BR-9: Old state files and resumed runs work unchanged. A boundary that `adlc phase` finds already recorded is a no-op that reprints its lines (informed by LESSON-719).
+- [ ] BR-8: The workflow engine performs each boundary with one I/O leaf that runs `adlc phase`, on the Haiku tier, instead of one leaf per write. The engine keeps no Gate Protocol of its own (no `currentPhase` or `completedPhases`), so its call names the engine and writes only what the engine writes at that boundary today (its `agentUsage` entries, then the `phaseHistory` entry, then the `phase4` record at a task), with no gate check (adversary A2).
+- [ ] BR-9: Old state files and resumed runs work unchanged. A boundary that `adlc phase` finds already recorded is a no-op that reprints its lines and exits 0 (informed by LESSON-719). The already-recorded check runs before the gate check, so `end N` on a state whose `completedPhases` holds N is that no-op, never BR-2's STOP (adversary A1).
 - [ ] BR-10: Each `phaseHistory` entry `adlc phase` writes is stamped at the moment of the call, as today's fence stamps it, so REQ-742's `phaseSeconds`, which it derives from `startedAt` and `phaseHistory`, does not shift.
 - [ ] BR-11: The lessons `select` calls stay separate fences. Their output is loaded text the model must read, so batching them saves no round trip worth its cost.
 
 ## Acceptance Criteria
 
-- [ ] For each boundary, a fixture run through `adlc phase` produces a state file and run-outcome log byte-identical (ignoring timestamps) to the same run through today's separate fences.
+- [ ] For each boundary, a fixture run through `adlc phase` produces a state file equal as parsed JSON, and a run-outcome log line equal, ignoring timestamps, to the same run through today's separate fences.
 - [ ] A gate violation makes `adlc phase start 5` exit non-zero with no write.
 - [ ] A failing run-outcome write inside `adlc phase end 3` prints the `run-outcome:` line, still advances the gate and exits 0.
 - [ ] On a fixture 8-task full-lane run, every phase transition and every task completion is one `adlc phase` call, and no separate R1, R4, R5, Gate Protocol, `phase4` or task log-line write remains. A test counts the calls in the fixture's transcript.

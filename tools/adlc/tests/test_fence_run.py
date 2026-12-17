@@ -49,6 +49,8 @@ SAMPLES = {
     # REQ-745: the panel route.
     "touched_repos": "1", "candidate_dim": "security", "rerouted_agent": "security-auditor",
     "base_ref": "origin/main",
+    # REQ-748: the boundary call.
+    "phase_number": "3", "run": "fresh", "run_state": "{cwd}/run-state.json", "attempts": "", "failed": "",
 }
 FILE_SAMPLES = {"NEW_BODY": "A body.\n", "lane_escalated": "a reason", "MAPPER_PATHS": "a/b.py\n"}
 HOSTILE = ("$(touch {s})", "`touch {s}`", "x;touch {s}", "x\ntouch {s}", "--force", "main",

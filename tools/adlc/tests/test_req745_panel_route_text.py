@@ -90,7 +90,7 @@ def test_pr_section_in_phase6():
     text = _read(REL)
     assert "pr-section --state '<state>'" in text
     skill = _read("proceed/SKILL.md")
-    assert "and the panel route's (`proceed/phases-panel-route.md` \"Phase 6\")" in skill
+    assert "So must the panel route's `check` (`proceed/phases-panel-route.md` \"Phase 6\")" in skill
 
 
 def test_lite_cross_family_arbiter_untouched():

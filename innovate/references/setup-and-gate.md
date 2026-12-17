@@ -352,8 +352,10 @@ command python3 -E "$ADLC_TOOLKIT_ROOT/tools/delegate/innovate.py" cost --state 
 
 It prints `stances:`, `teams:`, the `cost:` line in agent runs, then the `sizing:` line
 (the sizing's recommendation, its proposed team count and the operator's answer) and the
-`sizer:` line (the sizer's runs already spent). Show all five, so a team count the sizer
-advised against is seen before any team starts, then ask the `cost` halt with them:
+`sizer:` line (the sizer's runs already spent). The estimate counts the comparator only when
+the brief has a `review:` criterion: code ranks every other criterion (REQ-750). Show all
+five, so a team count the sizer advised against is seen before any team starts, then ask
+the `cost` halt with them:
 
 ```sh
 ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d "$HOME/.claude/skills/partials" ] || ADLC_TOOLKIT_ROOT="$HOME/.claude/skills"; [ -n "$ADLC_TOOLKIT_ROOT" ] || ADLC_TOOLKIT_ROOT=$(cat "$HOME/.claude/adlc/plugin-root" 2>/dev/null); export ADLC_TOOLKIT_ROOT="${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}"

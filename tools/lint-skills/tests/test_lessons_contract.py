@@ -44,7 +44,10 @@ def test_phase4_computes_task_set_before_dispatch():
     text = _read("proceed/phase-4-implementation.md")
     assert text.index("adlc_lessons select --set task") < text.index("**Main conversation mode**")
     assert "**the task's LessonSet loaded text**" in text
-    assert "adlc_lessons log-line" in text and "(stale: N lessons newer than this set)" in text
+    # REQ-748: the task's lessons line is printed by its `task-done` boundary call, which runs
+    # the same `lessons.py log-line` engine, not by a fence of its own.
+    assert "the line its `task-done` call printed" in text
+    assert "(stale: N lessons newer than this set)" in text
     assert "Compute each task's LessonSet before implementing it" in text  # subagent mode too
     assert "BR-1a" in _read("proceed/SKILL.md")
 

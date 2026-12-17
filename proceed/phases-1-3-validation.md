@@ -21,7 +21,7 @@ See `proceed/phases-lite.md`.
 
 ### Phase 1: Validate the Requirement Spec
 
-**Gate**: `currentPhase` must be `1`. After completion: append `1`, set `currentPhase=2`.
+**Gate**: `currentPhase` must be `1`. After completion: append `1`, set `currentPhase=2`, in one `adlc phase end 1` call (`proceed/phases-state.md` "The boundary call").
 
 **Goal**: Ensure the requirement is complete and well-formed before designing architecture.
 
@@ -35,7 +35,7 @@ See `proceed/phases-lite.md`.
 
 ### Phase 2: Architect & Break Into Tasks
 
-**Gate**: `currentPhase` must be `2`. After completion: append `2`, set `currentPhase=3`.
+**Gate**: `currentPhase` must be `2`. After completion: append `2`, set `currentPhase=3`, in one `adlc phase end 2` call (`proceed/phases-state.md` "The boundary call").
 
 **Goal**: Design the technical approach and create implementation tasks.
 
@@ -65,7 +65,7 @@ See `proceed/phases-lite.md`.
 
 ### Phase 3: Validate Architecture & Tasks
 
-**Gate**: `currentPhase` must be `3`. After completion: append `3`, set `currentPhase=4`.
+**Gate**: `currentPhase` must be `3`. After completion: append `3`, set `currentPhase=4`, in one `adlc phase end 3` call (`proceed/phases-state.md` "The boundary call").
 
 **Goal**: Ensure the architecture and task breakdown are solid before implementation.
 
