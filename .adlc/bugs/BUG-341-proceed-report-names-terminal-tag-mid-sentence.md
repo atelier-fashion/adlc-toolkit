@@ -12,11 +12,7 @@ concerns: ["terminal-state-contract", "release-gate"]
 tags: [proceed, terminal-tag, pr-ready, plugin-sandbox, quickstart-e2e, release-gate]
 introduced_by: []
 attribution: none
-regression_tests:
-  - tools/lint-skills/tests/test_report_opening_text.py::test_bug341_proceed_names_the_bare_tag_as_the_reports_first_line
-  - tools/launch/tests/test_quickstart_check.py::test_bug341_a_tag_in_backticks_or_after_terminal_state_opens_its_line
-  - tools/launch/tests/test_quickstart_check.py::test_bug341_report_opening_names_the_last_reports_first_line
-  - tools/launch/tests/test_quickstart_e2e.py::test_bug341_an_untagged_report_fails_naming_its_opening_and_is_not_merged
+regression_tests: ["tools/lint-skills/tests/test_report_opening_text.py::test_bug341_proceed_names_the_bare_tag_as_the_reports_first_line", "tools/launch/tests/test_quickstart_check.py::test_bug341_a_tag_in_backticks_or_after_terminal_state_opens_its_line", "tools/launch/tests/test_quickstart_check.py::test_bug341_report_opening_names_the_last_reports_first_line", "tools/launch/tests/test_quickstart_e2e.py::test_bug341_an_untagged_report_fails_naming_its_opening_and_is_not_merged"]
 regression_waiver: ""
 ---
 

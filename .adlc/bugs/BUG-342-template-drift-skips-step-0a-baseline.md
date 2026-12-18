@@ -12,8 +12,7 @@ concerns: ["baseline", "release-gate", "model-compliance"]
 tags: [template-drift, step-0a, baseline, plugin-route, plugin-sandbox]
 introduced_by: []
 attribution: none
-regression_tests:
-  - tools/lint-skills/tests/test_report_opening_text.py::test_bug342_template_drift_runs_step_0a_next_and_opens_its_report_with_the_baseline
+regression_tests: ["tools/lint-skills/tests/test_report_opening_text.py::test_bug342_template_drift_runs_step_0a_next_and_opens_its_report_with_the_baseline"]
 regression_waiver: ""
 ---
 

@@ -328,6 +328,9 @@ TABLE = (
     row("test_baseline.py", ("agents/task-implementer.md", "proceed/phases-state.md"), "runner",
         "targeted mode and the full-suite gate are the two fences of `proceed/phases-tests.md`, "
         "which run the installed engine (REQ-743)"),
+    row("task_lint.py", ("proceed/SKILL.md",), "runner",
+        "the tier check after each Phase-4 tier is a fence of "
+        "`proceed/phase-4-implementation.md`, which runs the installed engine (REQ-746)"),
     row("cross_family.py", ("proceed/SKILL.md", "proceed/phases-6-8-ship.md"), "runner",
         "the cross-family checks are fences of `proceed/phases-cross-family.md`"),
     row("gh", ("proceed/SKILL.md",), "named", "a prohibition: every PR operation is a fence",
