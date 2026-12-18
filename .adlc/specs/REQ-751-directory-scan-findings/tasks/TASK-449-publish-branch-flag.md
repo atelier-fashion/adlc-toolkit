@@ -1,7 +1,7 @@
 ---
 id: TASK-449
 title: "publish.sh publishes a build to a named branch for portal probes"
-status: draft
+status: complete
 parent: REQ-751
 created: 2026-12-18
 updated: 2026-12-18

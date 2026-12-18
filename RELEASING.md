@@ -178,6 +178,10 @@ Do these in order. `X.Y.Z` is the new version throughout.
    sh tools/plugin-dist/publish.sh vX.Y.Z --push              # one new commit on `plugin`
    ```
 
+   To try a change in the portal without moving `plugin`, publish it to a scratch
+   branch with `--branch plugin-probe --push`, point the draft submission's
+   **Branch or tag** at `plugin-probe`, and set it back to `plugin` when done.
+
    Then go to [claude.ai/directory/manage](https://claude.ai/directory/manage). The
    portal needs a **paid claude.ai plan**. The first release files a new submission
    for the `adlc` plugin from `atelier-fashion/adlc-toolkit`, with **Branch or tag**
