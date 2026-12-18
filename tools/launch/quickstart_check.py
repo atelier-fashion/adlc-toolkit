@@ -85,7 +85,11 @@ _REQ_DIR_RE = re.compile(r"^(REQ-[0-9]+)(?:-|$)")
 _LANE_RE = re.compile(r"^lane:[ \t]*(\"[^\"]*\"|'[^']*'|[^\s#]*)[ \t]*(?:#.*)?$")
 _ESCALATED_RE = re.compile(r"^%s[ \t]*:" % LANE_ESCALATED)
 _NO_ENTRY_RE = re.compile(r"^[ \t]*(?:[-*>][ \t]+)?`?" + re.escape(NO_ENTRY))
-_TERMINAL_RE = re.compile(r"^[*_]*(%s)(?![A-Za-z0-9-])" % "|".join(TERMINAL_TAGS))
+# The tag opens its line: bare, bold or in backticks, or after ``Terminal state:``, the
+# first line ``agents/pipeline-runner.md`` asks for. A tag inside a sentence is no tag
+# (BUG-341).
+_TERMINAL_RE = re.compile(r"^[*_`]*(?:Terminal state:\s*[*_`]*)?(%s)(?![A-Za-z0-9-])"
+                          % "|".join(TERMINAL_TAGS))
 _EXCERPT = 160
 
 
@@ -320,6 +324,21 @@ def terminal_tag(transcript):
             if match:
                 found = match.group(1)
     return found
+
+
+def report_opening(transcript):
+    """The first non-blank line of the last result event's text, cut to a readable
+    length: what a failure names when :func:`terminal_tag` finds no tag (BUG-341)."""
+    last = ""
+    for raw in (transcript or "").splitlines():
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(event, dict) and event.get("type") == "result"
+                and isinstance(event.get("result"), str)):
+            last = event["result"]
+    return _excerpt(last)
 
 
 def no_entry_line(text):

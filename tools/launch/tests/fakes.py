@@ -43,8 +43,9 @@ NO_ENTRY_PLACES = ("result", "assistant", "earlier-step")
 #: the last a ``sleep`` it started, in its group.
 HANG_PID = "hang.pid"
 #: How ``/adlc:proceed`` may stop with its PR open, its merge left to a person (BUG-323):
-#: the tag its final report leads with.
-STOPS = ("pr-ready", "blocked")
+#: the tag its final report leads with, or ``untagged``: a report that names ``pr-ready``
+#: only inside a sentence, as the 2026-12-18 gate run's did (BUG-341).
+STOPS = ("pr-ready", "blocked", "untagged")
 #: What the operator's ``/adlc:wrapup`` leaves: a lesson pushed on its open close-out
 #: branch, or the ``NO_ENTRY:`` line.
 WRAPUPS = ("branch-lesson", "no-entry")
@@ -235,6 +236,10 @@ def act(prompt, first, resumed):
         if CONFIG.get("stop"):
             number = record_pr(branch, "OPEN")
             lose_origin("proceed")
+            if CONFIG["stop"] == "untagged":
+                return ("%s is built and PR #%d is ready for review, but it isn't merged. The "
+                        "harness refused the merge command, so the run ends as `pr-ready`."
+                        % (req, number)), True
             return ("The pipeline ran.\n\n**%s** - PR #%d from %s is open; the merge is "
                     "yours, then /adlc:wrapup %s." % (CONFIG["stop"], number, branch, req)), True
         if not omitted("pr-merged"):

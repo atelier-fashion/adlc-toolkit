@@ -347,6 +347,22 @@ consumer project until you re-run `/init` (`/adlc:init` on the plugin install):
   guard correctly did not make. The fixtures now live under a directory that resolves
   outside `/tmp`, `/var/folders` and `$TMPDIR`, and the cases are skipped with a reason
   when none exists.
+- **BUG-341:** `/adlc:proceed`'s final report opens with its terminal tag alone on the
+  first line (`**pr-ready**`). `proceed/SKILL.md` asked only for a tagged claim while
+  `phases-6-8-ship.md` asked the report to lead with it, and the 6.1.0 gate run's report
+  named `pr-ready` inside a sentence, which `/sprint` treats as untagged and the gate read
+  as no tag. Both files now say what the first line is. The release gates also read a tag
+  in backticks or after `Terminal state:`, and when they read none they quote the
+  report's first line.
+- **BUG-342:** `/adlc:template-drift` runs Step 0a's baseline fence before it compares
+  anything, and its report opens with that baseline. A plugin-route run in the 6.1.0 gate
+  compared with a loop of its own and reported no baseline. The context fence now names
+  Step 0a as the next call, and Step 5 says a report without the `baseline:` line has
+  skipped it.
+- **BUG-343:** `plugin-sandbox.sh` no longer cuts the Python suite off at 30 minutes. At
+  6.1.0 the suite runs for hours, so `suite_pytest` always failed at exit 124. The new
+  `--suite-timeout-min` (default 360) caps each suite, and a suite still running at the
+  cap says so.
 - **REQ-745 follow-up:** the full-suite gate's six new failures from REQ-745 are fixed.
   The dataset classifier did not know a spec folder's `replay.md`, so the dataset export
   refused; it is now a named exclusion, kept as evidence like the adversary report.

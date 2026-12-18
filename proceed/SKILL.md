@@ -470,8 +470,10 @@ appended to `completedPhases`, a phase-8 `phaseHistory` entry, and
 `pr-ready`, after the Step 8c note). **Topology decides who merges, not whether the
 close-out runs** — a single-repo REQ owes the same close-out as a cross-repo
 one (BUG-193). Terminal claim MUST be tagged exactly one of
-`{merged, pr-ready, blocked, failed}` — untagged claims are a protocol
-violation `/sprint` rejects. On `pr-ready`, record in `notes` who owns the
+`{merged, pr-ready, blocked, failed}`, and the tag is the report's **first line,
+alone**: `**pr-ready**`, with the explanation from the next line on (BUG-341). A
+tag named inside a sentence ("so the run ends as `pr-ready`") is untagged:
+a protocol violation `/sprint` rejects, and a release gate reads no tag. On `pr-ready`, record in `notes` who owns the
 merge and the close-out. Merge conflicts are legitimate halt #3. **Lite
 lane:** re-run the lane check immediately before the pre-merge trial-merge gate.
 

@@ -55,9 +55,16 @@ pwd
 echo '--- Toolkit templates'
 echo "ToolkitRoot: $ADLC_TOOLKIT_ROOT"
 ls "$ADLC_TOOLKIT_ROOT/templates/" 2>/dev/null || echo "Toolkit templates not found at $ADLC_TOOLKIT_ROOT/templates/"
+echo "--- Next: run Step 0a's baseline fence as written, before any other command; the report opens with the baseline it prints"
 ```
 
 The fence names ToolkitRoot, the running install's toolkit directory (the plugin's cache copy on the plugin route, the clone behind the skills symlink on the symlink route), and lists its templates. It reads the toolkit from a fence because a preamble line cannot read under the plugin root, which is not an allowed working directory, and one that uses a `$VAR` is refused under `claude -p`, which silently drops the whole skill (REQ-669 `verification.md` N1, N2).
+
+Your next Bash call is **Step 0a's fence, run as written**, before you list, compare or
+read anything else. Every verdict below is measured against the baseline it prints, and
+the report opens with that line (Step 5). A comparison loop of your own in its place
+measures against a root nobody checked: on 2026-12-18 a plugin-route run did exactly that
+and reported without any baseline (BUG-342).
 
 The steps below name toolkit files as `$ADLC_TOOLKIT_ROOT/<path>`. Bash calls share no shell state, so a command you run that reads one starts with the same root line, or uses the absolute ToolkitRoot path this fence printed. A command you **propose to the user** always uses that absolute path, written out where Step 5 and Step 6 show `<ToolkitRoot>`: `$ADLC_TOOLKIT_ROOT` is not set in the user's shell.
 
@@ -421,6 +428,8 @@ For each drifted template, **read both full versions** (not just the diff) and m
 When in doubt, classify as "needs human review" — do not silently reconcile.
 
 ### Step 5: Produce the Drift Report
+
+The report's first line under its title is the Step 0a `baseline:` line, exactly as the fence printed it (on the symlink route, the checkout's branch and commit). No `baseline:` line in this run's tool output means Step 0a did not run: run it now, before you report anything (BUG-342).
 
 Read `template-drift/references/drift-report.md` and follow it before you continue. It holds the report's shape: the summary covering all seven surfaces, the per-branch tables with their verdicts, and the per-file sections. Nothing in this file replaces it.
 

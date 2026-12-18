@@ -269,6 +269,17 @@ def test_a_pr_left_open_by_another_stop_fails_naming_it_and_is_not_merged(tmp_pa
     assert not [a for a in turns(world.claude()) if a[1].startswith("/adlc:wrapup")]
 
 
+def test_bug341_an_untagged_report_fails_naming_its_opening_and_is_not_merged(tmp_path):
+    """BUG-341: a report that names pr-ready only inside a sentence carries no tag. The
+    gate does not act as the operator on it, and the reason quotes how the report opens."""
+    world = World(tmp_path, stop="untagged")
+    done = world.full()
+    assert done.returncode == 1, world.output
+    assert statuses(done.stdout)[qc.PR_MERGED] == "FAIL"
+    assert "terminal: none; the report opens: 'REQ-001 is built and PR #1 is ready" in done.stdout
+    assert not [c for c in world.gh() if c["argv"][:2] == ["pr", "merge"]]
+
+
 def test_an_escalation_merged_to_origin_main_fails_lite_req(tmp_path):
     """/adlc:proceed escalated the REQ: origin/main's spec says full, the checkout's lite."""
     world = World(tmp_path, escalate=True)

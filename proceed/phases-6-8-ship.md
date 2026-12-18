@@ -190,7 +190,7 @@ Do all the steps below **for every touched repo's PR**:
 
 **Goal**: Merge, deploy, capture knowledge, and close out the feature.
 
-**Completion claim** (terminal state contract): the run's final report MUST lead with **exactly one** tag from `{merged, pr-ready, blocked, failed}`:
+**Completion claim** (terminal state contract): the run's final report MUST lead with **exactly one** tag from `{merged, pr-ready, blocked, failed}`. Its first line is the tag alone, in bold (`**merged**`, `**pr-ready**`, `**blocked**` or `**failed**`), and the explanation starts on the next line. A tag named only inside a sentence is no tag (BUG-341):
 
 | Tag | Required preconditions |
 |---|---|

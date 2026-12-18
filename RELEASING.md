@@ -38,7 +38,9 @@ Do these in order. `X.Y.Z` is the new version throughout.
    nothing failed but some checks were skipped: the run is incomplete and does not clear
    this gate. An offline run cannot exit 0, because its model and GitHub checks skip.
    Exit 1 is a failure. Those checks need network, `gh` auth and model calls, so the
-   script is not part of the default test run. Run it with model access and a throwaway
+   script is not part of the default test run. Plan for a run of several hours: its
+   symlink-only case runs the whole Python suite, capped by `--suite-timeout-min`
+   (default 360, BUG-343). Run it with model access and a throwaway
    repo whose name contains `e2e`, then delete the repo. A throwaway repo serves one run:
    the gate refuses one that already holds an earlier run's `.adlc/` scaffold, so a re-run
    needs a new repo:
