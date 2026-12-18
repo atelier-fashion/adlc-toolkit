@@ -2846,7 +2846,14 @@ def test_temp_dir_passes_tmp_and_the_per_user_temp(monkeypatch):
         assert tmp == "/private/tmp"
         user_temp = subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"],
                                             universal_newlines=True).strip()
-        assert ea.temp_dir({"TMPDIR": user_temp}) == os.path.realpath(user_temp)
+        real_temp = os.path.realpath(user_temp)
+        if os.path.realpath(TOOLKIT).startswith(real_temp + os.sep):
+            # A checkout inside the per-user temp directory, as plugin-sandbox.sh makes one:
+            # the directory holds the toolkit root, and temp_dir refuses it by name.
+            with pytest.raises(ea.ExecRefused, match="toolkit root"):
+                ea.temp_dir({"TMPDIR": user_temp})
+            return
+        assert ea.temp_dir({"TMPDIR": user_temp}) == real_temp
         assert ea.temp_dir({"TMPDIR": user_temp}).startswith("/private/var/folders/")
 
 

@@ -1117,6 +1117,11 @@ def test_pipeline_owned_files_are_not_dirty(tmp_path, capsys):
         dirty = Repo(tmp_path, {}, name="d%d" % i).change(edit_guide())
         dirty.state = dirty.root / spec / "pipeline-state.json"
         write(dirty.root, spec + "pipeline-state.json", "{}")
+        if (dirty.root / rel).exists():
+            # A case-insensitive file system (macOS's default) has no second file by this
+            # name: writing it would overwrite the state file itself.
+            assert rel.lower() == (spec + "pipeline-state.json").lower(), rel
+            continue
         write(dirty.root, rel, "x\n")
         skipped, _, out = route(dirty, capsys)
         assert skipped == {} and pr.DIRTY_REASON in out.err, rel
