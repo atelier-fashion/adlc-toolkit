@@ -129,9 +129,9 @@ Code renders the deny tier as a prompt. Copilot's printed line renders it as a
 hard deny, so on that harness the merge fence is refused, and that is the
 intended path, not an error to work around.
 
-When the harness refuses a merge fence, do not retry it in another spelling
-(`gh pr merge`, `gh api`, a script, an `eval`). Print the exact command for the
-operator to run from their own shell, with the fence's own arguments:
+When the harness refuses a merge fence, do not retry it in another spelling: not
+through `gh` directly, a script, or a string run as code. Print the exact command for
+the operator to run from their own shell, with the fence's own arguments:
 
 ```
 gh pr merge <prUrl> --squash --delete-branch

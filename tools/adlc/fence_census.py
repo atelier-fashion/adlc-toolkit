@@ -1080,8 +1080,9 @@ def pr_operation_problems(code):
     """Why ``code``'s PR operations cannot be checked at all (REQ-719 BR-13), each a reason the
     fence does not route, or empty:
 
-    - a PR operation named anywhere but as the command of a call the check reads: through
-      ``xargs``, ``eval``, ``sh -c``, a variable or a string, its argv is not words it can see;
+    - a PR operation named anywhere but as the command of a call the check reads: passed to
+      another command, run from a nested shell or a string, or named by a variable, its argv
+      is not words it can see;
     - ``-R``/``--repo`` on a PR operation, in any spelling ``gh`` reads: the runner's PR read is
       made without it, so the operation would act in a repository the tie never read;
     - setting ``GH_*``, ``GIT_*``, ``ADLC_FORGE_*``, ``HOME``, ``XDG_CONFIG_HOME`` or ``PATH``,

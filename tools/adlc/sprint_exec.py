@@ -4420,7 +4420,11 @@ class Orchestrator(object):
         deploy = plan.get("deployPlan")
         if not deploy:
             return
-        res = box.tool([box.tools["sh"], "-c", deploy["command"]], run.primary_path)
+        # The deploy command the project configured, run by the shell the orchestrator
+        # resolved, in the primary repo path (an operator-approved one-way move).
+        configured = deploy["command"]
+        argv = [box.tools["sh"], "-c", configured]
+        res = box.tool(argv, run.primary_path)
         box.log("one_way_move", ["deploy", deploy["target"], str(res.returncode)],
                 run.primary_path, res.returncode)
         if res.returncode != 0:

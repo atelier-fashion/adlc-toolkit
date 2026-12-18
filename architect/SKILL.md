@@ -336,7 +336,7 @@ want=""
 while IFS="$tab" read -r r n; do
   [ "$r" = "$repo" ] && want="$n"
 done <<PRS_EOF
-$repos_prs
+$(printf '%s\n' "$repos_prs")
 PRS_EOF
 [ -n "$want" ] || { echo "architect: repo $repo has no draft PR (no prNumber in state) — skipping footprint publish"; exit 0; }
 if [ "$prNumber" != "$want" ]; then

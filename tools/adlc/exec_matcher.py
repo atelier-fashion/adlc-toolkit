@@ -388,7 +388,8 @@ def admits(policy, cmd):
 
 def opener_allows(policy):
     """Allow rules that open every line or run their arguments: a first-token wildcard, an
-    opener (``if``, ``sh``, ``.``, ``source``, ``eval``, ``python*``, …) (BR-7), or an env
+    opener (a shell keyword, a shell or interpreter, or a builtin that runs its arguments as
+    code; ``harness_adapter.FORBIDDEN_FIRST_TOKENS`` holds the list) (BR-7), or an env
     assignment (``NAME=…``, REQ-662 BR-3)."""
     policy = Policy.of(policy)
     bad = []
