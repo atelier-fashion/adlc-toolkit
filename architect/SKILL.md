@@ -267,7 +267,7 @@ ADLC_TOOLKIT_ROOT="${CLAUDE_PLUGIN_ROOT}"; [ -n "$ADLC_TOOLKIT_ROOT" ] || [ ! -d
 if [ -f .adlc/partials/forge.sh ]; then . .adlc/partials/forge.sh; else . "$ADLC_TOOLKIT_ROOT/partials/forge.sh"; fi
 
 # Scope to THIS REQ's spec dir. $REQ is the REQ id (e.g. REQ-484) the skill is operating on.
-# When $REQ is set, ONLY its own spec dir is consulted: a REQ with no pipeline-state.json is a
+# When $REQ is non-empty, ONLY its own spec dir is consulted: a REQ with no pipeline-state.json is a
 # standalone /architect run and skips here. It must NOT fall through to the any-REQ search below —
 # that resolved a standalone REQ-611 run to REQ-544's state and would have published REQ-611's
 # footprint into REQ-544's draft PR. The any-REQ fallback (the lone pipeline-state.json) is
