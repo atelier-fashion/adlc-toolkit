@@ -93,7 +93,7 @@ Before proceeding, verify that `.adlc/context/architecture.md` and `.adlc/contex
 1. Create `.adlc/specs/REQ-xxx-*/tasks/` directory
 2. Determine the next TASK ID by checking existing tasks across ALL specs (not just this one)
 3. **Detect repository mode**: check whether `.adlc/config.yml` exists in the primary repo and declares a `repos:` block with more than one entry.
-   - **Single-repo mode** (no config or single entry): set `repo:` on each task to the primary repo id (or omit — `/proceed` will backfill). Files listed under "Files to Create/Modify" all live in the primary repo.
+   - **Single-repo mode** (no config, or a config with one entry): give each task the primary repo id as its `repo:` (or omit — `/proceed` will backfill). Files listed under "Files to Create/Modify" all live in the primary repo.
    - **Cross-repo mode** (config has siblings): **every task MUST declare a `repo:` field** naming one of the ids under `repos:`. Group files by repo — a single task should not modify files in multiple repos. If a piece of work spans repos (e.g., an API contract change requires matching backend and frontend edits), split it into at least two tasks with an explicit dependency between them.
 4. Create `TASK-xxx-description.md` for each task using the template from `.adlc/templates/task-template.md`
 5. Each task must specify:

@@ -1,6 +1,6 @@
 ---
 name: innovate
-description: Competing-teams bake-off for one REQ: a gate suite written first, two to four teams building the spec in parallel under different stances, code-checked elimination, an adversary attack and a cited scorecard, then the operator picks the winner, which continues at /proceed Phase 5. Use when the user says "innovate", "bake-off" or "competing designs", or wants several designs of one REQ built and compared.
+description: Competing-teams bake-off for one REQ — a gate suite written first, two to four teams building the spec in parallel under different stances, code-checked elimination, an adversary attack and a cited scorecard, then the operator picks the winner, which continues at /proceed Phase 5. Use when the user says "innovate", "bake-off" or "competing designs", or wants several designs of one REQ built and compared.
 argument-hint: REQ-xxx ID, or REQ-xxx --release to clear a stopped bake-off
 ---
 
