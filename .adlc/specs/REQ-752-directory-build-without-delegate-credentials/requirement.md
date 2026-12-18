@@ -1,7 +1,7 @@
 ---
 id: REQ-752
 title: "The Claude directory build carries no code that sends a credential from the user's machine to a model endpoint; delegation stays on the symlink route"
-status: draft
+status: approved
 deployable: true
 created: 2026-12-18
 updated: 2026-12-18
@@ -40,7 +40,7 @@ The maintainer has decided that the directory build leaves delegation out. This 
 - [ ] BR-3: The helpers skills call whether or not delegation is on keep working in the directory build. These include skill-flag creation, telemetry emit and run-outcome recording. Their telemetry records report delegation as unavailable, not as a failure or a ghost skip.
 - [ ] BR-4: No file in the directory build tells the user to set a delegate API key, including the comment in the machine config the SessionStart hook scaffolds, which today says to "provide an API key per the provider you choose", names a delegate provider's API host, or documents a delegate configuration. Where a user-facing document mentions delegation, the directory build says it is a feature of the symlink install and links to the repository for it.
 - [ ] BR-5: Nothing changes on the symlink route and on main, which the self-hosted marketplace install reads. Delegation, its configuration precedence and its privacy defaults work as they do today there.
-- [ ] BR-6: `tools/plugin-dist/build.py --check` fails a directory build that contains any delegate key name from the System Model, a delegate provider host, or a file the delegate exclusion removed. Each guard has a test that fails when the excluded text is put back (informed by LESSON-949).
+- [ ] BR-6: The plugin build's check fails a directory build that contains a delegate provider host (such as `api.moonshot.ai`), a file the delegate exclusion removed or a reference to one, or a delegate key name in a file that also names a remote host. A key name in a file with no host, such as the gate and redaction code that exists to recognize those names, does not fail it (amended at architecture, ADR-4: the portal's credential rule pairs a host with a credential in one file). Each guard has a test that fails when the excluded text is put back (informed by LESSON-949).
 - [ ] BR-7: The SessionStart hook in the directory build still scaffolds a machine config with delegation off. That config can't turn on a path the build doesn't have: a user who sets `delegate.enabled: true` gets the existing unavailable fallback, and no key is read.
 - [ ] BR-8: The directory install departs from REQ-669 BR-20 ("a directory install works as well as a marketplace install") in exactly one way: it has no delegation. A marketplace install whose user ran `install.sh --with-delegation` can delegate, and a directory install can't. This difference is stated in the README's install section and in `RELEASING.md` step 8, and nothing else differs between the two installs.
 - [ ] BR-9: A portal re-validation of a `plugin` branch built from the merged change shows no credential finding on any delegate file, and no cross-surface credential finding that names a delegate surface.
