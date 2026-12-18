@@ -1,0 +1,1491 @@
+{
+  "comment": "REQ-682 exec fence census. Regenerate with `python3 tools/adlc/fence_census.py --write`; a diff here is a fence whose route, values or reach changed.",
+  "fences": [
+    {
+      "id": "proceed/SKILL.md#1:b9ed676e",
+      "route": "runner",
+      "sources": [
+        "delegate-tools-path"
+      ],
+      "reach": [
+        "$DELEGATE_TOOLS/skill-flag.sh",
+        "awk",
+        "date",
+        "mktemp",
+        "rm"
+      ]
+    },
+    {
+      "id": "proceed/SKILL.md#2:901fb63a",
+      "route": "runner",
+      "placeholders": [
+        "flag"
+      ],
+      "sources": [
+        "delegate-gate",
+        "delegate-tools-path"
+      ],
+      "reach": [
+        "$ADLC_READ_BIN",
+        "$DELEGATE_TOOLS/skill-flag.sh",
+        "awk",
+        "git",
+        "mktemp",
+        "rm"
+      ]
+    },
+    {
+      "id": "proceed/SKILL.md#3:9585ea5a",
+      "route": "excised",
+      "reason": "the delegate pre-pass composes its steps 2 to 4 in one shell of your own, which no exec allow admits: under --exec the reviewers run without candidates (the fallback)"
+    },
+    {
+      "id": "proceed/SKILL.md#4:7465c022",
+      "route": "runner",
+      "placeholders": [
+        "flag"
+      ],
+      "sources": [
+        "emit-step-telemetry"
+      ],
+      "reach": [
+        "$DELEGATE_TOOLS/emit-telemetry.sh",
+        "$DELEGATE_TOOLS/skill-flag.sh",
+        "awk",
+        "basename",
+        "chmod",
+        "date",
+        "dirname",
+        "git rev-parse",
+        "mkdir",
+        "mktemp",
+        "rm",
+        "sed",
+        "tr"
+      ]
+    },
+    {
+      "id": "proceed/SKILL.md#5:e0023724",
+      "route": "runner",
+      "placeholders": [
+        "component",
+        "integrationBranch",
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "sources": [
+        "lessons"
+      ],
+      "reach": [
+        "$adlc_ls_py",
+        "find",
+        "git"
+      ]
+    },
+    {
+      "id": "proceed/SKILL.md#6:3f362cf5",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/SKILL.md#7:e9a79242",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "root",
+        "state",
+        "tasks",
+        "worktree"
+      ],
+      "sources": [
+        "lessons"
+      ],
+      "reach": [
+        "$adlc_ls_py",
+        "find",
+        "git"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#1:7f32606c",
+      "route": "runner",
+      "placeholders": [
+        "attempts",
+        "phase_number",
+        "run_state",
+        "state"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#2:695b990f",
+      "route": "runner",
+      "placeholders": [
+        "phase_number",
+        "run_state"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#3:ce3053f4",
+      "route": "runner",
+      "placeholders": [
+        "run_state",
+        "task"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-state.md#4:4d88bfdc",
+      "route": "runner",
+      "placeholders": [
+        "failed",
+        "run_state",
+        "state",
+        "task"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-telemetry.md#1:c37156a0",
+      "route": "runner",
+      "placeholders": [
+        "run",
+        "run_state",
+        "state"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-telemetry.md#2:4319dc7b",
+      "route": "runner",
+      "placeholders": [
+        "attempt",
+        "phase",
+        "state"
+      ],
+      "sources": [
+        "delegate-tools-path"
+      ],
+      "reach": [
+        "$DELEGATE_TOOLS/emit-run-outcome.sh",
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir"
+      ]
+    },
+    {
+      "id": "proceed/phases-telemetry.md#3:7d0680d5",
+      "route": "excised",
+      "reason": "the findings record is your own JSON, and the runner binds no here-document: carry the Phase-5 findings in your final report instead"
+    },
+    {
+      "id": "proceed/phases-telemetry.md#4:5ffc9934",
+      "route": "runner",
+      "placeholders": [
+        "reason",
+        "run_state",
+        "state",
+        "terminal"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phase-0-setup.md#1:7823c935",
+      "route": "engine",
+      "reason": "the orchestrator fetched origin in every touched repo before launch, and confirmed each repo's own integration branch there (BUG-312)"
+    },
+    {
+      "id": "proceed/phase-0-setup.md#2:bef5ca01",
+      "route": "excised",
+      "reason": "the REQ id was allocated by /spec, and the orchestrator found this REQ's spec on the integration branch before it created the branch; the recheck needs the id written into the fence text, which the runner does not do"
+    },
+    {
+      "id": "proceed/phase-0-setup.md#3:67226979",
+      "route": "engine",
+      "reason": "the orchestrator checked `git worktree list` for a collision before launch"
+    },
+    {
+      "id": "proceed/phase-0-setup.md#4:c6f50983",
+      "route": "engine",
+      "reason": "the orchestrator created this working copy on the REQ's branch before launch"
+    },
+    {
+      "id": "proceed/phase-0-setup.md#5:f208cceb",
+      "route": "runner",
+      "placeholders": [
+        "mode",
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "sources": [
+        "lessons"
+      ],
+      "reach": [
+        "$adlc_ls_py",
+        "find",
+        "git"
+      ]
+    },
+    {
+      "id": "proceed/phase-0-setup.md#6:877a6b41",
+      "route": "direct"
+    },
+    {
+      "id": "proceed/phase-0-setup.md#7:b0728544",
+      "route": "runner",
+      "placeholders": [
+        "branch",
+        "integrationBranch",
+        "repo",
+        "req",
+        "title"
+      ],
+      "sources": [
+        "forge"
+      ],
+      "reach": [
+        "$adlc_fp_py",
+        "$adlc_mkp_py",
+        "az",
+        "cat",
+        "find",
+        "gh",
+        "gh api",
+        "gh pr create",
+        "gh pr list",
+        "git",
+        "git remote",
+        "git rev-parse",
+        "mktemp",
+        "python3",
+        "rm",
+        "sed"
+      ]
+    },
+    {
+      "id": "proceed/phase-4-implementation.md#1:de52a50d",
+      "route": "runner",
+      "placeholders": [
+        "component",
+        "spec",
+        "state",
+        "task",
+        "worktree"
+      ],
+      "sources": [
+        "lessons"
+      ],
+      "reach": [
+        "$adlc_ls_py",
+        "find",
+        "git"
+      ]
+    },
+    {
+      "id": "proceed/phase-4-implementation.md#2:d835876a",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "spec",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-6-8-ship.md#1:b05df002",
+      "route": "runner",
+      "placeholders": [
+        "FINAL_TITLE",
+        "NEW_BODY",
+        "prNumber"
+      ],
+      "tied": [
+        "prNumber"
+      ],
+      "sources": [
+        "forge"
+      ],
+      "reach": [
+        "$adlc_fp_py",
+        "$adlc_mkp_py",
+        "az",
+        "cat",
+        "find",
+        "gh",
+        "gh api",
+        "gh pr edit",
+        "gh pr ready",
+        "gh pr view",
+        "git",
+        "git remote",
+        "git rev-parse",
+        "mktemp",
+        "python3",
+        "rm",
+        "sed"
+      ]
+    },
+    {
+      "id": "proceed/phases-6-8-ship.md#2:516260cc",
+      "route": "runner",
+      "placeholders": [
+        "branch",
+        "integrationBranch",
+        "worktree"
+      ],
+      "reach": [
+        "git diff",
+        "git fetch",
+        "git rev-parse"
+      ]
+    },
+    {
+      "id": "proceed/phases-6-8-ship.md#3:d9acd654",
+      "route": "runner",
+      "placeholders": [
+        "ciWait",
+        "pr"
+      ],
+      "tied": [
+        "pr"
+      ],
+      "sources": [
+        "forge"
+      ],
+      "reach": [
+        "$adlc_fp_py",
+        "$adlc_mkp_py",
+        "az",
+        "cat",
+        "find",
+        "gh",
+        "gh api",
+        "gh pr checks",
+        "gh pr view",
+        "git",
+        "git remote",
+        "git rev-parse",
+        "mktemp",
+        "python3",
+        "rm",
+        "sed",
+        "sleep"
+      ]
+    },
+    {
+      "id": "proceed/phases-lite.md#1:1f39b915",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-lite.md#2:727c7156",
+      "route": "direct"
+    },
+    {
+      "id": "proceed/phases-lite.md#3:d0aa73b7",
+      "route": "runner",
+      "placeholders": [
+        "branch",
+        "integrationBranch",
+        "worktree"
+      ],
+      "sources": [
+        "lane-check"
+      ],
+      "reach": [
+        "$adlc_lc_py",
+        "find",
+        "git",
+        "git diff",
+        "git fetch",
+        "git rev-parse",
+        "git status"
+      ]
+    },
+    {
+      "id": "proceed/phases-lite.md#4:7b840e2c",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-lite.md#5:638d3182",
+      "route": "runner",
+      "placeholders": [
+        "lane_escalated",
+        "pr"
+      ],
+      "tied": [
+        "pr"
+      ],
+      "sources": [
+        "forge"
+      ],
+      "reach": [
+        "$adlc_fp_py",
+        "$adlc_mkp_py",
+        "az",
+        "cat",
+        "find",
+        "gh",
+        "gh api",
+        "gh pr edit",
+        "gh pr view",
+        "git",
+        "git remote",
+        "git rev-parse",
+        "mktemp",
+        "python3",
+        "rm",
+        "sed"
+      ]
+    },
+    {
+      "id": "proceed/phases-cross-family.md#1:70d28020",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "repo_id",
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "sources": [
+        "cross-family-review"
+      ],
+      "reach": [
+        "$ADLC_READ_BIN",
+        "$DELEGATE_TOOLS/emit-run-outcome.sh",
+        "chmod",
+        "dirname",
+        "git",
+        "git diff",
+        "mkdir",
+        "mktemp",
+        "python3",
+        "rm",
+        "sed"
+      ]
+    },
+    {
+      "id": "proceed/phases-cross-family.md#2:20108e82",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "repo_id",
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "sources": [
+        "cross-family-review"
+      ],
+      "reach": [
+        "$ADLC_READ_BIN",
+        "$DELEGATE_TOOLS/emit-run-outcome.sh",
+        "chmod",
+        "dirname",
+        "git",
+        "git diff",
+        "mkdir",
+        "mktemp",
+        "python3",
+        "rm",
+        "sed"
+      ]
+    },
+    {
+      "id": "proceed/phases-cross-family.md#3:a59a122a",
+      "route": "runner",
+      "placeholders": [
+        "declineReason",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-cross-family.md#4:956f4fc0",
+      "route": "runner",
+      "placeholders": [
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-cross-family.md#5:b9a10195",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#1:d48716c1",
+      "route": "runner",
+      "placeholders": [
+        "declines",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#2:647b6b64",
+      "route": "runner",
+      "placeholders": [
+        "pass",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#3:c546583d",
+      "route": "runner",
+      "placeholders": [
+        "pass",
+        "reply",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#4:7fe3f507",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#5:4153f93f",
+      "route": "runner",
+      "placeholders": [
+        "pass",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#6:47f68730",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-arbiter.md#7:4d70d00d",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#1:3fb58d8e",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#2:fb0a65b4",
+      "route": "runner",
+      "placeholders": [
+        "adversary_reply",
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#3:1c354a63",
+      "route": "runner",
+      "placeholders": [
+        "adversary_dispositions",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#4:35ae522b",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#5:fd81a0b2",
+      "route": "runner",
+      "placeholders": [
+        "adversary_verdicts",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#6:c5bfdd91",
+      "route": "runner",
+      "placeholders": [
+        "spec",
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#7:3b871b5a",
+      "route": "runner",
+      "placeholders": [
+        "spec",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#8:7dcdf662",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#9:cd711e37",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#10:3e65fb82",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#11:7845f2cd",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#12:f6c1e9c9",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#13:3e65fb82",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-adversary.md#14:a8a05bf8",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-tests.md#1:4266808f",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-tests.md#2:96161012",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-base-check.md#1:dd771b0b",
+      "route": "runner",
+      "placeholders": [
+        "integrationBranch",
+        "spec",
+        "tasks",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-base-check.md#2:70b58144",
+      "route": "runner",
+      "placeholders": [
+        "ahead_path",
+        "base_phase",
+        "context",
+        "integrationBranch",
+        "state",
+        "tier",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-base-check.md#3:6d38ba49",
+      "route": "runner",
+      "placeholders": [
+        "base_phase",
+        "file",
+        "integrationBranch",
+        "resolved_by",
+        "state",
+        "strategy",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-base-check.md#4:28e73db9",
+      "route": "excised",
+      "reason": "the bounded keep-both fence sources `partials/conflict-bound.sh`, which no exec allow admits: under --exec a base-check conflict is aborted with the abort fence and the run ends `blocked`, `merge-conflict`; the orchestrator trial-merges the PR head itself before its own merge"
+    },
+    {
+      "id": "proceed/phases-base-check.md#5:40c3e3ad",
+      "route": "runner",
+      "placeholders": [
+        "base_phase",
+        "file",
+        "integrationBranch",
+        "state",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "git diff",
+        "git merge",
+        "git status",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#1:90f76c70",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "candidate_dim",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#2:0b7989f5",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#3:6086e8e0",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#4:09a18341",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#5:a25461a8",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#6:300f20bb",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#7:505d10dd",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#8:3b5dfd11",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#9:5c09dc33",
+      "route": "runner",
+      "placeholders": [
+        "repo_id",
+        "rerouted_agent",
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#10:fe4b3693",
+      "route": "runner",
+      "placeholders": [
+        "base_ref",
+        "repo_id",
+        "state",
+        "touched_repos",
+        "worktree"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "proceed/phases-panel-route.md#11:fef75b73",
+      "route": "runner",
+      "placeholders": [
+        "state"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#1:7e155d18",
+      "route": "runner",
+      "reach": [
+        "git branch",
+        "git log",
+        "grep",
+        "ls"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#2:7a122396",
+      "route": "runner",
+      "sources": [
+        "id-alloc"
+      ],
+      "reach": [
+        "awk",
+        "cat",
+        "date",
+        "dirname",
+        "find",
+        "gh api repos/$adlc_an_owner/contents/$adlc_an_apath",
+        "git commit-tree",
+        "git fetch",
+        "git hash-object",
+        "git ls-remote",
+        "git ls-tree",
+        "git push",
+        "git remote",
+        "git rev-parse",
+        "grep",
+        "mkdir",
+        "od",
+        "rmdir",
+        "sed",
+        "seq",
+        "setopt",
+        "sleep",
+        "sort",
+        "tail",
+        "tr"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#3:b9ed676e",
+      "route": "runner",
+      "sources": [
+        "delegate-tools-path"
+      ],
+      "reach": [
+        "$DELEGATE_TOOLS/skill-flag.sh",
+        "awk",
+        "date",
+        "mktemp",
+        "rm"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#4:92e71c06",
+      "route": "runner",
+      "placeholders": [
+        "flag"
+      ],
+      "sources": [
+        "delegate-gate",
+        "delegate-tools-path"
+      ],
+      "reach": [
+        "$ADLC_READ_BIN",
+        "$DELEGATE_TOOLS/skill-flag.sh",
+        "awk",
+        "git",
+        "mktemp",
+        "rm"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#5:21bcab96",
+      "route": "excised",
+      "reason": "close-out rule 4: transcript discovery is skipped, and the lesson is drafted from the run evidence in this prompt"
+    },
+    {
+      "id": "wrapup/SKILL.md#6:2314a4e2",
+      "route": "excised",
+      "reason": "close-out rule 4: transcript discovery is skipped, and the lesson is drafted from the run evidence in this prompt"
+    },
+    {
+      "id": "wrapup/SKILL.md#7:1393a20a",
+      "route": "excised",
+      "reason": "close-out rule 4: transcript discovery is skipped, and the lesson is drafted from the run evidence in this prompt"
+    },
+    {
+      "id": "wrapup/SKILL.md#8:b097756b",
+      "route": "runner",
+      "sources": [
+        "id-alloc"
+      ],
+      "reach": [
+        "awk",
+        "cat",
+        "date",
+        "dirname",
+        "find",
+        "gh api repos/$adlc_an_owner/contents/$adlc_an_apath",
+        "git commit-tree",
+        "git fetch",
+        "git hash-object",
+        "git ls-remote",
+        "git ls-tree",
+        "git push",
+        "git remote",
+        "git rev-parse",
+        "grep",
+        "mkdir",
+        "od",
+        "rmdir",
+        "sed",
+        "seq",
+        "setopt",
+        "sleep",
+        "sort",
+        "tail",
+        "tr"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#9:e1b25438",
+      "route": "runner",
+      "placeholders": [
+        "id",
+        "slug"
+      ],
+      "sources": [
+        "lesson-check"
+      ],
+      "reach": [
+        "awk",
+        "grep",
+        "sed",
+        "tr"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#10:046f848a",
+      "route": "runner",
+      "placeholders": [
+        "LESSON_NUM"
+      ],
+      "sources": [
+        "id-recheck"
+      ],
+      "reach": [
+        "awk",
+        "dirname",
+        "gh api repos/$adlc_an_owner/contents/$adlc_an_apath",
+        "git cat-file",
+        "git fetch",
+        "git ls-remote",
+        "git ls-tree",
+        "git remote",
+        "git rev-parse",
+        "grep",
+        "sed",
+        "setopt",
+        "sort",
+        "tail",
+        "tr"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#11:cd013562",
+      "route": "runner",
+      "placeholders": [
+        "flag"
+      ],
+      "sources": [
+        "emit-step-telemetry"
+      ],
+      "reach": [
+        "$DELEGATE_TOOLS/emit-telemetry.sh",
+        "$DELEGATE_TOOLS/skill-flag.sh",
+        "awk",
+        "basename",
+        "chmod",
+        "date",
+        "dirname",
+        "git rev-parse",
+        "mkdir",
+        "mktemp",
+        "rm",
+        "sed",
+        "tr"
+      ]
+    },
+    {
+      "id": "wrapup/SKILL.md#12:f8331b73",
+      "route": "runner",
+      "placeholders": [
+        "ids",
+        "state"
+      ],
+      "sources": [
+        "delegate-tools-path"
+      ],
+      "reach": [
+        "$DELEGATE_TOOLS/emit-run-outcome.sh",
+        "chmod",
+        "dirname",
+        "git",
+        "mkdir"
+      ]
+    },
+    {
+      "id": "architect/SKILL.md#1:4ad11e75",
+      "route": "runner",
+      "reach": [
+        "cat",
+        "grep"
+      ]
+    },
+    {
+      "id": "architect/SKILL.md#2:aa965ca4",
+      "route": "runner",
+      "placeholders": [
+        "spec"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "architect/SKILL.md#3:614b1b28",
+      "route": "runner",
+      "placeholders": [
+        "MAPPER_PATHS",
+        "PRIMARY_WORKTREE",
+        "REPO_ID",
+        "REQ",
+        "prNumber"
+      ],
+      "tied": [
+        "prNumber"
+      ],
+      "sources": [
+        "forge"
+      ],
+      "reach": [
+        "$adlc_fp_py",
+        "$adlc_mkp_py",
+        "awk",
+        "az",
+        "cat",
+        "dirname",
+        "find",
+        "gh",
+        "gh api",
+        "gh pr edit",
+        "gh pr view",
+        "git",
+        "git remote",
+        "git rev-parse",
+        "grep",
+        "head",
+        "mktemp",
+        "python3",
+        "rm",
+        "sed",
+        "sort"
+      ]
+    },
+    {
+      "id": "manifest/SKILL.md#1:3c5b9eda",
+      "route": "runner",
+      "reach": [
+        "git for-each-ref",
+        "git rev-parse",
+        "which"
+      ]
+    },
+    {
+      "id": "manifest/SKILL.md#2:918a3794",
+      "route": "excised",
+      "reason": "the in-flight manifest is advisory, and the /sprint orchestrator ranked this batch before launch, as Step 0 item 4 says for a sprint run; an absent verdict never blocks"
+    },
+    {
+      "id": "review/SKILL.md#1:6c6de703",
+      "route": "runner",
+      "reach": [
+        "git branch",
+        "git diff-tree",
+        "git status"
+      ]
+    },
+    {
+      "id": "review/SKILL.md#2:7ae88c53",
+      "route": "runner",
+      "placeholders": [
+        "id"
+      ],
+      "reach": [
+        "awk",
+        "find"
+      ]
+    },
+    {
+      "id": "spec/SKILL.md#1:846a3bb2",
+      "route": "runner",
+      "reach": [
+        "cat"
+      ]
+    },
+    {
+      "id": "spec/SKILL.md#2:1c6e7568",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/SKILL.md#3:bf63699d",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/SKILL.md#4:4c9979c6",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/SKILL.md#5:953f2536",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/SKILL.md#6:7ae88c53",
+      "route": "runner",
+      "placeholders": [
+        "id"
+      ],
+      "reach": [
+        "awk",
+        "find"
+      ]
+    },
+    {
+      "id": "spec/SKILL.md#7:a16425e0",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/intake-source-read.md#1:fa6d2eb2",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/intake-source-read.md#2:a0308b1c",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/intake-source-read.md#3:3c05cf44",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/intake-source-read.md#4:a846fc09",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/intake-source-read.md#5:a21d402e",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/retrieval-body-read.md#1:fa6d2eb2",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/retrieval-body-read.md#2:eaddff82",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/retrieval-body-read.md#3:197d9c47",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "spec/references/retrieval-body-read.md#4:6be57d8d",
+      "route": "excised",
+      "reason": "/spec's intake, retrieval reads and id allocation run when a spec is written, never inside an exec pipeline, which reads /spec only for its Step 1.6 scoring rule"
+    },
+    {
+      "id": "validate/SKILL.md#1:c3191143",
+      "route": "runner",
+      "reach": [
+        "grep"
+      ]
+    },
+    {
+      "id": "validate/SKILL.md#2:09eb8fa4",
+      "route": "runner",
+      "placeholders": [
+        "spec"
+      ],
+      "reach": [
+        "git",
+        "python3"
+      ]
+    },
+    {
+      "id": "validate/SKILL.md#3:3c5c4ddc",
+      "route": "excised",
+      "reason": "the standalone acknowledgement check: inside a pipeline, Phase 5 Step B runs it"
+    },
+    {
+      "id": "agents/test-auditor.md#1:28d266a3",
+      "route": "excised",
+      "reason": "an example search, not a step: run `find` yourself with the scope and name filled in"
+    }
+  ]
+}

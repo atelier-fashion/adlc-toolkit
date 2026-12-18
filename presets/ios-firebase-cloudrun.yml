@@ -1,0 +1,92 @@
+# Preset: iOS + Firebase + Cloud Run
+# ---------------------------------------------------------------------------
+# Stack shape:
+#   - iOS app (Swift / SwiftUI), built and deployed via WiFi-paired devices
+#   - Firebase (Auth, Firestore) as the data and identity layer
+#   - One or more Cloud Run services as the backend tier
+#   - GitHub Actions CI/CD with staging-first promotion (PR merges → staging
+#     deploy → smoke tests → auto-promote to production)
+#   - Multi-repo coordination (e.g., a mobile repo, an api repo, a web repo)
+#
+# Copy this file to .adlc/config.yml in the repo where you run
+# /init (/adlc:init on the plugin install), then replace every `<placeholder>`
+# with a real value.
+#
+#   cp "$ADLC_TOOLKIT_ROOT/presets/ios-firebase-cloudrun.yml" .adlc/config.yml
+#
+# $ADLC_TOOLKIT_ROOT is the installed toolkit on either install route; the
+# presets README has the one-line resolver that sets it in your shell.
+#
+# Skills (especially /bugfix, /wrapup, /canary) read this file at runtime to
+# resolve project IDs, deploy targets, and service names. Nothing is hardcoded
+# in the skills themselves — this file is the single source of truth.
+
+project:
+  name: "<Project Display Name>"
+  preset: ios-firebase-cloudrun
+
+stack:
+  languages: [swift, typescript]
+  frontends: [ios, web]
+  backends: [cloud-run]
+  databases: [firestore]
+  ci: github-actions
+
+# Repos this primary coordinates with. Replace ids and paths to match your
+# layout. The repo where /proceed is invoked becomes the primary for that REQ.
+repos:
+  # Example: primary is the iOS app
+  mobile:
+    primary: true
+  # Siblings — each must be cloned locally at the path below
+  api:
+    path: ../api
+  web:
+    path: ../web
+
+# Order PRs are merged in. Backends first, then frontends — a frontend that
+# expects a new API field shouldn't ship before the backend that provides it.
+merge_order:
+  - api
+  - web
+  - mobile
+
+# Feature branches are cut from, and PRs merge into, `staging`; CI promotes
+# staging → main. Declaring it here is what /proceed step 4 reads first — the
+# gcp.staging_project signal below would detect the same answer, but a repo
+# that later grows a `dev` branch only has to change this one line.
+branches:
+  integration: staging
+
+# GCP projects for the staging-first deploy gate. The CI/CD pipeline is
+# expected to deploy on PR merge and auto-promote staging → production.
+# /bugfix and /wrapup query both projects after merge to confirm the new
+# revision is serving 100% traffic.
+gcp:
+  staging_project: <staging-gcp-project-id>
+  production_project: <production-gcp-project-id>
+  default_region: us-central1
+
+# iOS deploy config. After merge, /bugfix and /wrapup run `deploy_command`
+# from the iOS repo and deploy to every device in `deploy_targets`. Keep this
+# list to physical devices you actually want to keep current — every name
+# here gets a deploy on every iOS-touching merge.
+ios:
+  deploy_targets:
+    - <Device-Name-1>
+    - <Device-Name-2>
+  derived_data_clean: true
+  deploy_command: "./deploy.sh"
+
+# Cloud Run services keyed by repo id. /canary uses these to deploy zero-traffic
+# revisions and run smoke tests. Repos without a services entry are treated as
+# non-deployable (docs-only, iOS, infrastructure-only).
+services:
+  api:
+    cloud_run_service: api
+    region: us-central1
+    image_path: us-central1-docker.pkg.dev/<gcp-project>/api/api
+  web:
+    cloud_run_service: web
+    region: us-central1
+    image_path: us-central1-docker.pkg.dev/<gcp-project>/web/web
