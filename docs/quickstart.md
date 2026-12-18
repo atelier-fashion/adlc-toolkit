@@ -8,8 +8,8 @@ request, merges it and records what the run learned.
 You type eight things in all: five shell commands, one reply and two prompts. Each one is
 in its own box below, followed by what you should see.
 
-<!-- quickstart-verified: none -->
-Timing: this page has not been measured against a release yet, so it gives no time for a run.
+<!-- quickstart-verified: release=6.1.0 minutes=7 date=2026-12-18 -->
+Timing: a run took 7 minutes on release 6.1.0, measured on 2026-12-18.
 
 ## What you need
 
@@ -92,7 +92,7 @@ claude "/adlc:init"
 ```
 
 This starts Claude Code in the project with `/adlc:init` as its first prompt. If the
-session opens without running it, see [What has not been checked](#what-has-not-been-checked).
+session opens without running it, type `/adlc:init` at the prompt.
 
 Claude Code may first ask whether you trust the files in this folder. You made the folder
 in step 3, so choose yes. Until `/adlc:init` has written the project's allowlist, Claude
@@ -102,7 +102,9 @@ for this page, so approve each one.
 `/adlc:init` reads `README.md` and takes the project's name, what it does, its stack, its
 scope and its layout from there. It then stops and asks you, in one message, to confirm
 them and to say whether this repo shares features with other repos, which ADLC calls
-sibling repos.
+sibling repos. If it finishes without asking, check that
+`.adlc/context/project-overview.md` describes the project, then send the step 6 reply
+anyway: its last sentence gets the setup committed and pushed.
 
 ### 6. Answer `/adlc:init`
 
@@ -190,23 +192,3 @@ cd .. && rm -rf adlc-quickstart
 
 Keep the plugin for your own projects, or remove it with
 `claude plugin uninstall adlc@adlc-toolkit`.
-
-## What has not been checked
-
-The `quickstart-verified` line at the top of this page reads `none`: no run of this page
-against a release is recorded. While it does:
-
-- The page gives no time for a run.
-- What `/adlc:init` asks comes from its instructions. On the one recorded run, on 6.0.0
-  (2026-12-11), it asked neither question: it used `README.md` as it read it and decided
-  there were no sibling repos itself (BUG-328). If it finishes without asking, check
-  `.adlc/context/project-overview.md`, then send the step 6 reply to get the setup
-  committed and pushed.
-- No recorded run shows that `claude "/adlc:init"` starts a session with `/adlc:init` as
-  its first prompt. If the session opens without running it, type `/adlc:init` at the
-  prompt.
-- No recorded run shows that the reply in step 6 gets the project setup committed and
-  pushed. If `git status` shows setup files still uncommitted after step 6, run
-  `git add -A && git commit -m "adlc init" && git push` before step 7.
-- `/adlc:wrapup` writing its lessons after the merge on this route is recorded once: on
-  the 2026-12-11 run on 6.0.0 its close-out PR added three lessons.

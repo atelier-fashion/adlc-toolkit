@@ -67,8 +67,9 @@ Running the suites outside the sandbox found five more test failures already on 
 `main`, also fixed here: a missing REQ-746 `task_lint.py` row, BUG-340's record
 frontmatter, two tests that failed on newer Pythons, and a scan that read `__pycache__`.
 The TOML tests passed under Python 3.11 and `space/build.mjs --check` passed. The
-quickstart gate installs from `main`, so it runs after this merges and before the tag; its
-minutes are recorded in `docs/quickstart.md`.
+quickstart gate installs from `main`, so it ran after the release commit merged, before the
+tag: `quickstart_e2e.py --with-model` passed 7 of 7 checks in 7 minutes on 2026-12-18, the
+first recorded run of that page against a release, now its `quickstart-verified` line.
 
 ### Added
 
