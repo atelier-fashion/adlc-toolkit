@@ -88,3 +88,7 @@ reads, the report-opening helper, and a quickstart run whose fake `/adlc:proceed
 - `tools/launch/tests/fakes.py`, `tools/launch/tests/test_quickstart_check.py`,
   `tools/launch/tests/test_quickstart_e2e.py`,
   `tools/lint-skills/tests/test_report_opening_text.py`
+
+## Deployment
+
+Confirmed live by the 6.1.0 release gate run of 2026-12-18 (`plugin-sandbox.sh --with-model` on `brettluelling/adlc-e2e-20261218c`, toolkit at `6d20ae5`, macOS), RESULT: PASS, 25 of 25 checks. `lite_pipeline` passed: the report opened with the tag, so the gate read `pr-ready` and acted as the operator.

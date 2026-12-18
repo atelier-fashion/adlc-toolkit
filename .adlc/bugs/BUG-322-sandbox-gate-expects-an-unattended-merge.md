@@ -1,10 +1,10 @@
 ---
 id: BUG-322
 title: "plugin-sandbox.sh's lite_pipeline expects an unattended /adlc:proceed to merge, which BUG-313's deny tier refuses"
-status: open
+status: resolved
 severity: medium
 created: 2026-12-10
-updated: 2026-12-17
+updated: 2026-12-18
 component: "adlc/e2e"
 domain: "adlc"
 stack: ["sh"]
@@ -57,3 +57,5 @@ Regression tests are off for this project. The gate needs model and GitHub acces
 ## Deployment
 
 Merged in #426 as `9cd8273`. Not yet confirmed live: the 6.0.0 release run FAILed `lite_pipeline` earlier, on a reused repo (BUG-324), before `/adlc:proceed` ran. It stays open until a gate run reaches the `pr-ready` path. BUG-324's fix (2026-12-17) now refuses a reused repo up front, so the next run on a fresh repo reaches that path.
+
+Confirmed live by the 6.1.0 release gate run of 2026-12-18 (`plugin-sandbox.sh --with-model` on `brettluelling/adlc-e2e-20261218c`, toolkit at `6d20ae5`, macOS), RESULT: PASS, 25 of 25 checks. `lite_pipeline` passed: REQ-752 lane lite stopped at `pr-ready` with PR #1 open, the gate merged it as the operator, and `/adlc:wrapup` left a `NO_ENTRY` line. It needed BUG-341's wording fix: the run before it reached the same stop but named the tag mid-sentence.

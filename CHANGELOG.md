@@ -57,7 +57,18 @@ consumer project until you re-run `/init` (`/adlc:init` on the plugin install):
 
 `ETHOS.md` did not change.
 
-**Release gates.** RELEASE-GATES-PENDING
+**Release gates.** `plugin-sandbox.sh --with-model` passed on 2026-12-18, at `6d20ae5` on
+macOS: RESULT: PASS, 25 of 25 checks. `lite_pipeline` stopped at `pr-ready` and the gate
+merged as the operator (BUG-322); the symlink-only case ran lint, the partial and workflow
+suites and `pytest tools` to exit 0 (9,991 passed, 266 skipped, 1 h 44 min), and
+`install.sh --dry-run` reported zero actions. Two earlier runs that day failed on gate
+defects fixed here (BUG-341, BUG-342, BUG-343) and on two tests that failed only on macOS.
+Running the suites outside the sandbox found five more test failures already on 6.0.2's
+`main`, also fixed here: a missing REQ-746 `task_lint.py` row, BUG-340's record
+frontmatter, two tests that failed on newer Pythons, and a scan that read `__pycache__`.
+The TOML tests passed under Python 3.11 and `space/build.mjs --check` passed. The
+quickstart gate installs from `main`, so it runs after this merges and before the tag; its
+minutes are recorded in `docs/quickstart.md`.
 
 ### Added
 

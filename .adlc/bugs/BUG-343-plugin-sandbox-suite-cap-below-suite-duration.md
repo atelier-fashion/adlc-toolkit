@@ -63,3 +63,7 @@ None; see `regression_waiver`. `plugin-sandbox.selftest.sh` passes with the new 
 ## Files Changed
 
 - `tools/adlc/tests/e2e/plugin-sandbox.sh`, `tools/adlc/tests/e2e/README.md`, `RELEASING.md`
+
+## Deployment
+
+Confirmed by the 6.1.0 release gate run of 2026-12-18 (`plugin-sandbox.sh --with-model` on `brettluelling/adlc-e2e-20261218c`, toolkit at `6d20ae5`, macOS), RESULT: PASS, 25 of 25 checks: `suite_pytest` passed under the new default cap, 9,991 passed and 266 skipped in 1:43:50.

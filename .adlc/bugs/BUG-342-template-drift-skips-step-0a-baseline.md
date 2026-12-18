@@ -74,3 +74,7 @@ pins the three texts.
 
 - `template-drift/SKILL.md`
 - `tools/lint-skills/tests/test_report_opening_text.py`
+
+## Deployment
+
+Confirmed live by the 6.1.0 release gate run of 2026-12-18 (`plugin-sandbox.sh --with-model` on `brettluelling/adlc-e2e-20261218c`, toolkit at `6d20ae5`, macOS), RESULT: PASS, 25 of 25 checks. `template_drift_skill_run` passed, and passed in the run before it too: the skill ran Step 0a and printed `baseline: adlc plugin 6.1.1-e2e`.
