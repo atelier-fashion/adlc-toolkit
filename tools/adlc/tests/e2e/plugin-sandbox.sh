@@ -46,6 +46,9 @@ E2E_USAGE='usage: sh tools/adlc/tests/e2e/plugin-sandbox.sh [options]
   --max-budget-usd N     per-call budget cap for the short model calls (default: 1)
   --pipeline-budget-usd N  budget cap for the /adlc:proceed run (default: 15)
   --pipeline-timeout-min N  wall-clock cap for the /adlc:proceed run (default: 90)
+  --suite-timeout-min N  wall-clock cap for each of the four test suites the
+                         symlink_only_regressions case runs (default: 360; the Python
+                         suite alone takes hours)
   --throwaway-repo OWNER/NAME  an existing GitHub repo YOU created for this run; its
                          name must contain "e2e". The script never creates or deletes it.
   --test-version V       version the test release bumps to (default: patch+1 with -e2e)
@@ -69,6 +72,7 @@ OPT_MODEL=''
 OPT_BUDGET='1'
 OPT_PIPELINE_BUDGET='15'
 OPT_PIPELINE_TIMEOUT_MIN='90'
+OPT_SUITE_TIMEOUT_MIN='360'
 OPT_REPO=''
 OPT_TEST_VERSION=''
 OPT_KEEP=0
@@ -85,6 +89,7 @@ while [ $# -gt 0 ]; do
     --max-budget-usd) [ $# -ge 2 ] || e2e_die "--max-budget-usd needs a number"; OPT_BUDGET=$2; shift ;;
     --pipeline-budget-usd) [ $# -ge 2 ] || e2e_die "--pipeline-budget-usd needs a number"; OPT_PIPELINE_BUDGET=$2; shift ;;
     --pipeline-timeout-min) [ $# -ge 2 ] || e2e_die "--pipeline-timeout-min needs a number"; OPT_PIPELINE_TIMEOUT_MIN=$2; shift ;;
+    --suite-timeout-min) [ $# -ge 2 ] || e2e_die "--suite-timeout-min needs a number"; OPT_SUITE_TIMEOUT_MIN=$2; shift ;;
     --throwaway-repo) [ $# -ge 2 ] || e2e_die "--throwaway-repo needs OWNER/NAME"; OPT_REPO=$2; shift ;;
     --test-version) [ $# -ge 2 ] || e2e_die "--test-version needs a version"; OPT_TEST_VERSION=$2; shift ;;
     --keep) OPT_KEEP=1 ;;
@@ -93,6 +98,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+case $OPT_SUITE_TIMEOUT_MIN in ''|*[!0-9]*|0) e2e_die "--suite-timeout-min needs a whole number of minutes above 0, not '$OPT_SUITE_TIMEOUT_MIN'" ;; esac
 [ -n "$OPT_CASES" ] || OPT_CASES=" $E2E_ALL_CASES"
 OPT_CASES="$OPT_CASES "
 e2e_selected() { case $OPT_CASES in *" $1 "*) return 0 ;; esac; return 1; }
@@ -445,6 +451,20 @@ def cmd_result_text(path):
         if role == "result":
             out.append(block.get("text", ""))
     sys.stdout.write("\n".join(out))
+
+
+def cmd_last_result_opening(path):
+    # The first non-blank line of the last result's text, cut to 160 characters: what a
+    # failure names when no line opens with a terminal tag (BUG-341).
+    last = ""
+    for role, block in records([path]):
+        if role == "result":
+            last = block.get("text", "")
+    for line in last.splitlines():
+        if line.strip():
+            line = line.strip()
+            sys.stdout.write(line if len(line) <= 160 else line[:160] + "...")
+            return
 
 
 def cmd_logged_in(path):
@@ -1057,10 +1077,14 @@ $E2E_TRANSCRIPT}"
     bad="$bad no PR for $reqid in $OPT_REPO;"
   else
     state=$(E2E_PASS_GH=1 && export E2E_PASS_GH && cd "$E2E_WORK" && e2e_run_in "$E2E_PH" gh pr view "$pr" --repo "$OPT_REPO" --json state --jq .state 2>/dev/null)
-    # The run's final report leads with its terminal tag (proceed/phases-6-8-ship.md). A
-    # stream can hold more than one result, so the last line that opens with a tag wins.
-    terminal=$(e2e_py result-text "$E2E_LOGS/$c-proceed.jsonl" | command grep -E '^[*_]*(pr-ready|merged|blocked|failed)' \
-      | tail -n 1 | command grep -o -E 'pr-ready|merged|blocked|failed' | head -n 1)
+    # The run's final report leads with its terminal tag (proceed/phases-6-8-ship.md):
+    # bare, bold or in backticks, or after `Terminal state:` (agents/pipeline-runner.md).
+    # A stream can hold more than one result, so the last line that opens with a tag
+    # wins. A tag inside a sentence is no tag (BUG-341).
+    terminal=$(e2e_py result-text "$E2E_LOGS/$c-proceed.jsonl" \
+      | command grep -E '^[*_`]*(Terminal state:[[:space:]]*[*_`]*)?(pr-ready|merged|blocked|failed)([^A-Za-z0-9-]|$)' \
+      | tail -n 1 | sed 's/^[*_`]*//; s/^Terminal state:[[:space:]]*[*_`]*//' \
+      | command grep -o -E '^(pr-ready|merged|blocked|failed)' | head -n 1)
     if [ "$state" = OPEN ] && [ "$terminal" = pr-ready ]; then
       # BUG-322: the pipeline's own merge is in the deny tier (BUG-313), Claude Code's
       # ask list, which an unattended session cannot confirm. A run that stops at
@@ -1078,7 +1102,14 @@ $E2E_LOGS/$c-wrapup.jsonl${E2E_TRANSCRIPT:+
 $E2E_TRANSCRIPT}"
       fi
     fi
-    [ "$state" = MERGED ] || bad="$bad PR #$pr is $state, not MERGED (terminal: ${terminal:-none});"
+    if [ "$state" != MERGED ]; then
+      if [ -n "$terminal" ]; then
+        bad="$bad PR #$pr is $state, not MERGED (terminal: $terminal);"
+      else
+        opening=$(e2e_py last-result-opening "$E2E_LOGS/$c-proceed.jsonl")
+        bad="$bad PR #$pr is $state, not MERGED (terminal: none; the report opens: '$opening');"
+      fi
+    fi
   fi
   (E2E_PASS_GH=1 && export E2E_PASS_GH && cd "$r" && e2e_run_in "$E2E_PH" git fetch -q origin) > /dev/null 2>&1
   # A close-out PR's merge is in the deny tier too, so its lesson may wait on an open
@@ -1148,7 +1179,9 @@ case_symlink_only_regressions() {
       lint) set -- ./tools/lint-skills/check.sh; label='tools/lint-skills/check.sh' ;;
     esac
     if [ "$suite" = node ] && [ -z "$E2E_NODE" ]; then e2e_check "$c" "suite_$suite" SKIPPED 'node is not on PATH'; continue; fi
-    (cd "$clone" && E2E_TIMEOUT=1800 && export E2E_TIMEOUT && e2e_run_in "$sh_home" "$@") > "$E2E_LOGS/$c-$suite.log" 2>&1
+    # BUG-343: one cap for all four suites. It was 1800 seconds, and the Python suite
+    # (10,203 tests at 6.1.0) takes hours, so it was always cut off at exit 124.
+    (cd "$clone" && E2E_TIMEOUT=$((OPT_SUITE_TIMEOUT_MIN * 60)) && export E2E_TIMEOUT && e2e_run_in "$sh_home" "$@") > "$E2E_LOGS/$c-$suite.log" 2>&1
     src=$?
     uncounted=$(command grep -c '^FAIL' "$E2E_LOGS/$c-$suite.log")
     if [ "$src" -eq 0 ] && [ "$uncounted" -gt 0 ]; then
@@ -1159,7 +1192,11 @@ case_symlink_only_regressions() {
     elif [ "$src" -eq 0 ]; then
       e2e_check "$c" "suite_$suite" PASS "$label: exit 0 ($(tail -n 1 "$E2E_LOGS/$c-$suite.log" | cut -c1-100))"
     else
-      e2e_check "$c" "suite_$suite" FAIL "$label: exit $src"
+      if [ "$src" -eq 124 ]; then
+        e2e_check "$c" "suite_$suite" FAIL "$label: still running at the ${OPT_SUITE_TIMEOUT_MIN}-minute cap (--suite-timeout-min); last line: $(tail -n 1 "$E2E_LOGS/$c-$suite.log" | cut -c1-100)"
+      else
+        e2e_check "$c" "suite_$suite" FAIL "$label: exit $src"
+      fi
       e2e_excerpt "$E2E_LOGS/$c-$suite.log"
     fi
   done

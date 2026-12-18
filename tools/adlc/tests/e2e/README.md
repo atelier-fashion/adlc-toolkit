@@ -30,8 +30,11 @@ cases, then `/adlc:status` and `/adlc:template-drift`. Each is capped by
 `--max-budget-usd`, which defaults to $1. The `/adlc:proceed` run is capped by
 `--pipeline-budget-usd`, which defaults to $15. Each typed next step is capped at $0.25
 and runs with no tools. With the defaults, a full run is bounded at about $21 plus $0.25
-per typed step. **Time.** The offline checks take about 10 minutes, and the partials suite
-is most of that. A model run adds up to `--pipeline-timeout-min`, which defaults to 90.
+per typed step. **Time.** The offline checks take hours, and the Python suite in
+`symlink_only_regressions` is most of that: at 6.1.0, 10,203 tests, of which the exec
+engine's take several seconds each. Each of that case's four suites is capped by
+`--suite-timeout-min`, which defaults to 360; a suite still running at the cap fails and
+says so (BUG-343). A model run adds up to `--pipeline-timeout-min`, which defaults to 90.
 
 ## How to run it
 

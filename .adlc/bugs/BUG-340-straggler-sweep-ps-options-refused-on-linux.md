@@ -12,11 +12,7 @@ concerns: ["portability", "silent-failure", "process-cleanup"]
 tags: [sprint-exec, straggler-sweep, ps, procps-ng, linux, macos, reap]
 introduced_by: []
 attribution: unknown
-regression_tests:
-  - tools/adlc/tests/test_exec_launch.py::test_bug340_the_sweep_options_list_processes_here
-  - tools/adlc/tests/test_exec_launch.py::test_bug340_a_ps_that_fails_is_not_read_as_no_stragglers
-  - tools/adlc/tests/test_exec_launch.py::test_bug340_an_unlisted_sweep_holds_the_run
-  - tools/adlc/tests/test_exec_launch.py::test_straggler_sweep_is_scoped_to_its_own_run
+regression_tests: ["tools/adlc/tests/test_exec_launch.py::test_bug340_the_sweep_options_list_processes_here", "tools/adlc/tests/test_exec_launch.py::test_bug340_a_ps_that_fails_is_not_read_as_no_stragglers", "tools/adlc/tests/test_exec_launch.py::test_bug340_an_unlisted_sweep_holds_the_run", "tools/adlc/tests/test_exec_launch.py::test_straggler_sweep_is_scoped_to_its_own_run"]
 regression_waiver: ""
 ---
 

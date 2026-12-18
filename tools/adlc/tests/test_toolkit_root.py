@@ -280,6 +280,11 @@ def test_stdlib_only_imports():
             continue
         spec = importlib.util.find_spec(name)
         assert spec is not None and spec.origin, name
+        if spec.origin == "frozen":
+            # Python 3.11+ ships some of its standard library frozen into the
+            # interpreter (`os` among them), with no file to resolve.
+            assert name in sys.stdlib_module_names, name
+            continue
         origin = os.path.realpath(spec.origin)
         assert origin.startswith(stdlib + os.sep), (name, origin)
         assert "site-packages" not in origin, (name, origin)

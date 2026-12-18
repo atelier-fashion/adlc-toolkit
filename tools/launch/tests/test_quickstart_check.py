@@ -316,6 +316,27 @@ def test_terminal_tag_reads_the_last_tagged_line_of_the_result_events():
     assert qc.terminal_tag("") is None and qc.terminal_tag(report) is None
 
 
+def test_bug341_a_tag_in_backticks_or_after_terminal_state_opens_its_line():
+    """BUG-341: the tag opens its line bare, bold, in backticks, or after the
+    ``Terminal state:`` prefix agents/pipeline-runner.md asks for. The 2026-12-18 gate
+    run's report named the tag only inside a sentence, which stays no tag."""
+    for text, tag in (("`pr-ready`", "pr-ready"), ("Terminal state: pr-ready", "pr-ready"),
+                      ("Terminal state: **merged**", "merged"), ("**failed**", "failed")):
+        assert qc.terminal_tag(stream({"type": "result", "result": text})) == tag, text
+    sentence = ("REQ-752 is built and PR #1 is ready for review, but it isn't merged. The "
+                "harness refused the merge command, so the run ends as `pr-ready`.")
+    assert qc.terminal_tag(stream({"type": "result", "result": sentence})) is None
+    assert qc.terminal_tag(stream({"type": "result", "result": "Terminal state: done"})) is None
+
+
+def test_bug341_report_opening_names_the_last_reports_first_line():
+    first = {"type": "result", "result": "The lite-reviewer is running in the background."}
+    last = {"type": "result", "result": "\n\nREQ-752 is built.\nMore."}
+    assert qc.report_opening(stream(first, last)) == "REQ-752 is built."
+    assert qc.report_opening(stream({"type": "result", "result": "x" * 200})) == "x" * 160 + "..."
+    assert qc.report_opening("") == ""
+
+
 def test_open_pr_finds_the_open_pr_from_a_branch_naming_the_req(tmp_path):
     prs = [{"number": 4, "headRefName": "feat/REQ-0010-other"},
            {"number": 5, "headRefName": "feat/" + REQ_DIR}]

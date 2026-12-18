@@ -35,6 +35,41 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ## [Unreleased]
 
+## [6.1.0] — 2026-12-18
+
+Plugin: `adlc@adlc-toolkit` 6.1.0 (`claude plugin update adlc@adlc-toolkit`).
+
+A feature release. `/proceed` attacks each validated spec with the adversary, dispatches
+only the reviewers a diff needs, judges tests against a cached baseline and checks its
+base between tiers; `/architect` lints its tasks in code; `/innovate` runs a
+competing-teams bake-off for one spec. It also fixes the release gates that 6.0.0 to
+6.0.2 shipped under a waiver (BUG-323, BUG-324, BUG-325).
+
+**Vendored files.** Several changed, so `/template-drift` reports them `stale` in each
+consumer project until you re-run `/init` (`/adlc:init` on the plugin install):
+
+- partials: `forge.sh` and `forge.md`, `id-alloc.sh`, `intake.sh`, `trial-merge.md`, and
+  the new `tests-diff.sh` and `tests-diff.md`;
+- templates: `config-template.yml`, `requirement-template.md`, `task-template.md`;
+- agents: `pipeline-runner.md`, `task-implementer.md`, and the new `arbiter.md`,
+  `comparator.md`, `sizer.md` and `tester.md`;
+- the workflow engine: `adlc-sprint.workflow.js`, and the new `adlc-innovate.workflow.js`.
+
+`ETHOS.md` did not change.
+
+**Release gates.** `plugin-sandbox.sh --with-model` passed on 2026-12-18, at `6d20ae5` on
+macOS: RESULT: PASS, 25 of 25 checks. `lite_pipeline` stopped at `pr-ready` and the gate
+merged as the operator (BUG-322); the symlink-only case ran lint, the partial and workflow
+suites and `pytest tools` to exit 0 (9,991 passed, 266 skipped, 1 h 44 min), and
+`install.sh --dry-run` reported zero actions. Two earlier runs that day failed on gate
+defects fixed here (BUG-341, BUG-342, BUG-343) and on two tests that failed only on macOS.
+Running the suites outside the sandbox found five more test failures already on 6.0.2's
+`main`, also fixed here: a missing REQ-746 `task_lint.py` row, BUG-340's record
+frontmatter, two tests that failed on newer Pythons, and a scan that read `__pycache__`.
+The TOML tests passed under Python 3.11 and `space/build.mjs --check` passed. The
+quickstart gate installs from `main`, so it runs after this merges and before the tag; its
+minutes are recorded in `docs/quickstart.md`.
+
 ### Added
 
 - **`/proceed` Phase 5 dispatches only the reviewers whose domain the diff touches, chosen by
@@ -142,11 +177,93 @@ PRs (`atelier-fashion/adlc-toolkit`).
   `.adlc/config.yml` to turn it off; the skip is recorded. New:
   `tools/delegate/spec_attack.py`, `proceed/phases-adversary.md`. Re-run `/init` to
   gitignore `.adlc/specs/*/adversary-*.json`.
+- **`/proceed` judges tests against a cached baseline of what already fails on the
+  integration branch, runs only the tests a change can affect while building, and runs
+  the full suite once before Phase 6 (REQ-743).** A new engine,
+  `tools/adlc/test_baseline.py` (`adlc tests select | diff | gate`), builds the baseline
+  at the merge-base of `HEAD` and `origin/<integrationBranch>`, lazily and per selection,
+  in a detached worktree, and caches it outside every working copy in
+  `<ADLC_HOME>/cache/test-baselines/<baseSha>-<toolSha16>.json`. A failure is new only
+  when its exact test ID is not failing at base. `diff` exits 1 on a new failure or a
+  suite that ran zero tests, and 3 (`unjudged`) when no baseline could be built and a
+  test failed. A changed path with no test mapping selects every suite, and
+  `.adlc/config.yml` `tests.map` and `tests.suites` (with a per-suite `timeout`, default
+  3600 seconds) extend the mapping. `task-implementer`, Phase 4 and Phase 5 Step C run
+  targeted mode and commit only on a pass; a new full-suite gate after Step C sends the
+  run back to Step C at most twice (`testsGate.attempts`), then hands it to the "test
+  failures" error handling. The fences live in a new companion, `proceed/phases-tests.md`,
+  and call the installed toolkit's engine, never a copy on the branch; the workflow
+  engine runs the same gate before it opens PRs. New: `partials/tests-diff.sh`
+  (`adlc_tests`). Re-run `/init` to vendor the new partial, `agents/task-implementer.md`
+  and the workflow.
+- **`/architect` runs the mechanical task checks as code, every architecture names the
+  values its tasks share, and Phase 4 checks their spelling after each tier (REQ-746).**
+  A new engine, `tools/adlc/task_lint.py` (`adlc task-lint lint | tier-check`), decides
+  every mechanical item of `/validate`'s task checks: frontmatter, dependency ids and
+  cycles, file lists, cross-repo `repo:` values and contract citations block; BR/AC
+  coverage, benign paths, more than 3 dependencies and `## Files` coverage warn. Exit 2
+  means it could not run and is never a pass. `/architect` runs it at most three times
+  before it returns, and `/validate` runs the same check. `architecture.md` is now always
+  written and always holds `## Shared Contracts`, and each task lists the contracts it
+  uses in a new `contracts:` frontmatter key (`templates/task-template.md`). After each
+  Phase-4 tier, `tier-check` blocks a string literal the tier added that differs from a
+  listed value only by case, separator or a trailing `s`; `task-implementer` copies
+  contract values exactly and reports a missing one, which the orchestrator adds before
+  the next tier. The workflow engine runs the same check after each tier and holds a REQ
+  it cannot clear as `blocked` / `tier-check`. Re-run `/init` to vendor the new task
+  template, `agents/task-implementer.md` and the workflow.
+- **`/proceed` writes every record due at a phase or task boundary in one `adlc phase`
+  call (REQ-748).** A new CLI entry, `adlc phase start | end | task-start | task-done |
+  carry | terminal` (`tools/adlc/phase_cmd.py`), performs in one process and a fixed
+  order what separate fences did: the Gate Protocol check and update, `phaseHistory`, the
+  `phase4` task writes, the run-outcome records R1, R4 and R5, and the lessons log-line.
+  Each record goes to the state copy its old fence wrote, through the same writer, and
+  keeps its failure semantics: a failed gate check prints the STOP message and writes
+  nothing, a failed run-outcome write prints its line and the call goes on. A boundary
+  already recorded is a no-op that reprints its lines, so old state files and resumed
+  runs work unchanged. Records written at the moment of an event (R2, R3, the arbiter,
+  the cross-family review, the spec attack, the base check) stay separate fences. The
+  workflow engine makes each boundary one Haiku I/O leaf instead of one leaf per write.
+  Re-run `/init` to vendor the workflow.
+- **`/innovate` ranks benchmark and test criteria in code, from the gate's own record
+  (REQ-750).** The scorecard orders the surviving entries on each `benchmark:` criterion
+  by the value in `gateResults.benchmarks`, in the direction the brief declares, and on
+  each `test:` criterion by the recorded acceptance result; equal values share a rank,
+  and code never breaks the tie. The `comparator` agent now ranks only `review:`
+  criteria, and a reply that values or orders a measured criterion is refused by name. A
+  survivor with no recorded value for a benchmark the brief names refuses the scorecard
+  (exit 2, the stage stays `compare`) instead of ranking it last. A brief with no
+  `review:` criterion dispatches no comparator, and the cost estimate counts none. The
+  pick and `innovation-report.md` show each benchmark's raw values and mark each
+  criterion `measured` or `judged`; a scorecard recorded before this change is shown as
+  recorded, marked `not recorded`. Re-run `/init` to vendor `agents/comparator.md`.
 - **The Phase-1 adversary's open questions are answered with the key
   `adversary-questions`** in a workflow-engine resume, beside the keys BUG-331 added.
 
 ### Fixed
 
+- **BUG-331:** under `/sprint --workflow`, a resume answer resumes only the halt it was
+  given for. The engine handed one answer per REQ to every halt-prone site, so a REQ
+  resumed past a Phase-1 or Phase-3 validation halt never stopped at its Phase-5
+  reflector questions, and the validation answer went to the Phase-5 fix as guidance.
+  Each site now reads its own part through `answerFor(ans, token)`: an object keyed
+  `spec-validation`, `arch-validation`, `reflector-questions` or `close-out` answers that
+  halt alone, and a plain string keeps its old meaning. `/sprint` keys the reply under
+  the reason the REQ was blocked with. Re-run `/init` to vendor the updated
+  `workflows/adlc-sprint.workflow.js`.
+- **BUG-332:** the forge adapter's GitHub PR operations work in a Claude Code cloud
+  session. Every `gh pr` subcommand is GraphQL, which those sessions refuse with HTTP 403,
+  so creating, reading, editing, readying, merging and commenting on a PR, and reading its
+  CI, all failed there. Each GitHub op still runs its `gh pr` command first, unchanged
+  wherever GraphQL answers, and after that refusal runs once more through `gh api` REST,
+  with the same output contract (`partials/forge.md` "The GitHub REST route").
+  `ADLC_FORGE_GH_API=rest` skips the GraphQL call, `=graphql` never leaves it. The refusal
+  used to read `error_class=network`, the class that invites a retry; it is now
+  `api-refused`, an eighth class, and so is the proxy's refusal of a repository outside
+  the session's scope, which read `auth-missing`. `/proceed` Phase 7 ends its CI wait at
+  the first `api-refused` read as `ci-unread`, and Step 0's draft-PR fence treats it as a
+  blocker without a second run. The exec engine's fence census now lists `gh api` in the
+  forge fences' reach; no route changed.
 - **BUG-339:** two machines that reserve the same id at the same moment now end with
   different ids. When both reservation pushes create `refs/adlc/ids/<kind>/<n>` at once,
   the server takes one and fails the other's ref lock with `[remote rejected] ...
@@ -160,6 +277,108 @@ PRs (`atelier-fashion/adlc-toolkit`).
   enters the retry loop. What GitHub prints for a lost create has not been observed; an
   unrecognized shape degrades, as before. Re-run `/init` to vendor the new
   `partials/id-alloc.sh`.
+- **BUG-287 follow-up:** `sprint-exec reject` and `sprint-exec answer` now read the reason
+  or reply when `--channel skill` follows the REQ id, on every Python. On Python 3.11 and
+  3.12, `sprint-exec reject REQ-a --channel skill 'why'` exited 2, while 3.13 read the
+  reason, so one command meant different things on different interpreters.
+  `sprint_exec` now reads that trailing text as 3.13 does and refuses any other leftover
+  argument as argparse would. `sprint/references/exec-engine.md` says either order works.
+- **BUG-330:** the dataset's at-publish checks pass on a correct published dataset.
+  `tools/dataset/article_numbers.py` compared citation ids as strings, so an unpadded
+  `LESSON-7` that the export had resolved to LESSON-007 made it refuse the whole dataset;
+  it now keys citations by prefix and number, as the export does, and counts them toward
+  the cited record's own id. The tests read JSON Lines by splitting on `\n` alone; they
+  had used `str.splitlines`, which also breaks at U+2028 and similar characters and
+  counted 952 lines in a 948-record file. Maintainer tooling only; the published dataset
+  did not change.
+- **BUG-333:** under `/sprint --workflow`, a REQ run again after an `adversary-findings`
+  hold continues the Phase-1 spec attack from its recorded stage. The engine restarted
+  the attack from the top, dispatched the adversary again, and `spec_attack.py propose`
+  refused the out-of-order step, so the REQ was held again and could not leave Phase 1.
+  A new first leaf reads `specAttack` from the state file and resumes at the step the
+  solo engine's resume table names; a reading it cannot use holds the REQ and attacks
+  nothing. Re-run `/init` to vendor the updated `workflows/adlc-sprint.workflow.js`.
+- **BUG-334:** a spec arbiter's refutation stands only when it cites the spec or a path
+  the spec names as a whole path token. `_cites_spec` in `tools/delegate/spec_attack.py`
+  used a substring test, so `r.py` or `arbiter.py` counted as named by a spec that names
+  `tools/delegate/arbiter.py`, and a refutation citing an unrelated file could retire a
+  finding.
+- **BUG-335:** under `/sprint --workflow`, the adversary's text is redacted and bounded
+  before it reaches any other leaf's prompt. The record, plan and fix prompts embedded
+  the reply's locations, break scenarios and refutation attempts raw, in leaves that run
+  shell commands and in the workflow journal. Each field is now reduced to the form
+  `spec_attack.py record` stores (redacted and cut to its length), every free string in
+  the adversary's schema has a `maxLength`, and a reply past a bound is invalid output.
+  Open questions also lose control and bidi-format characters. Re-run `/init` to vendor
+  the updated `workflows/adlc-sprint.workflow.js`.
+- **BUG-336:** under `/sprint --workflow`, the spec re-validation after the adversary's
+  fixes halts as `spec-revalidation`, a new resume key. Both Phase-1 gates halted as
+  `spec-validation`, so an answer to the second was also fed to the first gate, which
+  then ran again on the changed spec. An answer keyed `spec-revalidation` now reaches
+  only the second gate; a plain-string answer still reaches both, and `run_outcome.py`
+  records the halt as `validation-exhausted`. Re-run `/init` to vendor the updated
+  `workflows/adlc-sprint.workflow.js`.
+- **BUG-337:** a `run.sh` check that fails the same way on the base and on the branch no
+  longer reads as a new failure. The test baseline built a `run-sh` test ID from the
+  whole `FAIL:` line, diagnostics included, and those often hold a `mktemp` path, so the
+  ID changed on every run and the full-suite gate sent runs back to Phase 5 Step C for
+  failures they did not cause. The ID now ends before the line's first diagnostic
+  parenthetical, with `mktemp` directories masked, so a check's PASS and FAIL lines share
+  an ID and a fixed check reads `fixed`. Baselines cached by the old engine are not
+  reused.
+- **BUG-338:** the id-allocation test harnesses pass whatever `init.defaultBranch` the
+  machine has. They built bare remotes without `-b main` and pushed `main`, so with git's
+  built-in default the remote's `HEAD` named a missing `master`, `git ls-remote origin
+  HEAD` printed nothing, and every check that needs the merged-artifact scan failed (21
+  in `id-alloc.test.sh`, 19 in `id-recheck-rewrite.test.sh`). Every bare remote under
+  `partials/tests/` is now made with `-b main`. `partials/id-alloc.sh` is unchanged.
+- **BUG-340:** the exec engine's straggler sweep finds leftover processes on Linux. It
+  listed them with `ps eww -axo pid=,command=`, which procps-ng refuses; the error and
+  exit status were discarded, so the sweep read "no stragglers", never killed a
+  leftover, and never held a run for a survivor. It now runs `ps axeww -o
+  pid=,command=`, and when `ps` cannot run or exits non-zero, `reap` still sends every
+  kill and blocks the run with `unknown: the sweep could not list processes (...)`. The
+  new spelling is the BSD form macOS's `ps` documents, but it has not yet been run on
+  macOS.
+- **BUG-323:** the quickstart release gate passes a run that stops at `pr-ready`. Since
+  BUG-313 every pipeline merge is a person's decision, but `tools/launch/quickstart_e2e.py`
+  still expected the run to merge, so `pr-merged` and `lesson-or-no-entry` failed. After
+  a `pr-ready` stop with the run's PR open, the driver now merges it as the operator
+  would and runs `/adlc:wrapup <REQ>`; `lesson-or-no-entry` accepts a lesson on any ref
+  of `origin`, and a failed `pr-merged` names the run's terminal tag. Verified offline
+  only; the next release gate run confirms it.
+- **BUG-324:** `tools/adlc/tests/e2e/plugin-sandbox.sh` refuses a reused throwaway repo
+  before any model call. On a repo that already held an `.adlc/` scaffold, `/adlc:init`
+  wrote nothing and the gate failed on git's "nothing to commit", and an earlier run's
+  REQ, PR and lesson could have been read as this run's. `RELEASING.md` and the e2e
+  README say a throwaway repo serves one run.
+- **BUG-325:** `partials/tests/intake.test.sh` passes from a checkout under `/tmp` or
+  macOS's `/var/folders`, as in the plugin sandbox. Its "outside every temp root"
+  fixtures sat under the checkout, so there nine cases asserted a refusal the cleanup
+  guard correctly did not make. The fixtures now live under a directory that resolves
+  outside `/tmp`, `/var/folders` and `$TMPDIR`, and the cases are skipped with a reason
+  when none exists.
+- **BUG-341:** `/adlc:proceed`'s final report opens with its terminal tag alone on the
+  first line (`**pr-ready**`). `proceed/SKILL.md` asked only for a tagged claim while
+  `phases-6-8-ship.md` asked the report to lead with it, and the 6.1.0 gate run's report
+  named `pr-ready` inside a sentence, which `/sprint` treats as untagged and the gate read
+  as no tag. Both files now say what the first line is. The release gates also read a tag
+  in backticks or after `Terminal state:`, and when they read none they quote the
+  report's first line.
+- **BUG-342:** `/adlc:template-drift` runs Step 0a's baseline fence before it compares
+  anything, and its report opens with that baseline. A plugin-route run in the 6.1.0 gate
+  compared with a loop of its own and reported no baseline. The context fence now names
+  Step 0a as the next call, and Step 5 says a report without the `baseline:` line has
+  skipped it.
+- **BUG-343:** `plugin-sandbox.sh` no longer cuts the Python suite off at 30 minutes. At
+  6.1.0 the suite runs for hours, so `suite_pytest` always failed at exit 124. The new
+  `--suite-timeout-min` (default 360) caps each suite, and a suite still running at the
+  cap says so.
+- **REQ-745 follow-up:** the full-suite gate's six new failures from REQ-745 are fixed.
+  The dataset classifier did not know a spec folder's `replay.md`, so the dataset export
+  refused; it is now a named exclusion, kept as evidence like the adversary report.
+  `panel_route.py`, which names `.gemini` only to classify diff paths, joins the exempt
+  list of the harness-path test, and one of its comments was reworded.
 
 ## [6.0.2] — 2026-12-12
 
@@ -174,20 +393,6 @@ A patch release for the Hugging Face Space. Its first live check, on the v6.0.1 
 ### Fixed
 
 - **BUG-329:** the Hugging Face Space's intake runs again. It forced a tool call with `tool_choice`, and `claude-sonnet-5-5`, the model in `space/config.json`, answers that with HTTP 400, so every run with a key failed before the model ran. The request now asks for structured output (`output_config.format` with a JSON schema), and the page reads the result from the reply's text block. A refusal is reported as one. A key made outside an Anthropic workspace is now reported as an invalid key, with the step that fixes it, instead of as an unclassified error that told the visitor to add a header.
-
-- **BUG-332:** the forge adapter's GitHub PR operations work in a Claude Code cloud
-  session. Every `gh pr` subcommand is GraphQL, which those sessions refuse with HTTP 403,
-  so creating, reading, editing, readying, merging and commenting on a PR, and reading its
-  CI, all failed there. Each GitHub op still runs its `gh pr` command first, unchanged
-  wherever GraphQL answers, and after that refusal runs once more through `gh api` REST,
-  with the same output contract (`partials/forge.md` "The GitHub REST route").
-  `ADLC_FORGE_GH_API=rest` skips the GraphQL call, `=graphql` never leaves it. The refusal
-  used to read `error_class=network`, the class that invites a retry; it is now
-  `api-refused`, an eighth class, and so is the proxy's refusal of a repository outside
-  the session's scope, which read `auth-missing`. `/proceed` Phase 7 ends its CI wait at
-  the first `api-refused` read as `ci-unread`, and Step 0's draft-PR fence treats it as a
-  blocker without a second run. The exec engine's fence census now lists `gh api` in the
-  forge fences' reach; no route changed.
 
 ## [6.0.1] — 2026-12-11
 

@@ -29,7 +29,9 @@ deliberate change to any of the four fails this file too — which for a schema
 that decides whether a developer's source files leave the machine is the point,
 not the friction.
 """
+import ast
 import inspect
+import textwrap
 import os
 import sys
 
@@ -419,8 +421,16 @@ def _code_of(function):
     prose that explains what it does not call would satisfy a naive substring
     search either way. Strip the prose and search the code.
     """
-    source = inspect.getsource(function)
-    return source.replace(function.__doc__ or "", "")
+    # Not ``source.replace(function.__doc__, "")``: from Python 3.13 the compiler strips
+    # a docstring's common indentation, so ``__doc__`` no longer matches the source and
+    # nothing was removed. Drop the docstring node from the parsed function instead.
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    node = tree.body[0]
+    first = node.body[0] if node.body else None
+    if (isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)):
+        node.body = node.body[1:] or [ast.Pass()]
+    return ast.unparse(tree)
 
 
 def test_oracle_marks_duplicates_independently(clean_env):

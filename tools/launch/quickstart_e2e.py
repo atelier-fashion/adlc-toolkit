@@ -597,8 +597,12 @@ def run_checks(opts, steps, root, sandbox, environ, stdout, stderr):
     if merged.ok and driver.operator:
         outcomes[3] = qc.Result(merged.name, True, "%s (%s)" % (merged.reason, driver.operator))
     elif not merged.ok:
-        outcomes[3] = qc.Result(merged.name, False, "%s (terminal: %s)" % (
-            merged.reason, qc.terminal_tag(driver.transcript) or "none"))
+        tag = qc.terminal_tag(driver.transcript)
+        if tag:
+            why = "terminal: %s" % tag
+        else:
+            why = "terminal: none; the report opens: '%s'" % qc.report_opening(driver.transcript)
+        outcomes[3] = qc.Result(merged.name, False, "%s (%s)" % (merged.reason, why))
     return [qc.Result(r.name, r.ok, scrub(r.reason)) for r in [ran, precondition] + outcomes]
 
 
