@@ -4,7 +4,7 @@ title: "quickstart_e2e.py expects an unattended /adlc:proceed to merge, which BU
 status: resolved
 severity: medium
 created: 2026-12-10
-updated: 2026-12-17
+updated: 2026-12-18
 component: "adlc/e2e"
 domain: "adlc"
 stack: ["python"]
@@ -46,6 +46,8 @@ Verified offline with the fake `claude` and `gh`:
 - a `blocked` stop with its PR open fails `pr-merged` naming `blocked`, and nothing is merged or wrapped up.
 
 Not run live: the next release gate run is the confirmation.
+
+Confirmed live by the 6.1.0 quickstart gate run of 2026-12-18 (`quickstart_e2e.py --with-model` on `brettluelling/adlc-e2e-quickstart-20261218`, `main` at `cd7b388`, macOS): 7 of 7 checks in 7 minutes. `/adlc:proceed REQ-001` stopped at `pr-ready`, the driver merged PR #1 as the operator and ran `/adlc:wrapup REQ-001`, and `lesson-or-no-entry` passed on its `NO_ENTRY:` line.
 
 ## Files Changed
 
