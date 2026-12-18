@@ -35,6 +35,29 @@ PRs (`atelier-fashion/adlc-toolkit`).
 
 ## [Unreleased]
 
+### Added
+
+- **A slim `plugin` branch for the Claude directory.** The directory installs the tree
+  it validates, screens only a plugin's first 512 files and refuses a version with a
+  file over 256 KiB it cannot read in full; this repository has some 1,900 files.
+  `tools/plugin-dist/build.py` builds the plugin tree from a release tag (about 225
+  files): it leaves out `.adlc/`, every `tests/` and `fixtures/` folder, `space/`, the
+  linter, `tools/launch/`, `tools/dataset/` and the release notes, and removes comments
+  and docstrings from `workflows/adlc-sprint.workflow.js`, `tools/adlc/sprint_exec.py`
+  and `tools/adlc/harness_probe.py`, failing the build unless the code is unchanged.
+  `tools/plugin-dist/publish.sh` commits that tree onto `plugin`; RELEASING.md step 8
+  runs both. The source on `main` keeps its comments.
+- **Plugin icon** at `.claude-plugin/icon.png`, 1024 px square, for the directory listing.
+
+### Fixed
+
+- **The SessionStart hook script names no parent directory.** Its check that refuses a
+  `..` in `CLAUDE_PLUGIN_ROOT` now matches `.[.]`, which behaves the same, because the
+  Claude directory refuses a hook script whose text names `..`. The refusal message
+  says "a parent-directory step".
+- **`/innovate`'s `description` parses as YAML.** It held `: ` unquoted, which a YAML
+  parser reads as a nested key; it now uses a dash, like the other skills.
+
 ## [6.1.0] — 2026-12-18
 
 Plugin: `adlc@adlc-toolkit` 6.1.0 (`claude plugin update adlc@adlc-toolkit`).

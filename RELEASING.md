@@ -162,14 +162,35 @@ Do these in order. `X.Y.Z` is the new version throughout.
    fails, the release is not done: fix forward with a patch release, since the tag is
    already public.
 
-8. **Submit to the Claude directory, or update the listing.** Go to
-   [claude.ai/directory/manage](https://claude.ai/directory/manage). The portal needs
-   a **paid claude.ai plan**. The first release files a new submission for the `adlc`
-   plugin from `atelier-fashion/adlc-toolkit`. Later releases update that listing.
+8. **Publish the `plugin` branch, then submit to the Claude directory or update the
+   listing.** The directory installs the tree it validates, and this repository is
+   too big for it: it screens only a plugin's first 512 files and refuses a version
+   with a file over 256 KiB it cannot read in full. So the listing tracks the
+   `plugin` branch, a slim tree that
+   [`tools/plugin-dist/build.py`](tools/plugin-dist/build.py) builds from the tag: it
+   leaves out maintainer-only paths (`.adlc/`, every `tests/` and `fixtures/`
+   folder, `space/`, the linter, release notes), and removes comments and docstrings
+   from the few runtime files still over 256 KiB, proving the code is unchanged. The
+   source on `main` keeps its comments. Build, check and push it:
 
-   - **File count.** The directory holds a plugin with more than 512 files for a human
-     reviewer. This repo is well over that: `git ls-files | wc -l` printed more than 700
-     when this file was written. The hold slows the review; it does not reject the submission.
+   ```bash
+   python3 tools/plugin-dist/build.py --check --ref vX.Y.Z   # limits only, writes nothing
+   sh tools/plugin-dist/publish.sh vX.Y.Z --push              # one new commit on `plugin`
+   ```
+
+   Then go to [claude.ai/directory/manage](https://claude.ai/directory/manage). The
+   portal needs a **paid claude.ai plan**. The first release files a new submission
+   for the `adlc` plugin from `atelier-fashion/adlc-toolkit`, with **Branch or tag**
+   set to `plugin` and the plugin path left empty. Later releases need only the push:
+   the directory picks up new commits on the tracked branch.
+
+   - **Verified organization.** The plugin runs a command hook, inline shell in its
+     skills and workflow scripts, which the directory accepts only from a Verified
+     organization. Atelier Fashion proved `atelier-fashion.com` and requested
+     Verified status on 2026-12-18.
+   - **Icon.** [`.claude-plugin/icon.png`](.claude-plugin/icon.png), 1024 px square,
+     becomes the listing icon the first time the plugin is saved or submitted in the
+     portal, and never again: changing it later does not change the listing.
    - **No top-level `bin/`.** The claude.ai sync path rejects one, so the CLI lives in
      `scripts/`, and the `manifest-parity` lint check fails on a top-level `bin/`.
      Whether a directory install goes through that sync path at all is open (REQ-669

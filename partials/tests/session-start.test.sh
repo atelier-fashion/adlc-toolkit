@@ -298,7 +298,7 @@ check "case_invalid_root_rejected_no_write: the relative case names the reason" 
 check "case_invalid_root_rejected_no_write: the decoy author.name is reported as another plugin" "1" \
   "$(command grep -c 'not the adlc plugin' "$SANDBOX/out/otherplugin.err")"
 check "case_invalid_root_rejected_no_write: the colon case names ':'" "1" \
-  "$(command grep -c "'..', ':' or a shell metacharacter" "$SANDBOX/out/colon.err")"
+  "$(command grep -c "a parent-directory step, ':' or a shell metacharacter" "$SANDBOX/out/colon.err")"
 
 # A valid root with an unset or relative HOME: nothing anywhere, one adlc: line.
 # Native zsh sets HOME from the password database when it is unset, which would

@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""Build the slim plugin tree the Claude directory installs.
+
+The repository is the plugin, but it also carries the toolkit's own ADLC state
+(``.adlc/``), its test suites, maintainer tools and release notes: 1,900 files,
+several over the directory's per-file limit. The directory validates and installs
+only the tree it is pointed at, so a release publishes a second, slim tree on the
+``plugin`` branch (``publish.sh``), and the directory listing tracks that branch.
+
+This script builds that tree from one git ref:
+
+1. ``git archive <ref>`` into ``--out`` (tracked files only, as committed);
+2. remove every path ``EXCLUDE`` matches (maintainer-only content);
+3. shrink each text file over ``FILE_LIMIT`` by removing comments (and, for
+   Python, docstrings), then prove the code is unchanged (see ``strip_python``
+   and ``strip_js``);
+4. check the directory's limits (``check_tree``) and fail on any breach.
+
+The source on ``main`` is never changed: comments stay where people read them.
+
+Usage::
+
+    python3 tools/plugin-dist/build.py --out /tmp/adlc-plugin [--ref HEAD]
+    python3 tools/plugin-dist/build.py --check [--ref HEAD]   # build to a temp dir, report, delete
+
+Stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tokenize
+from pathlib import Path
+
+#: The directory reads a file in full only up to this size, and refuses a version
+#: whose files it could not read in full.
+FILE_LIMIT = 256 * 1024
+#: The directory screens only the first this-many files of a plugin.
+FILE_COUNT_LIMIT = 512
+#: The listing icon may be at most this size.
+ICON_LIMIT = 2 * 1024 * 1024
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+
+#: Paths left out of the plugin tree, as regular expressions over the
+#: repository-relative POSIX path. Each is maintainer-only: nothing a skill,
+#: agent, partial, hook or tool runs at a user's site reads it.
+EXCLUDE = [
+    r"^\.adlc/",                 # the toolkit's own requirements, bugs and lessons
+    r"^\.github/",
+    r"^\.claude/",               # this checkout's Claude Code settings
+    r"^space/",                  # the Hugging Face Space
+    r"^tools/lint-skills/",      # the repository's own linter
+    r"^tools/launch/",
+    r"^tools/dataset/",
+    r"^tools/plugin-dist/",      # this builder
+    r"(^|/)tests/",              # every test suite and its fixtures
+    r"(^|/)fixtures/",
+    r"^CHANGELOG\.md$",
+    r"^RELEASING\.md$",
+    r"^AGENTS\.md$",             # this repository's agent instructions
+    r"^install\.sh$",            # the symlink route; plugin users never run it
+    r"^\.gitignore$",
+    r"^\.claude-plugin/marketplace\.json$",  # the tree is the plugin, not a marketplace
+]
+_EXCLUDE_RE = [re.compile(p) for p in EXCLUDE]
+
+
+class BuildError(Exception):
+    """A build that must not be published."""
+
+
+def excluded(rel: str) -> bool:
+    return any(r.search(rel) for r in _EXCLUDE_RE)
+
+
+# --------------------------------------------------------------------------- Python
+
+
+def _docstring_nodes(tree: ast.AST) -> list[ast.Expr]:
+    """Every docstring statement of a module, class or function."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            if (body and isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)):
+                found.append(body[0])
+    return found
+
+
+def _without_docstrings(tree: ast.AST) -> ast.AST:
+    """The AST with docstrings removed, as ``strip_python`` should leave it."""
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = node.body
+            if (body and isinstance(body[0], ast.Expr)
+                    and isinstance(body[0].value, ast.Constant)
+                    and isinstance(body[0].value.value, str)):
+                rest = body[1:]
+                node.body = rest if rest or isinstance(node, ast.Module) else [ast.Pass()]
+    return tree
+
+
+def strip_python(src: str) -> str:
+    """Remove comments and docstrings, and prove the code is unchanged.
+
+    Proof: the stripped source parses to the same AST as the original with its
+    docstrings deleted (``ast.dump`` without positions). A shebang and an encoding
+    line are kept.
+    """
+    lines = src.splitlines(keepends=True)
+    drop: set[int] = set()          # 0-based line numbers to delete
+    cut: dict[int, int] = {}        # 0-based line -> column the line ends at
+    replace: dict[int, str] = {}    # 0-based line -> replacement text
+
+    for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+        if tok.type != tokenize.COMMENT:
+            continue
+        row, col = tok.start[0] - 1, tok.start[1]
+        if row <= 1 and (tok.string.startswith("#!") or re.match(r"#.*coding[:=]", tok.string)):
+            continue
+        if lines[row][:col].strip():
+            cut[row] = col
+        else:
+            drop.add(row)
+
+    tree = ast.parse(src)
+    for doc in _docstring_nodes(tree):
+        first, last = doc.lineno - 1, doc.end_lineno - 1
+        before = lines[first][:doc.col_offset]
+        after = lines[last][doc.end_col_offset:]
+        if before.strip() or after.strip().rstrip(";").strip():
+            raise BuildError(f"docstring at line {doc.lineno} shares a line with other code")
+        parent_body_len = None
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body and node.body[0] is doc:
+                parent_body_len = len(node.body)
+        if parent_body_len == 1:
+            replace[first] = before + "pass\n"
+            drop.update(range(first + 1, last + 1))
+        else:
+            drop.update(range(first, last + 1))
+
+    out = []
+    for i, line in enumerate(lines):
+        if i in replace:
+            out.append(replace[i])
+        elif i in drop:
+            continue
+        elif i in cut:
+            out.append(line[:cut[i]].rstrip() + "\n")
+        else:
+            out.append(line)
+    result = "".join(out)
+
+    want = ast.dump(_without_docstrings(ast.parse(src)))
+    got = ast.dump(ast.parse(result))
+    if want != got:
+        raise BuildError("stripping changed the Python code")
+    return result
+
+
+# --------------------------------------------------------------------------- JavaScript
+
+_REGEX_AFTER_WORDS = {
+    "return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void",
+    "throw", "yield", "await", "instanceof",
+}
+_REGEX_AFTER_PUNCT = set("(,=:[!&|?{};+-*%<>~^")
+
+
+def js_comment_spans(src: str) -> list[tuple[int, int]]:
+    """``(start, end)`` offsets of every comment in ``src``.
+
+    A small scanner that knows strings, template literals (with nested ``${}``),
+    regular expression literals and comments. A ``/`` starts a regular expression
+    after an operator, an opening bracket, a keyword such as ``return``, or at the
+    start of the file; anywhere else it divides.
+    """
+    spans = []
+    i, n = 0, len(src)
+    prev = ""            # last significant token: a punctuation char or a word
+    stack: list[int] = []  # brace depth at each open template ${ … }
+    depth = 0
+
+    def word_before(j: int) -> str:
+        k = j
+        while k > 0 and (src[k - 1].isalnum() or src[k - 1] in "_$"):
+            k -= 1
+        return src[k:j]
+
+    def scan_template(j: int) -> int:
+        # j is just past an opening backtick or a closing } of ${ }; returns the
+        # index after the closing backtick, or the index after ${ (pushing state).
+        while j < n:
+            c = src[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == "`":
+                return -(j + 1)          # template ended
+            if c == "$" and j + 1 < n and src[j + 1] == "{":
+                return j + 2             # entering an expression
+            j += 1
+        raise BuildError("unterminated template literal")
+
+    while i < n:
+        c = src[i]
+        if c in " \t\r\n":
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "/":
+            j = src.find("\n", i)
+            j = n if j == -1 else j
+            spans.append((i, j))
+            i = j
+            continue
+        if c == "/" and i + 1 < n and src[i + 1] == "*":
+            j = src.find("*/", i + 2)
+            if j == -1:
+                raise BuildError("unterminated block comment")
+            spans.append((i, j + 2))
+            i = j + 2
+            continue
+        if c in "'\"":
+            j = i + 1
+            while j < n and src[j] != c:
+                if src[j] == "\\":
+                    j += 1
+                elif src[j] == "\n":
+                    raise BuildError(f"unterminated string at offset {i}")
+                j += 1
+            i = j + 1
+            prev = "str"
+            continue
+        if c == "`":
+            r = scan_template(i + 1)
+            if r < 0:
+                i = -r
+                prev = "str"
+            else:
+                stack.append(depth)
+                depth += 1
+                i = r
+                prev = "{"
+            continue
+        if c == "/":
+            is_regex = (prev == "" or prev in _REGEX_AFTER_PUNCT or prev in _REGEX_AFTER_WORDS)
+            if is_regex:
+                j = i + 1
+                in_class = False
+                while j < n:
+                    d = src[j]
+                    if d == "\\":
+                        j += 2
+                        continue
+                    if d == "\n":
+                        raise BuildError(f"unterminated regular expression at offset {i}")
+                    if in_class:
+                        if d == "]":
+                            in_class = False
+                    elif d == "[":
+                        in_class = True
+                    elif d == "/":
+                        break
+                    j += 1
+                j += 1
+                while j < n and (src[j].isalnum() or src[j] == "_"):
+                    j += 1   # flags
+                i = j
+                prev = "re"
+                continue
+            i += 1
+            prev = "/"
+            continue
+        if c == "{":
+            depth += 1
+            prev = "{"
+            i += 1
+            continue
+        if c == "}":
+            depth -= 1
+            if stack and depth == stack[-1]:
+                stack.pop()
+                r = scan_template(i + 1)
+                if r < 0:
+                    i = -r
+                    prev = "str"
+                else:
+                    stack.append(depth)
+                    depth += 1
+                    i = r
+                    prev = "{"
+                continue
+            prev = "}"
+            i += 1
+            continue
+        if c.isalnum() or c in "_$":
+            j = i
+            while j < n and (src[j].isalnum() or src[j] in "_$"):
+                j += 1
+            prev = src[i:j]
+            i = j
+            continue
+        prev = c
+        i += 1
+    if stack:
+        raise BuildError("unterminated template expression")
+    return spans
+
+
+def _js_code_only(src: str) -> str:
+    """The source with every comment removed and whitespace runs collapsed."""
+    parts, last = [], 0
+    for a, b in js_comment_spans(src):
+        parts.append(src[last:a])
+        parts.append(" ")
+        last = b
+    parts.append(src[last:])
+    return re.sub(r"\s+", " ", "".join(parts)).strip()
+
+
+def strip_js(src: str, keep=re.compile(r"^\s*// ==== (BEGIN|END) PURE ====\s*$")) -> str:
+    """Remove every comment that has a line to itself, and prove the code is unchanged.
+
+    A comment after code on the same line is kept. Lines ``keep`` matches (the
+    engine's PURE sentinels) are kept. Proof: the code with all comments removed
+    and whitespace collapsed is identical before and after.
+    """
+    spans = js_comment_spans(src)
+    line_starts = [0] + [m.end() for m in re.finditer("\n", src)]
+
+    def line_of(off: int) -> int:
+        lo, hi = 0, len(line_starts) - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if line_starts[mid] <= off:
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo
+
+    lines = src.splitlines(keepends=True)
+    covered = [False] * len(lines)   # line holds nothing but comment text
+    for a, b in spans:
+        la, lb = line_of(a), line_of(max(a, b - 1))
+        head = src[line_starts[la]:a]
+        tail_end = line_starts[lb + 1] if lb + 1 < len(line_starts) else len(src)
+        tail = src[b:tail_end]
+        if head.strip() == "" and tail.strip() == "":
+            for k in range(la, lb + 1):
+                covered[k] = True
+    # A line can hold two comments with code between them; only drop lines whose
+    # every non-space character lies inside some comment.
+    in_comment = bytearray(len(src))
+    for a, b in spans:
+        in_comment[a:b] = b"\x01" * (b - a)
+    out = []
+    for k, line in enumerate(lines):
+        if covered[k] and not keep.match(line):
+            start = line_starts[k]
+            if all(in_comment[start + j] or ch.isspace() for j, ch in enumerate(line)):
+                continue
+        out.append(line)
+    result = "".join(out)
+    if _js_code_only(src) != _js_code_only(result):
+        raise BuildError("stripping changed the JavaScript code")
+    return result
+
+
+# --------------------------------------------------------------------------- tree
+
+
+def shrink(path: Path) -> None:
+    src = path.read_text(encoding="utf-8")
+    if path.suffix == ".py":
+        new = strip_python(src)
+    elif path.suffix in (".js", ".mjs"):
+        new = strip_js(src)
+    else:
+        raise BuildError(f"{path}: over {FILE_LIMIT} bytes and not a file this build can shrink")
+    if len(new.encode("utf-8")) > FILE_LIMIT:
+        raise BuildError(f"{path}: still {len(new.encode())} bytes after removing comments")
+    path.write_text(new, encoding="utf-8")
+
+
+def check_tree(root: Path) -> dict:
+    """The directory's limits, as far as a build can check them. Raises on a breach."""
+    files = [p for p in root.rglob("*") if p.is_file() or p.is_symlink()]
+    problems = []
+    if len(files) > FILE_COUNT_LIMIT:
+        problems.append(f"{len(files)} files, over the limit of {FILE_COUNT_LIMIT}")
+    for p in files:
+        rel = p.relative_to(root).as_posix()
+        if p.is_symlink():
+            problems.append(f"{rel}: a symlink")
+            continue
+        size = p.stat().st_size
+        if p.suffix.lower() in IMAGE_SUFFIXES:
+            if size > ICON_LIMIT:
+                problems.append(f"{rel}: image of {size} bytes, over {ICON_LIMIT}")
+        elif size > FILE_LIMIT:
+            problems.append(f"{rel}: {size} bytes, over {FILE_LIMIT}")
+        if p.name in (".DS_Store", "Thumbs.db", "desktop.ini") or "__MACOSX" in rel:
+            problems.append(f"{rel}: operating-system clutter")
+    manifest = root / ".claude-plugin" / "plugin.json"
+    if not manifest.is_file():
+        problems.append(".claude-plugin/plugin.json is missing")
+    if problems:
+        raise BuildError("the plugin tree breaks the directory's limits:\n  " + "\n  ".join(problems))
+    return {"files": len(files), "bytes": sum(p.stat().st_size for p in files)}
+
+
+def build(out: Path, ref: str, repo: Path) -> dict:
+    if out.exists() and any(out.iterdir()):
+        raise BuildError(f"{out} is not empty")
+    out.mkdir(parents=True, exist_ok=True)
+    archive = subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", ref],
+                             check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        members = [m for m in tar.getmembers()
+                   if (m.isfile() or m.isdir()) and not excluded(m.name.rstrip("/") + ("/" if m.isdir() else ""))]
+        for m in members:
+            if m.isfile():
+                target = out / m.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(m) as fh:
+                    target.write_bytes(fh.read())
+                if m.mode & 0o111:
+                    target.chmod(0o755)
+    shrunk = []
+    for p in sorted(out.rglob("*")):
+        if p.is_file() and p.suffix.lower() not in IMAGE_SUFFIXES and p.stat().st_size > FILE_LIMIT:
+            before = p.stat().st_size
+            shrink(p)
+            shrunk.append({"path": p.relative_to(out).as_posix(), "before": before, "after": p.stat().st_size})
+    summary = check_tree(out)
+    commit = subprocess.run(["git", "-C", str(repo), "rev-parse", ref],
+                            check=True, capture_output=True, text=True).stdout.strip()
+    summary.update({"ref": ref, "commit": commit, "shrunk": shrunk})
+    return summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Build the slim plugin tree for the Claude directory.")
+    ap.add_argument("--ref", default="HEAD", help="git ref to build (default HEAD)")
+    ap.add_argument("--out", type=Path, help="empty or missing directory to write the tree to")
+    ap.add_argument("--check", action="store_true", help="build to a temporary directory, report, delete")
+    args = ap.parse_args(argv)
+    repo = Path(__file__).resolve().parents[2]
+    if bool(args.out) == bool(args.check):
+        ap.error("give exactly one of --out and --check")
+    try:
+        if args.check:
+            with tempfile.TemporaryDirectory(prefix="adlc-plugin-") as tmp:
+                summary = build(Path(tmp) / "plugin", args.ref, repo)
+        else:
+            summary = build(args.out, args.ref, repo)
+    except (BuildError, subprocess.CalledProcessError) as exc:
+        print(f"plugin-dist: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(summary, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

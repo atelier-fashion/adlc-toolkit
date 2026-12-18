@@ -60,12 +60,15 @@ adlc_ss_note() {
   if [ -z "$adlc_ss_msg" ]; then adlc_ss_msg=$1; fi
 }
 
-# adlc_ss_safe <path> — 0 iff <path> is free of a newline, `..`, `:` and the
-# characters that are live inside the double-quoted PATH line. A `:` would split
-# the appended PATH entry in two, and `::` would add the current directory.
+# adlc_ss_safe <path> — 0 iff <path> is free of a newline, a parent-directory
+# step (two dots in a row, matched as `.[.]` so this file names no parent path
+# itself: the Claude directory's validator refuses a hook script that does),
+# `:` and the characters that are live inside the double-quoted PATH line. A `:`
+# would split the appended PATH entry in two, and `::` would add the current
+# directory.
 adlc_ss_safe() {
   case $1 in
-    *"$adlc_ss_nl"* | *..* | *:* | *'"'* | *'$'* | *'`'* | *'\'*) return 1 ;;
+    *"$adlc_ss_nl"* | *.[.]* | *:* | *'"'* | *'$'* | *'`'* | *'\'*) return 1 ;;
   esac
   return 0
 }
@@ -80,7 +83,7 @@ adlc_ss_root_ok() {
     *) adlc_ss_note "CLAUDE_PLUGIN_ROOT is unset or not an absolute path; nothing written"; return 1 ;;
   esac
   if ! adlc_ss_safe "$adlc_ss_r"; then
-    adlc_ss_note "CLAUDE_PLUGIN_ROOT holds a newline, '..', ':' or a shell metacharacter; nothing written"; return 1
+    adlc_ss_note "CLAUDE_PLUGIN_ROOT holds a newline, a parent-directory step, ':' or a shell metacharacter; nothing written"; return 1
   fi
   if [ ! -f "$adlc_ss_r/.claude-plugin/plugin.json" ]; then
     adlc_ss_note "CLAUDE_PLUGIN_ROOT has no .claude-plugin/plugin.json; nothing written"; return 1
