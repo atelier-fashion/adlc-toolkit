@@ -271,7 +271,10 @@ def test_template_deleted_and_unreferenced():
     assert not os.path.exists(os.path.join(TOOLKIT, "templates", OLD_NAME))
     hits = []
     for top in ("agents", "partials", "tools", "templates"):
-        for dirpath, _dirs, files in os.walk(os.path.join(TOOLKIT, top)):
+        for dirpath, dirs, files in os.walk(os.path.join(TOOLKIT, top)):
+            # Bytecode, not source: pytest writes it for the tests that name the old
+            # file while it collects, so a full run would find its own cache.
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
             for fn in files:
                 p = os.path.join(dirpath, fn)
                 try:
