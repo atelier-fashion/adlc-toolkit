@@ -1,7 +1,7 @@
 ---
 id: REQ-751
 title: "The Claude directory's scan refuses and warns on nothing in the plugin build that a Verified organization can fix in the toolkit's own text"
-status: draft
+status: approved
 deployable: true
 created: 2026-12-18
 updated: 2026-12-18
@@ -85,7 +85,7 @@ Background: REQ-669 shipped the plugin route and filed the first directory submi
 ## Open Questions
 
 - [ ] For a Verified organization, is "Scripts the validator couldn't follow" still a refusal? The portal says a Verified organization "can also leave the scripts as they are, unless another finding refuses them", yet lists it as Will be refused. Asking directory support may settle this faster than experiments.
-- [ ] Which platforms must the SessionStart hook start on? The portal notes that with args, Windows starts the hook only where Windows itself finds `sh` on PATH, while the one-line form runs in Git Bash.
+- [x] Which platforms must the SessionStart hook start on? Answered at architecture (ADR-5): `README.md` and `docs/quickstart.md` name only macOS and Linux with a POSIX shell, and nothing claims Windows. The hook moves to command and args.
 
 ## Sequencing
 
