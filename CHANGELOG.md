@@ -48,6 +48,22 @@ PRs (`atelier-fashion/adlc-toolkit`).
   `tools/plugin-dist/publish.sh` commits that tree onto `plugin`; RELEASING.md step 8
   runs both. The source on `main` keeps its comments.
 - **Plugin icon** at `.claude-plugin/icon.png`, 1024 px square, for the directory listing.
+- **The directory scan's findings, cleared or appealed (REQ-751).** Probe builds located
+  the text behind each finding (`publish.sh --branch plugin-probe` publishes one without
+  moving `plugin`). The located prose and code are reworded or restructured with no
+  behavior change. `build.py` now leaves out test material `main` marks dev-only (the
+  mock forge: `tools/adlc/forge_mock.py` and blocks between `# >>> adlc-dev-only` and
+  `# <<< adlc-dev-only`), fails if anything it keeps still refers to what it removed,
+  and fails a build that holds any text the scan matched before
+  (`tools/plugin-dist/scan_guard.json`). `docs/directory-submission.md` holds the appeal
+  notes and the validation record.
+
+### Changed
+
+- **The SessionStart hook is a command and its arguments.** `hooks/hooks.json` runs `sh`
+  with `${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh` as its one argument, so no shell
+  parses the plugin root. The README states the supported platforms: macOS and Linux,
+  with a POSIX `sh`.
 
 ### Fixed
 
