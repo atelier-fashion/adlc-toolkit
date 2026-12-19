@@ -169,14 +169,19 @@ Do these in order. `X.Y.Z` is the new version throughout.
    `plugin` branch, a slim tree that
    [`tools/plugin-dist/build.py`](tools/plugin-dist/build.py) builds from the tag: it
    leaves out maintainer-only paths (`.adlc/`, every `tests/` and `fixtures/`
-   folder, `space/`, the linter, release notes), and removes comments and docstrings
-   from the few runtime files still over 256 KiB, proving the code is unchanged. The
-   source on `main` keeps its comments. Build, check and push it:
+   folder, `space/`, the linter, release notes) and the test material `main` marks
+   dev-only (failing if anything kept still refers to it), and removes comments and
+   docstrings from the few runtime files still over 256 KiB, proving the code is
+   unchanged. The source on `main` keeps its comments. Build, check and push it:
 
    ```bash
-   python3 tools/plugin-dist/build.py --check --ref vX.Y.Z   # limits only, writes nothing
+   python3 tools/plugin-dist/build.py --check --ref vX.Y.Z   # checks only, writes nothing
    sh tools/plugin-dist/publish.sh vX.Y.Z --push              # one new commit on `plugin`
    ```
+
+   To try a change in the portal without moving `plugin`, publish it to a scratch
+   branch with `--branch plugin-probe --push`, point the draft submission's
+   **Branch or tag** at `plugin-probe`, and set it back to `plugin` when done.
 
    Then go to [claude.ai/directory/manage](https://claude.ai/directory/manage). The
    portal needs a **paid claude.ai plan**. The first release files a new submission
@@ -196,9 +201,15 @@ Do these in order. `X.Y.Z` is the new version throughout.
      Whether a directory install goes through that sync path at all is open (REQ-669
      OQ-4). After the first directory install, record in REQ-669's `verification.md`
      whether `adlc` reached the session's PATH (BR-20).
-   - **Hooks.** The one hook command is a path inside `${CLAUDE_PLUGIN_ROOT}`, which is
-     what the directory's checklist asks for. README.md's "What the plugin runs and
+   - **Hooks.** The one hook runs `sh` with a path inside `${CLAUDE_PLUGIN_ROOT}` as its
+     one argument (command and args, not a shell-parsed line), which is what the
+     directory's checklist asks for. README.md's "What the plugin runs and
      writes" is the description of what it does.
+   - **Scan findings.** [`docs/directory-submission.md`](docs/directory-submission.md)
+     holds the appeal note for each finding of the directory's scan the plugin keeps,
+     and a dated validation record per build checked in the portal: add a row for
+     this release's build. `build.py` fails a build that holds any text the scan
+     matched before (`tools/plugin-dist/scan_guard.json`), and leaves the page out.
 
    This step is complete when the submission is **filed** and its reference is
    recorded, not when Anthropic accepts it (REQ-669 BR-15).

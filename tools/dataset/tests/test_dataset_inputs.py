@@ -46,6 +46,7 @@ def test_kinds_map(path, expected):
     ".adlc/specs/REQ-1-x/verification.md",
     ".adlc/specs/REQ-1-x/adversary-report.md",
     ".adlc/specs/REQ-1-x/oq1-spike-result.md",
+    ".adlc/specs/REQ-1-x/findings.md",
     ".adlc/specs/REQ-1-x/pipeline-state.json",
     ".adlc/specs/REQ-1-x/dogfood.md",
     ".adlc/specs/REQ-1-x/dogfood-copilot-REQ-9/requirement.md",

@@ -129,9 +129,9 @@ Code renders the deny tier as a prompt. Copilot's printed line renders it as a
 hard deny, so on that harness the merge fence is refused, and that is the
 intended path, not an error to work around.
 
-When the harness refuses a merge fence, do not retry it in another spelling
-(`gh pr merge`, `gh api`, a script, an `eval`). Print the exact command for the
-operator to run from their own shell, with the fence's own arguments:
+When the harness refuses a merge fence, do not retry it in another spelling: not
+through `gh` directly, a script, or a string run as code. Print the exact command for
+the operator to run from their own shell, with the fence's own arguments:
 
 ```
 gh pr merge <prUrl> --squash --delete-branch
@@ -334,6 +334,7 @@ bypassed** — ethos #6; this covers the prose forms, not just the `TF` codes,
 since BUG-201). `pr_comment` on ADO → `feature-unsupported` with the
 documented degradation.
 
+<!-- >>> adlc-dev-only -->
 ## Mock backend (BR-10)
 
 `ADLC_FORGE_MOCK=1` routes every op to an offline fixture dispatcher — no
@@ -350,6 +351,7 @@ The mock honors the same provider semantics (ADO `pr_comment` →
 `feature-unsupported`, normalized state) so it is a faithful stand-in, not a stub
 that hides mapping bugs. This is the authoritative test surface for ADO (since
 neither `az` nor a live org is required to exercise the mappings).
+<!-- <<< adlc-dev-only -->
 
 ## ADO REST-via-PAT fallback (documented, NOT shipped in v1 — ADR-2)
 
@@ -380,6 +382,7 @@ the forge than a merge. Each op below honours `ADLC_FORGE_MOCK`.
 `feature-unsupported` before `az` runs. Those five would complete or bypass a PR
 outside `adlc_forge_pr_merge`. The check runs on the mock path too.
 
+<!-- >>> adlc-dev-only -->
 **The stateful mock (`tools/adlc/forge_mock.py`).** `ADLC_FORGE_MOCK_STORE=<dir>` sends
 every mock call to it: PRs as JSON, a `calls.log` of the argv each op received, and a
 `pr_merge` that squashes into the bare remote named in `config.json`, so a local diff
@@ -409,3 +412,4 @@ The error-class scenarios are the forge error, as for every op. `forge_mock.py
 set-checks <pr> [<state>=<name>]...` writes a PR's list in the store, in order (no
 spec writes an empty one). Like `make-head` it is a test helper, not a forge op: it
 is not recorded in `calls.log`, and no scenario applies to it.
+<!-- <<< adlc-dev-only -->

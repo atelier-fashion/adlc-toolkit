@@ -30,7 +30,10 @@ VALID_REPO_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
 VALID_BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}\Z")
 VALID_OID = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?\Z")
 VALID_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,120}\Z")
-PR_URL = re.compile(r"^https://([A-Za-z0-9.-]+)/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)"
+#: A PR URL: owner, name and number after the host, which is group 1 and which
+#: :func:`parse_pr_url` holds to the configured forge host.
+_PR_HOST = r"([A-Za-z0-9.-]+)"
+PR_URL = re.compile(r"^https://" + _PR_HOST + r"/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)"
                     r"/pull/([0-9]{1,10})\Z")
 #: `git` and `sh` are needed for anything at all; the rest are resolved when present.
 REQUIRED_TOOLS = ("git", "python3", "sh")

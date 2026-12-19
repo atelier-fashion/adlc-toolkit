@@ -1097,6 +1097,7 @@ def _forge_provider_verdict(profile: Profile):
         return None, "forge-partial-missing"
     # Resolve against the current working dir (the repo doctor was invoked in),
     # not the toolkit root — provider is a property of the consumer repo's remote.
+    # The directory is the script's first argument, never spliced into its text.
     # No temp-file redirect: subprocess capture_output collects stderr into
     # proc.stderr, so there is no predictable-path junk file / TOCTOU foothold
     # (LESSON-008). The function's fail-loud message lands in proc.stderr if needed.
@@ -1104,10 +1105,11 @@ def _forge_provider_verdict(profile: Profile):
     # `'` would otherwise end the quote and run the rest of the path as shell.
     script = (
         f". {_q(partial)}; "
-        "adlc_forge_provider \"$PWD\"; rc=$?; "
+        'adlc_forge_provider "$1"; rc=$?; '
         'printf "%s\\n" "$rc"'
     )
-    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    proc = subprocess.run(["bash", "-c", script, "bash", os.getcwd()],
+                          capture_output=True, text=True)
     out = proc.stdout.splitlines()
     # The script prints the provider (from adlc_forge_provider) then the rc line.
     # Parse defensively: provider is the recognized non-rc line.

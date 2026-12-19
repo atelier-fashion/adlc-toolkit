@@ -358,6 +358,16 @@ _adlc_forge_classify() {
 }
 
 # --- mock backend (BR-10) ---------------------------------------------------
+# The plugin build for the Claude directory leaves the mock out: the block between the
+# dev-only markers below, and the stateful helper it runs. This stand-in is what the
+# build keeps, so ADLC_FORGE_MOCK=1 there fails loudly instead of reaching the real forge.
+# Everywhere else the mock that follows replaces it (the later definition wins).
+_adlc_forge_mock() {
+  _adlc_forge_err "feature-unsupported" "ADLC_FORGE_MOCK=1, but this install has no mock forge (test material the plugin build leaves out)"
+  return 1
+}
+
+# >>> adlc-dev-only
 # Deterministic offline fixtures keyed by (op, ADLC_FORGE_MOCK_PROVIDER,
 # ADLC_FORGE_MOCK_SCENARIO). SCENARIO defaults to `ok`; set it to an error-class
 # name to drive the failure path. Honors provider semantics faithfully:
@@ -438,6 +448,7 @@ _adlc_forge_mock_py() {
   adlc_mkp_py=$(_adlc_forge_python)
   command "$adlc_mkp_py" -E "${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}/tools/adlc/forge_mock.py" "$@"
 }
+# <<< adlc-dev-only
 
 # The Azure DevOps flag allowlist (REQ-659 BR-26 f). What reaches `az` is
 # --title --description --draft --source-branch --target-branch. The five flags that

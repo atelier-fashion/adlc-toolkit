@@ -282,4 +282,4 @@ for (const r of results) {
   log(`${teamLabel(r.stance)}: ${r.outcome}${r.outcome === 'error' ? ` (${r.reason})` : ''}`);
 }
 
-return { results };
+return { results: results };

@@ -50,7 +50,7 @@ See [`tools/adlc/README.md`](tools/adlc/README.md) for the full check list.
 
 ### What the plugin runs and writes
 
-This paragraph is for anyone reviewing what the plugin does to a machine, including the Claude directory's security scan. The plugin registers one hook, in [`hooks/hooks.json`](hooks/hooks.json). At session start Claude Code runs `sh "${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"`. [`scripts/session-start.sh`](scripts/session-start.sh) is POSIX `sh`. It uses no network and no Python. It writes nothing until `CLAUDE_PLUGIN_ROOT` passes a check: the path must be absolute, must hold no newline, `..` or shell metacharacter, and must contain a `.claude-plugin/plugin.json` naming `adlc` and a `partials/` directory. Then it does three things:
+This paragraph is for anyone reviewing what the plugin does to a machine, including the Claude directory's security scan. The plugin registers one hook, in [`hooks/hooks.json`](hooks/hooks.json). At session start Claude Code runs `sh` with one argument, `${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh`: the hook is a command and its arguments, so no shell parses the plugin root. The hook needs a POSIX `sh`, so the plugin supports macOS and Linux; nothing here claims Windows. Claude Code 2.1.316 accepts the command-and-arguments form (`claude plugin validate --strict` reads `args` as an array), and the session check of each release is recorded with its directory submission. [`scripts/session-start.sh`](scripts/session-start.sh) is POSIX `sh`. It uses no network and no Python. It writes nothing until `CLAUDE_PLUGIN_ROOT` passes a check: the path must be absolute, must hold no newline, `..` or shell metacharacter, and must contain a `.claude-plugin/plugin.json` naming `adlc` and a `partials/` directory. Then it does three things:
 
 1. **Pointer file.** It writes the plugin root, one line, to `~/.claude/adlc/plugin-root`. The write goes through a temp file and `mv`, and happens only when the content changed. Skill text that Claude Code did not substitute reads this file to find the plugin (the third arm of the ToolkitRoot line, see `.adlc/context/architecture.md`).
 2. **Config scaffold.** It writes `~/.claude/adlc/config.yml` only when nothing exists at that path. The file sets `delegate: enabled: false`, so installing the plugin never turns delegation on. Its bytes are identical to the scaffold `install.sh` writes, and a test pins the two copies equal. That is why its comment says "scaffolded by install.sh" and suggests `./install.sh --with-delegation`. On the plugin route, ignore that line. The plugin does not ship the delegation CLIs, and `install.sh` run from the plugin's copy would link that copy into `~/.claude` and double the install. `adlc doctor` on the plugin route never prints `install.sh` as a fix: its `pyyaml` and `delegate-gate` checks print a pinned `pip install` and a config edit instead. To use delegation, install by the symlink route with `./install.sh --with-delegation`.
@@ -985,7 +985,7 @@ Other install options:
 
 # 2. Symlink to Claude Code's skills and agents directories.
 #    Use ABSOLUTE paths so they resolve from any cwd.
-TOOLKIT="$PWD"                       # run from the toolkit clone root
+TOOLKIT="$(git rev-parse --show-toplevel)"   # run inside the toolkit clone
 ln -sfn "$TOOLKIT" "$HOME/.claude/skills"
 ln -sfn "$TOOLKIT/agents" "$HOME/.claude/agents"
 

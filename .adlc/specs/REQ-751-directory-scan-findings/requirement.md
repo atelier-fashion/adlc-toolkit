@@ -1,7 +1,7 @@
 ---
 id: REQ-751
 title: "The Claude directory's scan refuses and warns on nothing in the plugin build that a Verified organization can fix in the toolkit's own text"
-status: approved
+status: complete
 deployable: true
 created: 2026-12-18
 updated: 2026-12-18

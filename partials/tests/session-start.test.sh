@@ -648,8 +648,11 @@ check "case_shim_no_python3: nothing on stdout" "0" "$(wc -c < "$SANDBOX/out/nop
 # ===========================================================================
 # 13. case_hook_registration (BR-20)
 # ===========================================================================
+# REQ-751 ADR-5: command and args, so no shell parses the plugin root (the directory's F7).
 check "case_hook_registration: hooks.json runs the hook with sh from the plugin root" "1" \
-  "$(command grep -c -F '"command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh\""' "$TOOLKIT/hooks/hooks.json")"
+  "$(command grep -c -F '"command": "sh",' "$TOOLKIT/hooks/hooks.json")"
+check "case_hook_registration: the script is the one argument, under the plugin root" "1" \
+  "$(command grep -c -F '"args": ["${CLAUDE_PLUGIN_ROOT}/scripts/session-start.sh"]' "$TOOLKIT/hooks/hooks.json")"
 check "case_hook_registration: it is a SessionStart hook" "1" "$(command grep -c -F '"SessionStart"' "$TOOLKIT/hooks/hooks.json")"
 check "case_hook_registration: no top-level bin/" "no" "$([ -e "$TOOLKIT/bin" ] && echo yes || echo no)"
 

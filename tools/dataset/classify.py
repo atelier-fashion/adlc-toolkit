@@ -40,6 +40,8 @@ EXCLUSIONS = (
     ("gate manifest (an /innovate gate's runner contract; its tests ship with the code)",
      re.compile(_SPEC + r"gate-manifest\.json$")),
     ("spike result", re.compile(_SPEC + r"[^/]+-spike-result\.md$")),
+    ("scan findings (where a third-party scan matched, located by probe builds, kept as evidence)",
+     re.compile(_SPEC + r"findings\.md$")),
     ("pipeline state (machine-local)", re.compile(_SPEC + r"pipeline-state\.json$")),
     ("dogfood record (an operator's run log)", re.compile(_SPEC + r"dogfood\.md$")),
     ("dogfood capture (another project's artifacts, kept as evidence)",

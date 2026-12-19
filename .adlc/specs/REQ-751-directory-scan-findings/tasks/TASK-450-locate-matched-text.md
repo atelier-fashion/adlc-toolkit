@@ -1,7 +1,7 @@
 ---
 id: TASK-450
 title: "Locate each portal match by bisecting probe builds and record it"
-status: draft
+status: complete
 parent: REQ-751
 created: 2026-12-18
 updated: 2026-12-18

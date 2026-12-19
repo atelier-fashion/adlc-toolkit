@@ -114,9 +114,11 @@ def trial_merge(root, base_ref):
     """``(rc, paths)`` from the toolkit's ``adlc_trial_merge``."""
     if not os.path.isfile(TRIAL_MERGE):
         return 3, []
+    # Source the partial, then call it, in one shell; the paths travel as arguments.
+    script = '. "$1"; adlc_trial_merge "$2" "$3"'
     try:
-        proc = subprocess.run(["sh", "-c", '. "$1"; adlc_trial_merge "$2" "$3"', "sh",
-                               TRIAL_MERGE, root, base_ref], capture_output=True, text=True)
+        proc = subprocess.run(["sh", "-c", script, "sh", TRIAL_MERGE, root, base_ref],
+                              capture_output=True, text=True)
     except OSError:
         return 3, []
     return proc.returncode, _lines(proc.stdout)

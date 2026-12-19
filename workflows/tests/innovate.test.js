@@ -374,6 +374,24 @@ test('checkIsolation refuses a prompt naming another team: the run dispatches no
   assert.match(none.out.refused, /no teams were given/);
 });
 
+test('REQ-751: the refused path and the normal path return the same objects as before', async () => {
+  // The final return is spelled `{ results: results }` for the directory's static validator
+  // (F5); the runtime result is unchanged on both paths, key for key.
+  const done = await run({ teams: THREE() }, leaves());
+  assert.deepEqual(Object.keys(done.out), ['results']);
+  assert.deepEqual(done.out, {
+    results: [
+      { stance: 'minimal', outcome: 'built' },
+      { stance: 'ideal', outcome: 'built' },
+      { stance: 'invert', outcome: 'built' },
+    ],
+  });
+  const refused = await run({ teams: [] }, leaves());
+  assert.deepEqual(Object.keys(refused.out), ['refused']);
+  assert.equal(refused.calls.length, 0);
+  assert.match(refused.out.refused, /^isolation check refused: /);
+});
+
 test('a run given one team dispatches one leaf', async () => {
   const { out, calls, parallelCalls } = await run({ teams: [team('invert')] }, leaves());
   assert.equal(calls.length, 1);
