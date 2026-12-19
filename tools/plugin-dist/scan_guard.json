@@ -49,6 +49,13 @@
     "reason": "a heredoc line that is one bare variable (TASK-451)"
   },
   {
+    "finding": "F2",
+    "path_glob": "architect/SKILL.md",
+    "kind": "literal",
+    "pattern": "done <<PRS_EOF",
+    "reason": "the footprint lookup's heredoc: with a printf body it still warned (probe 3f37052, built from 8acd3ecf); one awk line cleared it (probe 17c22a6)"
+  },
+  {
     "finding": "F3",
     "path_glob": "partials/intake.sh",
     "kind": "literal",

@@ -332,12 +332,7 @@ repos_prs=$(awk -v TAB="$tab" '
 repo="$REPO_ID"
 [ -n "$repo" ] || repo="$primary"
 [ -n "$repo" ] || { echo "architect: pipeline-state.json marks no primary repo and REPO_ID is empty — skipping footprint publish"; exit 0; }
-want=""
-while IFS="$tab" read -r r n; do
-  [ "$r" = "$repo" ] && want="$n"
-done <<PRS_EOF
-$(printf '%s\n' "$repos_prs")
-PRS_EOF
+want=$(printf '%s\n' "$repos_prs" | awk -F "$tab" -v r="$repo" '$(1) == r { n = $(2) } END { print n }')
 [ -n "$want" ] || { echo "architect: repo $repo has no draft PR (no prNumber in state) — skipping footprint publish"; exit 0; }
 if [ "$prNumber" != "$want" ]; then
   echo "architect: footprint NOT published — the PR number given (#$prNumber) is not the draft PR that pipeline-state.json records as #$want. Set the variable to that number, in that worktree, and run this fence again." >&2
