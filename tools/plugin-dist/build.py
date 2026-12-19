@@ -609,7 +609,11 @@ def _unbounded_repeat(pattern: str) -> str | None:
         if in_class:
             in_class = c != "]"
         elif c == "[":
+            # As re reads a class: a `^` right after `[`, then a `]` right after that, are
+            # members, not the class's end.
             in_class = True
+            if pattern[i + 1:i + 2] == "^":
+                i += 1
             if pattern[i + 1:i + 2] == "]":
                 i += 1
         elif c in "*+":

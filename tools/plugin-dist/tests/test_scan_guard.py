@@ -127,6 +127,8 @@ def test_regex_time_grows_linearly_with_line_length(entry):
     (lambda e: e.update(kind="regex", pattern="a.*b"), "no upper bound"),
     (lambda e: e.update(kind="regex", pattern="(a+)+$"), "no upper bound"),
     (lambda e: e.update(kind="regex", pattern="a{2,}"), "no upper bound"),
+    (lambda e: e.update(kind="regex", pattern="[^]a[]+"), "no upper bound"),
+    (lambda e: e.update(kind="regex", pattern="[]a]*"), "no upper bound"),
     (lambda e: e.update(kind="regex", pattern="a(b"), "does not compile"),
 ])
 def test_a_malformed_guard_file_is_refused(tmp_path, change, match):
@@ -154,5 +156,6 @@ def test_a_duplicate_key_or_an_unreadable_file_is_refused(tmp_path):
 
 
 def test_bounded_regex_shapes_are_admitted():
-    for pattern in (r"^\$repos_prs$", r"a{1,3}b", r"[*+]x", r"\*\+", r"colou?r"):
+    for pattern in (r"^\$repos_prs$", r"a{1,3}b", r"[*+]x", r"\*\+", r"colou?r", r"[^]*+]x",
+                    r"[]*]"):
         assert build._unbounded_repeat(pattern) is None, pattern

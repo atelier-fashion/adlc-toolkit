@@ -242,6 +242,46 @@ def test_a_python_name_defined_only_in_a_stripped_block_must_not_be_read(tmp_pat
         build.apply_dev_only(root, [])
 
 
+def _repo(root: Path, files: dict[str, str]) -> Path:
+    """A throwaway git repository holding ``files`` in one commit."""
+    _tree(root, files)
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t.invalid"]
+    subprocess.run(git[:3] + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["commit", "-qm", "x"], check=True)
+    return root
+
+
+MINIMAL = {
+    ".claude-plugin/plugin.json": '{"name": "adlc"}\n',
+    "partials/x.sh": SH_WITH_BLOCK,
+    "tools/adlc/forge_mock.py": "X = 1\n",
+}
+
+
+@pytest.mark.parametrize("planted, match", [
+    ({"README.md": "see tools/adlc/forge_mock.py\n"}, "names tools/adlc/forge_mock.py"),
+    ({"partials/y.sh": "# >>> adlc-dev-only\necho x\n"}, "never closes"),
+    ({"partials/y.sh": "y() {\n  gone\n}\n"}, "names gone"),
+])
+def test_a_build_fails_on_a_planted_dangling_reference_or_bad_marker(tmp_path, planted, match):
+    """What `build.py --check` runs, on a repository holding the planted file."""
+    repo = _repo(tmp_path / "repo", {**MINIMAL, **planted})
+    with pytest.raises(build.BuildError, match=match):
+        build.build(tmp_path / "out", "HEAD", repo)
+
+
+def test_a_build_of_the_minimal_repository_passes_and_a_stale_dev_only_entry_fails(
+        tmp_path, monkeypatch):
+    repo = _repo(tmp_path / "repo", MINIMAL)
+    summary = build.build(tmp_path / "out", "HEAD", repo)
+    assert summary["devOnly"]["excluded"] == ["tools/adlc/forge_mock.py"]
+    assert not (tmp_path / "out" / "tools" / "adlc" / "forge_mock.py").exists()
+    monkeypatch.setattr(build, "DEV_ONLY_FILES", build.DEV_ONLY_FILES + ("tools/adlc/gone.py",))
+    with pytest.raises(build.BuildError, match="does not have: tools/adlc/gone.py"):
+        build.build(tmp_path / "out2", "HEAD", repo)
+
+
 def test_check_tree_refuses_a_stripped_file_that_no_longer_parses(tmp_path):
     root = _tree(tmp_path, {
         ".claude-plugin/plugin.json": "{}",
