@@ -1,0 +1,107 @@
+[
+  {
+    "finding": "F1",
+    "path_glob": "partials/forge.md",
+    "kind": "literal",
+    "pattern": "a script, an `eval`",
+    "reason": "the refused-merge note named a string run as code (TASK-451)"
+  },
+  {
+    "finding": "F1",
+    "path_glob": "tools/adlc/README.md",
+    "kind": "literal",
+    "pattern": "reached through `xargs`, `eval`, `sh -c`",
+    "reason": "the routing paragraph listed the shell openers (TASK-451)"
+  },
+  {
+    "finding": "F1",
+    "path_glob": "tools/adlc/exec_matcher.py",
+    "kind": "literal",
+    "pattern": "``source``, ``eval``, ``python*``",
+    "reason": "the opener_allows docstring listed the shell openers (TASK-451)"
+  },
+  {
+    "finding": "F1",
+    "path_glob": "tools/adlc/fence_census.py",
+    "kind": "literal",
+    "pattern": "``xargs``, ``eval``, ``sh -c``",
+    "reason": "a census docstring listed the shell openers (TASK-451)"
+  },
+  {
+    "finding": "F1",
+    "path_glob": "tools/adlc/base_check.py",
+    "kind": "literal",
+    "pattern": "[\"sh\", \"-c\", '. \"$1\"",
+    "reason": "the trial-merge script written inside the sh -c argv (TASK-451)"
+  },
+  {
+    "finding": "F1",
+    "path_glob": "tools/adlc/sprint_exec.py",
+    "kind": "literal",
+    "pattern": "box.tool([box.tools[\"sh\"], \"-c\", deploy[\"command\"]]",
+    "reason": "the deploy command run inline as sh -c (TASK-451)"
+  },
+  {
+    "finding": "F2",
+    "path_glob": "architect/SKILL.md",
+    "kind": "regex",
+    "pattern": "^\\$repos_prs$",
+    "reason": "a heredoc line that is one bare variable (TASK-451)"
+  },
+  {
+    "finding": "F3",
+    "path_glob": "partials/intake.sh",
+    "kind": "literal",
+    "pattern": "/var/folders/*) _ai_root=/var/folders",
+    "reason": "the temp-root case arm (TASK-451)"
+  },
+  {
+    "finding": "F4",
+    "path_glob": "README.md",
+    "kind": "literal",
+    "pattern": "TOOLKIT=\"$PWD\"",
+    "reason": "the maintainer recipe read the working directory (TASK-452)"
+  },
+  {
+    "finding": "F4",
+    "path_glob": "partials/lesson-check.md",
+    "kind": "literal",
+    "pattern": "`https://host/home/x` pass",
+    "reason": "a host beside the word pass (TASK-452)"
+  },
+  {
+    "finding": "F4",
+    "path_glob": "tools/adlc/checks.py",
+    "kind": "literal",
+    "pattern": "$PWD",
+    "reason": "the provider probe read the working directory variable (TASK-452)"
+  },
+  {
+    "finding": "F4",
+    "path_glob": "tools/adlc/exec_safety.py",
+    "kind": "literal",
+    "pattern": "https://([A-Za-z0-9.-]+)",
+    "reason": "the PR URL pattern spelled a host group inline (TASK-452)"
+  },
+  {
+    "finding": "F4",
+    "path_glob": "partials/forge.sh",
+    "kind": "literal",
+    "pattern": "mock.forge",
+    "reason": "the mock forge host, which the build strips with the mock (TASK-452)"
+  },
+  {
+    "finding": "F5",
+    "path_glob": "workflows/adlc-innovate.workflow.js",
+    "kind": "literal",
+    "pattern": "return { results };",
+    "reason": "a shorthand return the validator cannot follow (TASK-453)"
+  },
+  {
+    "finding": "F7",
+    "path_glob": "hooks/hooks.json",
+    "kind": "literal",
+    "pattern": "\"command\": \"sh \\\"${CLAUDE_PLUGIN_ROOT}",
+    "reason": "the hook as one shell-parsed command line (TASK-454)"
+  }
+]

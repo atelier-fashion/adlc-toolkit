@@ -17,7 +17,9 @@ This script builds that tree from one git ref:
 4. shrink each text file over ``FILE_LIMIT`` by removing comments (and, for
    Python, docstrings), then prove the code is unchanged (see ``strip_python``
    and ``strip_js``);
-5. check the directory's limits (``check_tree``) and fail on any breach.
+5. fail on any text the directory's scan matched before (``scan_guard``, the
+   patterns in ``scan_guard.json``);
+6. check the directory's limits (``check_tree``) and fail on any breach.
 
 The source on ``main`` is never changed: comments stay where people read them,
 and the dev-only material stays where the test suites run it.
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import io
 import json
 import os
@@ -573,6 +576,132 @@ def apply_dev_only(root: Path, removed: list[str]) -> dict:
     return {"excluded": list(removed), "stripped": record}
 
 
+# --------------------------------------------------------------------------- scan guard
+
+#: The patterns the directory's scan matched in past builds (REQ-751 ADR-3, BR-9). The file
+#: sits beside this builder, which the build excludes, so the patterns never ship.
+SCAN_GUARD = Path(__file__).resolve().with_name("scan_guard.json")
+SCAN_GUARD_KEYS = ("finding", "path_glob", "kind", "pattern", "reason")
+SCAN_GUARD_KINDS = ("literal", "regex")
+_FINDING = re.compile(r"F[0-9]{1,2}\Z")
+_GLOB_CHARS = re.compile(r"[A-Za-z0-9._/*?-]{1,200}\Z")
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    keys = [k for k, _ in pairs]
+    dupes = sorted({k for k in keys if keys.count(k) > 1})
+    if dupes:
+        raise BuildError(f"scan guard: a key appears twice in one entry: {', '.join(dupes)}")
+    return dict(pairs)
+
+
+def _unbounded_repeat(pattern: str) -> str | None:
+    """The first repeat with no upper bound in ``pattern`` (``*``, ``+`` or ``{n,}``) outside
+    a character class, or None. A guard regex runs over every line of every kept file, so it
+    may repeat only a bounded number of times (LESSON-908)."""
+    i, in_class = 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\":
+            i += 2
+            continue
+        if in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+            if pattern[i + 1:i + 2] == "]":
+                i += 1
+        elif c in "*+":
+            return c
+        elif c == "{":
+            m = re.match(r"\{[0-9]*,\}", pattern[i:])
+            if m:
+                return m.group(0)
+        i += 1
+    return None
+
+
+def load_scan_guard(path: Path = SCAN_GUARD) -> list[dict]:
+    """The guard's entries, validated: a closed key set, a known kind, a finding id, a glob
+    of a closed charset that names no parent, and a regex with bounded repeats that compiles.
+    Anything else refuses the build; a guard that cannot be read guards nothing."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_no_duplicate_keys)
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"scan guard: {path.name} cannot be read: {exc}") from None
+    if not isinstance(doc, list) or not doc:
+        raise BuildError(f"scan guard: {path.name} must be a non-empty list of entries")
+    entries = []
+    for n, entry in enumerate(doc, 1):
+        where = f"scan guard: entry {n}"
+        if not isinstance(entry, dict) or tuple(sorted(entry)) != tuple(sorted(SCAN_GUARD_KEYS)):
+            got = sorted(entry) if isinstance(entry, dict) else type(entry).__name__
+            raise BuildError(f"{where} must have exactly the keys {', '.join(SCAN_GUARD_KEYS)}; "
+                             f"it has {got}")
+        if not all(isinstance(entry[k], str) and entry[k] for k in SCAN_GUARD_KEYS):
+            raise BuildError(f"{where}: every value must be a non-empty string")
+        if not _FINDING.match(entry["finding"]):
+            raise BuildError(f"{where}: finding {entry['finding']!r} is not F<number>")
+        if entry["kind"] not in SCAN_GUARD_KINDS:
+            raise BuildError(f"{where}: kind {entry['kind']!r} is not one of "
+                             f"{', '.join(SCAN_GUARD_KINDS)}")
+        glob = entry["path_glob"]
+        # LESSON-008: refuse a parent step first, then hold the rest to a closed charset.
+        if ".." in glob.split("/") or glob.startswith("/") or not _GLOB_CHARS.match(glob):
+            raise BuildError(f"{where}: path_glob {glob!r} is not a relative glob of "
+                             "letters, digits, . _ / * ? -")
+        if entry["kind"] == "regex":
+            bad = _unbounded_repeat(entry["pattern"])
+            if bad:
+                raise BuildError(f"{where}: regex repeat {bad!r} has no upper bound")
+            try:
+                re.compile(entry["pattern"], re.M)
+            except re.error as exc:
+                raise BuildError(f"{where}: regex does not compile: {exc}") from None
+        entries.append(dict(entry))
+    return entries
+
+
+def scan_guard_problems(root: Path, entries: list[dict]) -> list[str]:
+    """Each place a kept text file under ``root`` holds a guarded pattern, as
+    ``<finding> <file>:<line>: ...``. A literal is a substring test; a regex is searched
+    with ``re.M``, so ``^`` and ``$`` anchor at lines."""
+    compiled = [(e, re.compile(e["pattern"], re.M) if e["kind"] == "regex" else None)
+                for e in entries]
+    problems = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.is_symlink() or p.suffix.lower() in IMAGE_SUFFIXES:
+            continue
+        rel = p.relative_to(root).as_posix()
+        mine = [(e, rx) for e, rx in compiled if fnmatch.fnmatchcase(rel, e["path_glob"])]
+        if not mine:
+            continue
+        try:
+            text = p.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for e, rx in mine:
+            if rx is None:
+                at = text.find(e["pattern"])
+            else:
+                m = rx.search(text)
+                at = m.start() if m else -1
+            if at >= 0:
+                line = text.count("\n", 0, at) + 1
+                problems.append(f"{e['finding']} {rel}:{line}: {e['pattern']!r} came back "
+                                f"({e['reason']})")
+    return problems
+
+
+def apply_scan_guard(root: Path, entries: list[dict]) -> int:
+    """Fail the build when a kept file matches a guarded pattern; the number checked."""
+    problems = scan_guard_problems(root, entries)
+    if problems:
+        raise BuildError("the plugin tree holds text the directory's scan matched before:\n  "
+                         + "\n  ".join(problems))
+    return len(entries)
+
+
 def _syntax_problem(path: Path) -> str | None:
     """Why a stripped file no longer parses, or None: Python by ``ast``, a shell script by
     ``sh -n`` (``bash -n`` under a bash shebang), JSON by ``json``."""
@@ -660,10 +789,12 @@ def build(out: Path, ref: str, repo: Path) -> dict:
             before = p.stat().st_size
             shrink(p)
             shrunk.append({"path": p.relative_to(out).as_posix(), "before": before, "after": p.stat().st_size})
+    guarded = apply_scan_guard(out, load_scan_guard())
     summary = check_tree(out, [entry["path"] for entry in dev_only["stripped"]])
     commit = subprocess.run(["git", "-C", str(repo), "rev-parse", ref],
                             check=True, capture_output=True, text=True).stdout.strip()
-    summary.update({"ref": ref, "commit": commit, "devOnly": dev_only, "shrunk": shrunk})
+    summary.update({"ref": ref, "commit": commit, "devOnly": dev_only, "shrunk": shrunk,
+                    "scanGuard": guarded})
     return summary
 
 
