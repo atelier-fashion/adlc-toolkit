@@ -1,7 +1,7 @@
 ---
 id: REQ-752
 title: "The Claude directory build carries no code that sends a credential from the user's machine to a model endpoint; delegation stays on the symlink route"
-status: approved
+status: complete
 deployable: true
 created: 2026-12-18
 updated: 2026-12-18
@@ -78,6 +78,10 @@ This REQ runs after REQ-751. Both change the plugin build's exclusions and check
 - Changing delegation on the symlink route.
 - The text-match findings REQ-751 owns, including the forge adapter's credential findings.
 - The portal's listing, data-handling and compliance answers. The maintainer gives these.
+
+## Deferred
+
+- Phase-5 Minor (deferred, spec-gap): `partials/delegate-gate.md` ships in the directory build and still describes delegate configuration (BR-4). ADR-4 kept it and left the call to the portal re-validation. That re-validation (plugin-probe @ ea6c24f, built from 590b9ebe) no longer reports the delegate credential findings, so no change is planned unless a later portal scan flags the file.
 
 ## Retrieved Context
 
