@@ -58,6 +58,25 @@ FILE_COUNT_LIMIT = 512
 ICON_LIMIT = 2 * 1024 * 1024
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
+#: The files of ``tools/delegate/`` that exist only for delegation (REQ-752 ADR-1):
+#: the endpoint client (``_common.py``) and the CLIs that import it, its installer,
+#: its docs and its key plumbing. The directory build carries no delegation, so it
+#: leaves these out by name. The folder itself ships: its other files record
+#: telemetry and run outcomes for every skill, delegation or not (BR-3).
+DELEGATE_ONLY_FILES = (
+    "adlc-read",
+    "adlc-write",
+    "_common.py",
+    "extract-chat",
+    "README.md",
+    "install.sh",
+    "requirements.txt",
+    "claude-md-routing.txt",
+    "claude-md-routing.txt.sha256",
+    "delegate-launchctl-setenv.sh.in",
+    "com.adlc-toolkit.delegate-setenv.plist.in",
+)
+
 #: Paths left out of the plugin tree, as regular expressions over the
 #: repository-relative POSIX path. Each is maintainer-only: nothing a skill,
 #: agent, partial, hook or tool runs at a user's site reads it.
@@ -70,6 +89,8 @@ EXCLUDE = [
     r"^tools/launch/",
     r"^tools/dataset/",
     r"^tools/plugin-dist/",      # this builder
+    # one anchored entry per delegate-only file, not the folder (REQ-752 ADR-1)
+    *(rf"^tools/delegate/{re.escape(name)}$" for name in DELEGATE_ONLY_FILES),
     r"(^|/)tests/",              # every test suite and its fixtures
     r"(^|/)fixtures/",
     r"^CHANGELOG\.md$",

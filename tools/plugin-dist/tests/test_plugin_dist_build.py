@@ -335,6 +335,94 @@ def test_real_tree_closure_passes(tmp_path):
     assert "error_class=feature-unsupported" in proc.stdout + proc.stderr
 
 
+# ----------------------------------------------------------------- delegation (REQ-752)
+
+#: Pinned here, apart from ``build.DELEGATE_ONLY_FILES``, so dropping a name from
+#: the build's list fails a test instead of shipping the file (REQ-752 ADR-1).
+DELEGATE_ONLY = (
+    "adlc-read",
+    "adlc-write",
+    "_common.py",
+    "extract-chat",
+    "README.md",
+    "install.sh",
+    "requirements.txt",
+    "claude-md-routing.txt",
+    "claude-md-routing.txt.sha256",
+    "delegate-launchctl-setenv.sh.in",
+    "com.adlc-toolkit.delegate-setenv.plist.in",
+)
+
+#: The tools/delegate/ files skills run whether or not delegation is on: telemetry,
+#: run outcomes, the cross-family skip record, the arbiter, /innovate's helpers and
+#: the machine-config loader tools/adlc imports (REQ-752 ADR-1, BR-3).
+SHIPS_CLASS = (
+    "skill-flag.sh",
+    "emit-telemetry.sh",
+    "check-delegation.sh",
+    "check-run-outcomes.sh",
+    "emit-run-outcome.sh",
+    "run_outcome.py",
+    "cross_family.py",
+    "model_family.py",
+    "arbiter.py",
+    "spec_attack.py",
+    "innovate.py",
+    "innovate_gate.py",
+    "_machine_config.py",
+)
+
+
+@pytest.fixture(scope="module")
+def built_head(tmp_path_factory):
+    out = tmp_path_factory.mktemp("delegate") / "plugin"
+    build.build(out, "HEAD", REPO_ROOT)
+    return out
+
+
+def test_delegate_only_list_is_the_pinned_one():
+    assert tuple(build.DELEGATE_ONLY_FILES) == DELEGATE_ONLY
+
+
+def test_delegate_only_files_excluded(built_head):
+    for name in DELEGATE_ONLY:
+        rel = f"tools/delegate/{name}"
+        assert build.excluded(rel), rel
+        assert not (built_head / rel).exists(), f"{rel} is in the directory build"
+    # No endpoint client survives under another name either.
+    assert not list(built_head.rglob("_common.py"))
+    assert not list(built_head.rglob("adlc-read")) and not list(built_head.rglob("adlc-write"))
+
+
+def test_ships_class_kept(built_head):
+    for name in SHIPS_CLASS:
+        rel = f"tools/delegate/{name}"
+        assert not build.excluded(rel), rel
+        assert (built_head / rel).is_file(), f"{rel} is missing from the directory build"
+
+
+def test_delegate_files_are_all_classified():
+    # A new file in tools/delegate/ must be put in one class or the other: ships
+    # (and is held to the scan guard) or delegate-only (and is excluded).
+    tracked = subprocess.run(["git", "-C", str(REPO_ROOT), "ls-files", "tools/delegate"],
+                             check=True, capture_output=True, text=True).stdout.split()
+    top = {p.split("/", 2)[2] for p in tracked if p.count("/") == 2}
+    assert not set(DELEGATE_ONLY) & set(SHIPS_CLASS)
+    assert top == set(DELEGATE_ONLY) | set(SHIPS_CLASS)
+
+
+@pytest.mark.parametrize("rel", [
+    "README.md",
+    "partials/README.md",
+    "tools/delegate/README.md.orig",
+    "tools/delegate/sub/_common.py",
+    "tools/delegate/adlc-reader",
+    "xtools/delegate/_common.py",
+])
+def test_delegate_exclusions_are_anchored(rel):
+    assert not build.excluded(rel)
+
+
 def test_cli_requires_exactly_one_mode():
     script = REPO_ROOT / "tools" / "plugin-dist" / "build.py"
     r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
