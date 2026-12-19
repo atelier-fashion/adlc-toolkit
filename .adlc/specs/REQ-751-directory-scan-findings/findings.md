@@ -59,3 +59,16 @@ leaving the rest intact; that drifted on files with more than one occurrence, so
 9-33 also blanked everything already ruled out (delta debugging). Rounds whose README was
 cut short ("README too short or couldn't be read") were discarded and re-run with filler
 prose. The probe tools are not part of the repository.
+
+## After the fixes (orchestrator probes, 2026-12-18)
+
+`plugin-probe` @ `3f37052`, built from `8acd3ecf` (TASK-451 to TASK-456 and the verify
+fixes): 6 blocking (all Verified-only or not-read), 8 will be refused, 5 warnings. Cleared:
+F3; F4 in `exec_safety.py` and the mock forge; F1 in `partials/forge.md`,
+`tools/adlc/README.md` and `exec_matcher.py`. F2 remained with the heredoc body
+`$(printf '%s\n' "$repos_prs")`; probe `17c22a6` replaced the heredoc loop with one `awk`
+line and cleared it (4 warnings). Rewriting the remaining F1 and F4 lines only moved each
+match to the next host or command in the same file, so they are appealed
+(`docs/directory-submission.md`). The `.claude-plugin/plugin.json` finding is the prose
+"pass <word>" read as the `pass` command: a probe that reworded `/init` moved it to
+`/proceed`, paired with `/analyze`'s `!` line.

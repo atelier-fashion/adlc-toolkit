@@ -36,17 +36,22 @@ the portal still reports. Each one that remains has its appeal note here.
 
 | Finding | What the scan reported | What REQ-751 did |
 |---|---|---|
-| F1 | A download-and-run command | Reworded the prose that listed shell openers (`partials/forge.md`, `tools/adlc/README.md`, the `exec_matcher.py` and `fence_census.py` docstrings); moved the `sh -c` scripts in `base_check.py` and `sprint_exec.py` onto statements of their own. The README's Copilot install commands are kept (note A) |
-| F2 | An `npm config set` look-alike | `architect/SKILL.md`'s footprint heredoc reads `$(printf '%s\n' "$repos_prs")`, the same bytes |
-| F3 | An icon look-alike in `partials/intake.sh` | The temp-root `case` is two prefix tests, the same result |
-| F4 | May use a credential from the user's machine | The mock forge (its `mock.forge` host and `tools/adlc/forge_mock.py`) is left out of the build; the README recipe, `checks.py` and `lesson-check.md` no longer pair a working-directory variable or the word "pass" with a host; `exec_safety.PR_URL` is assembled from parts. Notes B to E cover what may remain |
-| F5, F6 | The validator cannot follow `workflows/adlc-innovate.workflow.js` | Its final return is spelled `{ results: results }`, the same object (note F) |
+| F1 | A download-and-run command | Cleared in `partials/forge.md`, `tools/adlc/README.md` and the `exec_matcher.py` docstring by rewording the prose that listed shell openers. Kept, with notes, in the README's Copilot install (note A) and in `base_check.py`, `fence_census.py` and `sprint_exec.py` (note B) |
+| F2 | An `npm config set` look-alike | Cleared: `architect/SKILL.md`'s footprint fence looks up the PR with one `awk` line instead of a heredoc loop, with the same result |
+| F3 | An icon look-alike in `partials/intake.sh` | Cleared: the temp-root `case` is two prefix tests, with the same result |
+| F4 | May use a credential from the user's machine | Cleared in `exec_safety.py` (`PR_URL` is assembled from parts) and by leaving the mock forge (`tools/adlc/forge_mock.py` and the `mock.forge` backend in `forge.sh`) out of the build. Kept, with notes, in `README.md`, `partials/forge.sh`, `partials/lesson-check.md`, `tools/adlc/checks.py` and `.claude-plugin/plugin.json` (notes C to E) |
+| F5, F6 | The validator cannot follow `workflows/adlc-innovate.workflow.js` | Kept, with a note: its final return is spelled `{ results: results }`, the same object, and the finding remains (note F) |
 | F7 | A hook command parsed by a shell | `hooks/hooks.json` runs `sh` with the script as its one argument |
 
 ## Appeal notes
 
-Each note gives the matched text, what the code does, and why it stays. A note applies only
-while the validation record lists its finding as remaining.
+Each note gives the matched text, what the code does, and why it stays. The matched lines
+are in `.adlc/specs/REQ-751-directory-scan-findings/findings.md`, located by probe builds.
+Every file under notes B to E is classified there as **never-sends**: nothing in it sends
+a credential, or anything else, off the user's machine.
+
+Rewording is not a fix for these. In the probes after `main` commit `8acd3ecf`, each rewrite
+of one of these lines moved the match to the next host or command in the same file.
 
 ### A. F1, `README.md`: the Copilot CLI pinned install
 
@@ -60,7 +65,7 @@ while the validation record lists its finding as remaining.
   install. A test (`tools/lint-skills/tests/test_manifest_parity.py`) holds them to the
   repository named in the plugin manifest.
 
-### B. F1, `tools/adlc/sprint_exec.py` and `tools/adlc/base_check.py`, if still reported
+### B. F1, `tools/adlc/sprint_exec.py`, `tools/adlc/base_check.py` and `tools/adlc/fence_census.py`
 
 - **`sprint_exec.py`, the deploy step.** After an operator approves a run with a one-time
   token, the exec engine runs the deploy command the project wrote in its own
@@ -69,50 +74,56 @@ while the validation record lists its finding as remaining.
 - **`base_check.py`, the trial merge.** It sources the toolkit's own `partials/trial-merge.sh`
   from the installed plugin and calls one function in it, passing paths as arguments. It
   downloads nothing.
+- **`fence_census.py`.** It reads the shell fences in the plugin's own skill files as text
+  and classifies the commands in them. It runs none of them and downloads nothing; the
+  matched text is a description of what it cannot classify.
 
-### C. F4, `partials/forge.sh`, if still reported
+### C. F4, `partials/forge.sh`
 
-- **Matched text.** The `ADLC_FORGE_MOCK` dispatch lines, and comments describing an Azure
-  DevOps REST route authenticated by a personal access token.
+- **Matched text.** The forge adapter's lines that run the forge CLI, and comments describing
+  an Azure DevOps REST route authenticated by a personal access token.
 - **What it does.** The forge adapter runs the user's own `gh` or `az` CLI, which use the
   user's own login. The REST route is documented and not shipped: no code reads a token's
   value. In the plugin build, `ADLC_FORGE_MOCK=1` reaches a stand-in that refuses with
   `feature-unsupported`; the mock itself is not in the build.
 
-### D. F4, `tools/adlc/checks.py` and `tools/adlc/exec_safety.py`, if still reported
+### D. F4, `tools/adlc/checks.py`
 
-- **`checks.py`.** `adlc doctor` checks whether the environment variable named in the
-  project's `forge.auth` is set, as a yes or no. It never reads the value into anything
-  and sends nothing.
-- **`exec_safety.py`.** The exec engine builds a reduced environment for the `gh` and `git`
-  commands it runs on the user's own repository, keeping the variables those CLIs need,
-  `GH_TOKEN` among them. A PR URL is accepted only on the forge host the project
-  configured. Nothing goes to any other host.
+- `adlc doctor` checks whether the environment variable named in the project's `forge.auth`
+  is set, as a yes or no. It never reads the value into anything and sends nothing. It
+  learns the forge provider from the git remote of the current directory, and sends
+  nothing there either.
 
-### E. F4, `README.md` line 5, `partials/lesson-check.md`, `.claude-plugin/plugin.json`, if still reported
+### E. F4, `README.md`, `partials/lesson-check.md`, `.claude-plugin/plugin.json`
 
-- **`README.md` line 5** is a link to Claude Code's own page.
+- **`README.md`** links to Claude Code's own page, and its maintainer recipe names the
+  toolkit clone's directory. Nothing is sent.
 - **`partials/lesson-check.md`** documents a validator's rules with example inputs
   (`example.com:8080`, `https://host/home/x`). Nothing connects to them.
-- **`.claude-plugin/plugin.json`** (the `init` and `analyze` skills): REQ-751's probes did not
-  locate the matched text. `/init` writes a project's `.adlc/` scaffold from the plugin's
-  templates. `/analyze` audits the code in the user's repository. Neither sends data off
-  the machine unless the user turns on delegation, which is off by default and lives
-  outside this plugin (REQ-752).
+- **`.claude-plugin/plugin.json`** is a cross-surface finding: the scan reads prose of the
+  form "pass <word>" in a skill's text as the `pass` password-manager command, paired with
+  `/analyze`'s `!` line, which prints the project's `.adlc/ETHOS.md`. When a probe reworded
+  `/init`'s text, the match moved to the same kind of prose in `/proceed`. No
+  skill runs `pass`, or any password manager. `/init` writes a project's `.adlc/` scaffold
+  from the plugin's templates, and `/analyze` audits the code in the user's repository.
+  Neither sends data off the machine.
 
-### F. F5 and F6, `workflows/adlc-innovate.workflow.js`, if still reported
+### F. F5 and F6, `workflows/adlc-innovate.workflow.js`
 
 - **What it is.** A Workflow tool script. The runtime runs its body as an async function,
   where a top-level `return` is legal: the script returns `{ refused: <reason> }` when a
   team's prompt names another team's worktree, and `{ results: [...] }` otherwise. A test
   (`workflows/tests/innovate.test.js`) pins both objects.
 - **Why it stays.** `/innovate` dispatches its teams through this script when the Workflow
-  tool is present. F6 follows from F5: the validator could not follow the file.
+  tool is present. F6 follows from F5: the validator could not follow the file. The
+  portal's guidance for this finding is that a Verified organization may leave such a
+  script as it is.
 
 ## Validation record
 
 One row per build checked in the portal, newest last. Counts are the portal's, by level.
 
-| Date | `plugin` commit | `main` commit | Error | Warning | Info | Remaining findings |
+| Date | Build checked | Built from `main` | Blocking | Will be refused | Warning | Notes |
 |---|---|---|---|---|---|---|
-| pending: orchestrator portal check | | | | | | |
+| 2026-12-18 | `plugin-probe` @ `3f37052` | `8acd3ecf` | 6 | 8 | 5 | All 6 blocking are Verified-only or not-read. Cleared: F3; F4 in `exec_safety.py` and the mock forge; F1 in `forge.md`, `tools/adlc/README.md` and `exec_matcher.py`. The F2 npm warning remained |
+| 2026-12-18 | `plugin-probe` @ `17c22a6` | `8acd3ecf` with the `awk` rewrite of `architect/SKILL.md` | not recorded | not recorded | 4 | The F2 npm warning cleared. On `main` the line spells the awk fields `$(1)` and `$(2)`, because Skill argument templating replaces a bare `$1` |
