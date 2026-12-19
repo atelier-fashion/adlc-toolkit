@@ -257,9 +257,14 @@ def _repo(root: Path, files: dict[str, str]) -> Path:
     return root
 
 
+#: The hook's config scaffold as it is on ``main``: the build rewrites its delegation comment.
+HOOK_WITH_SCAFFOLD = ("#!/bin/sh\nadlc_ss_scaffold='# ADLC toolkit config.\n"
+                      + build.SCAFFOLD_OLD + "delegate:\n  enabled: false'\n")
+
 MINIMAL = {
     ".claude-plugin/plugin.json": '{"name": "adlc"}\n',
     "partials/x.sh": SH_WITH_BLOCK,
+    "scripts/session-start.sh": HOOK_WITH_SCAFFOLD,
     "tools/adlc/forge_mock.py": "X = 1\n",
 }
 
@@ -268,6 +273,13 @@ MINIMAL = {
     ({"README.md": "see tools/adlc/forge_mock.py\n"}, "names tools/adlc/forge_mock.py"),
     ({"partials/y.sh": "# >>> adlc-dev-only\necho x\n"}, "never closes"),
     ({"partials/y.sh": "y() {\n  gone\n}\n"}, "names gone"),
+    # REQ-752: a reference to a delegate-only file, by path or by import, fails it too.
+    ({"README.md": "see tools/delegate/_common.py\n"}, "names tools/delegate/_common.py"),
+    ({"partials/y.sh": '"$DIR"/tools/delegate/adlc-read --paths x\n'},
+     "names tools/delegate/adlc-read"),
+    ({"tools/delegate/cross_family.py": "import _common\n"}, "loads import _common"),
+    ({"tools/delegate/_common.py": "X = 1\n", "tools/adlc/a.py": "from _common import X\n"},
+     "loads from _common import"),
 ])
 def test_a_build_fails_on_a_planted_dangling_reference_or_bad_marker(tmp_path, planted, match):
     """What `build.py --check` runs, on a repository holding the planted file."""
@@ -427,3 +439,116 @@ def test_cli_requires_exactly_one_mode():
     script = REPO_ROOT / "tools" / "plugin-dist" / "build.py"
     r = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
     assert r.returncode == 2
+
+
+# ----------------------------------------------------------------- closure over delegate files
+
+ALLOWED = {rel: names for rel, (names, _why) in build.DELEGATE_CLOSURE_ALLOWED.items()}
+
+
+@pytest.mark.parametrize("rel, text, match", [
+    ("tools/delegate/cross_family.py", "import _common\n", "loads import _common"),
+    # An allowance covers naming a file, never importing the endpoint client.
+    ("tools/adlc/checks.py", "import _common\n", "loads import _common"),
+    ("tools/adlc/exec_safety.py", "from _common import parse\n", "loads from _common import"),
+    ("tools/delegate/arbiter.py", "p = HERE / '_common.py'\n", "loads '_common.py'"),
+    ("partials/b.sh", "tools/delegate/adlc-write --spec x\n", "names tools/delegate/adlc-write"),
+    # An allowed file may name only what it is allowed to name.
+    ("README.md", "see tools/delegate/README.md\n", "names tools/delegate/README.md"),
+])
+def test_delegate_closure_fails_on_a_reference(tmp_path, rel, text, match):
+    """TASK-457 AC-2: a kept file that imports ``_common`` or names a delegate-only file fails
+    the build, allowance or not, unless the allowance names that file."""
+    root = _tree(tmp_path, {rel: text})
+    with pytest.raises(build.BuildError, match=match):
+        build.apply_dev_only(root, [], build.DELEGATE_ONLY_PATHS, ALLOWED)
+
+
+def test_delegate_closure_passes_an_allowed_reference(tmp_path):
+    root = _tree(tmp_path, {
+        "README.md": "or run tools/delegate/install.sh directly\n",
+        "tools/adlc/checks.py": "F = ('adlc-read', '_common.py')\nP = 'tools/delegate/requirements.txt'\n",
+    })
+    build.apply_dev_only(root, [], build.DELEGATE_ONLY_PATHS, ALLOWED)
+
+
+def test_every_allowance_has_a_reason_and_is_used(built_head):
+    """No allowance outlives the reference it allows: each allowed file is in the build and
+    still names each file it is allowed to name."""
+    for rel, (names, why) in build.DELEGATE_CLOSURE_ALLOWED.items():
+        assert why.strip(), rel
+        text = (built_head / rel).read_text(encoding="utf-8")
+        for name in names:
+            assert name in build.DELEGATE_ONLY_PATHS, (rel, name)
+            assert name in text or name.rsplit("/", 1)[1] in text, (rel, name)
+
+
+def test_real_tree_delegate_closure_passes(built_head):
+    """TASK-457 AC-2, BR-6: the real tree builds with the closure held over the delegate-only
+    files, and the build records what it held."""
+    texts = {p.relative_to(built_head).as_posix(): p.read_text(encoding="utf-8")
+             for p in built_head.rglob("*") if p.is_file() and p.suffix != ".png"}
+    assert build.closure_problems(texts, list(build.DELEGATE_ONLY_PATHS), {}, ALLOWED) == []
+    # Without the allowances the same tree fails: the check is live on the real tree.
+    assert build.closure_problems(texts, list(build.DELEGATE_ONLY_PATHS), {})
+
+
+def test_a_build_fails_when_a_delegate_only_file_ships(tmp_path, monkeypatch):
+    """BR-6: a delegate-only file that escapes EXCLUDE fails the build by name."""
+    repo = _repo(tmp_path / "repo", {**MINIMAL, "tools/delegate/adlc-read": "#!/bin/sh\n"})
+    monkeypatch.setattr(build, "_EXCLUDE_RE", [r for r in build._EXCLUDE_RE
+                                               if "adlc" not in r.pattern])
+    with pytest.raises(build.BuildError, match="holds delegate-only files: tools/delegate/adlc-read"):
+        build.build(tmp_path / "out", "HEAD", repo)
+
+
+# ----------------------------------------------------------------- the config scaffold (REQ-752)
+
+def test_built_scaffold_has_no_key_instructions(built_head, tmp_path):
+    """BR-4, BR-7: the built hook says delegation is not part of this install, tells the user
+    nothing about a key, and still writes ``delegate: enabled: false``; adlc doctor reads the
+    config it writes as the unedited scaffold."""
+    hook = built_head / build.SCAFFOLD_HOOK
+    text = hook.read_text(encoding="utf-8")
+    assert build.SCAFFOLD_NEW in text and build.SCAFFOLD_OLD not in text
+    assert "delegation is not part of this install" in build.SCAFFOLD_NEW
+    for gone in ("API key", "api key", "--with-delegation", "provider you choose"):
+        assert gone not in build.SCAFFOLD_NEW, gone
+    assert "'" not in build.SCAFFOLD_NEW and ".." not in build.SCAFFOLD_NEW
+    assert build.SCAFFOLD_NEW + "delegate:\n  enabled: false'\n" in text
+    # main keeps its text, byte for byte (test_config_scaffold_parity.py pins it to install.sh).
+    assert build.SCAFFOLD_OLD in (REPO_ROOT / build.SCAFFOLD_HOOK).read_text(encoding="utf-8")
+    # Run the built hook as hooks.json does, in an empty HOME.
+    home = tmp_path / "home"
+    home.mkdir()
+    proc = subprocess.run(["sh", str(hook)], stdin=subprocess.DEVNULL, capture_output=True,
+                          env={"HOME": str(home), "PATH": "/usr/bin:/bin",
+                               "CLAUDE_PLUGIN_ROOT": str(built_head)})
+    assert proc.returncode == 0, proc.stderr
+    config = home / ".claude" / "adlc" / "config.yml"
+    written = config.read_text(encoding="utf-8")
+    assert written.endswith("\ndelegate:\n  enabled: false\n")
+    assert "delegation is not part of this install" in written and "API key" not in written
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "adlc"))
+    import checks  # noqa: E402
+    assert checks._config_scaffold(str(built_head)) == written.encode("utf-8")
+    assert checks._is_untouched_scaffold(str(config), str(built_head))
+
+
+@pytest.mark.parametrize("hook, count", [
+    ("#!/bin/sh\nadlc_ss_scaffold='# edited\ndelegate:\n  enabled: false'\n", 0),
+    (HOOK_WITH_SCAFFOLD + "# " + build.SCAFFOLD_OLD, 2),
+])
+def test_a_changed_scaffold_on_main_fails_the_build(tmp_path, hook, count):
+    """ADR-3: the transform runs only on exactly one match, so an edit to the scaffold on main
+    fails the build instead of shipping the old text."""
+    repo = _repo(tmp_path / "repo", {**MINIMAL, "scripts/session-start.sh": hook})
+    with pytest.raises(build.BuildError, match=f"occurs {count} times, not once"):
+        build.build(tmp_path / "out", "HEAD", repo)
+
+
+def test_a_missing_hook_fails_the_build(tmp_path):
+    files = {k: v for k, v in MINIMAL.items() if k != "scripts/session-start.sh"}
+    repo = _repo(tmp_path / "repo", files)
+    with pytest.raises(build.BuildError, match="occurs 0 times"):
+        build.build(tmp_path / "out", "HEAD", repo)

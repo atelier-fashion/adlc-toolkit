@@ -10,16 +10,19 @@ only the tree it is pointed at, so a release publishes a second, slim tree on th
 This script builds that tree from one git ref:
 
 1. ``git archive <ref>`` into ``--out`` (tracked files only, as committed);
-2. remove every path ``EXCLUDE`` matches (maintainer-only content) and every
-   ``DEV_ONLY_FILES`` entry (test material);
-3. strip each block marked dev-only on ``main`` (``strip_dev_only``), then prove
+2. remove every path ``EXCLUDE`` matches (maintainer-only content and the
+   delegate-only files) and every ``DEV_ONLY_FILES`` entry (test material);
+3. write the directory build's delegation comment into the hook's config
+   scaffold (``apply_scaffold``);
+4. strip each block marked dev-only on ``main`` (``strip_dev_only``), then prove
    nothing kept refers to anything removed (``closure_problems``);
-4. shrink each text file over ``FILE_LIMIT`` by removing comments (and, for
+5. shrink each text file over ``FILE_LIMIT`` by removing comments (and, for
    Python, docstrings), then prove the code is unchanged (see ``strip_python``
    and ``strip_js``);
-5. fail on any text the directory's scan matched before (``scan_guard``, the
-   patterns in ``scan_guard.json``);
-6. check the directory's limits (``check_tree``) and fail on any breach.
+6. fail on any text the directory's scan matched before (``scan_guard``, the
+   patterns in ``scan_guard.json``), and on a delegate key name in a file that
+   also names a remote host (``key_host_problems``);
+7. check the directory's limits (``check_tree``) and fail on any breach.
 
 The source on ``main`` is never changed: comments stay where people read them,
 and the dev-only material stays where the test suites run it.
@@ -76,6 +79,69 @@ DELEGATE_ONLY_FILES = (
     "delegate-launchctl-setenv.sh.in",
     "com.adlc-toolkit.delegate-setenv.plist.in",
 )
+DELEGATE_ONLY_PATHS = tuple(f"tools/delegate/{name}" for name in DELEGATE_ONLY_FILES)
+
+#: Kept files that may still name a delegate-only file, each with the names it may use and
+#: why (REQ-752 TASK-457 AC-2). Every other kept file is held to the exclusion closure for
+#: them, as for ``DEV_ONLY_FILES``. An allowance covers naming a file and loading it by a
+#: path string that the code checks for first; it never covers an ``import _common``.
+DELEGATE_CLOSURE_ALLOWED: dict[str, tuple[tuple[str, ...], str]] = {
+    "README.md": (("tools/delegate/install.sh",),
+                  "the symlink route's manual install, which a directory user does not follow"),
+    "partials/lesson-check.md": (("tools/delegate/_common.py",),
+                                 "prose listing the copies of the redaction chain on main"),
+    "tools/adlc/README.md": (("tools/delegate/requirements.txt", "tools/delegate/install.sh"),
+                             "documents the symlink route's delegate venv and harness install"),
+    "tools/adlc/adlc_home.py": (("tools/delegate/install.sh",),
+                                "docstring listing the symlink route's files that read ADLC_HOME"),
+    "tools/adlc/agents_render.py": (("tools/delegate/_common.py",),
+                                    "docstring naming the config parser this module mirrors"),
+    "tools/adlc/checks.py": (("tools/delegate/requirements.txt", "tools/delegate/_common.py"),
+                             "adlc doctor reads an absent file as delegation not installed "
+                             "(REQ-752 ADR-2)"),
+    "tools/adlc/exec_safety.py": (("tools/delegate/adlc-read", "tools/delegate/_common.py"),
+                                  "the install manifest skips a delegate entry it cannot find "
+                                  "(REQ-752 ADR-2)"),
+    "tools/adlc/fence_census.py": (("tools/delegate/adlc-read", "tools/delegate/_common.py"),
+                                   "an absent $ADLC_READ_BIN entry point reaches nothing "
+                                   "(OPTIONAL_EXECUTABLES, REQ-752 TASK-458)"),
+    "tools/adlc/forge_config.py": (("tools/delegate/_common.py",),
+                                   "comment naming the byte-identical copy on main"),
+    "tools/adlc/migrate_home.py": (("tools/delegate/install.sh", "tools/delegate/requirements.txt"),
+                                   "ADLC_HOME migration rebuilds the symlink route's delegate venv"),
+    "tools/delegate/_machine_config.py": (("tools/delegate/README.md",),
+                                          "comment naming the schema doc a test holds it to"),
+}
+
+#: The machine-config scaffold's delegation comment in the SessionStart hook on ``main``,
+#: and what the directory build writes in its place (REQ-752 ADR-3, BR-4, BR-7). The text on
+#: ``main`` is pinned to install.sh's byte for byte, so the change is made here, at build
+#: time, and only when the old text occurs exactly once. ``delegate:`` and
+#: ``  enabled: false`` below it are left as they are. The new text holds the
+#: ``delegation-absent-line`` token and no single quote (it sits in a single-quoted word).
+SCAFFOLD_HOOK = "scripts/session-start.sh"
+SCAFFOLD_OLD = (
+    "# Delegation is OFF by default (REQ-515 BR-11). To enable, set enabled: true and\n"
+    "# provide an API key per the provider you choose; then run:\n"
+    "#   ./install.sh --with-delegation\n"
+)
+SCAFFOLD_NEW = (
+    "# Claude directory build: delegation is not part of this install, and setting\n"
+    "# enabled: true below changes nothing. Delegation is a feature of the symlink\n"
+    "# install; see the README of the adlc-toolkit repository.\n"
+)
+
+#: The names of the variables that hold a delegate's API key, and the machine-config key that
+#: names one (REQ-752 BR-6, ADR-4). A kept file may name one, as the gate and the redaction
+#: code do to recognize it, but not in a file that also names a remote host: the directory's
+#: credential rule pairs a host and a credential in one file.
+DELEGATE_KEY_NAMES = ("ADLC_DELEGATE_API_KEY_ENV", "MOONSHOT_API_KEY", "KIMI_API_KEY",
+                      "api_key_env")
+#: A URL with a host that is not the loopback interface. Every repeat is bounded (LESSON-908).
+_REMOTE_HOST = re.compile(
+    r"\b[A-Za-z][A-Za-z0-9+.-]{0,15}://"
+    r"(?!(?:localhost|127\.[0-9.]{1,11}|\[::1\])(?![A-Za-z0-9.-]))"
+    r"[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,10}")
 
 #: Paths left out of the plugin tree, as regular expressions over the
 #: repository-relative POSIX path. Each is maintainer-only: nothing a skill,
@@ -511,29 +577,34 @@ def _python_loads(tree: ast.AST, stems: set[str], basenames: set[str]) -> list[t
 
 
 def closure_problems(texts: dict[str, str], removed: list[str],
-                     stripped: dict[str, list[str]]) -> list[str]:
+                     stripped: dict[str, list[str]],
+                     allowed: dict[str, tuple[str, ...]] | None = None) -> list[str]:
     """What a kept file still refers to among the things the build removed (BR-5).
 
-    ``texts`` is every kept text file after stripping, by path; ``removed`` the dev-only files
-    left out; ``stripped`` the removed lines of each stripped file. A kept file may not name a
-    removed file by its repository-relative path, a kept Python file may not import or load
-    one by name, and a function or top-level name defined only in a stripped block may not be
-    named where it could still be read: a shell function in any kept file but Python, a
-    Python name in any kept Python file.
+    ``texts`` is every kept text file after stripping, by path; ``removed`` the files left
+    out; ``stripped`` the removed lines of each stripped file; ``allowed`` the removed files
+    each kept file may still name (``DELEGATE_CLOSURE_ALLOWED``). A kept file may not name a
+    removed file by its repository-relative path, a kept Python file may not import one, nor
+    load one by name unless allowed to name it, and a function or top-level name defined only
+    in a stripped block may not be named where it could still be read: a shell function in
+    any kept file but Python, a Python name in any kept Python file.
     """
+    allowed = allowed or {}
     problems = []
     for rel, text in sorted(texts.items()):
+        mine = [g for g in removed if g not in allowed.get(rel, ())]
         for n, line in enumerate(text.splitlines(), 1):
-            for gone in removed:
+            for gone in mine:
                 if gone in line:
                     problems.append(f"{rel}:{n}: names {gone}, which the build leaves out")
     py_gone = [g for g in removed if g.endswith(".py")]
     stems = {os.path.basename(g)[:-3] for g in py_gone}
-    basenames = {os.path.basename(g) for g in py_gone}
     if py_gone:
         for rel, text in sorted(texts.items()):
             if not rel.endswith(".py"):
                 continue
+            basenames = {os.path.basename(g) for g in py_gone
+                         if g not in allowed.get(rel, ())}
             try:
                 tree = ast.parse(text)
             except SyntaxError as exc:
@@ -568,11 +639,14 @@ def closure_problems(texts: dict[str, str], removed: list[str],
     return problems
 
 
-def apply_dev_only(root: Path, removed: list[str]) -> dict:
+def apply_dev_only(root: Path, removed: list[str], also_removed: tuple[str, ...] = (),
+                   allowed: dict[str, tuple[str, ...]] | None = None) -> dict:
     """Strip the dev-only blocks of every kept text file under ``root`` and prove the closure.
 
-    ``removed`` is the dev-only files the build left out. Returns the record the build
-    summary carries; raises ``BuildError`` on a bad marker or a dangling reference.
+    ``removed`` is the dev-only files the build left out, ``also_removed`` the other files
+    held to the same closure (the delegate-only files), and ``allowed`` the removed files each
+    kept file may still name. Returns the record the build summary carries; raises
+    ``BuildError`` on a bad marker or a dangling reference.
     """
     texts: dict[str, str] = {}
     stripped_lines: dict[str, list[str]] = {}
@@ -592,11 +666,25 @@ def apply_dev_only(root: Path, removed: list[str]) -> dict:
                 stripped_lines[rel] = lines
                 record.append({"path": rel, "blocks": [list(b) for b in blocks]})
         texts[rel] = text
-    problems = closure_problems(texts, removed, stripped_lines)
+    problems = closure_problems(texts, list(removed) + list(also_removed), stripped_lines,
+                                allowed)
     if problems:
         raise BuildError("the plugin tree refers to what the build left out:\n  "
                          + "\n  ".join(problems))
     return {"excluded": list(removed), "stripped": record}
+
+
+def apply_scaffold(root: Path) -> None:
+    """Write the directory build's delegation comment into the hook's config scaffold
+    (REQ-752 ADR-3). Fails unless the text on ``main`` occurs exactly once, so an edit to the
+    scaffold there fails the build instead of shipping the old text."""
+    hook = root / SCAFFOLD_HOOK
+    text = hook.read_text(encoding="utf-8") if hook.is_file() else ""
+    count = text.count(SCAFFOLD_OLD)
+    if count != 1:
+        raise BuildError(f"{SCAFFOLD_HOOK}: the config scaffold's delegation comment occurs "
+                         f"{count} times, not once; update SCAFFOLD_OLD in build.py")
+    hook.write_text(text.replace(SCAFFOLD_OLD, SCAFFOLD_NEW), encoding="utf-8")
 
 
 # --------------------------------------------------------------------------- scan guard
@@ -720,9 +808,33 @@ def scan_guard_problems(root: Path, entries: list[dict]) -> list[str]:
     return problems
 
 
+def key_host_problems(root: Path) -> list[str]:
+    """Each kept text file under ``root`` that names a delegate key name and a remote host
+    (REQ-752 BR-6, ADR-4), as ``F4 <file>:<line>: ...`` at the key name's first line."""
+    problems = []
+    for p in sorted(root.rglob("*")):
+        if not p.is_file() or p.is_symlink() or p.suffix.lower() in IMAGE_SUFFIXES:
+            continue
+        try:
+            text = p.read_bytes().decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        keys = [(text.find(k), k) for k in DELEGATE_KEY_NAMES if k in text]
+        if not keys:
+            continue
+        host = _REMOTE_HOST.search(text)
+        if host:
+            at, key = min(keys)
+            line = text.count("\n", 0, at) + 1
+            problems.append(f"F4 {p.relative_to(root).as_posix()}:{line}: names the delegate "
+                            f"key {key!r} and the remote host {host.group(0)!r} in one file")
+    return problems
+
+
 def apply_scan_guard(root: Path, entries: list[dict]) -> int:
-    """Fail the build when a kept file matches a guarded pattern; the number checked."""
-    problems = scan_guard_problems(root, entries)
+    """Fail the build when a kept file matches a guarded pattern, or pairs a delegate key name
+    with a remote host; the number of guard entries checked."""
+    problems = scan_guard_problems(root, entries) + key_host_problems(root)
     if problems:
         raise BuildError("the plugin tree holds text the directory's scan matched before:\n  "
                          + "\n  ".join(problems))
@@ -809,7 +921,12 @@ def build(out: Path, ref: str, repo: Path) -> dict:
                     target.write_bytes(fh.read())
                 if m.mode & 0o111:
                     target.chmod(0o755)
-    dev_only = apply_dev_only(out, list(DEV_ONLY_FILES))
+    apply_scaffold(out)
+    allowed = {rel: names for rel, (names, _why) in DELEGATE_CLOSURE_ALLOWED.items()}
+    dev_only = apply_dev_only(out, list(DEV_ONLY_FILES), DELEGATE_ONLY_PATHS, allowed)
+    shipped = [rel for rel in DELEGATE_ONLY_PATHS if (out / rel).exists()]
+    if shipped:
+        raise BuildError("the plugin tree holds delegate-only files: " + ", ".join(shipped))
     shrunk = []
     for p in sorted(out.rglob("*")):
         if p.is_file() and p.suffix.lower() not in IMAGE_SUFFIXES and p.stat().st_size > FILE_LIMIT:
@@ -821,7 +938,9 @@ def build(out: Path, ref: str, repo: Path) -> dict:
     commit = subprocess.run(["git", "-C", str(repo), "rev-parse", ref],
                             check=True, capture_output=True, text=True).stdout.strip()
     summary.update({"ref": ref, "commit": commit, "devOnly": dev_only, "shrunk": shrunk,
-                    "scanGuard": guarded})
+                    "scanGuard": guarded,
+                    "delegateOnly": {"excluded": list(DELEGATE_ONLY_PATHS),
+                                     "allowed": sorted(DELEGATE_CLOSURE_ALLOWED)}})
     return summary
 
 
