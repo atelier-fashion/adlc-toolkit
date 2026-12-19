@@ -240,6 +240,11 @@ def test_a_python_name_defined_only_in_a_stripped_block_must_not_be_read(tmp_pat
     root = _tree(tmp_path, {"tools/adlc/a.py": src})
     with pytest.raises(build.BuildError, match="a.py:1: names MOCK"):
         build.apply_dev_only(root, [])
+    # Another kept module that imports it fails the build too.
+    root = _tree(tmp_path / "two", {"tools/adlc/a.py": src.replace("print(MOCK)\n", ""),
+                                    "tools/adlc/b.py": "from a import MOCK\n"})
+    with pytest.raises(build.BuildError, match="b.py:1: names MOCK"):
+        build.apply_dev_only(root, [])
 
 
 def _repo(root: Path, files: dict[str, str]) -> Path:

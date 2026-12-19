@@ -497,7 +497,8 @@ def closure_problems(texts: dict[str, str], removed: list[str],
     left out; ``stripped`` the removed lines of each stripped file. A kept file may not name a
     removed file by its repository-relative path, a kept Python file may not import or load
     one by name, and a function or top-level name defined only in a stripped block may not be
-    named anywhere it is still read.
+    named where it could still be read: a shell function in any kept file but Python, a
+    Python name in any kept Python file.
     """
     problems = []
     for rel, text in sorted(texts.items()):
@@ -519,8 +520,8 @@ def closure_problems(texts: dict[str, str], removed: list[str],
                 continue
             for n, what in _python_loads(tree, stems, basenames):
                 problems.append(f"{rel}:{n}: loads {what}, which the build leaves out")
-    # Names defined only inside a stripped block: a shell function (any kept shell file may
-    # call it) or a Python top-level name (its own module may read it).
+    # Names defined only inside a stripped block: a shell function (any kept shell file or
+    # skill fence may call it) or a Python top-level name (any kept module may import it).
     sh_defined = set()
     for rel, text in texts.items():
         if rel.endswith(".sh"):
@@ -533,7 +534,7 @@ def closure_problems(texts: dict[str, str], removed: list[str],
         elif rel.endswith(".py"):
             still = {a or b for a, b in _PY_DEF.findall(texts.get(rel, ""))}
             gone_names = {a or b for a, b in _PY_DEF.findall(block)} - still
-            scope = {rel: texts.get(rel, "")}
+            scope = {r: t for r, t in texts.items() if r.endswith(".py")}
         else:
             continue
         for name in sorted(gone_names):
