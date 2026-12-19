@@ -25,7 +25,9 @@ and point the draft at it, as step 8 says.
 `build.py` fails a build that holds any text the scan matched before: the patterns are in
 `tools/plugin-dist/scan_guard.json`, one per cleared text, each naming its finding. Test
 material marked dev-only on `main` (the mock forge) is stripped from the build, and the
-build fails if anything it keeps still refers to what it removed.
+build fails if anything it keeps still refers to what it removed. The delegate-only files
+of `tools/delegate/` are left out the same way (REQ-752), so the directory build has no
+delegation.
 
 ## Findings and what was done
 
@@ -42,6 +44,7 @@ the portal still reports. Each one that remains has its appeal note here.
 | F4 | May use a credential from the user's machine | Cleared in `exec_safety.py` (`PR_URL` is assembled from parts) and by leaving the mock forge (`tools/adlc/forge_mock.py` and the `mock.forge` backend in `forge.sh`) out of the build. Kept, with notes, in `README.md`, `partials/forge.sh`, `partials/lesson-check.md`, `tools/adlc/checks.py` and `.claude-plugin/plugin.json` (notes C to E) |
 | F5, F6 | The validator cannot follow `workflows/adlc-innovate.workflow.js` | Kept, with a note: its final return is spelled `{ results: results }`, the same object, and the finding remains (note F) |
 | F7 | A hook command parsed by a shell | `hooks/hooks.json` runs `sh` with the script as its one argument |
+| F4 (REQ-752) | Reads a credential from the user's environment and could send it to a server: `tools/delegate/README.md` (`platform.moonshot.ai`, `MOONSHOT_API_KEY`) and `tools/delegate/_common.py` (`api.moonshot.ai`, `ADLC_DELEGATE_API_KEY_ENV`) | A true finding, so REQ-752 leaves delegation out of the directory build instead of appealing: the delegate-only files of `tools/delegate/` (`adlc-read`, `adlc-write`, the `_common.py` endpoint client, `extract-chat`, the README, installer, requirements and key plumbing) are excluded by name, and the config scaffold's comment says delegation is not part of this install. `build.py` fails a build that holds a provider host (`scan_guard.json`), a delegate-only file or a reference to one outside a reasoned allowance (the exclusion closure), or a delegate key name in a file that also names a remote host. Delegation stays on the symlink route |
 
 ## Appeal notes
 
@@ -127,3 +130,4 @@ One row per build checked in the portal, newest last. Counts are the portal's, b
 |---|---|---|---|---|---|---|
 | 2026-12-18 | `plugin-probe` @ `3f37052` | `8acd3ecf` | 6 | 8 | 5 | All 6 blocking are Verified-only or not-read. Cleared: F3; F4 in `exec_safety.py` and the mock forge; F1 in `forge.md`, `tools/adlc/README.md` and `exec_matcher.py`. The F2 npm warning remained |
 | 2026-12-18 | `plugin-probe` @ `17c22a6` | `8acd3ecf` with the `awk` rewrite of `architect/SKILL.md` | not recorded | not recorded | 4 | The F2 npm warning cleared. On `main` the line spells the awk fields `$(1)` and `$(2)`, because Skill argument templating replaces a bare `$1` |
+| pending orchestrator portal check | `plugin-probe`, to be built from the REQ-752 merge | `feat/REQ-752-directory-build-without-delegate-credentials` | pending | pending | pending | REQ-752 BR-9, AC-4: expected to show no credential finding on `tools/delegate/README.md` or `tools/delegate/_common.py` (neither is in the build) and no cross-surface credential finding naming a delegate surface. Locally, `build.py --check` passes with the delegate guards; the portal result replaces this row |
