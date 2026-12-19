@@ -172,7 +172,13 @@ Do these in order. `X.Y.Z` is the new version throughout.
    folder, `space/`, the linter, release notes) and the test material `main` marks
    dev-only (failing if anything kept still refers to it), and removes comments and
    docstrings from the few runtime files still over 256 KiB, proving the code is
-   unchanged. The source on `main` keeps its comments. Build, check and push it:
+   unchanged. The source on `main` keeps its comments. It also leaves out delegation:
+   the delegate-only files of `tools/delegate/` (the `adlc-read` and `adlc-write` CLIs,
+   their endpoint client and installer) are not in the build, and the config scaffold's
+   comment says delegation is not part of this install. A directory install therefore
+   cannot delegate, which is the one way it differs from a marketplace install;
+   delegation stays a feature of the symlink route (`install.sh --with-delegation`).
+   Build, check and push it:
 
    ```bash
    python3 tools/plugin-dist/build.py --check --ref vX.Y.Z   # checks only, writes nothing

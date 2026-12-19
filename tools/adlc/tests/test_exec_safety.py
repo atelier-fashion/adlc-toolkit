@@ -240,6 +240,37 @@ def test_manifest_catches_edits(tmp_path):
         box.verify_manifest()
 
 
+def test_install_manifest_without_delegate(tmp_path):
+    """An install without delegation (the Claude directory build, REQ-752 ADR-2) launches.
+    Its manifest covers the delegate helpers it has and none of the delegate-only files,
+    and a delegate-only file that appears mid-run is a new install file, not a pass."""
+    root = install_copy(tmp_path)
+    for rel in es.INSTALL_FILES:
+        if rel not in es.DELEGATE_INSTALL_FILES and not (root / rel).exists():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(os.path.join(TOOLKIT, rel), str(root / rel))
+    assert set(es.DELEGATE_INSTALL_FILES) <= set(es.INSTALL_FILES)
+    assert not any((root / rel).exists() for rel in es.DELEGATE_INSTALL_FILES)
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    bindir = tmp_path / "shim"
+    bindir.mkdir()
+    fake_gh = bindir / "gh"
+    fake_gh.write_text("#!/bin/sh\nexit 0\n")
+    fake_gh.chmod(0o755)
+    environ = {"HOME": str(tmp_path), "PATH": "%s:%s" % (bindir, os.environ["PATH"])}
+    box = es.Toolbox(str(run_dir), str(root), environ)
+    box.prepare()
+    box.verify_manifest()
+    files = set(box.manifest["files"])
+    for rel in es.INSTALL_FILES:
+        assert (rel in files) == (rel not in es.DELEGATE_INSTALL_FILES), rel
+    planted = root / "tools" / "delegate" / "adlc-read"
+    planted.write_text("#!/bin/sh\nexit 0\n")
+    with pytest.raises(es.RuleBViolation, match="new install file tools/delegate/adlc-read"):
+        box.verify_manifest()
+
+
 def test_toolbox_round_trips(repo):
     box, work, _ = repo
     again = es.Toolbox.load(box.run_dir, TOOLKIT, box.environ)

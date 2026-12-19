@@ -289,8 +289,20 @@ def test_delegate_gate_rc2_skip_when_not_configured(tmp_path, monkeypatch):
     assert result is Result.SKIP
 
 
+def _delegate_install(root):
+    """The delegate files a symlink-route clone carries (REQ-752 ADR-2)."""
+    d = root / "tools" / "delegate"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "adlc-read").write_text("")
+    (d / "_common.py").write_text("")
+    (d / "requirements.txt").write_text("openai==1.0.0\npyyaml==6.0.3\n")
+    return d
+
+
 def test_delegate_gate_rc2_fail_when_misconfigured(tmp_path, monkeypatch):
-    # config enabled:true but binary missing == misconfigured -> FAIL.
+    # config enabled:true but binary missing == misconfigured -> FAIL, on an
+    # install that carries delegation (the symlink route, unchanged by REQ-752).
+    _delegate_install(tmp_path)
     monkeypatch.setattr(checks, "_gate_verdict", lambda p: (2, "no-binary"))
     monkeypatch.setattr(checks, "_config_enabled", lambda p: True)
     result, detail, remediation = checks.check_delegate_gate(_profile(tmp_path))
@@ -303,6 +315,80 @@ def test_delegate_gate_probe_failure_fails_loudly(tmp_path, monkeypatch):
     monkeypatch.setattr(checks, "_gate_verdict", lambda p: (None, "gate-probe-failed"))
     result, _detail, _rem = checks.check_delegate_gate(_profile(tmp_path))
     assert result is Result.FAIL
+
+
+# --- an install without delegation (REQ-752 ADR-2, BR-7) ------------------
+
+def test_doctor_without_delegate_files(tmp_path, monkeypatch):
+    """The Claude directory build has no delegate files. A machine config that asks
+    for delegation there gets one info line and the verdict it would have without
+    the config: the real gate reports no binary, and doctor reads no key."""
+    import doctor
+    root = tmp_path / "install"
+    root.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    cfg = home / "config.yml"
+    cfg.write_text("delegate:\n  enabled: true\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    monkeypatch.setenv("ADLC_CONFIG", str(cfg))
+    monkeypatch.setenv("MOONSHOT_API_KEY", "sk-test-not-a-real-key")
+    for var in ("ADLC_DISABLE_DELEGATE", "ADLC_DELEGATE_ENABLED"):
+        monkeypatch.delenv(var, raising=False)
+    # Nothing that would read the config or a key may run on this tree.
+    monkeypatch.setattr(checks, "_config_enabled",
+                        lambda p: pytest.fail("read the delegate config"))
+    registry = [c for c in checks.REGISTRY if c.id == "delegate-gate"]
+    outcomes = doctor.run_checks(_profile(root), registry=registry)
+    report = doctor.format_report(outcomes, _profile(root))
+    lines = [ln for ln in report.splitlines() if ln.startswith("[")]
+    assert len(lines) == 1 and "fix:" not in report, report
+    assert lines[0].startswith("[SKIP] delegate-gate — " + checks.DELEGATION_ABSENT)
+    assert "tools/delegate/adlc-read" in lines[0] and "symlink install" in lines[0]
+    assert doctor.verdict_exit_code(outcomes) == 0
+
+
+@pytest.mark.parametrize("rc", [1, 2])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_delegate_gate_absent_install_skips_whatever_the_config_says(
+        tmp_path, monkeypatch, rc, enabled):
+    monkeypatch.setattr(checks, "_gate_verdict", lambda p: (rc, "no-binary"))
+    monkeypatch.setattr(checks, "_config_enabled", lambda p: enabled)
+    result, detail, remediation = checks.check_delegate_gate(_profile(tmp_path))
+    assert result is Result.SKIP and remediation == ""
+    assert detail.startswith(checks.DELEGATION_ABSENT)
+    for name in ("adlc-read", "_common.py", "requirements.txt"):
+        assert "tools/delegate/" + name in detail
+
+
+def test_delegate_gate_names_only_the_missing_delegate_file(tmp_path, monkeypatch):
+    (_delegate_install(tmp_path) / "requirements.txt").unlink()
+    monkeypatch.setattr(checks, "_gate_verdict", lambda p: (2, "no-binary"))
+    monkeypatch.setattr(checks, "_config_enabled", lambda p: True)
+    result, detail, _rem = checks.check_delegate_gate(_profile(tmp_path))
+    assert result is Result.SKIP
+    assert "tools/delegate/requirements.txt absent" in detail
+    assert "adlc-read" not in detail and "_common.py" not in detail
+
+
+def test_delegate_gate_absent_install_still_passes_a_reachable_gate(tmp_path, monkeypatch):
+    # A doubled install's adlc-read on PATH still delegates: say so, as today.
+    monkeypatch.setattr(checks, "_gate_verdict", lambda p: (0, "delegated"))
+    result, _detail, _rem = checks.check_delegate_gate(_profile(tmp_path))
+    assert result is Result.PASS
+
+
+def test_delegate_gate_with_delegate_files_keeps_todays_lines(tmp_path, monkeypatch):
+    """Benign twin: the symlink route's install says what it said before REQ-752."""
+    _delegate_install(tmp_path)
+    monkeypatch.setattr(checks, "_gate_verdict", lambda p: (2, "no-binary"))
+    monkeypatch.setattr(checks, "_config_enabled", lambda p: False)
+    _result, detail, _rem = checks.check_delegate_gate(_profile(tmp_path))
+    assert detail == "delegation not enabled (adlc-read not installed)"
+    monkeypatch.setattr(checks, "_gate_verdict", lambda p: (1, "not-opted-in"))
+    _result, detail, _rem = checks.check_delegate_gate(_profile(tmp_path))
+    assert detail == "delegation not active (not-opted-in)"
 
 
 # --- interpreter selection + the pyyaml check (REQ-609 BR-8, ADR-2) --------
@@ -478,6 +564,7 @@ def test_pyyaml_check_offers_the_venv_pip_when_the_venv_lacks_it(tmp_path, monke
     venv the operator already has and the pinned requirements file, so the
     version that lands is the version the toolkit tests against.
     """
+    _delegate_install(tmp_path)
     home, _exe = _venv(tmp_path, monkeypatch, with_pyyaml=False)
     _machine_cfg(home, monkeypatch)
     interp = _interpreter_without_pyyaml(tmp_path)
@@ -489,6 +576,20 @@ def test_pyyaml_check_offers_the_venv_pip_when_the_venv_lacks_it(tmp_path, monke
     assert os.path.join(str(tmp_path), "tools", "delegate", "requirements.txt") in remediation
     # And the detail says WHY a venv is installed yet not being used.
     assert venv in detail and "no PyYAML" in detail
+
+
+def test_pyyaml_check_names_the_requirement_without_a_requirements_file(tmp_path, monkeypatch):
+    """An install without delegation has no requirements file (REQ-752 ADR-2): the
+    venv's pip gets the requirement itself, never ``-r`` of a file that is not there."""
+    home, _exe = _venv(tmp_path, monkeypatch, with_pyyaml=False)
+    _machine_cfg(home, monkeypatch)
+    interp = _interpreter_without_pyyaml(tmp_path)
+    monkeypatch.setattr(checks, "_delegate_interpreter", lambda: interp)
+    result, _detail, remediation = checks.check_pyyaml(_profile(tmp_path))
+    assert result is Result.FAIL
+    pip = os.path.join(str(home / ".claude" / "delegate-venv"), "bin", "pip")
+    assert "%s install pyyaml" % pip in remediation
+    assert "requirements.txt" not in remediation
 
 
 def test_pyyaml_check_notes_the_fallback_on_pass(tmp_path, monkeypatch):

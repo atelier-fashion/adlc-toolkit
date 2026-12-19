@@ -32,7 +32,8 @@
 #   runs_under_sh_and_zsh
 # and further cases for api-error, subagent mode, the redacted corpus, secret files
 # left out of the corpus, a multi-repo state, temp files, bad arguments and repo
-# ids, and LESSON-718's toolkit-only rule.
+# ids, LESSON-718's toolkit-only rule, and an install without the delegate files
+# (REQ-752: no_delegate_files_recorded_skipped).
 #
 #   sh partials/tests/cross-family-review.test.sh     (or: sh partials/tests/run.sh)
 #
@@ -163,7 +164,8 @@ gitr "$REPO" add -A && gitr "$REPO" commit -q -m change
 # --- running one review -------------------------------------------------------------
 # run_xf <dir> <shell> <subagent> [VAR=value...] — runs the function in a child shell,
 # cwd $RUN_CWD (default $SANDBOX), against $RUN_REPO/$RUN_SPEC/$RUN_BASE (default the
-# repo above), with $RUN_STATE (default `{}`) as the state file's first content.
+# repo above), with $RUN_STATE (default `{}`) as the state file's first content, and
+# $RUN_TOOLKIT (default this checkout) as ToolkitRoot.
 # Leaves <dir>/{stdout,stderr,rc,caller,calls,state.json,saw,tmp}. The
 # caller sets an EXIT trap of its own and runs a statement after the call, so a
 # case can assert the function neither clobbers the one nor skips the other.
@@ -176,7 +178,7 @@ run_xf() {
   (
     cd "${RUN_CWD:-$SANDBOX}" || exit 1
     env -i HOME="$FAKEHOME" USER="${USER:-adlc}" LOGNAME="${LOGNAME:-adlc}" PATH="$BIN:$PATH" \
-      TMPDIR="$_d/tmp" ADLC_TOOLKIT_ROOT="$TOOLKIT" ADLC_CONFIG="$CFG_MOONSHOT" CLAUDECODE=1 \
+      TMPDIR="$_d/tmp" ADLC_TOOLKIT_ROOT="${RUN_TOOLKIT:-$TOOLKIT}" ADLC_CONFIG="$CFG_MOONSHOT" CLAUDECODE=1 \
       CLAUDE_CODE_ENTRYPOINT=cli ADLC_RUN_OUTCOMES_LOG="$_d/run-outcomes.log" \
       STUB_CALLS="$_d/calls" STUB_SAW="$_d/saw" STUB_OUT_FILE="$OUT_VALID" "$@" \
       "$_sh" -c 'trap "echo caller-exit-trap >> \"\$8\"" EXIT
@@ -184,7 +186,7 @@ run_xf() {
         adlc_cross_family_review app "$2" "$3" "$4" "$5" "$6"
         printf "%s\n" "$?" > "$7"
         echo caller-continued >> "$8"' \
-      _ "$TOOLKIT" "${RUN_REPO:-$REPO}" "${RUN_BASE:-integ}" "${RUN_SPEC:-$SPEC}" "$_d/state.json" "$_sub" "$_d/rc" "$_d/caller" \
+      _ "${RUN_TOOLKIT:-$TOOLKIT}" "${RUN_REPO:-$REPO}" "${RUN_BASE:-integ}" "${RUN_SPEC:-$SPEC}" "$_d/state.json" "$_sub" "$_d/rc" "$_d/caller" \
       > "$_d/stdout" 2> "$_d/stderr"
   )
 }
@@ -391,6 +393,34 @@ unset RUN_CWD RUN_REPO RUN_BASE RUN_SPEC
 check "no planted file ran" no "$([ -e "$PLANTED" ] && echo yes || echo no)"
 check "the review ran on the toolkit's own code" "ran - anthropic moonshot 1 0" "$(rec "$SANDBOX/planted")"
 check "one delegate call, to the stub" 1 "$(count delegate "$SANDBOX/planted")"
+
+begin no_delegate_files_recorded_skipped
+# REQ-752 BR-2: the Claude directory build ships the partial, cross_family.py and the
+# run-outcome helpers, but none of the delegate-only files. With delegation enabled in
+# the config and no adlc-read anywhere, the review records skipped no-binary from that
+# install's own code, makes no call and leaves the caller running.
+NODEL="$SANDBOX/nodelegate"
+mkdir -p "$NODEL/tools"
+cp -R "$TOOLKIT/partials" "$TOOLKIT/harness" "$NODEL/"
+cp -R "$TOOLKIT/tools/adlc" "$TOOLKIT/tools/delegate" "$NODEL/tools/"
+rm -rf "$NODEL/partials/tests" "$NODEL/tools/adlc/tests" "$NODEL/tools/delegate/tests"
+for _f in adlc-read adlc-write _common.py extract-chat README.md install.sh requirements.txt \
+  claude-md-routing.txt claude-md-routing.txt.sha256 delegate-launchctl-setenv.sh.in \
+  com.adlc-toolkit.delegate-setenv.plist.in; do
+  rm -f "$NODEL/tools/delegate/$_f"
+done
+check "the install has no delegate CLI or client" "no no" \
+  "$([ -e "$NODEL/tools/delegate/adlc-read" ] && echo yes || echo no) $([ -e "$NODEL/tools/delegate/_common.py" ] && echo yes || echo no)"
+RUN_TOOLKIT="$NODEL"
+run_xf "$V/no-delegate-files" "$SUT" 0 PATH="$NOBIN_PATH" MOONSHOT_API_KEY="$KEY"
+unset RUN_TOOLKIT
+check "returns 0" 0 "$(cat "$V/no-delegate-files/rc")"
+check "records skipped no-binary" "skipped no-binary anthropic unknown 0 0" "$(rec "$V/no-delegate-files")"
+check "zero calls of adlc-read of any kind" 0 "$(lines "$V/no-delegate-files/calls")"
+check "the caller's next statement ran" 1 "$(grep -c '^caller-continued$' "$V/no-delegate-files/caller" || :)"
+check "one stderr line naming the reason" "/proceed: cross-family review skipped for app: no-binary" "$(cat "$V/no-delegate-files/stderr")"
+check "nothing on stdout" 0 "$(lines "$V/no-delegate-files/stdout")"
+check "no temp file left" 0 "$(leftovers "$V/no-delegate-files")"
 
 begin runs_under_sh_and_zsh
 for _sh in sh zsh; do

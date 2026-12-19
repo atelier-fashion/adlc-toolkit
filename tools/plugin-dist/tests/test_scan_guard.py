@@ -20,6 +20,10 @@ sys.path.insert(0, str(REPO_ROOT / "tools" / "plugin-dist"))
 import build  # noqa: E402
 
 ENTRIES = build.load_scan_guard()
+#: REQ-751's entries each name the one file the scan matched; REQ-752's delegate entries
+#: (provider hosts) hold in every kept file, so their glob is ``*``.
+FILE_ENTRIES = [e for e in ENTRIES if e["path_glob"] != "*"]
+DELEGATE_ENTRIES = [e for e in ENTRIES if e["path_glob"] == "*"]
 
 #: The old text each regex entry matched, by pattern: a literal entry is its own old text.
 REGEX_OLD_TEXT = {
@@ -46,13 +50,13 @@ def _id(entry: dict) -> str:
 
 def test_the_guard_file_is_maintainer_only_and_every_glob_names_a_file():
     assert build.excluded("tools/plugin-dist/scan_guard.json")
-    for entry in ENTRIES:
+    for entry in FILE_ENTRIES:
         assert not any(c in entry["path_glob"] for c in "*?"), entry
         assert (REPO_ROOT / entry["path_glob"]).is_file(), entry
         assert not build.excluded(entry["path_glob"]), entry
 
 
-@pytest.mark.parametrize("entry", ENTRIES, ids=_id)
+@pytest.mark.parametrize("entry", FILE_ENTRIES, ids=_id)
 def test_each_pattern_catches_old_text(tmp_path, entry):
     """BR-9: the old text, planted in the file it was found in, fails the build, naming the
     finding, the file and the line; the same file without it passes."""
@@ -66,7 +70,7 @@ def test_each_pattern_catches_old_text(tmp_path, entry):
     assert build.apply_scan_guard(root, ENTRIES) == len(ENTRIES)
 
 
-@pytest.mark.parametrize("entry", ENTRIES, ids=_id)
+@pytest.mark.parametrize("entry", FILE_ENTRIES, ids=_id)
 def test_each_pattern_was_located_and_is_gone_from_main_or_the_build(tmp_path, entry):
     """The pattern matched the file where findings.md located it, and matches the file on main
     no longer, except where the build strips it (the mock forge host in forge.sh)."""
@@ -159,3 +163,84 @@ def test_bounded_regex_shapes_are_admitted():
     for pattern in (r"^\$repos_prs$", r"a{1,3}b", r"[*+]x", r"\*\+", r"colou?r", r"[^]*+]x",
                     r"[]*]"):
         assert build._unbounded_repeat(pattern) is None, pattern
+
+
+# ----------------------------------------------------------------- delegation (REQ-752 ADR-4)
+
+def test_the_delegate_entries_are_the_provider_hosts():
+    assert {e["pattern"] for e in DELEGATE_ENTRIES} == {"api.moonshot.ai", "platform.moonshot.ai"}
+    for entry in DELEGATE_ENTRIES:
+        assert entry["finding"] == "F4" and entry["kind"] == "literal", entry
+
+
+#: Kept files of each kind a provider host could come back in.
+KEPT = ("README.md", "partials/delegate-gate.sh", "tools/delegate/cross_family.py",
+        "spec/SKILL.md", "scripts/session-start.sh")
+
+
+@pytest.mark.parametrize("entry", DELEGATE_ENTRIES, ids=lambda e: e["pattern"])
+@pytest.mark.parametrize("rel", KEPT)
+def test_delegate_entries_catch_planted_text(tmp_path, entry, rel):
+    """BR-6, LESSON-949: a provider host planted in any kept file fails the build, naming the
+    finding, the file and the line; the file without it passes."""
+    root = _tree(tmp_path, {rel: "first line\nsecond line\nbase_url: https://"
+                            + entry["pattern"] + "/v1\nlast\n"})
+    with pytest.raises(build.BuildError) as err:
+        build.apply_scan_guard(root, ENTRIES)
+    assert f"F4 {rel}:3: {entry['pattern']!r} came back" in str(err.value)
+    _tree(tmp_path, {rel: "first line\nsecond line\nlast\n"})
+    assert build.apply_scan_guard(root, ENTRIES) == len(ENTRIES)
+
+
+@pytest.mark.parametrize("entry", DELEGATE_ENTRIES, ids=lambda e: e["pattern"])
+def test_delegate_entries_were_located_in_the_excluded_files(entry):
+    """Each host is on main only in the delegate-only files the build leaves out."""
+    hits = subprocess.run(["git", "-C", str(REPO_ROOT), "grep", "-l", "-F", entry["pattern"],
+                           "HEAD", "--", "tools/delegate"],
+                          capture_output=True, text=True).stdout.split()
+    assert hits, entry
+    for hit in hits:
+        assert build.excluded(hit.split(":", 1)[1]), hit
+
+
+@pytest.mark.parametrize("key", build.DELEGATE_KEY_NAMES)
+def test_key_name_without_host_passes(tmp_path, key):
+    """BR-6, ADR-4: a key name in a file with no remote host, as the gate names it to refuse
+    it, passes; loopback hosts are not remote."""
+    root = _tree(tmp_path, {"partials/delegate-gate.sh": f"# a legacy key in env ({key})\n"
+                            "# probe http://127.0.0.1:8080/x and http://localhost:3000\n"})
+    assert build.apply_scan_guard(root, ENTRIES) == len(ENTRIES)
+
+
+@pytest.mark.parametrize("key", build.DELEGATE_KEY_NAMES)
+@pytest.mark.parametrize("host", ["https://api.example.com/v1", "http://localhost.evil.test",
+                                  "http://127.0.0.1.evil.test", "wss://relay", "ftp://files.host",
+                                  "x_https://glued.host"])
+def test_key_name_with_a_remote_host_fails(tmp_path, key, host):
+    root = _tree(tmp_path, {"tools/delegate/x.py": f"first\nK = '{key}'\nURL = '{host}'\n"})
+    with pytest.raises(build.BuildError) as err:
+        build.apply_scan_guard(root, ENTRIES)
+    assert f"F4 tools/delegate/x.py:2: names the delegate key {key!r}" in str(err.value)
+
+
+def test_real_tree_key_names_have_no_host(tmp_path):
+    """The shipped files that name a key (the gate, its doc, intake's redaction, /proceed's
+    redaction note, the config loader) name no remote host, so the real build passes."""
+    root = tmp_path / "plugin"
+    build.build(root, "HEAD", REPO_ROOT)
+    named = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
+                   and p.suffix != ".png"
+                   and any(k in p.read_text(encoding="utf-8") for k in build.DELEGATE_KEY_NAMES))
+    assert named == ["partials/delegate-gate.md", "partials/delegate-gate.sh",
+                     "partials/intake.sh", "proceed/SKILL.md",
+                     "tools/delegate/_machine_config.py"]
+    assert build.key_host_problems(root) == []
+
+
+def test_remote_host_time_grows_linearly_with_line_length():
+    """LESSON-908: the host pattern runs over every file that names a key."""
+    near = "http://127.0.0.1.1.1.1.1.1.1.1 " * 1
+    short, long_ = near * 2_000, near * 20_000
+    t_short = _best_of(lambda: build._REMOTE_HOST.findall(short))
+    t_long = _best_of(lambda: build._REMOTE_HOST.findall(long_))
+    assert t_long < 0.05 or t_long < 30 * t_short, (t_short, t_long)

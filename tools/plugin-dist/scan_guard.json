@@ -110,5 +110,19 @@
     "kind": "literal",
     "pattern": "\"command\": \"sh \\\"${CLAUDE_PLUGIN_ROOT}",
     "reason": "the hook as one shell-parsed command line (TASK-454)"
+  },
+  {
+    "finding": "F4",
+    "path_glob": "*",
+    "kind": "literal",
+    "pattern": "api.moonshot.ai",
+    "reason": "the delegate provider's API host, which the endpoint client sends a key to; the directory build carries no delegation (REQ-752)"
+  },
+  {
+    "finding": "F4",
+    "path_glob": "*",
+    "kind": "literal",
+    "pattern": "platform.moonshot.ai",
+    "reason": "the delegate provider's console, where the delegate README sends a user for a key; the directory build carries no delegation (REQ-752)"
   }
 ]
