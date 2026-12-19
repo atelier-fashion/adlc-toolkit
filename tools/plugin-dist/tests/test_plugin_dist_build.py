@@ -496,8 +496,8 @@ def test_real_tree_delegate_closure_passes(built_head):
 def test_a_build_fails_when_a_delegate_only_file_ships(tmp_path, monkeypatch):
     """BR-6: a delegate-only file that escapes EXCLUDE fails the build by name."""
     repo = _repo(tmp_path / "repo", {**MINIMAL, "tools/delegate/adlc-read": "#!/bin/sh\n"})
-    monkeypatch.setattr(build, "_EXCLUDE_RE", [r for r in build._EXCLUDE_RE
-                                               if "adlc" not in r.pattern])
+    entry = build._EXCLUDE_RE[build.EXCLUDE.index(r"^tools/delegate/adlc\-read$")]
+    monkeypatch.setattr(build, "_EXCLUDE_RE", [r for r in build._EXCLUDE_RE if r is not entry])
     with pytest.raises(build.BuildError, match="holds delegate-only files: tools/delegate/adlc-read"):
         build.build(tmp_path / "out", "HEAD", repo)
 

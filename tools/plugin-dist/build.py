@@ -137,9 +137,10 @@ SCAFFOLD_NEW = (
 #: credential rule pairs a host and a credential in one file.
 DELEGATE_KEY_NAMES = ("ADLC_DELEGATE_API_KEY_ENV", "MOONSHOT_API_KEY", "KIMI_API_KEY",
                       "api_key_env")
-#: A URL with a host that is not the loopback interface. Every repeat is bounded (LESSON-908).
+#: A URL with a host that is not the loopback interface, wherever it starts (no word
+#: boundary, so ``x_https://host`` counts too). Every repeat is bounded (LESSON-908).
 _REMOTE_HOST = re.compile(
-    r"\b[A-Za-z][A-Za-z0-9+.-]{0,15}://"
+    r"[A-Za-z][A-Za-z0-9+.-]{0,15}://"
     r"(?!(?:localhost|127\.[0-9.]{1,11}|\[::1\])(?![A-Za-z0-9.-]))"
     r"[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,10}")
 

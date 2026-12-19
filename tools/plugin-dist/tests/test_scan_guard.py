@@ -214,7 +214,8 @@ def test_key_name_without_host_passes(tmp_path, key):
 
 @pytest.mark.parametrize("key", build.DELEGATE_KEY_NAMES)
 @pytest.mark.parametrize("host", ["https://api.example.com/v1", "http://localhost.evil.test",
-                                  "http://127.0.0.1.evil.test", "wss://relay", "ftp://files.host"])
+                                  "http://127.0.0.1.evil.test", "wss://relay", "ftp://files.host",
+                                  "x_https://glued.host"])
 def test_key_name_with_a_remote_host_fails(tmp_path, key, host):
     root = _tree(tmp_path, {"tools/delegate/x.py": f"first\nK = '{key}'\nURL = '{host}'\n"})
     with pytest.raises(build.BuildError) as err:
