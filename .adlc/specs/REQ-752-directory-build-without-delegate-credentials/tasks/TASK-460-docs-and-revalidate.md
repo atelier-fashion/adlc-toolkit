@@ -1,7 +1,7 @@
 ---
 id: TASK-460
 title: "State the no-delegation difference and re-validate"
-status: draft
+status: complete
 parent: REQ-752
 created: 2026-12-18
 updated: 2026-12-18
@@ -21,9 +21,9 @@ Say in `README.md`'s install section and `RELEASING.md` step 8 that the Claude d
 
 ## Acceptance Criteria
 
-- [ ] Portal re-validation shows no credential finding on a delegate file and no cross-surface finding naming a delegate surface
-- [ ] `test_manifest_parity.py`, `test_newcomer_docs.py` and `space/tests/build.test.js` pass
-- [ ] `RELEASING.md` step 1 gates pass
+- [ ] (pending orchestrator portal check) Portal re-validation shows no credential finding on a delegate file and no cross-surface finding naming a delegate surface
+- [x] `test_manifest_parity.py`, `test_newcomer_docs.py` and `space/tests/build.test.js` pass
+- [x] `RELEASING.md` step 1 gates pass
 
 ## Verification
 
@@ -39,3 +39,9 @@ Say in `README.md`'s install section and `RELEASING.md` step 8 that the Claude d
 ## Technical Notes
 
 Re-validation as in REQ-751 TASK-456. The page is excluded from the build, so quoting provider names there is safe.
+
+## Implementation Notes
+
+- README: the plugin-route `Delegation` bullet states the one directory/marketplace difference and links the symlink install and the repository; the scaffold paragraph says the directory build rewrites the comment. Install commands unchanged.
+- RELEASING.md step 8 says the build leaves delegation out and what a directory install cannot do.
+- `docs/directory-submission.md`: a REQ-752 F4 row in the findings table and a validation row recorded as pending orchestrator portal check (the portal run is the orchestrator's).

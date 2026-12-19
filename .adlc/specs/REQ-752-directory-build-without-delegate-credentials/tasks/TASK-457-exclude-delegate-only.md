@@ -21,7 +21,7 @@ Add one anchored `EXCLUDE` entry per delegate-only file (ADR-1) and let the clos
 ## Acceptance Criteria
 
 - [x] A real-tree build has none of the delegate-only files and all of the ships class
-- [ ] The closure check passes on the real tree after TASK-458's main changes, and fails if a kept file is made to import `_common`
+- [x] The closure check passes on the real tree after TASK-458's main changes, and fails if a kept file is made to import `_common` (closed in TASK-459)
 
 ## Verification
 
