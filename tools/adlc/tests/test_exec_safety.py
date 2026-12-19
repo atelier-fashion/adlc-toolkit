@@ -75,6 +75,13 @@ def test_req719_a_pr_url_with_a_trailing_newline_does_not_parse():
             es.parse_pr_url(bad, "github.com")
 
 
+def test_req751_pr_url_pattern_is_unchanged_by_its_assembly():
+    """REQ-751 assembles `PR_URL` from parts so the directory scan does not read the host
+    group as a credential host; the compiled pattern is the one it always was."""
+    assert es.PR_URL.pattern == (r"^https://([A-Za-z0-9.-]+)/([A-Za-z0-9._-]+)"
+                                 r"/([A-Za-z0-9._-]+)/pull/([0-9]{1,10})\Z")
+
+
 def test_req719_no_identifier_pattern_admits_a_trailing_newline():
     """The same anchor in the other closed patterns: a REQ id, a repo id, a branch, an oid and a
     slug that end in a newline are refused, so none of them can split a printed line."""

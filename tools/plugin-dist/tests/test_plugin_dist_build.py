@@ -30,6 +30,7 @@ import build  # noqa: E402
     "install.sh",
     ".claude/settings.json",
     ".claude-plugin/marketplace.json",
+    "tools/adlc/forge_mock.py",
 ])
 def test_maintainer_paths_are_excluded(rel):
     assert build.excluded(rel)
@@ -148,6 +149,111 @@ def test_check_tree_refuses_a_missing_manifest(tmp_path):
         build.check_tree(tmp_path)
 
 
+# ----------------------------------------------------------------- dev-only material
+
+SH_WITH_BLOCK = """\
+keep_a() {
+  echo a
+}
+# >>> adlc-dev-only
+gone() {
+  echo mock.forge
+}
+# <<< adlc-dev-only
+keep_b() {
+  echo b
+}
+"""
+
+
+def test_dev_only_blocks_are_stripped_markers_included():
+    kept, blocks, removed = build.strip_dev_only("partials/x.sh", SH_WITH_BLOCK)
+    assert blocks == [(4, 8)]
+    assert "mock.forge" not in kept and "adlc-dev-only" not in kept
+    assert "keep_a() {" in kept and "keep_b() {" in kept
+    assert "".join(removed) == "gone() {\n  echo mock.forge\n}\n"
+
+
+def test_markdown_dev_only_blocks_use_html_comments():
+    md = "a\n<!-- >>> adlc-dev-only -->\nsecret test notes\n<!-- <<< adlc-dev-only -->\nb\n"
+    kept, blocks, _ = build.strip_dev_only("partials/x.md", md)
+    assert kept == "a\nb\n" and blocks == [(2, 4)]
+    # The `#` form is a heading in Markdown, so it is not a marker there.
+    with pytest.raises(build.BuildError, match="not a marker line"):
+        build.strip_dev_only("partials/x.md", "# >>> adlc-dev-only\nx\n# <<< adlc-dev-only\n")
+
+
+@pytest.mark.parametrize("text, match", [
+    ("# >>> adlc-dev-only\nx\n", "never closes"),
+    ("x\n# <<< adlc-dev-only\n", "none open"),
+    ("# >>> adlc-dev-only\n# >>> adlc-dev-only\nx\n# <<< adlc-dev-only\n", "inside the one"),
+    ("# >>> adlc-dev-only: the mock\nx\n# <<< adlc-dev-only\n", "not a marker line"),
+    ("x = 1  # adlc-dev-only\n", "not a marker line"),
+])
+def test_unbalanced_or_misspelt_markers_fail_the_build(text, match):
+    with pytest.raises(build.BuildError, match=match):
+        build.strip_dev_only("tools/adlc/x.py", text)
+
+
+def _tree(root: Path, files: dict[str, str]) -> Path:
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    return root
+
+
+@pytest.mark.parametrize("rel, text, match", [
+    ("README.md", "run tools/adlc/gone_mock.py to test\n", "README.md:1: names tools/adlc/gone_mock.py"),
+    ("tools/adlc/a.py", "import gone_mock\n", "loads import gone_mock"),
+    ("tools/adlc/a.py", "from gone_mock import X\n", "loads from gone_mock import"),
+    ("tools/adlc/a.py", "m = _sibling('gone_mock.py')\n", "loads 'gone_mock.py'"),
+    ("tools/adlc/a.py",
+     "import importlib.util as u\ns = u.spec_from_file_location('m', HERE + '/gone_mock.py')\n",
+     "loads 'gone_mock.py'"),
+    ("partials/b.sh", "use() {\n  gone\n}\n", "names gone, defined only in a dev-only block"),
+])
+def test_closure_fails_on_dangling_reference(tmp_path, rel, text, match):
+    """BR-5: a kept file that names, imports or calls what the build removed fails it."""
+    root = _tree(tmp_path, {"partials/x.sh": SH_WITH_BLOCK, rel: text})
+    with pytest.raises(build.BuildError, match=match):
+        build.apply_dev_only(root, ["tools/adlc/gone_mock.py"])
+
+
+def test_closure_passes_a_kept_stand_in_and_a_docstring_mention(tmp_path):
+    """A function the block redefines keeps its kept definition, and prose naming a removed
+    file by basename in a docstring is not a load."""
+    stand_in = "gone() {\n  return 1\n}\n" + SH_WITH_BLOCK
+    root = _tree(tmp_path, {
+        "partials/x.sh": stand_in,
+        "partials/b.sh": "use() {\n  gone\n}\n",
+        "tools/adlc/a.py": '"""The mock (gone_mock.py) is test material."""\nX = 1\n',
+    })
+    record = build.apply_dev_only(root, ["tools/adlc/gone_mock.py"])
+    assert record == {"excluded": ["tools/adlc/gone_mock.py"],
+                      "stripped": [{"path": "partials/x.sh", "blocks": [[7, 11]]}]}
+    assert "mock.forge" not in (root / "partials" / "x.sh").read_text()
+
+
+def test_a_python_name_defined_only_in_a_stripped_block_must_not_be_read(tmp_path):
+    src = "# >>> adlc-dev-only\nMOCK = 'x'\n# <<< adlc-dev-only\nprint(MOCK)\n"
+    root = _tree(tmp_path, {"tools/adlc/a.py": src})
+    with pytest.raises(build.BuildError, match="a.py:1: names MOCK"):
+        build.apply_dev_only(root, [])
+
+
+def test_check_tree_refuses_a_stripped_file_that_no_longer_parses(tmp_path):
+    root = _tree(tmp_path, {
+        ".claude-plugin/plugin.json": "{}",
+        "partials/x.sh": "if true; then\n  echo a\n",
+        "tools/adlc/a.py": "def f(:\n",
+    })
+    with pytest.raises(build.BuildError) as err:
+        build.check_tree(root, ["partials/x.sh", "tools/adlc/a.py"])
+    assert "partials/x.sh: `sh -n` fails" in str(err.value)
+    assert "tools/adlc/a.py: does not parse" in str(err.value)
+    build.check_tree(root)  # unstripped files are not parsed
+
+
 # ----------------------------------------------------------------- the real tree
 
 def test_head_builds_within_the_directory_limits(tmp_path):
@@ -159,6 +265,28 @@ def test_head_builds_within_the_directory_limits(tmp_path):
     assert not any(p.name == "tests" for p in out.rglob("*") if p.is_dir())
     # The startup hook must name no parent directory (the directory refuses it).
     assert ".." not in (out / "scripts" / "session-start.sh").read_text()
+
+
+def test_real_tree_closure_passes(tmp_path):
+    """BR-5, AC-2: the real tree builds without the mock forge, and nothing kept refers to it.
+    Main keeps the mock (no test pinning `mock.forge` changes); only the build loses it."""
+    summary = build.build(tmp_path / "plugin", "HEAD", REPO_ROOT)
+    out = tmp_path / "plugin"
+    assert summary["devOnly"]["excluded"] == list(build.DEV_ONLY_FILES)
+    assert {e["path"] for e in summary["devOnly"]["stripped"]} >= {
+        "partials/forge.sh", "partials/forge.md", "tools/adlc/fence_census.py"}
+    for rel in build.DEV_ONLY_FILES:
+        assert not (out / rel).exists()
+        assert (REPO_ROOT / rel).is_file()
+    forge = (out / "partials" / "forge.sh").read_text()
+    assert "mock.forge" not in forge and "_adlc_forge_mock_py" not in forge
+    assert "mock.forge" in (REPO_ROOT / "partials" / "forge.sh").read_text()
+    # The stand-in the build keeps refuses the mock instead of reaching the real forge.
+    proc = subprocess.run(
+        ["sh", "-c", '. "$1"; ADLC_FORGE_MOCK=1 adlc_forge_pr_view 1 --fields state', "sh",
+         str(out / "partials" / "forge.sh")], capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "error_class=feature-unsupported" in proc.stdout + proc.stderr
 
 
 def test_cli_requires_exactly_one_mode():

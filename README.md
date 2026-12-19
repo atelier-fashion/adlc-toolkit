@@ -985,7 +985,7 @@ Other install options:
 
 # 2. Symlink to Claude Code's skills and agents directories.
 #    Use ABSOLUTE paths so they resolve from any cwd.
-TOOLKIT="$PWD"                       # run from the toolkit clone root
+TOOLKIT="$(git rev-parse --show-toplevel)"   # run inside the toolkit clone
 ln -sfn "$TOOLKIT" "$HOME/.claude/skills"
 ln -sfn "$TOOLKIT/agents" "$HOME/.claude/agents"
 

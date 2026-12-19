@@ -1351,7 +1351,11 @@ TOOLKIT_EXECUTABLES = {
     "$ADLC_READ_BIN": ("tools/delegate/adlc-read", "tools/delegate/_common.py",
                        "tools/delegate/_machine_config.py"),
     "$adlc_fp_py": ("tools/adlc/forge_config.py",),
+    # The mock forge's helper: test material the plugin build leaves out, with the
+    # forge.sh block that runs it.
+    # >>> adlc-dev-only
     "$adlc_mkp_py": ("tools/adlc/forge_mock.py", "tools/adlc/forge_protection.py"),
+    # <<< adlc-dev-only
     "$adlc_ls_py": ("tools/adlc/lessons.py",),
     "$adlc_lc_py": ("tools/adlc/lane_check.py",),
     "$adlc_rgc_py": ("tools/adlc/regression_check.py",),

@@ -204,7 +204,7 @@ the final table reads as it does, and it is the one place those reasons are kept
    `file:///Users/x`, `--dir=/home/x`, `a,/root/x` and `${HOME}/x` through. `/Users/`
    matches in any case with no left delimiter (`/Volumes/Macintosh HD/Users/bob`,
    `x.-/Users/bob`); `/home/` and `/root/` keep a left delimiter so `/tmp/home/x` and
-   `https://host/home/x` pass — and `/tmp//home/x` is caught, fail-closed, because
+   `https://host/home/x` are allowed, while `/tmp//home/x` is caught, fail-closed, because
    the second `/` is a delimiter. `/var/root/`, `"$HOME"/` and `C:\Users\` join the
    family. The scan reads every line — an unknown key, a `#` comment line (named
    `frontmatter`), a trailing comment — because whatever sits in the block is
