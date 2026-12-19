@@ -78,6 +78,7 @@ EXCLUDE = [
     r"^install\.sh$",            # the symlink route; plugin users never run it
     r"^\.gitignore$",
     r"^\.claude-plugin/marketplace\.json$",  # the tree is the plugin, not a marketplace
+    r"^docs/directory-submission\.md$",     # appeal notes quote what the scan matched
 ]
 _EXCLUDE_RE = [re.compile(p) for p in EXCLUDE]
 

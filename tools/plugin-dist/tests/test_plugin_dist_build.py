@@ -31,6 +31,7 @@ import build  # noqa: E402
     ".claude/settings.json",
     ".claude-plugin/marketplace.json",
     "tools/adlc/forge_mock.py",
+    "docs/directory-submission.md",
 ])
 def test_maintainer_paths_are_excluded(rel):
     assert build.excluded(rel)
