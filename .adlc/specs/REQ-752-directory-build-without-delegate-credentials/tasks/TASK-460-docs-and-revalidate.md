@@ -21,7 +21,7 @@ Say in `README.md`'s install section and `RELEASING.md` step 8 that the Claude d
 
 ## Acceptance Criteria
 
-- [ ] (pending orchestrator portal check) Portal re-validation shows no credential finding on a delegate file and no cross-surface finding naming a delegate surface
+- [x] Portal re-validation shows no credential finding on a delegate file and no cross-surface finding naming a delegate surface
 - [x] `test_manifest_parity.py`, `test_newcomer_docs.py` and `space/tests/build.test.js` pass
 - [x] `RELEASING.md` step 1 gates pass
 
@@ -44,4 +44,4 @@ Re-validation as in REQ-751 TASK-456. The page is excluded from the build, so qu
 
 - README: the plugin-route `Delegation` bullet states the one directory/marketplace difference and links the symlink install and the repository; the scaffold paragraph says the directory build rewrites the comment. Install commands unchanged.
 - RELEASING.md step 8 says the build leaves delegation out and what a directory install cannot do.
-- `docs/directory-submission.md`: a REQ-752 F4 row in the findings table and a validation row recorded as pending orchestrator portal check (the portal run is the orchestrator's).
+- `docs/directory-submission.md`: a REQ-752 F4 row in the findings table and a validation row for the orchestrator's portal check of `plugin-probe` @ `ea6c24f` (built from `590b9ebe`): 6 blocking, 6 refused, 4 warnings, no delegate credential finding.
