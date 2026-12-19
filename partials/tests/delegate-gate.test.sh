@@ -541,6 +541,46 @@ else
   echo "SKIP: zsh not installed — the absolute-path function case needs it"
 fi
 
+echo "=== (o) an install without the delegate files: unavailable, not a failure (REQ-752 BR-3) ==="
+
+# The Claude directory build ships partials/ and tools/delegate/ without the
+# delegate-only files (tools/plugin-dist/build.py DELEGATE_ONLY_FILES). With
+# delegation asked for in the config and a key in the environment, the gate still
+# reports no binary, and the step telemetry, resolved from that install's own
+# helpers, records an unavailable fallback: not a failure, not a ghost skip.
+NODEL="$SANDBOX/nodelegate"
+mkdir -p "$NODEL/tools"
+cp -R "$PARTIALS" "$NODEL/partials"
+cp -R "$PARTIALS/../tools/delegate" "$NODEL/tools/delegate"
+rm -rf "$NODEL/partials/tests" "$NODEL/tools/delegate/tests"
+for _f in adlc-read adlc-write _common.py extract-chat README.md install.sh requirements.txt \
+  claude-md-routing.txt claude-md-routing.txt.sha256 delegate-launchctl-setenv.sh.in \
+  com.adlc-toolkit.delegate-setenv.plist.in; do
+  rm -f "$NODEL/tools/delegate/$_f"
+done
+check "the copy has no delegate CLI" "no" "$([ -e "$NODEL/tools/delegate/adlc-read" ] && echo yes || echo no)"
+TEL="$SANDBOX/telemetry.log"
+: > "$TEL"
+_nd=$(cd "$SANDBOX/empty" && env -u KIMI_API_KEY -u ADLC_DELEGATE_ENABLED -u ADLC_DISABLE_DELEGATE \
+          PATH="$SANDBOX/empty:/usr/bin:/bin" HOME="$FAKEHOME" ADLC_TOOLKIT_ROOT="$NODEL" \
+          ADLC_CONFIG="$CFG_TRUE" MOONSHOT_API_KEY="sk-test0000000000000000000000" \
+          ADLC_TELEMETRY_LOG="$TEL" REQ_NUM=REQ-752 \
+      /bin/sh -c '. "$1/partials/delegate-tools-path.sh"
+        flag=$("$DELEGATE_TOOLS"/skill-flag.sh create)
+        "$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" start_s "$(date -u +%s)"
+        . "$1/partials/delegate-gate.sh"
+        adlc_delegate_gate_check; rc=$?
+        "$DELEGATE_TOOLS"/skill-flag.sh mark "$flag" reason "$ADLC_DELEGATE_GATE_REASON"
+        . "$1/partials/emit-step-telemetry.sh"
+        _adlc_emit_step_telemetry spec Step-1.5 "$flag"
+        printf "%s %s bin=[%s] tools=%s" "$rc" "$ADLC_DELEGATE_GATE_REASON" "$ADLC_READ_BIN" "$DELEGATE_TOOLS"' \
+      _ "$NODEL" 2>/dev/null)
+check "enabled in config, key set, no delegate files -> 2 no-binary from that install" \
+  "2 no-binary bin=[] tools=$NODEL/tools/delegate" "$_nd"
+check "one telemetry record" "1" "$(wc -l < "$TEL" | tr -d ' ')"
+check "it records an unavailable fallback, never a pass or a ghost skip" "yes" \
+  "$(grep -q '"gate":"fail","mode":"fallback","reason":"no-binary"' "$TEL" && echo yes || echo no)"
+
 echo
 if [ "$FAILS" -eq 0 ]; then
   echo "delegate-gate.test.sh: all cases passed"

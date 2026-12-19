@@ -831,3 +831,55 @@ def test_adversary_reply_file_stays_in_the_spec_directory(key, tmp_path):
     (tmp_path / "linked" / ".adlc" / "specs").mkdir(parents=True)
     os.symlink(str(elsewhere), str(tmp_path / "linked" / ".adlc" / "specs" / "REQ-901-thing"))
     assert refused(_spec_dir_file(tmp_path / "linked", ATTACK_FILES[key]))
+
+
+# ----------------------------------------------------------------- REQ-752 ADR-2
+#: The tools/delegate/ files the Claude directory build leaves out
+#: (tools/plugin-dist/build.py DELEGATE_ONLY_FILES, REQ-752 ADR-1).
+DELEGATE_ONLY = ("adlc-read", "adlc-write", "_common.py", "extract-chat", "README.md",
+                 "install.sh", "requirements.txt", "claude-md-routing.txt",
+                 "claude-md-routing.txt.sha256", "delegate-launchctl-setenv.sh.in",
+                 "com.adlc-toolkit.delegate-setenv.plist.in")
+
+
+def _without_delegation(root):
+    for name in DELEGATE_ONLY:
+        path = os.path.join(root, "tools", "delegate", name)
+        if os.path.exists(path):
+            os.remove(path)
+    return root
+
+
+def test_every_fence_routes_without_the_delegate_files(copy, records):
+    """An install without delegation has no ``$ADLC_READ_BIN`` files. The fences that name
+    it take the gate's no-binary fallback there, so they stay runner fences that reach
+    nothing of it, and the exec engine's prompts build (REQ-752 AC-2, BR-2)."""
+    root = _without_delegation(copy)
+    without = fc.census(root)
+    assert not fc.unrouted(without), [(r["id"], r["reason"]) for r in fc.unrouted(without)]
+    named = [r for r in without if "$ADLC_READ_BIN" in r.get("reach", [])]
+    assert len(named) >= 4 and all(r["route"] == "runner" for r in named)
+    full = {r["id"]: r for r in records}
+    for rec in named:
+        assert set(rec["reach"]) <= set(full[rec["id"]]["reach"]), rec["id"]
+    assert ep.pipeline_prompt(root, root, "REQ-901", "feat/REQ-901-thing", "/abs/repo",
+                              "/abs/repo/.worktrees/REQ-901")
+    assert ep.closeout_prompt(root, "REQ-901", "chore/REQ-901-close-out", "/abs/repo/co",
+                              "EVIDENCE", "")
+
+
+def test_a_read_bin_with_a_missing_module_is_still_unreadable(copy):
+    """Fail closed: only an absent entry point means "not part of this install". An
+    ``adlc-read`` whose ``_common.py`` is gone is a broken install, and its fences stay
+    unrouted."""
+    os.remove(os.path.join(copy, "tools", "delegate", "_common.py"))
+    bad = fc.unrouted(fc.census(copy))
+    assert bad and all("tools/delegate/_common.py: unreadable" in r["reason"] for r in bad)
+
+
+def test_the_delegate_files_change_no_route_where_they_are_present(records):
+    """Benign twin: with the files present (the symlink route) the fences that name
+    ``$ADLC_READ_BIN`` still read their reach, as before REQ-752."""
+    named = [r for r in records if "$ADLC_READ_BIN" in r.get("reach", [])]
+    assert len(named) >= 4 and all(r["route"] == "runner" for r in named)
+    assert os.path.isfile(os.path.join(TOOLKIT, fc.OPTIONAL_EXECUTABLES["$ADLC_READ_BIN"]))

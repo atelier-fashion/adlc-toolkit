@@ -43,11 +43,15 @@ INSTALL_TREES = ("partials", "tools/adlc", "proceed", "wrapup")
 #: Single files outside those trees. The REQ-722 cross-family review runs
 #: partials/cross-family-review.sh (already under `partials`), and through it
 #: cross_family.py, model_family.py and adlc-read with the modules adlc-read loads
-#: (_common.py, _machine_config.py), so the tamper check covers what it runs.
+#: (_common.py, _machine_config.py), so the tamper check covers what it runs. Each is
+#: covered when the install has it: an install without delegation, such as the Claude
+#: directory build, has no DELEGATE_INSTALL_FILES (REQ-752 ADR-2), launches without them,
+#: and treats one that appears mid-run as a new install file.
+DELEGATE_INSTALL_FILES = ("tools/delegate/adlc-read", "tools/delegate/_common.py")
 INSTALL_FILES = ("sprint/SKILL.md", "tools/delegate/emit-run-outcome.sh",
                  "tools/delegate/run_outcome.py", "tools/delegate/cross_family.py",
-                 "tools/delegate/model_family.py", "tools/delegate/adlc-read",
-                 "tools/delegate/_common.py", "tools/delegate/_machine_config.py")
+                 "tools/delegate/model_family.py") + DELEGATE_INSTALL_FILES + \
+                ("tools/delegate/_machine_config.py",)
 #: Operator settings a snapshot may carry; a filter driver or pager never is one.
 GITCONFIG_KEEP = re.compile(r"^(user\.|credential\.|url\.|http\.|init\.defaultbranch$|"
                             r"safe\.directory$)")

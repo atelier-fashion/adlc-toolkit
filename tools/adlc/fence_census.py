@@ -1361,6 +1361,15 @@ TOOLKIT_EXECUTABLES = {
     "$adlc_rgc_py": ("tools/adlc/regression_check.py",),
     "$adlc_tst_py": ("tools/adlc/test_baseline.py",),
 }
+#: The toolkit executables an install may leave out, each with its entry point (REQ-752
+#: ADR-2). The Claude directory build carries no delegation, so ``$ADLC_READ_BIN``'s files
+#: are not in it: the delegate gate reports no binary there and every fence that names it
+#: takes its fallback, so from that install it reaches nothing. Only an absent entry point
+#: means that. An entry point that is present with a file of its reach missing is still
+#: unreadable, and the fence is still unrouted.
+OPTIONAL_EXECUTABLES = {
+    "$ADLC_READ_BIN": "tools/delegate/adlc-read",
+}
 #: Toolkit Python scripts a fence runs by path, ``python3 -E "$ADLC_TOOLKIT_ROOT/<rel>"``,
 #: with every file each one runs: their reach is read too, as TOOLKIT_EXECUTABLES' is
 #: (REQ-743: the full-suite gate runs git and the suites' runners).
@@ -2033,6 +2042,9 @@ def reach(code, index, adapters, root, denies=None):
             return
         if cmd in TOOLKIT_EXECUTABLES:
             externals.add(cmd)
+            entry = OPTIONAL_EXECUTABLES.get(cmd)
+            if entry and not os.path.isfile(os.path.join(root, entry)):
+                return        # not part of this install (REQ-752): it runs nothing of it
             for rel in TOOLKIT_EXECUTABLES[cmd]:
                 if rel not in scripts:
                     scripts[rel] = script_reach(root, rel, deny_texts)
