@@ -30,7 +30,10 @@ VALID_REPO_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
 VALID_BRANCH = re.compile(r"^[A-Za-z0-9._/-]{1,200}\Z")
 VALID_OID = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?\Z")
 VALID_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,120}\Z")
-PR_URL = re.compile(r"^https://([A-Za-z0-9.-]+)/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)"
+#: A PR URL: owner, name and number after the host, which is group 1 and which
+#: :func:`parse_pr_url` holds to the configured forge host.
+_PR_HOST = r"([A-Za-z0-9.-]+)"
+PR_URL = re.compile(r"^https://" + _PR_HOST + r"/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)"
                     r"/pull/([0-9]{1,10})\Z")
 #: `git` and `sh` are needed for anything at all; the rest are resolved when present.
 REQUIRED_TOOLS = ("git", "python3", "sh")
@@ -40,11 +43,15 @@ INSTALL_TREES = ("partials", "tools/adlc", "proceed", "wrapup")
 #: Single files outside those trees. The REQ-722 cross-family review runs
 #: partials/cross-family-review.sh (already under `partials`), and through it
 #: cross_family.py, model_family.py and adlc-read with the modules adlc-read loads
-#: (_common.py, _machine_config.py), so the tamper check covers what it runs.
+#: (_common.py, _machine_config.py), so the tamper check covers what it runs. Each is
+#: covered when the install has it: an install without delegation, such as the Claude
+#: directory build, has no DELEGATE_INSTALL_FILES (REQ-752 ADR-2), launches without them,
+#: and treats one that appears mid-run as a new install file.
+DELEGATE_INSTALL_FILES = ("tools/delegate/adlc-read", "tools/delegate/_common.py")
 INSTALL_FILES = ("sprint/SKILL.md", "tools/delegate/emit-run-outcome.sh",
                  "tools/delegate/run_outcome.py", "tools/delegate/cross_family.py",
-                 "tools/delegate/model_family.py", "tools/delegate/adlc-read",
-                 "tools/delegate/_common.py", "tools/delegate/_machine_config.py")
+                 "tools/delegate/model_family.py") + DELEGATE_INSTALL_FILES + \
+                ("tools/delegate/_machine_config.py",)
 #: Operator settings a snapshot may carry; a filter driver or pager never is one.
 GITCONFIG_KEEP = re.compile(r"^(user\.|credential\.|url\.|http\.|init\.defaultbranch$|"
                             r"safe\.directory$)")

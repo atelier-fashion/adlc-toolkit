@@ -1224,9 +1224,9 @@ executable:
   to a `GH_*`, `GIT_*`, `ADLC_FORGE_*` name, `HOME`, `XDG_CONFIG_HOME` or `PATH`; a `cd`; an
   `ADLC_ARG_*` name written in the fence; a function, an alias, `unalias`, `unset -f`, `hash`
   or `enable` (the adapter runs `gh`, `printf` and more by name); a process substitution; and
-  a PR operation reached through `xargs`, `eval`, `sh -c`, a variable or a string instead of
-  being a command the check reads. At run time the runner marks every bound `ADLC_ARG_*`
-  readonly before the fence's body, and gives the fence `/dev/null` as stdin.
+  a PR operation passed to another command, run from a nested shell or a string, or named by
+  a variable, instead of being a command the check reads. At run time the runner marks every
+  bound `ADLC_ARG_*` readonly before the fence's body, and gives the fence `/dev/null` as stdin.
   **No fence is exempt (BUG-288).** `/architect`'s footprint fence (`architect/SKILL.md`)
   took its PR number from `pipeline-state.json`, which the session writes, and was the one
   fence a table, `DECLARED_UNTIED`, let route untied. It now takes the number as the marked

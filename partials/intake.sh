@@ -376,12 +376,15 @@ adlc_intake_cleanup() {
             esac
             ;;
     esac
+    # Otherwise one of the two fixed roots, by a prefix test on the text.
     if [ -z "$_ai_root" ]; then
-        case "$_ai_pdir" in
-            /tmp/*) _ai_root=/tmp ;;
-            /var/folders/*) _ai_root=/var/folders ;;
-            *) return 0 ;;
-        esac
+        if [ "${_ai_pdir#/tmp/}" != "$_ai_pdir" ]; then
+            _ai_root=/tmp
+        elif [ "${_ai_pdir#/var/folders/}" != "$_ai_pdir" ]; then
+            _ai_root=/var/folders
+        else
+            return 0
+        fi
     fi
 
     # The claim is checked against where the two paths really lead (BUG-296).

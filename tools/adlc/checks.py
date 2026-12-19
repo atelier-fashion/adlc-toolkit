@@ -10,7 +10,9 @@ reinventing config resolution (REQ-519 ADR-4): it sources
 ``partials/delegate-gate.sh`` for the 0/1/2 gate verdict and reads
 ``tools/delegate/_common.parse_delegate_config`` (via a subprocess probe) to
 distinguish "not opted in" (SKIP) from "config says enabled but the binary is
-missing" (FAIL — misconfigured).
+missing" (FAIL — misconfigured). An install without the delegate files, such as
+the Claude directory build (REQ-752 ADR-2), SKIPs with "delegation is not part
+of this install" whatever the config says: it has nothing to turn on.
 
 Pure standard library: doctor must run before/without the delegation venv. That
 holds transitively (LESSON-395) — nothing YAML-related is imported here or in
@@ -1097,6 +1099,7 @@ def _forge_provider_verdict(profile: Profile):
         return None, "forge-partial-missing"
     # Resolve against the current working dir (the repo doctor was invoked in),
     # not the toolkit root — provider is a property of the consumer repo's remote.
+    # The directory is the script's first argument, never spliced into its text.
     # No temp-file redirect: subprocess capture_output collects stderr into
     # proc.stderr, so there is no predictable-path junk file / TOCTOU foothold
     # (LESSON-008). The function's fail-loud message lands in proc.stderr if needed.
@@ -1104,10 +1107,11 @@ def _forge_provider_verdict(profile: Profile):
     # `'` would otherwise end the quote and run the rest of the path as shell.
     script = (
         f". {_q(partial)}; "
-        "adlc_forge_provider \"$PWD\"; rc=$?; "
+        'adlc_forge_provider "$1"; rc=$?; '
         'printf "%s\\n" "$rc"'
     )
-    proc = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+    proc = subprocess.run(["bash", "-c", script, "bash", os.getcwd()],
+                          capture_output=True, text=True)
     out = proc.stdout.splitlines()
     # The script prints the provider (from adlc_forge_provider) then the rc line.
     # Parse defensively: provider is the recognized non-rc line.
@@ -1360,6 +1364,19 @@ def check_git_identity(profile: Profile):
 
 # --- delegation gate (REUSES REQ-515, ADR-4) -------------------------------
 
+#: The delegate-only files doctor reads to judge delegation (REQ-752 ADR-2). An install
+#: without delegation, such as the Claude directory build, does not have them.
+_DELEGATE_FILES = ("adlc-read", "_common.py", "requirements.txt")
+#: What doctor says when they are absent (REQ-752 ``delegation-absent-line`` contract).
+DELEGATION_ABSENT = "delegation is not part of this install"
+
+
+def _missing_delegate_files(root: str) -> list:
+    """The delegate-only files absent under ``root``, as ``tools/delegate/<name>``."""
+    return ["tools/delegate/" + name for name in _DELEGATE_FILES
+            if not os.path.isfile(os.path.join(root, "tools", "delegate", name))]
+
+
 def _gate_verdict(profile: Profile):
     """Return (rc, reason) from sourcing partials/delegate-gate.sh under bash.
 
@@ -1543,9 +1560,13 @@ def check_pyyaml(profile: Profile):
     else:
         installer = _q(os.path.join(profile.repo_root, "install.sh")) + " --with-delegation"
     if state == "no-pyyaml":
-        pip_fix = "%s install -r %s" % (
+        requirements = os.path.join(profile.repo_root, "tools", "delegate", "requirements.txt")
+        # An install without delegation has no requirements file (REQ-752 ADR-2): name
+        # the requirement itself rather than a file the fix could not read.
+        pip_fix = "%s install %s" % (
             _q(os.path.join(venv, "bin", "pip")),
-            _q(os.path.join(profile.repo_root, "tools", "delegate", "requirements.txt")),
+            ("-r " + _q(requirements)) if os.path.isfile(requirements)
+            else _q(_pyyaml_requirement(profile.repo_root)),
         )
         fix = "%s   # or: %s" % (pip_fix, installer)
         note = (" (falling back from %s, which has no PyYAML — a venv created "
@@ -1597,6 +1618,17 @@ def check_delegate_gate(profile: Profile):
     rc, reason = _gate_verdict(profile)
     if rc == 0:
         return Result.PASS, "delegation enabled and reachable", ""
+    missing = _missing_delegate_files(profile.repo_root)
+    if rc in (1, 2) and missing:
+        # The Claude directory build leaves delegation out (REQ-752 ADR-2): the gate reports
+        # no binary, every skill takes its no-delegation path, and delegate.enabled: true
+        # has nothing to turn on (BR-7). Not a failure, whatever the config says.
+        return (
+            Result.SKIP,
+            f"{DELEGATION_ABSENT} ({', '.join(missing)} absent): skills take their "
+            "no-delegation path; delegation comes with the symlink install",
+            "",
+        )
     if rc == 1:
         # opt-in off, or explicitly disabled — not a failure (BR-9 default).
         return Result.SKIP, f"delegation not active ({reason})", ""

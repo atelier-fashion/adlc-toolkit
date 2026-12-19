@@ -1080,8 +1080,9 @@ def pr_operation_problems(code):
     """Why ``code``'s PR operations cannot be checked at all (REQ-719 BR-13), each a reason the
     fence does not route, or empty:
 
-    - a PR operation named anywhere but as the command of a call the check reads: through
-      ``xargs``, ``eval``, ``sh -c``, a variable or a string, its argv is not words it can see;
+    - a PR operation named anywhere but as the command of a call the check reads: passed to
+      another command, run from a nested shell or a string, or named by a variable, its argv
+      is not words it can see;
     - ``-R``/``--repo`` on a PR operation, in any spelling ``gh`` reads: the runner's PR read is
       made without it, so the operation would act in a repository the tie never read;
     - setting ``GH_*``, ``GIT_*``, ``ADLC_FORGE_*``, ``HOME``, ``XDG_CONFIG_HOME`` or ``PATH``,
@@ -1350,11 +1351,21 @@ TOOLKIT_EXECUTABLES = {
     "$ADLC_READ_BIN": ("tools/delegate/adlc-read", "tools/delegate/_common.py",
                        "tools/delegate/_machine_config.py"),
     "$adlc_fp_py": ("tools/adlc/forge_config.py",),
-    "$adlc_mkp_py": ("tools/adlc/forge_mock.py", "tools/adlc/forge_protection.py"),
+    # The mock forge's helper: test material the plugin build leaves out, with the
+    # forge.sh block that runs it.
     "$adlc_ls_py": ("tools/adlc/lessons.py",),
     "$adlc_lc_py": ("tools/adlc/lane_check.py",),
     "$adlc_rgc_py": ("tools/adlc/regression_check.py",),
     "$adlc_tst_py": ("tools/adlc/test_baseline.py",),
+}
+#: The toolkit executables an install may leave out, each with its entry point (REQ-752
+#: ADR-2). The Claude directory build carries no delegation, so ``$ADLC_READ_BIN``'s files
+#: are not in it: the delegate gate reports no binary there and every fence that names it
+#: takes its fallback, so from that install it reaches nothing. Only an absent entry point
+#: means that. An entry point that is present with a file of its reach missing is still
+#: unreadable, and the fence is still unrouted.
+OPTIONAL_EXECUTABLES = {
+    "$ADLC_READ_BIN": "tools/delegate/adlc-read",
 }
 #: Toolkit Python scripts a fence runs by path, ``python3 -E "$ADLC_TOOLKIT_ROOT/<rel>"``,
 #: with every file each one runs: their reach is read too, as TOOLKIT_EXECUTABLES' is
@@ -2028,6 +2039,9 @@ def reach(code, index, adapters, root, denies=None):
             return
         if cmd in TOOLKIT_EXECUTABLES:
             externals.add(cmd)
+            entry = OPTIONAL_EXECUTABLES.get(cmd)
+            if entry and not os.path.isfile(os.path.join(root, entry)):
+                return        # not part of this install (REQ-752): it runs nothing of it
             for rel in TOOLKIT_EXECUTABLES[cmd]:
                 if rel not in scripts:
                     scripts[rel] = script_reach(root, rel, deny_texts)

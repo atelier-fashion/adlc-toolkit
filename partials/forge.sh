@@ -358,86 +358,15 @@ _adlc_forge_classify() {
 }
 
 # --- mock backend (BR-10) ---------------------------------------------------
-# Deterministic offline fixtures keyed by (op, ADLC_FORGE_MOCK_PROVIDER,
-# ADLC_FORGE_MOCK_SCENARIO). SCENARIO defaults to `ok`; set it to an error-class
-# name to drive the failure path. Honors provider semantics faithfully:
-# ADO pr_comment is feature-unsupported; state normalization differs by provider.
-# The `checks-*` scenarios (REQ-719 BR-23) are pr_checks's, which forge_mock.py always
-# answers; every other op reads them as `ok`.
+# The plugin build for the Claude directory leaves the mock out: the block between the
+# dev-only markers below, and the stateful helper it runs. This stand-in is what the
+# build keeps, so ADLC_FORGE_MOCK=1 there fails loudly instead of reaching the real forge.
+# Everywhere else the mock that follows replaces it (the later definition wins).
 _adlc_forge_mock() {
-  adlc_mk_op=$1
-  adlc_mk_prov="${ADLC_FORGE_MOCK_PROVIDER:-github}"
-  adlc_mk_scn="${ADLC_FORGE_MOCK_SCENARIO:-ok}"
-  # REQ-659 BR-26: the flag allowlist guards the mock path too, so a refused flag
-  # is refused the same way with no `az` on the machine.
-  if [ "$adlc_mk_prov" = "azure-devops" ]; then
-    case "$adlc_mk_op" in
-      pr_create|pr_ready|pr_edit)
-        shift
-        _adlc_forge_ado_check "$@" || return 1
-        set -- "$adlc_mk_op" "$@" ;;
-    esac
-  fi
-  # The stateful mock (REQ-659 ADR-8): a store sends every call to the helper; with
-  # no store, only what REQ-659 added does, so the fixed strings below stay as they
-  # were for every older call site.
-  if _adlc_forge_mock_new "$@"; then
-    _adlc_forge_mock_py "$@"
-    return $?
-  fi
-  # ADO pr_comment is always feature-unsupported in v1, regardless of scenario.
-  if [ "$adlc_mk_op" = "pr_comment" ] && [ "$adlc_mk_prov" = "azure-devops" ]; then
-    _adlc_forge_err "feature-unsupported" "ADO pr_comment is not supported in v1 (no az repos comment subcommand; REST thread API deferred)"
-    return 1
-  fi
-  case "$adlc_mk_scn" in
-    ok|checks-pass|checks-fail|checks-pending|checks-none|checks-pending-then-pass) : ;;
-    auth-missing|pr-not-found|pr-already-exists|merge-blocked-by-policy|feature-unsupported|local-git|api-refused|network)
-      _adlc_forge_err "$adlc_mk_scn" "mock backend ($adlc_mk_prov): simulated $adlc_mk_scn for $adlc_mk_op"
-      return 1 ;;
-    *)
-      _adlc_forge_err "network" "mock backend: unknown scenario '$adlc_mk_scn'"
-      return 1 ;;
-  esac
-  # Happy-path normalized output per op. State normalization is provider-aware:
-  # the mock returns already-normalized OPEN/MERGED/CLOSED (the adapter's job).
-  case "$adlc_mk_op" in
-    pr_create) printf 'url=%s\nnumber=%s\nstate=OPEN\n' "https://mock.forge/$adlc_mk_prov/pr/101" "101" ;;
-    pr_ready)  printf 'state=OPEN\n' ;;
-    pr_edit)   printf 'url=%s\n' "https://mock.forge/$adlc_mk_prov/pr/101" ;;
-    pr_view)   printf 'number=%s\nurl=%s\nstate=%s\nmergedAt=%s\nbody=%s\n' "101" "https://mock.forge/$adlc_mk_prov/pr/101" "OPEN" "" "mock body" ;;
-    pr_list)   printf 'number=101|url=https://mock.forge/%s/pr/101|head=feat/REQ-520-forge-adapter\n' "$adlc_mk_prov" ;;
-    pr_merge)  printf 'state=MERGED\n' ;;
-    pr_comment) printf 'ok=1\n' ;;
-    *) _adlc_forge_err "network" "mock backend: unknown op '$adlc_mk_op'"; return 1 ;;
-  esac
-  return 0
-}
-
-# True when this mock call needs tools/adlc/forge_mock.py.
-_adlc_forge_mock_new() {
-  [ -n "${ADLC_FORGE_MOCK_STORE:-}" ] && return 0
-  adlc_mkn_op=$1
-  shift
-  case "$adlc_mkn_op" in
-    branch_protection|commit_prs|pr_checks) return 0 ;;
-    pr_view|pr_list|pr_merge)
-      for adlc_mkn_a in "$@"; do
-        case "$adlc_mkn_a" in
-          --head|--match-head-commit|*headRefOid*|*headRefName*|*baseRefName*|*isCrossRepository*|*mergeCommit*|files|files,*|*,files|*,files,*)
-            return 0 ;;
-        esac
-      done ;;
-  esac
+  _adlc_forge_err "feature-unsupported" "ADLC_FORGE_MOCK=1, but this install has no mock forge (test material the plugin build leaves out)"
   return 1
 }
 
-# The interpreter rule, and `command` so a function named python3 cannot intercept
-# the call (REQ-609 D5). -E, as lane-check.sh does for the engine it runs.
-_adlc_forge_mock_py() {
-  adlc_mkp_py=$(_adlc_forge_python)
-  command "$adlc_mkp_py" -E "${ADLC_TOOLKIT_ROOT:-$HOME/.claude/skills}/tools/adlc/forge_mock.py" "$@"
-}
 
 # The Azure DevOps flag allowlist (REQ-659 BR-26 f). What reaches `az` is
 # --title --description --draft --source-branch --target-branch. The five flags that

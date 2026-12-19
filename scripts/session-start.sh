@@ -48,9 +48,9 @@ adlc_ss_marker='# adlc-plugin-path'
 # install.sh's ensure_config text. The write adds the trailing newline, exactly
 # as install.sh's atomic_write does.
 adlc_ss_scaffold='# ADLC toolkit config (scaffolded by install.sh, REQ-519).
-# Delegation is OFF by default (REQ-515 BR-11). To enable, set enabled: true and
-# provide an API key per the provider you choose; then run:
-#   ./install.sh --with-delegation
+# Claude directory build: delegation is not part of this install, and setting
+# enabled: true below changes nothing. Delegation is a feature of the symlink
+# install; see the README of the adlc-toolkit repository.
 delegate:
   enabled: false'
 adlc_ss_msg=
